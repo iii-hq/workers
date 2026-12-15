@@ -1,21 +1,62 @@
 """Offline contract checks; never execute the provisioning path."""
 import ipaddress
 import os
-from pathlib import Path
+import re
 import shlex
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-DRIVER = ROOT / '.github/r7-ci/qualify.sh'
+INFRA = ROOT / '.github/r7-ci'
+DRIVER = INFRA / 'qualify.sh'
+GRANT = INFRA / 'grant.sh'
 WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
 CASES = {
     ('x86_64', 'live-folder'): ('Live notas/* (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'live-folder'): ('Live notas/* (jail)', 'ubuntu-24.04-arm'),
     ('x86_64', 'exact-files'): ('Exact files (KVM)', 'ubuntu-24.04'),
 }
+JAIL_TEXT = '''# Written by `iii-jail install`. Lets the iii sandbox launcher create a
+# user namespace and keep its capabilities there.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile iii-jail /usr/local/libexec/iii/iii-jail flags=(unconfined) {
+  userns,
+
+  include if exists <local/iii-jail>
+}
+'''
+VMM_TEXT = '''# Written by `iii-jail install`. Lets the iii sealed VMM helper create the
+# VMM's user namespace and keep its capabilities there.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile iii-sealed-vmm /usr/local/libexec/iii/iii-sealed-vmm flags=(unconfined) {
+  userns,
+
+  include if exists <local/iii-sealed-vmm>
+}
+'''
+
+
+def grant(script, *args):
+    """Run one pure grant.sh function; nothing here touches the host."""
+    return subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ' + script,
+                           'test', str(GRANT), *map(str, args)],
+                          env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
+
+
+def unit_props(text, start):
+    """The -p values of the first systemd-run command after `start`."""
+    body = text[text.index(start):]
+    body = body[:body.index('\n\n') if '\n\n' in body else len(body)]
+    words = shlex.split(body.replace('\\\n', ' ').split('\n  unit_gone')[0])
+    return {words[i + 1] for i, w in enumerate(words) if w == '-p'}
 
 
 class PlanTests(unittest.TestCase):
@@ -80,85 +121,454 @@ class PlanTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertNotEqual(self.plan(*args).returncode, 0)
 
+    def test_privileged_driver_never_installs_python_or_executes_candidate_inventory(self):
+        driver = DRIVER.read_text()
+        deps = (INFRA / 'deps.sh').read_text()
+        self.assertNotIn('pip install', driver)
+        self.assertNotIn('/bin/pip', driver)
+        self.assertIn('User=r7deps', driver)
+        self.assertIn('--no-build-isolation --no-deps', deps)
+        pins = [x for x in (INFRA / 'python-requirements.txt').read_text().splitlines() if x and not x.startswith('#')]
+        self.assertEqual(len(pins), 2)
+        for pin in pins:
+            self.assertRegex(pin, r'^\w+ @ https://files\.pythonhosted\.org/\S+ --hash=sha256:[0-9a-f]{64}$')
+        self.assertLess(driver.index('unit_gone r7-build'), driver.index('/usr/bin/python3 -IS'))
+        self.assertIn('--list --ignored --exact', (INFRA / 'build.sh').read_text())
+        self.assertNotIn("['--list']", (INFRA / 'execute.py').read_text())
+
 
 class WorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.flow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
-        cls.job = cls.flow['jobs']['qualify']
-        cls.steps = cls.job['steps']
+        cls.jobs = cls.flow['jobs']
 
-    def test_only_reusable_fixed_jobs(self):
+    def test_two_job_topology_without_permissions_or_status_functions(self):
         self.assertEqual(self.flow['on'], {'workflow_call': ''})
-        self.assertEqual(self.flow['permissions'], {'contents': 'read'})
-        self.assertNotIn('permissions', self.job)
-        self.assertEqual(set(self.flow['jobs']), {'qualify'})
-        self.assertEqual(self.job['runs-on'], '${{ matrix.runner }}')
-        self.assertEqual(self.job['name'], '${{ matrix.label }}')
-        self.assertEqual(self.job['strategy']['fail-fast'], 'false')
-        matrix = self.job['strategy']['matrix']
-        self.assertEqual(set(matrix), {'include'})
-        self.assertCountEqual(matrix['include'], [dict(arch=a, scenario=s, label=l, runner=r)
-                              for (a, s), (l, r) in CASES.items()])
-        self.assertNotIn('continue-on-error', self.job)
-        for step in self.steps:
-            self.assertNotIn('continue-on-error', step)
+        self.assertEqual(self.flow['permissions'], {})
+        self.assertEqual(set(self.jobs), {'reference', 'candidate'})
+        self.assertNotIn('needs', self.jobs['reference'])
+        self.assertEqual(self.jobs['candidate']['needs'], 'reference')
+        for role, job in self.jobs.items():
+            with self.subTest(role=role):
+                self.assertEqual(job['permissions'], {})
+                self.assertEqual(job['name'], role.capitalize() + ': ${{ matrix.label }}')
+                self.assertEqual(job['runs-on'], '${{ matrix.runner }}')
+                self.assertEqual(job['strategy']['fail-fast'], 'false')
+                matrix = job['strategy']['matrix']
+                self.assertEqual(set(matrix), {'include'})
+                self.assertCountEqual(matrix['include'], [dict(arch=a, scenario=s, label=lb, runner=r)
+                                      for (a, s), (lb, r) in CASES.items()])
+                for key in ('if', 'continue-on-error', 'outputs', 'secrets', 'environment'):
+                    self.assertNotIn(key, job)
+                self.assertEqual(len(job['steps']), 2)
+                for step in job['steps']:
+                    # No action means no post step, no token and no cache or artifact.
+                    for key in ('uses', 'if', 'continue-on-error', 'with'):
+                        self.assertNotIn(key, step)
+        text = WORKFLOW.read_text()
+        for word in ('secrets', 'always()', 'cancelled()', 'failure()', 'GITHUB_TOKEN',
+                     'github.token', 'actions/', 'upload-artifact', 'cache'):
+            self.assertNotIn(word, text)
 
-    def test_privileged_driver_never_installs_python_or_executes_candidate_inventory(self):
-        infra = DRIVER.parent
-        driver = DRIVER.read_text()
-        deps = (infra / 'deps.sh').read_text()
-        self.assertNotIn('pip install', driver)
-        self.assertNotIn('/bin/pip', driver)
-        self.assertIn('User=r7deps', driver)
-        self.assertIn('--no-build-isolation --no-deps', deps)
-        pins = [x for x in (infra / 'python-requirements.txt').read_text().splitlines() if x and not x.startswith('#')]
-        self.assertEqual(len(pins), 2)
-        for pin in pins:
-            self.assertRegex(pin, r'^\w+ @ https://files\.pythonhosted\.org/\S+ --hash=sha256:[0-9a-f]{64}$')
-        self.assertIn('unit_gone r7-build', driver)
-        self.assertLess(driver.index('unit_gone r7-build'), driver.index('/usr/bin/python3 -IS'))
-        self.assertIn('--list --ignored --exact', (infra / 'build.sh').read_text())
-        self.assertNotIn("['--list']", (infra / 'execute.py').read_text())
-
-    def test_checkout_and_invocation(self):
-        gate, trusted, candidate, invoke = self.steps
-        for step, path, role in [(trusted, 'trusted', 'base'), (candidate, 'candidate', 'head')]:
-            self.assertRegex(step['uses'], r'^actions/checkout@[0-9a-f]{40}$')
-            ref = '${{ github.event.pull_request.' + role + '.sha }}'
-            opts = step['with']
-            self.assertEqual((opts['repository'], opts['ref'], opts['path'], opts['persist-credentials']),
-                             ('iii-hq/workers', ref, path, 'false'))
-            self.assertNotIn('token', opts)
-            self.assertEqual(invoke['env'][role.upper() + '_SHA'], ref)
-            self.assertIn(f'[[ $(git -C "$GITHUB_WORKSPACE/{path}" rev-parse HEAD) == "${role.upper()}_SHA" ]]', invoke['run'])
-        self.assertEqual(trusted['with']['sparse-checkout'], '.github/r7-ci')
-        self.assertEqual(invoke['env']['ARCH'], '${{ matrix.arch }}')
-        self.assertEqual(invoke['env']['SCENARIO'], '${{ matrix.scenario }}')
-        command = next(line for line in invoke['run'].replace('\\\n', ' ').splitlines()
-                       if line.strip().startswith('sudo '))
-        self.assertEqual(shlex.split(command)[-6:], ['/bin/bash', '$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh',
-                         '$ARCH', '$SCENARIO', '$GITHUB_WORKSPACE/candidate', '$HEAD_SHA'])
-        self.assertIn('set -euo pipefail', invoke['run'])
+    def test_anonymous_fetch_and_invocation(self):
+        for role, job in self.jobs.items():
+            with self.subTest(role=role):
+                step = job['steps'][-1]
+                run = step['run']
+                self.assertTrue(run.startswith('set -euo pipefail\n'))
+                self.assertEqual(step['env']['BASE_SHA'], '${{ github.event.pull_request.base.sha }}')
+                self.assertEqual(step['env']['HEAD_SHA'], '${{ github.event.pull_request.head.sha }}')
+                self.assertEqual(step['env']['ARCH'], '${{ matrix.arch }}')
+                self.assertEqual(step['env']['SCENARIO'], '${{ matrix.scenario }}')
+                self.assertRegex(run, r'fetch -q --no-tags --depth=1 https://github\.com/iii-hq/workers\.git "\$')
+                self.assertIn('checkout -q --detach FETCH_HEAD', run)
+                self.assertIn('rev-parse HEAD) == "$', run)
+                command = next(line for line in run.replace('\\\n', ' ').splitlines()
+                               if line.strip().startswith('sudo '))
+                self.assertEqual(shlex.split(command)[-8:], [
+                    '/bin/bash', '$GITHUB_WORKSPACE/trusted/.github/r7-ci/qualify.sh', role, '$ARCH',
+                    '$SCENARIO', '$GITHUB_WORKSPACE', '$BASE_SHA', '$HEAD_SHA'])
+                self.assertLess(run.index('rev-parse'), run.index('sudo '))
+        self.assertIn('"trusted:$BASE_SHA" "candidate:$HEAD_SHA"', self.jobs['candidate']['steps'][-1]['run'])
+        reference = self.jobs['reference']['steps'][-1]['run']
+        self.assertNotIn('HEAD_SHA"\n', reference.split('sudo ')[0])
+        self.assertNotIn('candidate', reference)
 
     def test_event_guard(self):
-        gate = self.steps[0]
         env = dict(EVENT='pull_request', REPOSITORY='iii-hq/workers', BASE_REPOSITORY='iii-hq/workers',
                    HEAD_REPOSITORY='iii-hq/workers', BASE_REF='feat/effects', HEAD_REF='feat/fx-seal-lifecycle',
                    HEAD_SHA='1'*40, BASE_SHA='2'*40, HOST_KIND='github-hosted', EXPECTED_ARCH='x86_64')
-        # Refuse to execute anything other than this guard's inert comparisons and uname fixture.
-        body = gate['run'].strip().splitlines()
-        self.assertEqual(body[0], 'set -euo pipefail')
-        for line in body[1:]:
-            self.assertRegex(line, r'^\[\[ [\w $="!&~^{}()\[\]./*-]+ \]\]$')
-            self.assertNotIn('$(', line.replace('$(uname -s)', '').replace('$(uname -m)', ''))
         fixture = 'uname() { if [[ $1 == -s ]]; then echo Linux; else echo x86_64; fi; };\n'
-        for change in [{}, {'EVENT': 'workflow_dispatch'}, {'HEAD_REPOSITORY': 'fork/workers'},
-                       {'BASE_REF': 'main'}, {'HEAD_REF': 'other'}, {'HOST_KIND': 'self-hosted'},
-                       {'HEAD_SHA': env['BASE_SHA']}, {'BASE_SHA': 'main'}, {'EXPECTED_ARCH': 'aarch64'}]:
-            with self.subTest(change=change):
-                result = subprocess.run(['/bin/bash', '-c', fixture + gate['run']], env={**env, **change}, timeout=5)
-                self.assertEqual(result.returncode == 0, not change)
+        for role, job in self.jobs.items():
+            gate = job['steps'][0]
+            # Refuse to execute anything other than this guard's inert comparisons and uname fixture.
+            body = gate['run'].strip().splitlines()
+            self.assertEqual(body[0], 'set -euo pipefail')
+            for line in body[1:]:
+                self.assertRegex(line, r'^\[\[ [\w $="!&~^{}()\[\]./*-]+ \]\]$')
+                self.assertNotIn('$(', line.replace('$(uname -s)', '').replace('$(uname -m)', ''))
+            for change in [{}, {'EVENT': 'workflow_dispatch'}, {'HEAD_REPOSITORY': 'fork/workers'},
+                           {'BASE_REF': 'main'}, {'HEAD_REF': 'other'}, {'HOST_KIND': 'self-hosted'},
+                           {'HEAD_SHA': env['BASE_SHA']}, {'BASE_SHA': 'main'}, {'EXPECTED_ARCH': 'aarch64'}]:
+                with self.subTest(role=role, change=change):
+                    result = subprocess.run(['/bin/bash', '-c', fixture + gate['run']], env={**env, **change}, timeout=5)
+                    self.assertEqual(result.returncode == 0, not change)
+
+
+class ControllerTests(unittest.TestCase):
+    """The order and limits of the grant (design §3); text only, nothing runs."""
+
+    def test_controller_order_puts_the_root_step_between_snapshots_and_controls(self):
+        driver = DRIVER.read_text()
+        ordered = ['source "$base/grant.sh"', 'trap ', 'r7_tighten', 'apt-get update -qq', 'if ! debootstrap ',
+                   'r7_unit peer systemd-run', 'unit_gone r7-peer', 'install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"',
+                   'r7_unit build systemd-run', 'unit_gone r7-build', '/usr/bin/python3 -IS "$base/transfer.py" "$role"',
+                   'r7_snapshot "$base/s0"', 'r7_control NC1 denied', 'r7_control NC2 denied', 'r7_control NC2v denied',
+                   "systemctl stop '*.timer'", 'r7_baseline "$base/b0"', 'r7_root_step', "r7_nothing_new 'after the root step' \"$base/b0\"",
+                   'r7_snapshot "$base/s1"', 'r7_effects "$role" "$base/s0" "$base/s1"',
+                   'r7_namespace_control "$role" "$base/s0" "$base/s1"',
+                   'r7_control PC3 granted', 'r7_control NC4 denied', 'r7_control NC5 no-grant',
+                   'r7_control PC3v granted', 'r7_control NC2w denied', 'r7_survivor_control',
+                   'r7_unit accept systemd-run "${accept_command[@]}"', 'unit_gone r7-accept',
+                   'left=$(r7_survivors "${ids[@]}")', '[[ $left == 0 ]]',
+                   "r7_nothing_new 'after the last unit' \"$base/b0\"", 'r7_snapshot "$base/s2"',
+                   'r7_effects_same "$base/s1" "$base/s2"', 'stage=end']
+        positions = [driver.index(s) for s in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(driver.count('r7_unit accept '), 1)
+        self.assertEqual(driver.count('r7_root_step'), 1)
+        self.assertEqual(driver.count('r7_namespace_control'), 1)
+        # Gone means no cgroup and no transient unit file left.
+        self.assertIn('while [[ -e /sys/fs/cgroup/system.slice/$1.service || -e /run/systemd/transient/$1.service ]]; do',
+                      driver)
+        self.assertIn('set -euo pipefail\nshopt -s inherit_errexit\n', driver)
+        # The trap only prints a fixed phase label and the status.
+        trap = next(line for line in driver.splitlines() if line.startswith('trap '))
+        self.assertEqual(trap, '''trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; '''
+                               '''status=%d\\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT''')
+
+    def test_nothing_unloads_relaxes_or_retries(self):
+        for path in (DRIVER, GRANT):
+            text = path.read_text()
+            with self.subTest(path=path.name):
+                for word in ('apparmor_parser -a', 'apparmor_parser -r', 'apparmor_parser -R', '.remove',
+                             'uninstall', 'umount', 'sysctl', 'aa-exec', 'restrict_unprivileged_userns=0',
+                             'complain', 'continue-on-error', 'retry', '|| true'):
+                    self.assertNotIn(word, text)
+                self.assertEqual(re.findall(r'apparmor_parser[^\n]*', text),
+                                 [] if path == DRIVER else ['apparmor_parser -S "$base/expected/$name" | sha256sum)',
+                                                            'apparmor_parser -K -a "$base/nc9.profile"'])
+        # The only load and removal: NC9's own namespace, a fixed path, in one function.
+        text = GRANT.read_text()
+        body = text[text.index('r7_namespace_control() {'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 ', body)
+        self.assertEqual(re.findall(r'\b(?:mkdir|rmdir)\b[^\n]*', text), ['mkdir -- "$ns"', 'rmdir -- "$ns"'])
+        self.assertLess(body.index('mkdir -- "$ns"'), body.index('apparmor_parser -K -a'))
+        self.assertLess(body.index('apparmor_parser -K -a'), body.index('r7_snapshot "$base/s1.nc9"'))
+        self.assertLess(body.index('r7_snapshot "$base/s1.nc9"'), body.index('rmdir -- "$ns"'))
+        self.assertLess(body.index('rmdir -- "$ns"'), body.index('r7_snapshot "$base/s1.after-nc9"'))
+        self.assertTrue(body.rstrip().endswith('r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"'))
+        self.assertNotIn('apparmor_parser -K -a', text.replace(body, ''))
+
+    def test_root_step_unit_is_the_product_command_under_fixed_limits(self):
+        text = GRANT.read_text()
+        props = unit_props(text, 'r7_root_step() {')
+        self.assertEqual(props, {
+            'NoNewPrivileges=yes', 'CapabilityBoundingSet=CAP_MAC_ADMIN', 'UMask=0022', 'ProtectSystem=strict',
+            'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor',
+            'ProtectKernelTunables=yes', 'ProtectKernelModules=yes', 'ProtectKernelLogs=yes',
+            'ProtectControlGroups=yes', 'ProtectClock=yes', 'ProtectHostname=yes', 'ProtectHome=yes',
+            'ProtectProc=invisible', 'PrivateDevices=yes', 'PrivateTmp=yes', 'PrivateIPC=yes',
+            'PrivateNetwork=yes', 'RestrictAddressFamilies=none',
+            'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user '
+            '-/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue',
+            'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete',
+            'SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal',
+            'SystemCallErrorNumber=EPERM', 'SystemCallArchitectures=native', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes',
+            'RestrictRealtime=yes', 'LockPersonality=yes', 'KeyringMode=private',
+            'RuntimeMaxSec=60', 'KillMode=control-group', 'TimeoutStopSec=5',
+            'StandardOutput=null', 'StandardError=null'})
+        # PrivateUsers= is not in the set: a policy load needs CAP_MAC_ADMIN
+        # in the initial user namespace.
+        body = text[text.index('r7_root_step() {'):]
+        self.assertIn('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install\n'
+                      '  unit_gone r7-root-step\n', body)
+
+    def test_tighten_requires_the_restriction_and_fresh_product_paths(self):
+        text = GRANT.read_text()
+        body = text[text.index('r7_tighten() {'):text.index('\n}\n', text.index('r7_tighten() {'))]
+        for line in ('[[ $value == Y ]]', 'value=$(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns)',
+                     '[[ -f $knob ]]', 'printf 1 > "$knob"', '[[ ! -e /usr/local/libexec/iii && ! -L /usr/local/libexec/iii ]]',
+                     "if grep -qE '^(iii-jail|iii-sealed-vmm) ' <<< \"$value\"; then return 1; fi"):
+            self.assertIn(line, body)
+        self.assertIn('knob=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined', body)
+
+    def test_image_has_no_launcher_and_acceptance_binds_the_installed_files(self):
+        driver = DRIVER.read_text()
+        transfer = (INFRA / 'transfer.py').read_text()
+        self.assertIn("'reference': {'iii-jail': (ADAPTER,)}", transfer)
+        self.assertIn("'candidate': {'adapter': (IMAGE, ADAPTER), 'harness': (IMAGE,), 'iii-jail': (ADAPTER,)}", transfer)
+        self.assertIn('jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm', driver)
+        self.assertIn('accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")', driver)
+        self.assertIn('for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done', driver)
+        accept = (INFRA / 'accept.sh').read_text()
+        self.assertIn('[[ $# == 4 ]]\n', accept)
+        self.assertNotIn('reference', accept)
+        self.assertNotIn('ns-reference.result', driver)
+
+
+class GrantEffects(unittest.TestCase):
+    def test_profile_texts_are_the_reviewed_constants(self):
+        for name, text in (('iii-jail', JAIL_TEXT), ('iii-sealed-vmm', VMM_TEXT)):
+            with self.subTest(name=name):
+                r = grant('r7_profile_text "$1"', name)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, text, ''))
+        self.assertNotEqual(grant('r7_profile_text other').returncode, 0)
+        self.assertEqual(grant('r7_expected_names reference').stdout, 'iii-jail\n')
+        self.assertEqual(grant('r7_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
+        self.assertNotEqual(grant('r7_expected_names other').returncode, 0)
+        # The product's own jail text: this base's format string, or the
+        # literal that a later product pins in its unit test.
+        source = (ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs').read_text()
+        self.assertTrue(JAIL_TEXT in source or 'profile iii-jail {path} flags=(unconfined) {{\\n  userns,\\n\\n'
+                        '  include if exists <local/iii-jail>\\n}}\\n' in source)
+
+    def test_expected_s1_adds_exactly_the_reviewed_files_and_profiles(self):
+        import hashlib
+        launcher, raw = 'a' * 64, ['b' * 64, 'c' * 64]
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = Path(tmp) / 's0'
+            s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n'
+                          'tree d 0:0 755 - /usr/local/libexec -\nvalue /proc/sys/kernel/x 1\n')
+            for role, names in (('reference', ['iii-jail']), ('candidate', ['iii-jail', 'iii-sealed-vmm'])):
+                with self.subTest(role=role):
+                    r = grant('r7_expected_s1 "$@"', role, s0, launcher, *raw[:len(names)])
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    added = sorted(set(r.stdout.splitlines()) - set(s0.read_text().splitlines()))
+                    want = ['tree d 0:0 755 - /usr/local/libexec/iii -']
+                    for name, sha in zip(names, raw, strict=False):
+                        text = JAIL_TEXT if name == 'iii-jail' else VMM_TEXT
+                        want += [f'profile {name} unconfined {sha}',
+                                 f'tree f 0:0 644 1 /etc/apparmor.d/{name} {hashlib.sha256(text.encode()).hexdigest()}',
+                                 f'tree f 0:0 755 1 /usr/local/libexec/iii/{name} {launcher}']
+                    self.assertEqual(added, sorted(want))
+                    self.assertEqual(r.stdout.splitlines(), sorted(r.stdout.splitlines(), key=lambda s: s.encode()))
+                    self.assertTrue(set(s0.read_text().splitlines()) <= set(r.stdout.splitlines()))
+            # The hash count must match the role; hashes must be hex digests.
+            for args in (('reference', s0, launcher), ('reference', s0, launcher, *raw),
+                         ('candidate', s0, launcher, raw[0]), ('reference', s0, 'x' * 64, raw[0]),
+                         ('other', s0, launcher, raw[0]), ('reference', s0, launcher, 'B' * 64)):
+                with self.subTest(args=args[0::2]):
+                    self.assertNotEqual(grant('r7_expected_s1 "$@"', *args).returncode, 0)
+
+    def test_effect_diff_prints_only_fixed_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'a', Path(tmp) / 'b'
+            a.write_text('profile private-name enforce -\nvalue /x 1\ntree f 0:0 644 1 /etc/apparmor.d/p -\n')
+            b.write_text('profile private-name complain -\nvalue /x 1\ntree f 0:0 644 1 /etc/apparmor.d/p -\n'
+                         'tree f 0:0 644 1 /etc/apparmor.d/local/iii-jail -\n')
+            r = grant('r7_effects_diff "$1" "$2"', a, b)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'namespace=0 profile=2 value=0 tree=1\n', ''))
+            r = grant('r7_effects_diff "$1" "$2"', a, a)
+            self.assertEqual(r.stdout, 'namespace=0 profile=0 value=0 tree=0\n')
+
+    def test_policy_inventory_covers_every_namespace_and_child_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pol = Path(tmp) / 'policy'
+
+            def profile(path, name, mode, sha=None):
+                d = pol / path
+                d.mkdir(parents=True)
+                (d / 'name').write_text(name + '\n')
+                (d / 'mode').write_text(mode + '\n')
+                if sha:
+                    (d / 'raw_sha256').write_text(sha + '\n')
+            profile('profiles/a.1', 'a', 'enforce', '1' * 64)
+            profile('profiles/a.1/profiles/hat.2', 'hat', 'complain', '2' * 64)
+            profile('profiles/.hidden.3', '.hidden', 'unconfined')
+            profile('namespaces/ns1/profiles/p.4', 'p', 'enforce', '4' * 64)
+            profile('namespaces/ns1/namespaces/ns2/profiles/q.5', 'q', 'kill', '5' * 64)
+            (pol / 'namespaces/empty').mkdir(parents=True)
+            (pol / 'raw_data/1').mkdir(parents=True)
+            r = grant('r7_policy "$1" "" ""', pol)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(r.stdout.splitlines()), sorted([
+                'profile a enforce ' + '1' * 64, 'profile a//hat complain ' + '2' * 64,
+                'profile .hidden unconfined -', 'namespace :ns1:', 'profile :ns1:p enforce ' + '4' * 64,
+                'namespace :ns1//ns2:', 'profile :ns1//ns2:q kill ' + '5' * 64, 'namespace :empty:']))
+            # An unlistable namespace or an unreadable profile stops the inventory.
+            ns2 = pol / 'namespaces/ns1/namespaces'
+            ns2.chmod(0)
+            try:
+                self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            finally:
+                ns2.chmod(0o755)
+            self.assertEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+            (pol / 'profiles/a.1/mode').unlink()
+            self.assertNotEqual(grant('r7_policy "$1" "" "" > /dev/null', pol).returncode, 0)
+
+    def test_an_extra_profile_in_any_namespace_fails_the_effects_check(self):
+        launcher, raw = 'a' * 64, 'b' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text('namespace :glycin:\nprofile :glycin:bwrap enforce ' + 'c' * 64 + '\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            s1.write_text(exact)
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
+            for extra, counts in [('profile :glycin:extra unconfined ' + 'd' * 64, 'namespace=0 profile=1'),
+                                  ('namespace :new:', 'namespace=1 profile=0'),
+                                  ('profile iii-jail//hat unconfined -', 'namespace=0 profile=1')]:
+                with self.subTest(extra=extra):
+                    lines = sorted(exact.splitlines() + [extra], key=lambda x: x.encode())
+                    s1.write_text('\n'.join(lines) + '\n')
+                    r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stderr, f'R7 root step effects: differ; {counts} value=0 tree=0\n')
+                    self.assertNotIn('extra', r.stdout + r.stderr)
+
+    def test_tree_records_link_targets_and_quotes_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'etc'
+            (root / 'force-complain').mkdir(parents=True)
+            (root / 'usr.sbin.a').write_text('a')
+            (root / 'usr.sbin.b').write_text('b')
+            link = root / 'force-complain/usr.sbin.a'
+            link.symlink_to('../usr.sbin.a')
+            (root / 'we\nird').write_text('')
+            (root / 'nl').symlink_to('t\n')
+
+            def tree():
+                r = grant('r7_tree "$1"', root)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.splitlines()
+            before = tree()
+            self.assertEqual(len(before), 7)
+            self.assertIn(f'{root}/force-complain/usr.sbin.a ../usr.sbin.a', ' '.join(before))
+            self.assertTrue(any(line.endswith(f"$'{root}/we\\nird' " + 'e3b0c442' + '98fc1c149afbf4c8996fb92427ae41e4'
+                                              '649b934ca495991b7852b855') for line in before))
+            self.assertTrue(any(line.endswith(f"{root}/nl $'t\\n'") for line in before))
+            # A retarget with the same owner, mode and link count changes the line.
+            link.unlink()
+            link.symlink_to('../usr.sbin.b')
+            after = tree()
+            self.assertEqual(len(set(before) ^ set(after)), 2)
+            # A listing error stops the walk.
+            (root / 'force-complain').chmod(0)
+            try:
+                self.assertNotEqual(grant('r7_tree "$1" > /dev/null', root).returncode, 0)
+            finally:
+                (root / 'force-complain').chmod(0o755)
+
+    def test_unchanged_links_match_the_expected_state_and_a_retarget_does_not(self):
+        launcher, raw = 'a' * 64, 'b' * 64
+        link = 'tree l 0:0 777 1 /etc/apparmor.d/force-complain/usr.sbin.sssd /etc/apparmor.d/usr.sbin.sssd'
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text(link + '\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            self.assertIn(link + '\n', exact)
+            s1.write_text(exact)
+            self.assertEqual(grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw).returncode, 0)
+            s1.write_text(exact.replace(link, link.replace('usr.sbin.sssd /etc', 'usr.sbin.sssd /tmp')))
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            self.assertEqual((r.returncode, r.stderr),
+                             (1, 'R7 root step effects: differ; namespace=0 profile=0 value=0 tree=2\n'))
+
+    def test_nc9_profile_attaches_to_nothing_in_its_own_namespace(self):
+        r = grant('r7_nc9_text')
+        self.assertEqual(r.stdout, 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n')
+
+    def test_nc9_passes_only_when_the_check_sees_exactly_the_namespace_and_removal_restores_s1(self):
+        launcher, raw, sha = 'a' * 64, 'b' * 64, 'c' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1, nc9, after = (Path(tmp) / n for n in ('s0', 's1', 'nc9', 'after'))
+            s0.write_text('value /x 1\n')
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            s1.write_text(exact)
+            after.write_text(exact)
+            # What the kernel shows with the NC9 profile loaded, in snapshot form.
+            r = grant('r7_nc9_text > /dev/null; printf "namespace %q\\nprofile %q enforce %s\\n" '
+                      '":r7-nc9:" ":r7-nc9:r7-nc9-dummy" "$1"', sha)
+            nc9.write_text(''.join(sorted((exact + r.stdout).splitlines(True), key=lambda x: x.encode())))
+            seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw)
+            self.assertEqual(seen.returncode, 1)
+            message = seen.stdout.rstrip('\n')
+            r = grant('r7_nc9_verdict "$@"', 1, message, s1, after)
+            self.assertEqual((r.returncode, r.stdout),
+                             (0, 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'))
+            cases = [
+                (0, 'R7 root step effects: exact (reference)', after, 'seen=no; removed=yes'),
+                (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=0', after, 'seen=no; removed=yes'),
+                (1, 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=1', after, 'seen=no; removed=yes'),
+                (2, message, after, 'seen=no; removed=yes'),
+                (1, message, nc9, 'seen=yes; removed=no'),
+            ]
+            for status, out, state, label in cases:
+                with self.subTest(label=label, out=out):
+                    r = grant('r7_nc9_verdict "$@"', status, out, s1, state)
+                    self.assertEqual((r.returncode, r.stdout), (1, ''))
+                    self.assertEqual(r.stderr, f'R7 control NC9: new namespace profile {label}; passed=false\n')
+
+    def test_the_inventory_after_the_last_unit_must_equal_s1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s1, s2 = Path(tmp) / 's1', Path(tmp) / 's2'
+            s1.write_text('profile iii-jail unconfined ' + 'a' * 64 + '\nvalue /x 1\n')
+            s2.write_text(s1.read_text())
+            r = grant('r7_effects_same "$1" "$2"', s1, s2)
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 effects after the last unit: unchanged\n'))
+            s2.write_text(s1.read_text().replace('value /x 1', 'value /x 0'))
+            r = grant('r7_effects_same "$1" "$2"', s1, s2)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, 'R7 effects after the last unit: changed; namespace=0 profile=0 value=2 tree=0\n')
+
+    def test_new_cgroups_and_transient_units_since_the_baseline_are_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
+            for d in ('system.slice/runner.service', 'system.slice/cron.service', 'init.scope'):
+                (cg / d).mkdir(parents=True)
+            (run / 'transient').mkdir(parents=True)
+            (run / 'transient/session-1.scope').write_text('')
+            r = grant('r7_baseline "$@"', b0, cg, run)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(b0.read_text().splitlines(), [
+                'cgroup /', 'cgroup /init.scope', 'cgroup /system.slice', 'cgroup /system.slice/cron.service',
+                'cgroup /system.slice/runner.service', 'transient session-1.scope'])
+
+            def task(pid, path):
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / 'cgroup').write_text(f'0::{path}\n')
+            task('1', '/init.scope')
+            task('2', '/')
+            task('77', '/system.slice/runner.service')
+            task('78', '/system.slice/cron.service')
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stdout), (0, '0 0\n'))
+            # A root task in a unit that did not exist, and a new transient unit.
+            task('90', '/system.slice/escaped.service')
+            task('91', '/system.slice/r7-root-step.service (deleted)')
+            (run / 'transient/escaped.service').write_text('')
+            (run / 'system.control').mkdir()
+            (run / 'system.control/cron.service.d').mkdir()
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stdout), (0, '2 2\n'))
+            # A unit that ended and was unloaded leaves nothing.
+            (run / 'transient/session-1.scope').unlink()
+            for n in ('90', '91'):
+                (proc / n / 'cgroup').unlink()
+                (proc / n).rmdir()
+            r = grant('r7_new_since "$@"', b0, proc, run)
+            self.assertEqual(r.stdout, '0 2\n')
+
+    def test_survivor_scan_counts_tasks_by_any_uid(self):
+        own = grant('r7_survivors "$1"', os.getuid())
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertGreaterEqual(int(own.stdout), 1)
+        unused = grant('r7_survivors 4000000000 3999999999')
+        self.assertEqual((unused.returncode, unused.stdout), (0, '0\n'))
+        self.assertNotEqual(grant('r7_survivors r7accept').returncode, 0)
 
 
 if __name__ == '__main__':

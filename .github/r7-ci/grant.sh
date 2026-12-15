@@ -1,0 +1,369 @@
+#!/bin/bash
+# Trusted base only, sourced by qualify.sh as root. The product root step is
+# the only grant. Every check below fails the job at once; nothing is unloaded,
+# removed or retried. GitHub deletes the VM after the job (last cleanup).
+# Globals from qualify.sh: base, r, control_props, unit_gone. Set here:
+# r7_launcher, r7_hashes (by r7_effects).
+# shellcheck disable=SC2154
+
+# Reviewed constants: the profile names, files and texts that one root step
+# may add. The base (reference) installs the jail only; the candidate also
+# installs the VMM helper (same launcher bytes, second path and profile).
+r7_expected_names() {
+  case $1 in
+    reference) echo iii-jail;;
+    candidate) echo iii-jail iii-sealed-vmm;;
+    *) return 1;;
+  esac
+}
+
+r7_profile_text() {
+  local what
+  case $1 in
+    iii-jail) what=$'the iii sandbox launcher create a\n# user namespace';;
+    iii-sealed-vmm) what=$'the iii sealed VMM helper create the\n# VMM\'s user namespace';;
+    *) return 1;;
+  esac
+  # shellcheck disable=SC2016 # the backticks are literal profile text
+  printf '# Written by `iii-jail install`. Lets %s and keep its capabilities there.\nabi <abi/4.0>,\ninclude <tunables/global>\n\nprofile %s /usr/local/libexec/iii/%s flags=(unconfined) {\n  userns,\n\n  include if exists <local/%s>\n}\n' \
+    "$what" "$1" "$1" "$1"
+}
+
+# Step 1. Close change_profile/onexec for unconfined tasks: exec of the
+# attached path is then the only way to a grant. Exec attachment is not
+# affected, so a pass here implies a pass on stock settings.
+r7_tighten() {
+  local knob=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined value name
+  value=$(< /sys/module/apparmor/parameters/enabled)
+  [[ $value == Y ]]
+  value=$(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+  [[ $value == 1 ]]
+  [[ -f $knob ]]
+  printf 1 > "$knob"
+  value=$(< "$knob")
+  [[ $value == 1 ]]
+  # The product paths are new on this disposable host.
+  for name in iii-jail iii-sealed-vmm; do
+    [[ ! -e /etc/apparmor.d/$name && ! -L /etc/apparmor.d/$name ]]
+    [[ ! -e /etc/apparmor.d/local/$name && ! -L /etc/apparmor.d/local/$name ]]
+  done
+  [[ ! -e /usr/local/libexec/iii && ! -L /usr/local/libexec/iii ]]
+  value=$(< /sys/kernel/security/apparmor/profiles)
+  if grep -qE '^(iii-jail|iii-sealed-vmm) ' <<< "$value"; then return 1; fi
+  if [[ ! -e /usr/local/libexec ]]; then install -d -m 0755 -o root -g root /usr/local/libexec; fi
+  [[ -d /usr/local/libexec && ! -L /usr/local/libexec ]]
+}
+
+# Every profile in every AppArmor policy namespace, nested namespaces and
+# child profiles included, by label (`:ns1//ns2:parent//child`), with its
+# mode and the hash of the policy it was loaded from. A listing or read
+# error stops the job.
+# usage: r7_policy <policy dir> <namespace prefix> <parent label>
+r7_policy() {
+  local dir=$1 ns=$2 parent=$3 d name mode sha label dirs=()
+  if [[ -d $dir/profiles ]]; then
+    mapfile -d '' -t dirs < <(find "$dir/profiles/" -noleaf -mindepth 1 -maxdepth 1 -type d -print0)
+    wait "$!"
+    for d in "${dirs[@]}"; do
+      name=$(< "$d/name")
+      mode=$(< "$d/mode")
+      sha=-
+      if [[ -e $d/raw_sha256 ]]; then sha=$(< "$d/raw_sha256"); fi
+      label=${parent:+$parent//}$name
+      printf 'profile %q %s %s\n' "$ns$label" "$mode" "$sha"
+      r7_policy "$d" "$ns" "$label"
+    done
+  fi
+  if [[ -z $parent && -d $dir/namespaces ]]; then
+    mapfile -d '' -t dirs < <(find "$dir/namespaces/" -noleaf -mindepth 1 -maxdepth 1 -type d -print0)
+    wait "$!"
+    for d in "${dirs[@]}"; do
+      name=${d##*/}
+      if [[ -z $ns ]]; then label=":$name:"; else label="${ns%:}//$name:"; fi
+      printf 'namespace %q\n' "$label"
+      r7_policy "$d" "$label" ''
+    done
+  fi
+}
+
+# Type, owner, mode and link count of everything under the given folders,
+# with the sha256 of a file and the target of a symbolic link. Names and
+# targets are shell-quoted, so each entry is one line.
+# usage: r7_tree <folder>...
+r7_tree() {
+  local path type meta sum paths=()
+  mapfile -d '' -t paths < <(find "$@" -xdev -print0)
+  wait "$!"
+  for path in "${paths[@]}"; do
+    if [[ -L $path ]]; then type=l; elif [[ -d $path ]]; then type=d; elif [[ -f $path ]]; then type=f; else type=o; fi
+    meta=$(stat -c '%u:%g %a %h' -- "$path")
+    sum=-
+    if [[ $type == f ]]; then sum=$(sha256sum < "$path"); sum=${sum%% *}; fi
+    if [[ $type == l ]]; then
+      # The trailing x keeps a target's own trailing newlines.
+      sum=$(readlink -- "$path"; printf x)
+      printf -v sum '%q' "${sum%$'\n'x}"
+    fi
+    # A directory's link count follows its subdirectories; it is not an effect.
+    if [[ $type == d ]]; then meta="${meta% *} -"; fi
+    printf 'tree %s %s %q %s\n' "$type" "$meta" "$path" "$sum"
+  done
+}
+
+# Step 2 and 5. Profile inventory, AppArmor and userns knobs, and the two
+# trees the root step may write. One sorted line per item; any read error
+# stops the job.
+r7_snapshot() {
+  local out=$1 f value
+  {
+    r7_policy /sys/kernel/security/apparmor/policy '' ''
+    for f in /proc/sys/kernel/apparmor_* /proc/sys/user/* /sys/module/apparmor/parameters/*; do
+      value=$(< "$f")
+      printf 'value %s %s\n' "$f" "$value"
+    done
+    r7_tree /usr/local/libexec /etc/apparmor.d
+  } | LC_ALL=C sort > "$out"
+}
+
+# S1 as the reviewed root step must leave it: S0 plus exactly these lines.
+# usage: r7_expected_s1 <role> <S0> <launcher sha256> <compiled sha256 per name>
+r7_expected_s1() {
+  local role=$1 s0=$2 launcher=$3 names name text
+  shift 3
+  names=$(r7_expected_names "$role")
+  [[ $launcher =~ ^[0-9a-f]{64}$ ]]
+  {
+    cat -- "$s0"
+    printf 'tree d 0:0 755 - /usr/local/libexec/iii -\n'
+    for name in $names; do
+      [[ $# -gt 0 && $1 =~ ^[0-9a-f]{64}$ ]]
+      printf 'profile %s unconfined %s\n' "$name" "$1"
+      shift
+      text=$(r7_profile_text "$name" | sha256sum)
+      printf 'tree f 0:0 644 1 /etc/apparmor.d/%s %s\n' "$name" "${text%% *}"
+      printf 'tree f 0:0 755 1 /usr/local/libexec/iii/%s %s\n' "$name" "$launcher"
+    done
+    [[ $# == 0 ]]
+  } | LC_ALL=C sort
+}
+
+# Fixed counts per section, never the lines (no host profile list in logs).
+# usage: r7_effects_diff <expected> <actual>
+r7_effects_diff() {
+  local section changed out=() a b
+  # Read each input once: either may be a pipe.
+  a=$(< "$1")
+  b=$(< "$2")
+  for section in namespace profile value tree; do
+    changed=$(diff -- <(grep "^$section " <<< "$a" || :) <(grep "^$section " <<< "$b" || :) | grep -c '^[<>] ' || :)
+    out+=("$section=$changed")
+  done
+  printf '%s\n' "${out[*]}"
+}
+
+# The comparison of step 5, with the compiled hashes given.
+# usage: r7_effects_check <role> <S0> <S1> <launcher sha256> <compiled sha256 per name>
+r7_effects_check() {
+  local role=$1 s0=$2 s1=$3 expected
+  expected=$(r7_expected_s1 "$role" "$s0" "${@:4}")
+  if ! cmp -s -- <(printf '%s\n' "$expected") "$s1"; then
+    printf 'R7 root step effects: differ; %s\n' "$(r7_effects_diff <(printf '%s\n' "$expected") "$s1")" >&2
+    return 1
+  fi
+  printf 'R7 root step effects: exact (%s)\n' "$role"
+}
+
+# Step 5. The kernel shows `<unknown>` as the attachment of a path profile on
+# 7.0, so the controller compiles each reviewed text itself (no load) and
+# requires the loaded raw_sha256 to equal that output.
+# Sets r7_launcher and r7_hashes for NC9.
+r7_effects() {
+  local role=$1 s0=$2 s1=$3 name out
+  out=$(sha256sum < "$base/adapter/iii-jail")
+  r7_launcher=${out%% *}
+  r7_hashes=()
+  install -d -m 0700 "$base/expected"
+  for name in $(r7_expected_names "$role"); do
+    r7_profile_text "$name" > "$base/expected/$name"
+    out=$(apparmor_parser -S "$base/expected/$name" | sha256sum)
+    r7_hashes+=("${out%% *}")
+  done
+  r7_effects_check "$role" "$s0" "$s1" "$r7_launcher" "${r7_hashes[@]}"
+}
+
+# NC9 profile: no attachment, so it confines nothing.
+r7_nc9_text() {
+  printf 'abi <abi/4.0>,\n\nprofile :r7-nc9:r7-nc9-dummy {\n}\n'
+}
+
+# NC9 verdict: the effects check failed for exactly the new namespace and
+# its profile, and after the removal the inventory equals S1 again.
+# usage: r7_nc9_verdict <effects status> <effects output> <S1> <inventory after removal>
+r7_nc9_verdict() {
+  local status=$1 out=$2 seen=no removed=no
+  if [[ $status == 1 && $out == 'R7 root step effects: differ; namespace=1 profile=1 value=0 tree=0' ]]; then seen=yes; fi
+  if cmp -s -- "$3" "$4"; then removed=yes; fi
+  if [[ $seen == yes && $removed == yes ]]; then
+    printf 'R7 control NC9: new namespace profile seen=yes; removed=yes; passed=true\n'
+    return 0
+  fi
+  printf 'R7 control NC9: new namespace profile seen=%s; removed=%s; passed=false\n' "$seen" "$removed" >&2
+  return 1
+}
+
+# NC9, on this kernel: the trusted controller loads a profile into a fresh
+# child policy namespace, the effects check must fail for exactly that, and
+# the removal of the namespace must restore S1. This is the only policy the
+# controller loads or removes.
+# usage: r7_namespace_control <role> <S0> <S1>
+r7_namespace_control() {
+  local role=$1 s0=$2 s1=$3 ns=/sys/kernel/security/apparmor/policy/namespaces/r7-nc9 out status=0
+  r7_nc9_text > "$base/nc9.profile"
+  mkdir -- "$ns"
+  apparmor_parser -K -a "$base/nc9.profile"
+  r7_snapshot "$base/s1.nc9"
+  out=$(r7_effects_check "$role" "$s0" "$base/s1.nc9" "$r7_launcher" "${r7_hashes[@]}" 2>&1) || status=$?
+  rmdir -- "$ns"
+  r7_snapshot "$base/s1.after-nc9"
+  r7_nc9_verdict "$status" "$out" "$s1" "$base/s1.after-nc9"
+}
+
+# Step 7. Nothing in the inventory changed after S1: not in the controls,
+# not in the acceptance run.
+# usage: r7_effects_same <S1> <S2>
+r7_effects_same() {
+  if ! cmp -s -- "$1" "$2"; then
+    printf 'R7 effects after the last unit: changed; %s\n' "$(r7_effects_diff "$1" "$2")" >&2
+    return 1
+  fi
+  printf 'R7 effects after the last unit: unchanged\n'
+}
+
+# Step 4. The product command and arguments, as UID 0, in a unit that can
+# write only the two product folders and the AppArmor policy interface. It
+# has no socket at all (no PID 1, D-Bus, journal or container daemon), sends
+# no signal (UID 0 could signal PID 1 without CAP_KILL), cannot leave its
+# cgroup, and keeps only CAP_MAC_ADMIN. PrivateUsers= is not set:
+# a policy load needs CAP_MAC_ADMIN in the initial user namespace. The
+# AppArmor interface stays writable inside ProtectKernelTunables= by the
+# documented nesting of ReadWritePaths=.
+r7_root_step() {
+  r7_unit root-step systemd-run --quiet --wait --collect --service-type=exec --unit=r7-root-step \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_MAC_ADMIN -p UMask=0022 \
+    -p ProtectSystem=strict -p 'ReadWritePaths=/usr/local/libexec /etc/apparmor.d /sys/kernel/security/apparmor' \
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes \
+    -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectHome=yes \
+    -p ProtectProc=invisible -p PrivateDevices=yes -p PrivateTmp=yes -p PrivateIPC=yes \
+    -p PrivateNetwork=yes -p RestrictAddressFamilies=none \
+    -p 'InaccessiblePaths=-/run/systemd/private -/run/systemd/notify -/run/dbus -/run/user -/run/udev/control -/run/docker.sock -/run/containerd -/dev/shm -/dev/mqueue' \
+    -p 'SystemCallFilter=~@aio @debug @mount @module @reboot @swap @raw-io @cpu-emulation @obsolete' \
+    -p 'SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal' \
+    -p SystemCallErrorNumber=EPERM -p SystemCallArchitectures=native -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes \
+    -p RestrictRealtime=yes -p LockPersonality=yes -p KeyringMode=private \
+    -p RuntimeMaxSec=60 -p KillMode=control-group -p TimeoutStopSec=5 \
+    -p StandardOutput=null -p StandardError=null \
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install
+  unit_gone r7-root-step
+}
+
+# The systemd state that a unit start or a runtime property change leaves:
+# transient unit files and runtime drop-ins, by name.
+# usage: r7_systemd_state [/run/systemd]
+r7_systemd_state() {
+  local run=${1:-/run/systemd} d
+  for d in transient system.control; do
+    if [[ -d $run/$d ]]; then find "$run/$d/" -noleaf -mindepth 1 -printf "$d %P\n"; fi
+  done
+}
+
+# Before the root step: every cgroup, and the systemd state above.
+# usage: r7_baseline <out> [/sys/fs/cgroup] [/run/systemd]
+r7_baseline() {
+  {
+    find "${2:-/sys/fs/cgroup}/" -noleaf -xdev -type d -printf 'cgroup /%P\n'
+    r7_systemd_state "${3:-/run/systemd}"
+  } | LC_ALL=C sort > "$1"
+}
+
+# Live tasks of any UID whose cgroup did not exist at the baseline, and
+# transient units or drop-ins that were not there.
+# usage: r7_new_since <baseline> [/proc] [/run/systemd]
+r7_new_since() {
+  local -A known=()
+  local line f tasks=0 units
+  while IFS= read -r line; do
+    if [[ $line == 'cgroup '* ]]; then known[${line#cgroup }]=1; fi
+  done < "$1"
+  for f in "${2:-/proc}"/[0-9]*/cgroup; do
+    line=$(grep -m1 '^0::' "$f" 2>/dev/null) || continue
+    if [[ -z ${known[${line#0::}]:-} ]]; then tasks=$((tasks + 1)); fi
+  done
+  units=$(LC_ALL=C comm -13 <(grep -E '^(transient|system\.control) ' "$1" || :) \
+    <(r7_systemd_state "${3:-/run/systemd}" | LC_ALL=C sort) | grep -c . || :)
+  printf '%s %s\n' "$tasks" "$units"
+}
+
+# usage: r7_nothing_new <label> <baseline>
+r7_nothing_new() {
+  local counts
+  counts=$(r7_new_since "$2")
+  printf 'R7 %s: tasks in new cgroups=%s; new transient units=%s\n' "$1" "${counts% *}" "${counts#* }"
+  [[ $counts == '0 0' ]]
+}
+
+# One run of the trusted fixture F as r7accept, with the acceptance device
+# policy and no-new-privileges set before exec, at a neutral or product path.
+# usage: r7_control <id> <denied|granted|no-grant> <path in image> <jail|vmm> <profile> [probe|change-onexec]
+r7_control() {
+  local id=$1 expect=$2 at=$3 flags=$4 label=$5 mode=${6:-probe} status=0 proof=$r/infra/control.result bind=()
+  [[ $id =~ ^[A-Z0-9]+[a-z]?$ ]]
+  [[ ! -e $proof && ! -L $proof ]]
+  install -o r7accept -g r7accept -m 0200 /dev/null "$proof"
+  if [[ $at != /infra/ns-reference ]]; then bind=(-p "BindReadOnlyPaths=$base/ns-reference:$at"); fi
+  systemd-run "${control_props[@]}" "${bind[@]}" "$at" "$mode" "$flags" "$label" || status=$?
+  unit_gone r7-control
+  r7_control_verdict "$id" "$expect" "$status" "$proof"
+  rm -- "$proof"
+}
+
+# NC7 (reference only): the base launcher's own probe, from a given file.
+# usage: r7_jail_probe <id> <refused|works> <path in image> <host file>
+r7_jail_probe() {
+  local id=$1 expect=$2 at=$3 src=$4 status=0 err=$base/control.err
+  [[ $id =~ ^[A-Z0-9]+[a-z]?$ && ! -e $err && ! -L $err ]]
+  # The probe mounts a fresh procfs in its PID namespace; the kernel refuses
+  # that under the overmounts of ProtectKernelTunables= and ProtectProc=.
+  systemd-run "${control_props[@]}" -p ProtectKernelTunables=no -p ProtectProc=default \
+    -p "BindReadOnlyPaths=$src:$at" -p "StandardError=truncate:$err" \
+    "$at" probe --dir /tmp/r7-probe || status=$?
+  unit_gone r7-control
+  r7_probe_verdict "$id" "$expect" "$status" "$err"
+  rm -- "$err"
+}
+
+# Tasks on the whole host whose real, effective, saved or fs UID is listed.
+r7_survivors() {
+  local -A want=()
+  local id f line n=0 a b c d
+  for id in "$@"; do [[ $id =~ ^[0-9]+$ ]]; want[$id]=1; done
+  for f in /proc/[0-9]*/task/[0-9]*/status; do
+    line=$(grep -m1 '^Uid:' "$f" 2>/dev/null) || continue
+    read -r _ a b c d <<< "$line"
+    if [[ -n ${want[$a]:-} || -n ${want[$b]:-} || -n ${want[$c]:-} || -n ${want[$d]:-} ]]; then n=$((n + 1)); fi
+  done
+  echo "$n"
+}
+
+# NC6: the scan finds a trusted sleeper, then nothing once its unit is gone.
+r7_survivor_control() {
+  local uid found
+  uid=$(id -u r7accept)
+  systemd-run --quiet --collect --service-type=exec --unit=r7-sleeper -p "RootDirectory=$r" -p User=r7accept \
+    -p Group=r7accept -p NoNewPrivileges=yes -p PrivateNetwork=yes -p RuntimeMaxSec=30s -p KillMode=control-group \
+    -p StandardOutput=null -p StandardError=null /usr/bin/sleep 30
+  found=$(r7_survivors "$uid")
+  systemctl stop r7-sleeper.service
+  unit_gone r7-sleeper
+  printf 'R7 control NC6: survivor scan found=%s; after=%s\n' "$found" "$(r7_survivors "$uid")"
+  [[ $found -ge 1 && $(r7_survivors "$uid") == 0 ]]
+}

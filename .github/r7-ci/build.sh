@@ -1,4 +1,6 @@
 #!/bin/bash
+# usage: build.sh full <arch> <sha> <test> | build.sh launcher <arch> <sha>
+# The reference job builds only the base launcher; the candidate job builds all.
 set -euo pipefail
 phase=40
 trap 'rc=$?; if (( rc != 0 )); then exit "$phase"; fi' EXIT
@@ -6,6 +8,9 @@ umask 077
 cd /work
 export CARGO_HOME=/work/cargo RUSTUP_HOME=/work/rustup RUSTUP_TOOLCHAIN=1.97.1 XDG_RUNTIME_DIR=/work/runtime XDG_CACHE_HOME=/work/cache CARGO_TARGET_DIR=/work/target
 [[ $(id -u) != 0 && $(id -un) == r7build ]]
+[[ ( $# == 4 && $1 == full ) || ( $# == 3 && $1 == launcher ) ]]
+mode=$1
+shift
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 phase=41
 getent ahosts static.rust-lang.org >/dev/null
@@ -29,6 +34,11 @@ phase=47
 cargo fetch --locked
 phase=48
 BUILD_TARGET="$1-unknown-linux-gnu" bash scripts/build-init.sh
+if [[ $mode == launcher ]]; then
+  phase=55
+  install "$CARGO_TARGET_DIR/$1-unknown-linux-musl/release/iii-jail" /out/iii-jail
+  exit 0
+fi
 phase=49
 cargo build --locked --offline --features "$f" --bin sandbox-libkrun
 phase=50

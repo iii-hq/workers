@@ -3,10 +3,10 @@ import contextlib
 import importlib.util
 import io
 import os
-from pathlib import Path
 import re
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 INFRA = Path(__file__).resolve().parents[2] / 'r7-ci'
@@ -75,10 +75,24 @@ class StageDiagnostics(unittest.TestCase):
         for role in ('peer', 'deps', 'build', 'accept'):
             self.assertIn(f'r7_unit {role} systemd-run ', driver)
 
+    def test_controller_phases_are_fixed_labels_in_grant_order(self):
+        driver = (INFRA / 'qualify.sh').read_text()
+        stages = [s.strip("'") for s in re.findall(r"^\s*stage=(\S+)$", driver, re.M)]
+        for stage in stages:
+            self.assertRegex(stage, r'^[a-z]+(-[a-z]+)*$')
+        grant = ['tighten', 'host-packages', 'image-bootstrap', 'build', 'build-retirement', 'artifact-import',
+                 'snapshot-before', 'controls-before', 'baseline', 'root-step', 'root-step-survivors', 'effects',
+                 'effects-control', 'controls-after', 'accept', 'accept-retirement', 'survivors', 'effects-after', 'end']
+        self.assertEqual([s for s in stages if s in grant], grant)
+        # The root step is a labelled unit like the others; an unknown status is never success.
+        self.assertIn('r7_unit root-step systemd-run ', (INFRA / 'grant.sh').read_text())
+        r = self.unit('root-step', 1)
+        self.assertEqual((r.returncode, r.stderr), (1, 'R7 unit failed: root-step; phase=unclassified; status=1\n'))
+
     def test_verifier_exception_is_redacted_and_never_passes(self):
         for code in range(70, 82):
             with self.subTest(code=code):
-                def fail(*_, mark):
+                def fail(*_, mark, code=code):
                     if code != 70:
                         mark(code)
                     raise ValueError('do-not-print-this-test-string')

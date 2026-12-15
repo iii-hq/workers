@@ -54,73 +54,61 @@ r7_unit() {
   fi
 }
 
-# Diagnostic-only host inventory. Never copy or print the kernel's profile list.
-r7_reference_inventory() {
-  local aa=$1 profiles=$2 summary
-  if [[ $aa == inactive ]]; then
-    summary='adapter=inactive; jail=inactive'
-  elif ! summary=$(LC_ALL=C awk '
-    function label(name) {
-      if (!count[name]) return "not-listed"
-      if (count[name] > 1) return "ambiguous"
-      return (mode[name] == "(unconfined)" ? "listed-unconfined" : "listed-other-mode")
-    }
-    NF == 2 && ($1 == "r7-adapter" || $1 == "r7-iii-jail") && $2 ~ /^\([^()[:space:]]+\)$/ {
-      count[$1]++; mode[$1] = $2
-    }
-    END { printf "adapter=%s; jail=%s", label("r7-adapter"), label("r7-iii-jail") }
-  ' "$profiles" 2>/dev/null); then
-    summary='adapter=unreadable; jail=unreadable'
-  fi
-  printf 'R7 reference loaded profiles: %s\n' "$summary"
-}
-
-r7_reference_profile_name() {
+# Fixed categories for one run of the trusted fixture F (ns-reference.c).
+# Status = label base (70 exact, 80 different, 90 unreadable, 110 component,
+# 120 bare "unconfined") + the first namespace step not done (0-4; 5 = all).
+r7_control_profile() {
   case $1 in
-    7[0-5]) echo expected;; 8[0-5]) echo different;;
-    9[0-5]) echo unreadable;; 10[0-5]) echo inactive;;
+    7[0-5]) echo expected;; 8[0-5]) echo different;; 9[0-5]) echo unreadable;;
     11[0-5]) echo expected-component;; 12[0-5]) echo bare-unconfined;;
-    *) echo unknown;;
+    56|57) echo change-refused;; *) echo unknown;;
   esac
 }
 
-r7_reference_exec_label() {
-  local path=$1 base
-  if [[ -f $path && ! -L $path ]]; then
-    for base in 70 80 90 100 110 120; do
-      if cmp -s -- "$path" <(printf 'R7L1:%d' "$base"); then
-        r7_reference_profile_name "$base"
-        return
-      fi
-    done
-  fi
-  echo unobserved
+r7_control_phase() {
+  case $1 in
+    7[0-5]|8[0-5]|9[0-5]|11[0-5]|12[0-5])
+      case ${1: -1} in
+        0) echo namespace-create;; 1) echo setgroups-deny;; 2) echo uid-map;;
+        3) echo gid-map;; 4) echo map-readback;; 5) echo maps-complete;;
+      esac;;
+    56) echo change-onexec;; 57) echo change-exec;; 51) echo identity-or-invocation;; 52) echo fixture-exec;;
+    55) echo result-record;; *) echo unclassified;;
+  esac
 }
 
-# Only the final measurement and matching R7N1 record determine the verdict.
-r7_reference_result() {
-  local status=$1 aa=$2 proof=$3 profile nnp=unconfirmed phase=unclassified ok=false
-  profile=$(r7_reference_profile_name "$status")
-  if [[ $profile != unknown ]] && { [[ ! -f $proof || -L $proof ]] || ! cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); }; then
-    profile=unknown
-    phase=reference-record-mismatch
-  elif [[ $profile != unknown ]]; then
-    nnp=confirmed
-    case ${status: -1} in
-      0) phase=namespace-create;; 1) phase=setgroups-deny;;
-      2) phase=uid-map;; 3) phase=gid-map;; 4) phase=map-readback;;
-      5) phase=maps-complete
-         if [[ $profile == expected && $aa == active || $profile == inactive && $aa == inactive ]]; then
-           ok=true
-         fi;;
-    esac
-  else
-    case $status in
-      51) phase=identity-or-invocation;; 52) phase=reference-exec;;
-      53) phase=scratch-cwd;; 54) phase=no-new-privileges;; 55) phase=result-marker;;
-      60|61|62|63) phase=unit-setup;;
+# Only a status with its exact R7N1 record from inside F counts.
+#   denied   label is exactly the expected one ("unconfined"); userns refused
+#   granted  label is exactly the expected profile; all maps written
+#   no-grant change_onexec or its exec refused, or userns refused under any label
+r7_control_verdict() {
+  local id=$1 expect=$2 status=$3 proof=$4 profile phase record=mismatch ok=false
+  profile=$(r7_control_profile "$status")
+  phase=$(r7_control_phase "$status")
+  if [[ $profile != unknown && -f $proof && ! -L $proof ]] && cmp -s -- "$proof" <(printf 'R7N1:%s' "$status"); then
+    record=match
+    case $expect:$status in
+      denied:70|denied:71|granted:75|no-grant:5[67]|no-grant:[789][01]|no-grant:1[12][01]) ok=true;;
     esac
   fi
-  printf 'R7 namespace reference: profile=%s; nnp=%s; phase=%s; passed=%s\n' "$profile" "$nnp" "$phase" "$ok"
+  printf 'R7 control %s: profile=%s; phase=%s; record=%s; expected=%s; passed=%s\n' \
+    "$id" "$profile" "$phase" "$record" "$expect" "$ok"
+  [[ $ok == true ]]
+}
+
+# NC7: only the launcher's exit status and the fixed prefix of its first
+# stderr line are read; the line itself is never printed.
+r7_probe_verdict() {
+  local id=$1 expect=$2 status=$3 err=$4 line='' seen=other ok=false
+  if [[ -f $err && ! -L $err ]]; then IFS= read -r line < "$err" || :; fi
+  if [[ $status == 0 ]]; then
+    seen=works
+  elif [[ $line == 'iii-jail: unshare(user, mount, net, pid, ipc, uts): '* ]]; then
+    seen=refused-at-unshare
+  elif [[ $line == 'iii-jail: write /proc/self/setgroups: '* ]]; then
+    seen=refused-at-setgroups
+  fi
+  case $expect:$seen in works:works|refused:refused-at-unshare|refused:refused-at-setgroups) ok=true;; esac
+  printf 'R7 control %s: launcher=%s; expected=%s; passed=%s\n' "$id" "$seen" "$expect" "$ok"
   [[ $ok == true ]]
 }
