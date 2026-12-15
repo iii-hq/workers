@@ -712,6 +712,11 @@ export function emptyArchiveKnowledge(): ArchiveKnowledge {
   }
 }
 
+/** A tie's read that fails is tried again this many times, after this long,
+ * doubling each time (chat-archive §7). */
+const TIE_READ_RETRIES = 3
+const TIE_READ_RETRY_MS = 250
+
 /** The clock a read takes when it begins (`applyArchiveRead`). */
 export function archiveReadBegins(knowledge: ArchiveKnowledge): number {
   return knowledge.clock
@@ -784,16 +789,24 @@ export function forgetArchiveSession(
   knowledge.newsAt.delete(sessionId)
 }
 
-/** Remember `sessionId`'s parent link from its metadata. */
+/** Remember `sessionId`'s parent link from metadata read or received for
+ * it: a link replaces the one seen, and metadata naming none (a side chat
+ * kept as a conversation of its own) drops it. Without metadata nothing is
+ * known. A read begun at `began` before news about the session (an event
+ * newer than the read) changes nothing. */
 export function rememberParentLink(
   knowledge: ArchiveKnowledge,
   sessionId: string,
   metadata: Readonly<Record<string, unknown>> | null | undefined,
+  began?: number,
 ): void {
-  const parent = parentSessionIdOf(metadata)
-  if (parent === undefined || knowledge.parents.get(sessionId) === parent)
+  if (metadata === undefined || metadata === null) return
+  if (began !== undefined && (knowledge.newsAt.get(sessionId) ?? 0) > began)
     return
-  knowledge.parents.set(sessionId, parent)
+  const parent = parentSessionIdOf(metadata)
+  if (knowledge.parents.get(sessionId) === parent) return
+  if (parent === undefined) knowledge.parents.delete(sessionId)
+  else knowledge.parents.set(sessionId, parent)
   knowledge.version += 1
 }
 
@@ -812,10 +825,11 @@ export function inArchivedTree(
   const root = metadata?.root_session_id
   if (typeof root === 'string' && knowledge.roots.has(root)) return true
   const seen = new Set([sessionId])
+  // Metadata read for the session is its own word on its parent.
   let id =
     metadata === undefined || metadata === null
       ? links.get(sessionId)
-      : (parentSessionIdOf(metadata) ?? links.get(sessionId))
+      : parentSessionIdOf(metadata)
   while (id !== undefined && !seen.has(id)) {
     if (knowledge.roots.has(id)) return true
     seen.add(id)
@@ -855,6 +869,8 @@ function recordLinks(
     const parent =
       parentSessionIdOf(conversation.sessionMetadata) ?? conversation.parentId
     if (parent) links.set(conversation.id, parent)
+    else if (conversation.sessionMetadata !== undefined)
+      links.delete(conversation.id)
   }
   return links
 }
@@ -896,18 +912,22 @@ export function visibleConversations(
   return visible.length === conversations.length ? conversations : visible
 }
 
-/** The metas of `rootId`'s tree: the root and every session whose parent
- * chain (through these metas' own links) reaches it. */
+/** The metas of `rootId`'s tree: the root and every session whose
+ * `root_session_id` is it or whose parent chain reaches it, through these
+ * metas' own links, then `known` ones (a parent the page left out). */
 export function metasInTree(
   metas: SessionMeta[],
   rootId: string,
+  known: ReadonlyMap<string, string> = new Map(),
 ): SessionMeta[] {
-  const parents = new Map<string, string>()
+  const parents = new Map(known)
   for (const meta of metas) {
     const parent = parentSessionIdOf(meta.metadata)
     if (parent !== undefined) parents.set(meta.session_id, parent)
+    else parents.delete(meta.session_id)
   }
   return metas.filter((meta) => {
+    if (meta.metadata?.root_session_id === rootId) return true
     const seen = new Set<string>()
     let id: string | undefined = meta.session_id
     while (id !== undefined && !seen.has(id)) {
@@ -937,7 +957,7 @@ export async function readArchivedAncestry(
     seen.add(id)
     const parent = await read(id).catch(() => null)
     if (!parent) return
-    rememberParentLink(knowledge, id, parent.metadata)
+    rememberParentLink(knowledge, id, parent.metadata, began)
     if (isArchivedMetadata(parent.metadata)) {
       applyArchiveRead(knowledge, id, true, began)
       return
@@ -2273,6 +2293,61 @@ async function fetchHydrationPage(
   return { items, page: { hasMore: false } }
 }
 
+/** chat-archive §7: open a conversation the way a link (`@session`) asks
+ * for it. An active one is selected, and the panes that follow the active
+ * chat show it. An archived one is not in the list a selection resolves
+ * against, so it opens in a panel of its own, by id: at once when this
+ * client holds it, or when the read the selection starts finds it archived
+ * (the active chat then goes back to the one before). */
+export function useConversationOpener(input: {
+  conversations: readonly Conversation[]
+  conversationRecords: readonly Conversation[]
+  activeId: string | null
+  select: (sessionId: string) => void
+  openInPanel: (sessionId: string) => void
+}): (sessionId: string) => void {
+  const { conversations, conversationRecords } = input
+  const latest = useRef(input)
+  latest.current = input
+  const requestRef = useRef<{ id: string; previous: string | null } | null>(
+    null,
+  )
+  const archived = useMemo(() => {
+    const listed = new Set(conversations.map((c) => c.id))
+    return new Set(
+      conversationRecords
+        .filter((c) => !c.draft && !listed.has(c.id))
+        .map((c) => c.id),
+    )
+  }, [conversations, conversationRecords])
+  const archivedRef = useRef(archived)
+  archivedRef.current = archived
+  useEffect(() => {
+    const request = requestRef.current
+    if (!request) return
+    if (conversations.some((c) => c.id === request.id)) {
+      requestRef.current = null
+      return
+    }
+    if (!archived.has(request.id)) return
+    requestRef.current = null
+    if (request.previous && request.previous !== request.id)
+      latest.current.select(request.previous)
+    latest.current.openInPanel(request.id)
+  }, [archived, conversations])
+  return useCallback((sessionId: string) => {
+    const id = sessionId.trim()
+    if (!id) return
+    if (archivedRef.current.has(id)) {
+      requestRef.current = null
+      latest.current.openInPanel(id)
+      return
+    }
+    requestRef.current = { id, previous: latest.current.activeId }
+    latest.current.select(id)
+  }, [])
+}
+
 export function useConversations(
   catalogKeysForValidation?: readonly string[],
   catalogReady?: boolean,
@@ -2365,6 +2440,10 @@ export function useConversations(
   const [archiveVersion, setArchiveVersion] = useState(0)
   /** The last id the reconnect pass read (`nextRevalidationBatch`). */
   const revalidatedAfterRef = useRef<string | null>(null)
+  /** Deletes seen, counted, and the count at each deleted id: a read begun
+   * before a delete never brings that session back, whatever a directory
+   * refresh did to its tombstone since. */
+  const deletesRef = useRef({ count: 0, at: new Map<string, number>() })
   const pendingSelectIdRef = useRef<string | null>(null)
   const pendingCompletionBellRef = useRef(
     new Map<string, PendingCompletionBell>(),
@@ -2492,16 +2571,27 @@ export function useConversations(
    * after a failure while the root stays active. */
   const restoreArchivedTree = useCallback((rootId: string) => {
     const attempt = (retries: number) => {
+      const began = archiveReadBegins(archiveRef.current)
+      const deletesBefore = deletesRef.current.count
       void listSessions()
         .then((metas) => {
           const archive = archiveRef.current
           if (archive.roots.has(rootId)) return
           for (const meta of metas)
-            rememberParentLink(archive, meta.session_id, meta.metadata)
+            rememberParentLink(archive, meta.session_id, meta.metadata, began)
           setArchiveVersion(archive.version)
-          const tree = metasInTree(metas, rootId).filter(
+          // The tree as the sidebar knows it (a grandchild whose parent the
+          // page left out included), less what was deleted since the read
+          // began or is known missing.
+          const tree = metasInTree(
+            metas,
+            rootId,
+            recordLinks(conversationsRef.current, archive),
+          ).filter(
             (meta) =>
-              !missingSessionLookupGenerationRef.current.has(meta.session_id),
+              !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
+              (deletesRef.current.at.get(meta.session_id) ?? 0) <=
+                deletesBefore,
           )
           if (tree.length === 0) return
           setConversations((prev) => mergeSessionListSnapshot(prev, tree))
@@ -2582,7 +2672,7 @@ export function useConversations(
             // sessions of an archived conversation.
             const archive = archiveRef.current
             if (meta) {
-              rememberParentLink(archive, sessionId, meta.metadata)
+              rememberParentLink(archive, sessionId, meta.metadata, began)
               const archived = isArchivedMetadata(meta.metadata)
               if (
                 parentSessionIdOf(meta.metadata) === undefined &&
@@ -2837,6 +2927,7 @@ export function useConversations(
                 archiveRef.current,
                 meta.session_id,
                 meta.metadata,
+                began,
               )
             setArchiveVersion(archiveRef.current.version)
             setConversations((prev) =>
@@ -2906,21 +2997,31 @@ export function useConversations(
     }
     // An archive and an unarchive at the same time cannot be ordered: read
     // the root. News about it during the read (a newer event, another tie
-    // with its own read, another read) wins over this one.
+    // with its own read, another read) wins over this one. A failed read
+    // settles nothing: it is tried again (3 more times, backing off) while
+    // no news has come.
     const settleArchiveTie = (rootId: string) => {
       const began = archiveReadBegins(archiveRef.current)
-      void getSession(rootId)
-        .then((meta) => {
-          if (cancelled || !meta) return
-          const archive = archiveRef.current
-          const archived = isArchivedMetadata(meta.metadata)
-          if (!applyArchiveRead(archive, rootId, archived, began)) return
-          setArchiveVersion(archive.version)
-          if (!archived) showUnarchived(rootId)
-        })
-        .catch(() => {
-          // The next archive event, read or list settles it.
-        })
+      const attempt = (retries: number) => {
+        void getSession(rootId)
+          .then((meta) => {
+            if (cancelled || !meta) return
+            const archive = archiveRef.current
+            const archived = isArchivedMetadata(meta.metadata)
+            if (!applyArchiveRead(archive, rootId, archived, began)) return
+            setArchiveVersion(archive.version)
+            if (!archived) showUnarchived(rootId)
+          })
+          .catch(() => {
+            if (cancelled || retries === 0) return
+            if ((archiveRef.current.newsAt.get(rootId) ?? 0) > began) return
+            setTimeout(
+              () => attempt(retries - 1),
+              TIE_READ_RETRY_MS * 2 ** (TIE_READ_RETRIES - retries),
+            )
+          })
+      }
+      attempt(TIE_READ_RETRIES)
     }
     const subscription = getIiiClient().then((client) => {
       if (cancelled) return
@@ -3028,7 +3129,12 @@ export function useConversations(
             }
             archiveChanged = outcome === 'changed'
           }
-          rememberParentLink(archive, event.session_id, event.metadata)
+          // An event older than the newest applied to this session (a side
+          // chat's link from before it was kept as a conversation of its
+          // own) does not bring its link back.
+          const newest = archive.lastEvent.get(event.session_id)
+          if (newest === undefined || event.timestamp >= newest.at)
+            rememberParentLink(archive, event.session_id, event.metadata)
           setArchiveVersion(archive.version)
           if (archiveChanged && !archived) showUnarchived(event.session_id)
           // A session of an archived conversation this client does not hold
@@ -3126,6 +3232,8 @@ export function useConversations(
           retireChatDraftSeed(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
+          deletesRef.current.count += 1
+          deletesRef.current.at.set(event.session_id, deletesRef.current.count)
           markConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           pendingCompletionBellRef.current.delete(event.session_id)

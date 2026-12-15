@@ -20,6 +20,7 @@ import {
 import {
   type ConversationsApi,
   startingModel,
+  useConversationOpener,
   useConversations,
 } from '@/hooks/use-conversations'
 import {
@@ -413,9 +414,15 @@ export function ConversationsProvider({
     }
   }, [injectableUiRuntime])
 
-  const openConversation = useCallback((sessionId: string) => {
-    conversationAdapterRef.current?.selectConversation(sessionId)
-  }, [])
+  // An archived conversation opens in a panel of its own (chat-archive §7).
+  const openConversation = useConversationOpener({
+    conversations: api.conversations,
+    conversationRecords: api.conversationRecords,
+    activeId: api.activeId,
+    select: (sessionId) =>
+      conversationAdapterRef.current?.selectConversation(sessionId),
+    openInPanel: openConversationInPanel,
+  })
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
 

@@ -2958,6 +2958,57 @@ describe('what a client knows of archived conversations (chat-archive review E-H
     expect(nextRevalidationBatch(['a', 'b'], 'a').ids).toEqual(['b', 'a'])
   })
 
+  // PR review (CodeRabbit 4924475659): a side chat kept as a conversation
+  // of its own loses its link, and an older read does not bring it back.
+  it('drops a link when the metadata names no parent, unless the read predates news', () => {
+    const k = emptyArchiveKnowledge()
+    k.roots.add('root')
+    const before = archiveReadBegins(k)
+    rememberParentLink(k, 'side', { side_chat_of: 'root' })
+    expect(inArchivedTree(k, 'side')).toBe(true)
+    // The keep: the side chat's event names no parent, newer than the read.
+    expect(applyArchiveEvent(k, 'side', false, 200)).toBe('same')
+    rememberParentLink(k, 'side', {})
+    expect(k.parents.has('side')).toBe(false)
+    expect(inArchivedTree(k, 'side')).toBe(false)
+    // A read begun before the keep answers late: ignored.
+    rememberParentLink(k, 'side', { side_chat_of: 'root' }, before)
+    expect(k.parents.has('side')).toBe(false)
+    // Metadata read for a session is its own word: no stale link behind it.
+    k.parents.set('side', 'root')
+    expect(inArchivedTree(k, 'side', {})).toBe(false)
+    // Nothing read: the link seen stands.
+    rememberParentLink(k, 'side', undefined)
+    expect(inArchivedTree(k, 'side')).toBe(true)
+  })
+
+  // PR review (CodeRabbit 4924475664): a grandchild whose parent the page
+  // left out is still in its tree, by root_session_id or by a known link.
+  it('picks a tree out of a partial page with the links already known', () => {
+    const page = [
+      sessionMeta({
+        session_id: 'by-root-id',
+        metadata: { parent_session_id: 'gone-sub', root_session_id: 'root' },
+      }),
+      sessionMeta({
+        session_id: 'by-known-link',
+        metadata: { side_chat_of: 'held-sub' },
+      }),
+      sessionMeta({
+        session_id: 'elsewhere',
+        metadata: { parent_session_id: 'other' },
+      }),
+    ]
+    expect(metasInTree(page, 'root').map((m) => m.session_id)).toEqual([
+      'by-root-id',
+    ])
+    expect(
+      metasInTree(page, 'root', new Map([['held-sub', 'root']])).map(
+        (m) => m.session_id,
+      ),
+    ).toEqual(['by-root-id', 'by-known-link'])
+  })
+
   it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
     const metas = [
       sessionMeta({ session_id: 'root' }),
