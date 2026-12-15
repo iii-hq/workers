@@ -10,6 +10,11 @@
 //!   make the switch wait (`pending_global`), and the worker finishes it
 //!   once they are idle. One that can't be stopped and started again
 //!   refuses the switch (`blocked`).
+//! - Claude Code's background sessions on the new account's folder (the
+//!   Chat's, `background`): working or waiting ones make the switch wait
+//!   like panes, and so does a listing that fails. Idle ones don't: the
+//!   Chat runs a conversation pinned to the account that is global on the
+//!   slot, so each one moves there at its next message.
 //! - Panes pinned to the old global account (on the slot): idle ones are
 //!   stopped before the swap and started on its folder after; working ones
 //!   go there once their turn ends.
@@ -20,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::background;
 use super::moves::{self, NOT_IDLE, Stopped};
 use super::panes::PaneState;
 use super::registry::{self, PendingSwitch, Registry};
@@ -27,7 +33,7 @@ use super::slot::{self, Crash, Journal, Place, SwapError};
 use super::{Accounts, RecentSwap};
 #[cfg(test)]
 use super::{DEFAULT as DEFAULT_ID, shared};
-use crate::model::{AccountSwitch, now_ms};
+use crate::model::{AccountSwitch, WaitingSession, now_ms};
 use crate::tmux_cli::Tmux;
 
 /// Who asks for a switch.
@@ -75,6 +81,40 @@ pub struct Outcome {
     pub after_turn: Vec<String>,
     /// Panes on the new account's folder the switch waits for.
     pub waiting_for: Vec<String>,
+    /// Claude Code's background sessions on the new account's folder the
+    /// switch waits for.
+    pub waiting_for_sessions: Vec<WaitingSession>,
+    /// Why the background sessions on the new account's folder could not be
+    /// listed: the switch waits until they can be.
+    pub sessions_error: Option<String>,
+}
+
+/// What a switch that waits waits for besides panes: the background
+/// sessions on the new account's folder at work, or why they could not be
+/// listed.
+#[derive(Debug, Clone, Default)]
+struct Sessions {
+    busy: Vec<WaitingSession>,
+    error: Option<String>,
+}
+
+impl Sessions {
+    fn from(listed: &Result<Vec<background::Row>, String>) -> Self {
+        match listed {
+            Ok(rows) => Self {
+                busy: background::busy(rows),
+                error: None,
+            },
+            Err(error) => Self {
+                busy: Vec::new(),
+                error: Some(error.clone()),
+            },
+        }
+    }
+
+    fn hold(&self) -> bool {
+        !self.busy.is_empty() || self.error.is_some()
+    }
 }
 
 /// Why a switch did not happen, with the stable code the apps read.
@@ -800,6 +840,7 @@ pub async fn switch_locked(
             })
             .await
             .map_err(SwitchError::Failed)?;
+        accounts.note_global_waiting(None);
         return Ok(Outcome {
             global: from,
             following: sorted.following,
@@ -848,9 +889,30 @@ pub async fn switch_locked(
         .copied()
         .filter(|pane| !pane.idle())
         .collect();
-    if !busy.is_empty() {
-        return wait(accounts, &registry, &to, &by, busy, sorted.following).await;
+    // G4 for Claude Code's background sessions on that folder (the Chat's,
+    // or any `claude --bg` started there by hand): no panes, so Claude Code
+    // lists them. A busy one makes the switch wait as a busy pane does, and
+    // so does a listing that fails: never a sign-in moved from under a
+    // session at work.
+    let listed = accounts.background_sessions(&to).await;
+    let sessions = Sessions::from(&listed);
+    if !busy.is_empty() || sessions.hold() {
+        return wait(
+            accounts,
+            &registry,
+            &to,
+            &by,
+            busy,
+            sessions,
+            sorted.following,
+        )
+        .await;
     }
+    // Idle ones stay where they are: the Chat moves a conversation pinned
+    // to the global account to the slot at its next message.
+    let idle_sessions: Vec<String> = listed
+        .map(|rows| rows.into_iter().map(|row| row.id).collect())
+        .unwrap_or_default();
     // Stop what must move, then swap, then start them again.
     let mut stopped_to = Vec::new();
     for pane in &sorted.on_to {
@@ -859,8 +921,16 @@ pub async fn switch_locked(
             Err(error) => {
                 put_back(tmux, accounts, stopped_to).await;
                 if error == NOT_IDLE {
-                    return wait(accounts, &registry, &to, &by, vec![*pane], sorted.following)
-                        .await;
+                    return wait(
+                        accounts,
+                        &registry,
+                        &to,
+                        &by,
+                        vec![*pane],
+                        Sessions::default(),
+                        sorted.following,
+                    )
+                    .await;
                 }
                 if passes(&error) {
                     return Err(SwitchError::Failed(error));
@@ -975,6 +1045,10 @@ pub async fn switch_locked(
     };
     if failed.is_none() {
         tracing::info!(%from, %to, by = %by.word(), "the global account switched");
+        accounts.note_global_waiting(None);
+        if !idle_sessions.is_empty() {
+            tracing::info!(account = %to, sessions = ?idle_sessions, "idle Claude Code background sessions on the new global account's folder: the Chat moves its conversations to ~/.claude at their next message");
+        }
     }
     accounts.reread_credentials(&from);
     accounts.reread_credentials(&to);
@@ -1040,6 +1114,8 @@ pub async fn switch_locked(
         restarted,
         after_turn: waiting,
         waiting_for: Vec::new(),
+        waiting_for_sessions: Vec::new(),
+        sessions_error: None,
     })
 }
 
@@ -1103,15 +1179,16 @@ fn passes(error: &str) -> bool {
     .contains(&error)
 }
 
-/// The switch waits for `busy` (G4): `pending_global` says so, replacing
-/// any other, and a switch back the rules planned is off (as with a
-/// person's switch made at once). The rules never wait.
+/// The switch waits for `busy` and `sessions` (G4): `pending_global` says
+/// so, replacing any other, and a switch back the rules planned is off (as
+/// with a person's switch made at once). The rules never wait.
 async fn wait(
     accounts: &Arc<Accounts>,
     registry: &Registry,
     to: &str,
     by: &By,
     busy: Vec<&PaneState>,
+    sessions: Sessions,
     following: u32,
 ) -> Result<Outcome, SwitchError> {
     if matches!(by, By::Rules { .. }) {
@@ -1137,14 +1214,20 @@ async fn wait(
         })
         .await
         .map_err(SwitchError::Failed)?;
+    let waiting_for: Vec<String> = busy.iter().map(|pane| pane.pane_id.clone()).collect();
+    let session_ids: Vec<&str> = sessions.busy.iter().map(|s| s.id.as_str()).collect();
+    tracing::info!(account = %to, panes = ?waiting_for, sessions = ?session_ids, unlisted = ?sessions.error, "the switch of the global account waits for Claude Code on that account's folder");
     accounts.note_global_waiting(Some(busy.iter().map(|pane| pane.claude_pid).collect()));
+    accounts.note_sessions_waiting(to, sessions.busy.clone(), sessions.error.clone());
     Ok(Outcome {
         global: registry.global.clone(),
         waiting: true,
         following,
         restarted: Vec::new(),
         after_turn: Vec::new(),
-        waiting_for: busy.iter().map(|pane| pane.pane_id.clone()).collect(),
+        waiting_for,
+        waiting_for_sessions: sessions.busy,
+        sessions_error: sessions.error,
     })
 }
 
@@ -1195,7 +1278,8 @@ impl Accounts {
 }
 
 /// The worker's side of a switch that waits (G4): once every Claude Code
-/// on the new account's folder is idle, the switch happens. Called with
+/// on the new account's folder is idle (its panes, then its background
+/// sessions, listed at most every 10 seconds), the switch happens. Called with
 /// `swap_gate` held. A failure that may pass (a lock Claude Code holds, a
 /// write that failed) is tried again a few times; one that can't (the
 /// account signed out or removed, a pane that can't be restarted, Claude
@@ -1226,6 +1310,13 @@ pub async fn finish_pending(
     if !busy.is_empty() {
         accounts.note_global_waiting(Some(busy));
         return false;
+    }
+    let sessions = Sessions::from(&accounts.background_sessions(&pending.account).await);
+    if sessions.hold() {
+        // The snapshot names them: a change is news for the feed.
+        let before = accounts.sessions_waiting(&pending.account);
+        accounts.note_sessions_waiting(&pending.account, sessions.busy, sessions.error);
+        return accounts.sessions_waiting(&pending.account) != before;
     }
     let waited_for: Vec<String> = sorted.on_to.iter().map(|p| p.pane_id.clone()).collect();
     match switch_locked(
@@ -2017,6 +2108,232 @@ mod tests {
             None,
             "no switch back to discard the one asked for"
         );
+    }
+
+    /// A fake `claude` for `accounts`' listings of background sessions: it
+    /// notes each call in `calls`, fails while `fail` exists, and answers
+    /// `answer` (else `[]`). Never the real Claude Code.
+    fn fake_agents(home: &Home, accounts: &Accounts) -> std::path::PathBuf {
+        let dir = home.dir.join("fake-claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR $*\" >> '{d}/calls'\nif [ -e '{d}/fail' ]; then echo 'the background service did not answer' >&2; exit 1; fi\ncat '{d}/answer' 2>/dev/null || echo '[]'\n",
+                d = dir.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        accounts.logins.set_runner(super::super::login::Runner {
+            claude: Some(script),
+            ..Default::default()
+        });
+        dir
+    }
+
+    /// Personal's folder has had background sessions: Claude Code lists it.
+    fn with_jobs(home: &Home) {
+        std::fs::create_dir_all(home.paths.account_dir("personal").join("jobs")).unwrap();
+    }
+
+    fn session(status: &str, state: &str) -> Value {
+        json!([{"id": "ab12cd34", "pid": 7, "kind": "background", "sessionId": "ab12cd34-0000",
+            "name": "Fix the login page", "cwd": "/home/dev/acme-web", "status": status, "state": state}])
+    }
+
+    fn calls(fake: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(fake.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The incident of 2026-12-15: a Chat conversation pinned to Personal
+    /// runs on its folder, mid-turn, when someone makes Personal global.
+    #[tokio::test]
+    async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
+        use crate::model::WaitingSessionState;
+        let (home, accounts) = managed("bg-busy");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert_eq!(outcome.global, "default");
+        assert!(outcome.waiting_for.is_empty());
+        let names: Vec<_> = outcome
+            .waiting_for_sessions
+            .iter()
+            .map(|s| (s.name.as_deref(), s.cwd.as_deref(), s.state))
+            .collect();
+        assert_eq!(
+            names,
+            vec![(
+                Some("Fix the login page"),
+                Some("/home/dev/acme-web"),
+                WaitingSessionState::Working
+            )]
+        );
+        let folder = home.paths.account_dir("personal");
+        assert_eq!(
+            calls(&fake),
+            vec![format!("{} agents --json --all", folder.display())]
+        );
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "default");
+        assert_eq!(registry.pending_global.unwrap().account, "personal");
+        assert!(
+            accounts.folder_signed_in("personal"),
+            "its sign-in stays under the session"
+        );
+        let pending = accounts
+            .snapshot(&Default::default())
+            .claude
+            .pending_global
+            .unwrap();
+        assert_eq!(pending.waiting_for_sessions, outcome.waiting_for_sessions);
+        // Listed again only once that is due (every 10 seconds).
+        assert!(!accounts.sessions_look_due());
+        // Still at work when the worker looks: it keeps waiting.
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert_eq!(accounts.registry().global, "default");
+        // Waiting on the person now (a permission): still held, and news.
+        write(
+            &fake.join("answer"),
+            &json!([{"id": "ab12cd34", "pid": 7, "kind": "background", "status": "waiting",
+                "state": "blocked", "waitingFor": "permission prompt"}]),
+        );
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert_eq!(accounts.registry().global, "default");
+        assert_eq!(
+            accounts.sessions_waiting("personal").0[0].state,
+            WaitingSessionState::Waiting
+        );
+        // Idle: the worker finishes the switch, and forgets what it waited for.
+        write(&fake.join("answer"), &session("idle", "done"));
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "personal");
+        assert!(registry.pending_global.is_none());
+        assert_eq!(accounts.sessions_waiting("personal"), (Vec::new(), None));
+        assert!(accounts.sessions_look_due());
+    }
+
+    /// Idle background sessions don't hold a switch: the Chat moves each
+    /// conversation to the slot at its next message.
+    #[tokio::test]
+    async fn an_idle_background_session_does_not_hold_a_switch() {
+        let (home, accounts) = managed("bg-idle");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("idle", "done"));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.waiting);
+        assert_eq!(accounts.registry().global, "personal");
+        assert_eq!(calls(&fake).len(), 1);
+    }
+
+    /// A listing that fails says nothing about what runs there: the switch
+    /// waits, says why, and goes on once Claude Code answers.
+    #[tokio::test]
+    async fn a_switch_waits_while_background_sessions_cant_be_listed() {
+        let (home, accounts) = managed("bg-fails");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("fail"), &json!({}));
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert!(outcome.waiting_for_sessions.is_empty());
+        let why = outcome.sessions_error.unwrap();
+        assert!(why.contains("did not answer"), "{why}");
+        assert_eq!(accounts.registry().global, "default");
+        let pending = accounts
+            .snapshot(&Default::default())
+            .claude
+            .pending_global
+            .unwrap();
+        assert_eq!(pending.sessions_error, Some(why));
+        // It fails again: still waiting, never called off for that.
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert!(accounts.registry().pending_global.is_some());
+        std::fs::remove_file(fake.join("fail")).unwrap();
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new()).await);
+        assert_eq!(accounts.registry().global, "personal");
+    }
+
+    /// A folder where no background session ever ran (no `jobs/`) is not
+    /// listed: Claude Code is not run, and no daemon can start.
+    #[tokio::test]
+    async fn a_folder_without_background_sessions_is_not_listed() {
+        let (home, accounts) = managed("bg-none");
+        let fake = fake_agents(&home, &accounts);
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.waiting);
+        assert_eq!(accounts.registry().global, "personal");
+        assert!(calls(&fake).is_empty(), "claude was not run");
+    }
+
+    /// The rules never wait: a busy background session on their pick is a
+    /// failure they get past by trying another account.
+    #[tokio::test]
+    async fn the_rules_do_not_wait_for_a_background_session() {
+        let (home, accounts) = managed("bg-rules");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        let (_, generation) = accounts.registry_at();
+        let refused = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Rules {
+                generation,
+                record: login_record("default", "personal", "week_90", 1),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code(), "failed");
+        let registry = accounts.registry();
+        assert_eq!(registry.global, "default");
+        assert!(registry.pending_global.is_none());
     }
 
     #[test]

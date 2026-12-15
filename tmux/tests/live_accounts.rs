@@ -1029,6 +1029,101 @@ async fn a_switch_waits_for_a_pinned_window_in_a_turn() {
     assert_eq!(w.ask(&p, "now").await, "personal");
 }
 
+/// G4 for Claude Code's background sessions on the new account's folder
+/// (the Chat's conversations on that account): one at work holds the switch
+/// as a window in a turn does, and is named with its folder; a listing that
+/// fails holds it too; once the session is idle the worker finishes the
+/// switch, and leaves the session where it is (the Chat moves it to
+/// ~/.claude at its next message).
+#[tokio::test]
+async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
+    use tmux::model::{WaitingSession, WaitingSessionState};
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("bg-wait");
+    w.with_accounts(&["Personal"], None).await;
+    w.accounts().set_sessions_every(Duration::ZERO);
+    let folder = w.paths.account_dir("personal");
+    let jobs = folder.join("jobs");
+    let rows = |status: &str, state: &str| {
+        serde_json::json!([
+            {"id": "ab12cd34", "pid": 4242, "kind": "background", "sessionId": "ab12cd34-0000",
+             "name": "Fix the login page", "cwd": "/home/dev/acme-web", "status": status, "state": state},
+            {"id": "6577ca04", "kind": "background", "sessionId": "6577ca04-0000", "state": "done"}
+        ])
+    };
+    write_json(&jobs.join("fake-agents.json"), &rows("busy", "working"));
+
+    let waiting = w.global("personal").await.unwrap();
+    assert_eq!(waiting.state, account_fns::GlobalState::Waiting);
+    assert_eq!(waiting.global, "default");
+    assert!(waiting.waiting_for.is_empty());
+    let session = WaitingSession {
+        id: "ab12cd34".into(),
+        name: Some("Fix the login page".into()),
+        cwd: Some("/home/dev/acme-web".into()),
+        session_id: Some("ab12cd34-0000".into()),
+        state: WaitingSessionState::Working,
+    };
+    assert_eq!(waiting.waiting_for_sessions, vec![session.clone()]);
+    assert_eq!(waiting.sessions_error, None);
+    let pending = account_fns::list(&w.ctx, EmptyInput {})
+        .await
+        .unwrap()
+        .pending_global
+        .expect("pending_global");
+    assert_eq!(pending.account, "personal");
+    assert_eq!(pending.waiting_for_sessions, vec![session]);
+    // Still at work: nothing moves, and its sign-in stays in its folder.
+    w.pending_tick().await;
+    assert_eq!(w.accounts().registry().global, "default");
+    assert_eq!(
+        read_json(&folder.join(".credentials.json"))["claudeAiOauth"]["accessToken"],
+        "demo-personal"
+    );
+
+    // Claude Code can't list them now: it still waits, and says why.
+    write_json(&jobs.join("fake-agents.fail"), &serde_json::json!({}));
+    w.pending_tick().await;
+    assert_eq!(w.accounts().registry().global, "default");
+    let pending = account_fns::list(&w.ctx, EmptyInput {})
+        .await
+        .unwrap()
+        .pending_global
+        .expect("pending_global");
+    assert!(pending.waiting_for_sessions.is_empty());
+    let why = pending.sessions_error.expect("sessions_error");
+    assert!(why.contains("did not answer"), "{why}");
+
+    // Listed again and idle: the worker finishes the switch.
+    std::fs::remove_file(jobs.join("fake-agents.fail")).unwrap();
+    write_json(&jobs.join("fake-agents.json"), &rows("idle", "done"));
+    w.pending_tick().await;
+    let registry = w.accounts().registry();
+    assert_eq!(registry.global, "personal");
+    assert!(registry.pending_global.is_none());
+    let listed = account_fns::list(&w.ctx, EmptyInput {}).await.unwrap();
+    assert!(listed.pending_global.is_none());
+    // A background session that waits on the person holds a switch back too.
+    let work = w.paths.account_dir("default").join("jobs");
+    write_json(
+        &work.join("fake-agents.json"),
+        &serde_json::json!([{"id": "0b1c2d3e", "pid": 4343, "kind": "background", "status": "idle",
+            "state": "blocked", "waitingFor": "permission prompt", "cwd": "/home/dev/acme-api"}]),
+    );
+    let back = w.global("default").await.unwrap();
+    assert_eq!(back.state, account_fns::GlobalState::Waiting);
+    assert_eq!(
+        back.waiting_for_sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.state))
+            .collect::<Vec<_>>(),
+        vec![("0b1c2d3e", WaitingSessionState::Waiting)]
+    );
+}
+
 /// G4: a Claude Code on the new account's folder that the worker can't
 /// restart refuses the switch, naming it.
 #[tokio::test]

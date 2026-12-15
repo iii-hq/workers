@@ -14,6 +14,7 @@
 //! and from what Codex records (D13); they are cached in the worker's cache
 //! folder, never with a token.
 
+pub mod background;
 pub mod codex;
 pub mod credentials;
 pub mod daemon;
@@ -43,7 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use crate::model::{
-    ClaudeAccount, ClaudeSnapshot, CodexUsage, PendingGlobal, UsageSnapshot, now_ms,
+    ClaudeAccount, ClaudeSnapshot, CodexUsage, PendingGlobal, UsageSnapshot, WaitingSession, now_ms,
 };
 use credentials::{Credentials, Profile, SecretStore};
 use paths::ClaudePaths;
@@ -206,6 +207,12 @@ pub struct Accounts {
     /// The Claude Code processes a switch that waits (G4) waits for, as
     /// last seen; `None` when not known.
     global_waiting: Mutex<Option<Vec<Option<u32>>>>,
+    /// The background sessions on the new account's folder a switch that
+    /// waits (G4) waits for, as last listed; `None` when it waits for none.
+    sessions_waiting: Mutex<Option<SessionsWait>>,
+    /// How often a switch that waits for background sessions lists them
+    /// again, in milliseconds.
+    sessions_every_ms: AtomicU64,
     /// The account that was global before a sign-in by hand on the slot
     /// (G6), until its pinned panes follow the new one.
     login_release: Mutex<Option<String>>,
@@ -217,6 +224,22 @@ pub struct Accounts {
 
 /// The swap gate held by whoever owns it, a task included.
 pub type Gate = tokio::sync::OwnedMutexGuard<()>;
+
+/// How often a switch that waits for background sessions on the new
+/// account's folder lists them again (G4): Claude Code is asked, not a file
+/// read.
+const SESSIONS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// See [`Accounts::sessions_waiting`].
+#[derive(Debug, Clone)]
+struct SessionsWait {
+    account: String,
+    sessions: Vec<WaitingSession>,
+    /// Why they could not be listed.
+    error: Option<String>,
+    /// When they may be listed again.
+    next: std::time::Instant,
+}
 
 /// See [`Accounts::pending_retry`].
 #[derive(Debug, Clone)]
@@ -315,6 +338,8 @@ impl Accounts {
             slot_stamp: Mutex::new(None),
             recent_swap: Mutex::new(None),
             global_waiting: Mutex::new(None),
+            sessions_waiting: Mutex::new(None),
+            sessions_every_ms: AtomicU64::new(SESSIONS_EVERY.as_millis() as u64),
             login_release: Mutex::new(None),
             pending_retry: Mutex::new(None),
             logins: login::Logins::default(),
@@ -561,11 +586,87 @@ impl Accounts {
     }
 
     /// The Claude Code processes the switch that waits waits for (G4).
+    /// `None` (it waits no more, or nothing is known) forgets the background
+    /// sessions it waited for too.
     pub fn note_global_waiting(&self, pids: Option<Vec<Option<u32>>>) {
+        if pids.is_none() {
+            *self
+                .sessions_waiting
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
         *self
             .global_waiting
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = pids;
+    }
+
+    /// The background sessions running on account `id`'s folder
+    /// ([`background::list`]): the Chat's conversations on that account, or
+    /// any `claude --bg` started there by hand.
+    pub async fn background_sessions(&self, id: &str) -> Result<Vec<background::Row>, String> {
+        let Some(paths) = self.paths.as_ref() else {
+            return Ok(Vec::new());
+        };
+        background::list(
+            self.logins.claude_with_env(),
+            &paths.home,
+            &paths.account_dir(id),
+        )
+        .await
+    }
+
+    /// The switch that waits to make `account` global waits for `sessions`
+    /// on its folder, or for them to be listed at all (`error`): listed
+    /// again once [`Accounts::sessions_look_due`]. With neither, it waits
+    /// for none.
+    pub fn note_sessions_waiting(
+        &self,
+        account: &str,
+        sessions: Vec<WaitingSession>,
+        error: Option<String>,
+    ) {
+        let every =
+            std::time::Duration::from_millis(self.sessions_every_ms.load(Ordering::Relaxed));
+        let wait = (!sessions.is_empty() || error.is_some()).then(|| SessionsWait {
+            account: account.to_string(),
+            sessions,
+            error,
+            next: std::time::Instant::now() + every,
+        });
+        *self
+            .sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = wait;
+    }
+
+    /// Whether the background sessions the switch that waits waits for may
+    /// be listed again: it waits for none, or their next look is due.
+    pub fn sessions_look_due(&self) -> bool {
+        self.sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_none_or(|wait| std::time::Instant::now() >= wait.next)
+    }
+
+    /// The background sessions the switch that waits to make `account`
+    /// global waits for, and why they could not be listed, as last noted.
+    pub fn sessions_waiting(&self, account: &str) -> (Vec<WaitingSession>, Option<String>) {
+        self.sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|wait| wait.account == account)
+            .map(|wait| (wait.sessions.clone(), wait.error.clone()))
+            .unwrap_or_default()
+    }
+
+    /// List the background sessions a switch waits for every `every`
+    /// instead of every 10 seconds (tests).
+    pub fn set_sessions_every(&self, every: std::time::Duration) {
+        self.sessions_every_ms
+            .store(every.as_millis() as u64, Ordering::Relaxed);
     }
 
     /// See [`Accounts::note_global_waiting`].
@@ -1073,10 +1174,9 @@ impl Accounts {
             now,
             &mut state.first_seen,
         );
-        let pending_global = registry
-            .pending_global
-            .as_ref()
-            .map(|pending| PendingGlobal {
+        let pending_global = registry.pending_global.as_ref().map(|pending| {
+            let (waiting_for_sessions, sessions_error) = self.sessions_waiting(&pending.account);
+            PendingGlobal {
                 account: pending.account.clone(),
                 by: pending.by.clone(),
                 waiting_for: panes
@@ -1084,8 +1184,11 @@ impl Accounts {
                     .get(&pending.account)
                     .cloned()
                     .unwrap_or_default(),
+                waiting_for_sessions,
+                sessions_error,
                 at_ms: pending.at_ms,
-            });
+            }
+        });
         UsageSnapshot {
             claude: ClaudeSnapshot {
                 available,

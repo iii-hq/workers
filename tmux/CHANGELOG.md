@@ -54,6 +54,20 @@
 
 ### Fixed
 
+- **A switch of the global account waits for the Chat's sessions on the new account's
+  folder.** A switch only looked at tmux panes on that folder, so it moved the sign-in from
+  under Claude Code background sessions working there (the Chat's conversations pinned to
+  that account, run by provider-claude-code with `claude --bg`), whose next request failed
+  with "Not logged in · Please run /login". The worker now lists them with
+  `claude agents --json --all` (`CLAUDE_CONFIG_DIR` = the folder; not on a folder without
+  `jobs/`, and never starting Claude Code's background service): one working or waiting on
+  the person makes the switch wait as a pane in a turn does, and so does a listing that
+  fails. `tmux::accounts::global` and `pending_global` add `waiting_for_sessions`
+  (`{id, name?, cwd?, session_id?, state: working|waiting}`) and `sessions_error`; while it
+  waits, the worker lists them again every 10 seconds and finishes the switch once none is
+  busy. Idle ones don't hold it (the Chat moves each conversation to `~/.claude` at its next
+  message), and the rules pick another account instead of one with a busy session.
+
 - **Claude Code missing is said, not a dead window.** On a computer without `claude` (on
   PATH or in `~/.local/bin`), `tmux::windows::create`, `tmux::sessions::create`,
   `tmux::panes::split` and `tmux::panes::respawn` refuse `claude` (and a `command` that starts

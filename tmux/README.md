@@ -558,6 +558,28 @@ snapshot). Pinned panes:
   is called off: `pending_global` goes, and the panes it waited for (and
   any in the way) say why in `move_error` ("The switch to Personal was
   called off: …").
+- Claude Code's **background sessions** on the new account's folder
+  (`claude --bg`, in no pane): the Chat's conversations on that account
+  (provider-claude-code runs a conversation pinned to an account that is
+  not global on that account's folder), or one started by hand with that
+  `CLAUDE_CONFIG_DIR`. The worker lists them with Claude Code's own
+  `claude agents --json --all`, run with the folder as `CLAUDE_CONFIG_DIR`;
+  the listing never starts Claude Code's background service, and a folder
+  without `jobs/` (no background session ever ran there) is not listed at
+  all. One that is working (a status other than `idle`, or its job
+  `working`: a turn, its sub-agents included) or waiting on the person
+  (its job `blocked`, or `waitingFor`) makes the switch wait as a pane in a
+  turn does: the answer and `pending_global` name each one in
+  `waiting_for_sessions` (`id`, `name`, `cwd`, `session_id`, `state`:
+  `working` or `waiting`). A listing that fails, or a row it can't read,
+  holds the switch too, with `sessions_error` saying why, rather than move
+  a sign-in from under a session at work; that never calls it off. While
+  the switch waits, the worker lists them again every 10 seconds and
+  finishes it once none is busy. Idle ones don't hold it: the Chat runs a
+  conversation pinned to the global account on `~/.claude`, so each one
+  moves there at its next message (one started by hand stops working
+  there: resume it without `CLAUDE_CONFIG_DIR`). The rules never wait for
+  one: they pick another account.
 - Pinned to the **old** account (they ran on `~/.claude`): idle ones restart
   on its folder (`restarted`); working ones finish their turn on `~/.claude`,
   now as the new account, and then restart on its folder (`after_turn`).
@@ -565,7 +587,11 @@ snapshot). Pinned panes:
   on its folder once it ends. One that can't be moved (inside another
   program, sharing a window before tmux 3.0, in copy mode) stays on
   `~/.claude`, so it runs as the new account: it follows the global account
-  from then on, counted in `following`, and its `move_error` says so.
+  from then on, counted in `following`, and its `move_error` says so. The
+  Chat's conversations on the old account ran on `~/.claude` while it was
+  global: one in a turn finishes it there, as the new account, and each
+  moves to the old account's folder at its next message. Nothing waits for
+  them: the swap fills that folder, it empties none they use.
 - Pinned to any other account: untouched.
 
 Errors come as one JSON object in the error's message, `{"code", "message",

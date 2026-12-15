@@ -388,10 +388,23 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
             return read;
         }
     };
-    // Never an account with Claude Code working on its folder, or one that
-    // can't be restarted: the next one instead (G12).
-    let unready = super::switch::unready_targets(&panes);
-    let decision = if unready.contains(&decision.to) {
+    // Never an account with Claude Code working on its folder (a pane, or a
+    // background session such as the Chat's), or one that can't be
+    // restarted: the next one instead (G12). Each pick's background
+    // sessions are listed, one folder at a time.
+    let mut unready = super::switch::unready_targets(&panes);
+    let mut decision = decision;
+    loop {
+        if !unready.contains(&decision.to) {
+            match accounts.background_sessions(&decision.to).await {
+                Ok(rows) if super::background::busy(&rows).is_empty() => break,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(account = %decision.to, %error, "background sessions not listed; the rules pick another")
+                }
+            }
+            unready.insert(decision.to.clone());
+        }
         let ready: Vec<crate::model::ClaudeAccount> = snapshot
             .claude
             .accounts
@@ -399,13 +412,12 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
             .filter(|account| account.id == registry.global || !unready.contains(&account.id))
             .cloned()
             .collect();
+        // Every round rules one more account out, so this ends.
         match super::rules::decide(&registry, &ready, now) {
-            Some(decision) => decision,
-            None => return read,
+            Some(next) if !unready.contains(&next.to) => decision = next,
+            _ => return read,
         }
-    } else {
-        decision
-    };
+    }
     let from = registry.global.clone();
     tracing::info!(%from, to = %decision.to, reason = %decision.reason, "switching the global account");
     let by = super::switch::By::Rules {
@@ -445,13 +457,17 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
 
 /// Whether a switch waits (G4) and may be ready: some Claude Code it waits
 /// for is gone or idle, or nothing is known of them (a worker started
-/// since). A small file read per pane, no collection.
+/// since). A small file read per pane, no collection; background sessions
+/// it waits for are listed again only once that is due (every 10 seconds).
 async fn global_may_be_ready(accounts: &Arc<Accounts>) -> bool {
     let Some(pending) = accounts.registry().pending_global else {
         return false;
     };
     // After a failure that may pass, not before its next try is due.
     if !accounts.pending_try_due(&pending) {
+        return false;
+    }
+    if !accounts.sessions_look_due() {
         return false;
     }
     let Some(pids) = accounts.global_waiting() else {
