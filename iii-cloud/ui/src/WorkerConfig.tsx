@@ -5,9 +5,10 @@
 // and read-only, and its value is never put in a draft; secrets have `iii-cloud::secret`.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, ConfirmDialog, Input, Select, ShadcnTextarea, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, Input, Select, ShadcnTextarea } from '@iii-dev/console-ui'
 import { Lock } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { applyConfig, saveConfigDraft, useConfig } from './cloudData'
 import { plainMessage, plural } from './model'
@@ -28,6 +29,14 @@ export function whenApplies({ source, applies }: Pick<ConfigField, 'source' | 'a
   const groups = applies.startsWith('after_restart:') ? applies.slice('after_restart:'.length).split(',') : []
   return groups.length ? `After restart of ${groups.join(', ')}` : 'On the next deployment'
 }
+
+/** What a worker's role chip says, in words (the API's `http`, `resource`, `cron`, `code`). */
+const ROLE = {
+  code: 'Runs your code',
+  http: 'Serves HTTP',
+  cron: 'Runs on a schedule',
+  resource: 'A resource iii cloud runs',
+} as const
 
 type Kind = 'text' | 'number' | 'boolean' | 'list' | 'object'
 
@@ -346,6 +355,7 @@ function FieldRow({ wc, row, narrow }: { wc: WorkerConfigState; row: Row; narrow
         {field.editable && (field.source === 'ui' || secret) ? (
           <Button
             variant="ghost"
+            size="sm"
             aria-label={`Reset ${field.key}`}
             disabled={wc.busy}
             onClick={() => void wc.reset(row)}
@@ -475,18 +485,15 @@ export function WorkerConfig({ wc, envName, narrow }: { wc: WorkerConfigState; e
         />
       ) : null}
       {config.error ? (
-        <Notice
-          variant="warn"
+        <ReadError
           headline={`Couldn't read ${envName}'s worker config from iii cloud`}
           detail={plainMessage(config.error)}
-          action={
-            <button type="button" className="iii-cloud-linkbtn" onClick={config.refetch}>
-              Retry
-            </button>
-          }
+          retry={config.refetch}
         />
       ) : !view ? (
-        <Skeleton className="iii-cloud-set-skel" />
+        <cl.Panel title="Worker config" role="region" aria-label="Worker config" flush>
+          <SkelRows rows={3} />
+        </cl.Panel>
       ) : wc.workers.length === 0 ? (
         <p className="iii-cloud-desc">No worker of {envName} has config fields yet.</p>
       ) : (
@@ -507,7 +514,7 @@ export function WorkerConfig({ wc, envName, narrow }: { wc: WorkerConfigState; e
               count={w.fields.length}
               role="region"
               aria-label={`${w.name} config`}
-              end={w.role ? <cl.Chip>{w.role}</cl.Chip> : undefined}
+              end={w.role ? <cl.Chip>{ROLE[w.role]}</cl.Chip> : undefined}
               flush
             >
               <div className="iii-cloud-wc-rows">

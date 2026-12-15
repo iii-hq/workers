@@ -9,10 +9,11 @@ import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Copy, Plus } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { TypedConfirm } from './CheckStage'
+import { ReadError } from './CloudBits'
 import * as cl from './cloud'
 import { addDomain, checkDomain, removeDomain, useDomains } from './cloudData'
 import { dialogWriteKey, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
-import { workerError } from './model'
+import { plainMessage, workerError } from './model'
 import { ErrorPanel, Spinner } from './parts'
 import type { Domain, Status, WorkerError } from './types'
 
@@ -286,6 +287,7 @@ export function Domains({ host, status, envId }: { host: Host; status: Status; e
         count={domains.length + 1}
         aria-label="Domains"
         role="region"
+        flush
         end={
           <Button variant="secondary" size="sm" disabled={locked || adding} onClick={() => setAdding(true)}>
             <Plus aria-hidden />
@@ -294,7 +296,7 @@ export function Domains({ host, status, envId }: { host: Host; status: Status; e
         }
       >
         {locked ? (
-          <p className="iii-cloud-desc" role="status">
+          <p className="iii-cloud-desc cl-dom-pad" role="status">
             {LOCKED_WHY}
           </p>
         ) : null}
@@ -338,17 +340,16 @@ export function Domains({ host, status, envId }: { host: Host; status: Status; e
           ))}
         </ul>
         {list.error ? (
-          <ErrorPanel
-            error={list.error}
-            action={
-              <Button variant="secondary" size="sm" onClick={list.refetch}>
-                Try again
-              </Button>
-            }
-          />
+          <div className="cl-dom-pad">
+            <ReadError
+              headline="iii cloud didn't answer"
+              detail={`${plainMessage(list.error)} The domains of ${env} are not shown until it does.`}
+              retry={list.refetch}
+            />
+          </div>
         ) : null}
         {!list.error && !list.loading && domains.length === 0 ? (
-          <p className="iii-cloud-desc">
+          <p className="iii-cloud-desc cl-dom-pad">
             {`A custom domain is a name you own, such as app.example.com, that serves ${env} too. It gets its own certificate, and ${own ?? 'its iii.cloud address'} keeps working.`}
           </p>
         ) : null}

@@ -2,18 +2,19 @@
 // overrides) is read, adjusted and approved here, as the console's "Review plan" does. Approving is the person's own
 // write (`createDeployment`, with the plan's fingerprint as `If-Match`): nothing here is callable by an agent.
 // The route is the Deploy route with `review: true`; the deployment may be only in iii cloud's list.
-import { Button, ConfirmDialog, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { cloudWrite, useDeployments } from './api'
 import { clock } from './asked'
 import { TypedConfirm } from './CheckStage'
+import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { approvalOf, createDeployment, setPostgresLayout, setPostgresTier, usePlan } from './cloudData'
 import { useMembers } from './EnvDeploys'
 import { issueWords } from './EnvSide'
 import { dialogWriteKey, hubOf, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
 import { deployOrigin, plural, sha7 } from './model'
-import { LinkButton, Mono, Notice } from './parts'
+import { Mono, Notice } from './parts'
 import type { AreaProps } from './route'
 import type {
   CloudDeployment,
@@ -229,7 +230,12 @@ export function HeldReview({
 
   if (!state || number === undefined) {
     return feed.loading || feed.data === null ? (
-      <Skeleton className="iii-cloud-skeleton" />
+      <div className="iii-cloud-held" data-narrow={narrow ? '' : undefined}>
+        <cl.PageHead eyebrow={`${project} · ${envName}`} title="Review plan" />
+        <cl.Panel flush title="What it creates" role="region" aria-label="What it creates">
+          <SkelRows rows={2} />
+        </cl.Panel>
+      </div>
     ) : (
       <Notice
         variant="info"
@@ -270,7 +276,7 @@ export function HeldReview({
               {`Code your CI uploaded${cloud?.commit?.sha ? ` · commit ${sha7(cloud.commit.sha)}` : ''}`}
             </span>
           }
-          actions={consoleUrl ? <LinkButton href={consoleUrl}>Open in iii cloud</LinkButton> : null}
+          actions={consoleUrl ? <CloudLink href={consoleUrl}>Plan in iii cloud</CloudLink> : null}
         />
         <p className="iii-cloud-held-why">
           Its code came from your CI, not from the repository, so it is approved in iii cloud, where its own plan is
@@ -362,7 +368,7 @@ export function HeldReview({
         sub={<span className="iii-cloud-held-facts">{facts.join(' · ')}</span>}
         actions={
           <>
-            {consoleUrl ? <LinkButton href={consoleUrl}>Open in iii cloud</LinkButton> : null}
+            {consoleUrl ? <CloudLink href={consoleUrl}>Plan in iii cloud</CloudLink> : null}
             <Button size="sm" variant="secondary" onClick={() => go({ at: 'deploy', env: envId })}>
               Go to the check
             </Button>
@@ -413,22 +419,17 @@ export function HeldReview({
         />
       ) : null}
       {plan.error && !data ? (
-        <Notice
-          variant="warn"
-          headline="The plan could not be read"
-          detail={plan.error.message}
-          action={
-            <Button size="sm" variant="secondary" onClick={plan.refetch}>
-              Read the plan again
-            </Button>
-          }
-        />
+        <ReadError headline="The plan could not be read" detail={plan.error.message} retry={plan.refetch} />
       ) : null}
-      {!data && !plan.error ? <Skeleton className="iii-cloud-skeleton" /> : null}
+      {!data && !plan.error ? (
+        <cl.Panel flush title="What it creates" role="region" aria-label="What it creates">
+          <SkelRows rows={2} />
+        </cl.Panel>
+      ) : null}
 
       {p ? (
         <>
-          <cl.Panel flush title="What it creates" count={p.resources.filter((r) => r.action === 'create').length}>
+          <cl.Panel flush title="What it creates" count={p.resources.length}>
             {p.resources.length ? (
               <ul className="iii-cloud-held-rows" aria-label="Resources">
                 {p.resources.map((r) => (
@@ -551,7 +552,7 @@ export function HeldReview({
                 {p.issues.map((i, n) => {
                   const w = issueWords(i)
                   return (
-                    <li key={`${i.code}-${n}`} className="iii-cloud-held-row">
+                    <li key={`${i.code}-${n}`} className="iii-cloud-held-row" data-issue="">
                       <cl.Stamp tone={i.severity === 'block' ? 'alert' : 'warn'}>
                         {i.severity === 'block' ? 'Blocks' : 'Warns'}
                       </cl.Stamp>

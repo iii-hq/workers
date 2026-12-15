@@ -163,11 +163,10 @@ describe('the three groups', () => {
     expect(optionalCells()).toHaveLength(0)
   })
 
-  it('nothing needs a value: one quiet row, and no card that waits', async () => {
+  it('nothing needs a value: no all-good box, and no card that waits', async () => {
     await board('secrets-allset')
     await settle()
-    expect(text()).toContain('Nothing needs a value')
-    expect(text()).toContain('dev deploys with what is set')
+    expect(text()).not.toContain('Nothing needs a value')
     expect(card('Needs a value')).toBeNull()
     expect(btn('Set 2 values')).toBeNull()
   })
@@ -206,7 +205,7 @@ describe('the three groups', () => {
     const history = card('Configuration history')
     expect(history?.textContent).toContain('v7 is in dev · applied')
     expect(history?.textContent).toContain('by you')
-    expect(history?.querySelector('a')?.textContent).toContain('In iii cloud')
+    expect(history?.querySelector('a')?.textContent).toContain('History in iii cloud')
     expect(history?.querySelector('.iii-cloud-vrow')).not.toBeNull()
   })
 
@@ -282,7 +281,7 @@ describe('the states', () => {
     })
     await settle()
     expect(text()).not.toContain('OLD_DB_URL')
-    expect(text()).toContain('Nothing needs a value')
+    expect(text()).not.toContain('Nothing needs a value')
   })
 
   it("iii cloud didn't answer: one panel with Retry, and the names as chips with no state", async () => {

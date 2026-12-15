@@ -26,12 +26,11 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  CircleCheck,
   Cloud,
   FileText,
   KeyRound,
   Lock,
-  MoreVertical,
+  MoreHorizontal,
   Plus,
 } from 'lucide-react'
 import { Fragment, type ReactNode, useId, useState } from 'react'
@@ -293,8 +292,6 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const done = found(listed.filter((r) => r.set))
   const optional = found(listed.filter((r) => !r.set && r.optional))
   const nNeeds = listed.filter((r) => !r.set && !r.optional).length
-  const nSet = listed.filter((r) => r.set).length
-  const nOptional = listed.filter((r) => !r.set && r.optional).length
   const optionalOpen = fold ?? false
   // iii cloud's own names: one line, the database it made named apart from the ones it fills at each deploy.
   const databases = rows.filter((r) => r.kind === 'managed' && r.database)
@@ -590,9 +587,11 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           </span>
         </TableCell>
         <TableCell>{chips(r)}</TableCell>
-        <TableCell>{takesText(r)}</TableCell>
         <TableCell>
-          <span className="iii-cloud-desc">{r.updated ? when(r.updated) : '—'}</span>
+          <span className="iii-cloud-desc iii-cloud-mono iii-cloud-set-meta">{takesText(r)}</span>
+        </TableCell>
+        <TableCell>
+          <span className="iii-cloud-desc iii-cloud-mono iii-cloud-set-meta">{r.updated ? when(r.updated) : '—'}</span>
         </TableCell>
         <TableCell>
           <IconButton
@@ -602,7 +601,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             disabled={readOnly}
             onClick={() => toggle(r)}
           >
-            <MoreVertical />
+            <MoreHorizontal />
           </IconButton>
         </TableCell>
       </TableRow>
@@ -624,11 +623,21 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         <Table inset className="iii-cloud-table iii-cloud-set-table">
           <TableHeader>
             <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Value</TableHead>
-              <TableHead>Read by</TableHead>
-              <TableHead>Applies</TableHead>
-              <TableHead>Updated</TableHead>
+              <TableHead>
+                <Eyebrow>Name</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Value</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Read by</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Applies</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Updated</Eyebrow>
+              </TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
@@ -721,13 +730,6 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   // The names: Needs a value, the filter row, the table (set names, optional folded, iii cloud's own in one row).
   const namesTab = (
     <>
-      {nNeeds === 0 && nSet + nOptional > 0 && !q ? (
-        <div className="iii-cloud-set-quiet">
-          <CircleCheck aria-hidden />
-          <b>Nothing needs a value</b>
-          <span className="iii-cloud-desc">{`${c.envName} deploys with what is set`}</span>
-        </div>
-      ) : null}
       {needsCard}
       <div className="iii-cloud-set-bar">
         <SearchField
@@ -1002,7 +1004,7 @@ function Asked({ c }: { c: Ctx }) {
             key={r.id}
             variant="info"
             headline={`${r.name}: not written to .env`}
-            detail="Not written to .env: the file is tracked by git"
+            detail="The file is tracked by git, so the value stays in iii cloud only."
           />
         ))}
       {mine.map((r) =>

@@ -57,6 +57,13 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-set-need .iii-cloud-desc {
   font-size: 13px;
 }
+/* The table's head is the page's: a 36 px mono-caps eyebrow on the paper band; Applies and Updated are muted mono. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set .iii-cloud-set-table th {
+  height: 36px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set .iii-cloud-table td .iii-cloud-set-meta {
+  font-size: 12px;
+}
 /* Optional, not set: three names a line, each with its Set. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set-grid {
   display: grid;
@@ -102,24 +109,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-table .iii-cloud-set-form {
   padding: 16px 0;
   border-top: 0;
-}
-/* Nothing needs a value: one quiet row. */
-[data-iii-ui='iii-cloud'] .iii-cloud-set-quiet {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 0 20px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel);
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-set-quiet > svg {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--color-ok);
 }
 /* iii cloud didn't answer: the names the file reads, with no state. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set-chips {
@@ -270,10 +259,15 @@
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-vrow.iii-cloud-vhead {
-  min-height: 32px;
+  min-height: 36px;
   border-top: 0;
-  font-size: 12px;
-  color: var(--color-ink-faint);
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 [data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vrow,
 [data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vdiff {
@@ -294,18 +288,17 @@
   gap: 8px;
   font-size: 12px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext svg {
-  width: 12px;
-  height: 12px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-foot {
-  padding: 10px 14px;
+  min-height: 45px;
+  padding: 12px 14px;
   border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-sum {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-vdiff {
   display: flex;
@@ -314,10 +307,7 @@
   padding: 0 14px 14px 82px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dtab {
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
-  background: var(--color-panel-raised);
-  overflow: hidden;
+  border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dwk {
   padding: 7px 12px;
@@ -327,7 +317,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dline {
   display: grid;
-  grid-template-columns: 160px auto 20px minmax(0, 1fr);
+  grid-template-columns: minmax(160px, 280px) auto 20px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   padding: 8px 12px;
@@ -377,17 +367,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-vrow > .iii-cloud-linkbtn {
   justify-self: start;
 }
-/* A phone: the quiet row is one column, its description under the title. */
-[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 2px 10px;
-  padding: 12px 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet > :nth-child(n + 2) {
-  grid-column: 2;
-}
-
 /* Needs a value (b07): a field per name: its words, the kind, the value. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set-need {
   display: grid;
@@ -501,6 +480,9 @@
   background: var(--color-panel-raised);
   box-shadow: var(--shadow-floating);
   font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-unsaved > b {
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-set-unames {
   display: inline-flex;

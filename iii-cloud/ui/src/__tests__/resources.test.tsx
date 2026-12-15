@@ -200,10 +200,10 @@ describe('the page', () => {
     expect(el.querySelector('[data-resource=supabase] .cl-peek-actions')).toBeNull()
   })
 
-  it('says iii cloud did not answer, with Try again', async () => {
+  it('says iii cloud did not answer, with Retry', async () => {
     await mount(base, ctx({ at: 'resources', env: ENV.id }), cloudAnswers({}))
     for (let i = 0; i < 4; i++) await flush()
-    expect(el.querySelector('.rs')?.textContent).toContain('Try again')
+    expect(el.querySelector('.rs')?.textContent).toContain('Retry')
     expect(el.querySelector('.rs .cl-ftabs')).toBeNull()
   })
 

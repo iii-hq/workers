@@ -3,15 +3,15 @@
 // asked first, refused while changes wait to be applied); the write is the person's.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Badge, Button, Chip, ConfirmDialog, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react'
+import { Button, Chip, ConfirmDialog, Eyebrow, IconButton, Panel, Select } from '@iii-dev/console-ui'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
+import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { restoreConfigVersion, useConfigDiff } from './cloudData'
 import { envPageUrl, plainMessage, plural } from './model'
-import { Dot, NewTabHint, Notice } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
 import { diffValue } from './WorkerConfig'
@@ -29,9 +29,9 @@ export type ConfigChange = { worker: string; key: string; before: unknown; after
 export type ConfigDiff = { from: number; to: number; changes: ConfigChange[] }
 
 const STATUS = {
-  good: { label: 'Good', variant: 'ok', dot: 'ok' },
-  failed: { label: 'Failed', variant: 'alert', dot: 'alert' },
-  pending: { label: 'Pending', variant: 'warn', dot: 'warn' },
+  good: { label: 'Good', dot: 'ok' },
+  failed: { label: 'Failed', dot: 'alert' },
+  pending: { label: 'Pending', dot: 'warn' },
 } as const
 
 /** A value as the diff shows it: "not set" for null, text as is, anything else as JSON. */
@@ -83,14 +83,6 @@ export function ConfigHistory({
   const ctx: Ctx = { host, status, envId, envName, narrow }
   const production = status.project?.environments.find((e) => e.id === envId)?.production
 
-  const link = (text: string) =>
-    console_ ? (
-      <a className="iii-cloud-link iii-cloud-hist-ext" href={console_} target="_blank" rel="noreferrer">
-        {text}
-        <ExternalLink aria-hidden />
-        <NewTabHint />
-      </a>
-    ) : null
   // "v7 is in dev · applied 14:40 by you": what the environment runs now.
   const summary = now_
     ? `v${now_.number} is in ${envName} · applied ${clock(now_.applied_at)}${now_.applied_by === null ? '' : ` by ${now_.applied_by === me ? 'you' : 'a teammate'}`}`
@@ -118,15 +110,16 @@ export function ConfigHistory({
     const at = clock(v.applied_at)
     const groups = v.restarts.map((g) => <Chip key={g}>{g}</Chip>)
     const pill = (
-      <Badge variant={s.variant}>
-        <Dot tone={s.dot} />
+      <span className="iii-cloud-hist-state">
+        <cl.Dot tone={s.dot} />
         {s.label}
-      </Badge>
+      </span>
     )
     const now = v.number === current
     const restore =
       v.status === 'good' && !now ? (
         <Button
+          size="sm"
           variant="secondary"
           aria-label={`Restore ${prefix}`}
           disabled={pending || applied === null}
@@ -178,7 +171,7 @@ export function ConfigHistory({
           {pill}
           {deploy}
           <span>{by}</span>
-          <span className="iii-cloud-desc">{at}</span>
+          <span className="iii-cloud-desc iii-cloud-mono">{at}</span>
           <span className="iii-cloud-hist-groups">{groups}</span>
           <span className="iii-cloud-hist-end">
             {now ? <span className="iii-cloud-desc">Now in {envName}</span> : restore}
@@ -192,20 +185,15 @@ export function ConfigHistory({
 
   if (list.error)
     return (
-      <Notice
-        variant="warn"
+      <ReadError
         headline="Couldn't read the configuration history from iii cloud"
         detail={plainMessage(list.error)}
-        action={
-          <button type="button" className="iii-cloud-linkbtn" onClick={list.refetch}>
-            Retry
-          </button>
-        }
+        retry={list.refetch}
       />
     )
 
   const body = !list.data ? (
-    <Skeleton className="iii-cloud-set-skel" />
+    <SkelRows rows={3} />
   ) : versions.length === 0 ? (
     <p className="iii-cloud-desc iii-cloud-hist-foot">
       No configuration change yet: {envName} runs its compose file's settings.
@@ -217,12 +205,12 @@ export function ConfigHistory({
       title="Configuration history"
       role="region"
       aria-label="Configuration history"
-      end={link('In iii cloud')}
+      end={console_ ? <CloudLink href={console_}>History in iii cloud</CloudLink> : null}
       flush
     >
-      {summary ? <p className="iii-cloud-desc iii-cloud-hist-foot">{summary}</p> : null}
+      {summary ? <p className="iii-cloud-desc iii-cloud-hist-sum">{summary}</p> : null}
       {said ? (
-        <p className="iii-cloud-desc iii-cloud-hist-foot" role="status">
+        <p className="iii-cloud-desc iii-cloud-hist-sum" role="status">
           {said}
         </p>
       ) : null}
@@ -251,12 +239,9 @@ export function ConfigHistory({
         ) : (
           <div className="iii-cloud-hist">
             <div className="iii-cloud-vrow iii-cloud-vhead" aria-hidden>
-              <span>Version</span>
-              <span>Status</span>
-              <span>Deploy</span>
-              <span>Applied by</span>
-              <span>When</span>
-              <span>Restarted</span>
+              {['Version', 'Status', 'Deploy', 'Applied by', 'When', 'Restarted'].map((t) => (
+                <Eyebrow key={t}>{t}</Eyebrow>
+              ))}
               <span />
             </div>
             {versions.map(row)}
@@ -375,18 +360,13 @@ function Diff({
         ) : null}
       </div>
       {diff.error ? (
-        <Notice
-          variant="warn"
+        <ReadError
           headline={`Couldn't read what v${v.number} changed`}
           detail={plainMessage(diff.error)}
-          action={
-            <button type="button" className="iii-cloud-linkbtn" onClick={diff.refetch}>
-              Retry
-            </button>
-          }
+          retry={diff.refetch}
         />
       ) : !diff.data ? (
-        <Skeleton className="iii-cloud-set-skel" />
+        <SkelRows rows={2} />
       ) : (
         workers.map((w) => (
           // biome-ignore lint/a11y/useSemanticElements: <fieldset> would add its own border, padding and min-width

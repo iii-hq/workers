@@ -45,7 +45,7 @@ describe('the tab', () => {
     await click(history())
     expect(section().textContent).toContain('v2 is in production · applied')
     expect(section().textContent).toContain('by you')
-    expect(links()[0]).toBe('In iii cloud')
+    expect(links()[0]).toBe('History in iii cloud')
     expect(section().querySelector('.iii-cloud-vrow')).not.toBeNull()
     expect(section().querySelector('button[aria-expanded]:not([aria-label])')).toBeNull()
   })
@@ -59,7 +59,8 @@ describe('the list', () => {
     expect(el.textContent?.indexOf('v2')).toBeLessThan(el.textContent?.lastIndexOf('v1') ?? 0)
     expect(v2).toMatch(/v2.*Good.*#53.*You.*19 Nov 14:23.*app.*Now in production/)
     expect(v1).toMatch(/v1.*Good.*#46.*You.*17 Nov 11:27.*ui/)
-    expect(rowOf('v2').querySelector('[data-badge]')?.getAttribute('data-variant')).toBe('ok')
+    expect(rowOf('v2').querySelector('[data-badge]')).toBeNull()
+    expect(rowOf('v2').querySelector('.iii-cloud-hist-state .cl-dot')?.getAttribute('data-tone')).toBe('ok')
   })
 
   it('names the deploy by its number, as a button to its record', async () => {
@@ -77,11 +78,12 @@ describe('the list', () => {
     expect(section().textContent).not.toMatch(/@|example\.com/)
   })
 
-  it('Failed is alert and Pending is warn', async () => {
+  it('Failed is alert and Pending is warn: a dot and a word', async () => {
     await board('config-history-states')
-    const tone = (v: string) => rowOf(v).querySelector('[data-badge]')
-    expect([tone('v3')?.textContent, tone('v3')?.getAttribute('data-variant')]).toEqual(['Failed', 'alert'])
-    expect([tone('v4')?.textContent, tone('v4')?.getAttribute('data-variant')]).toEqual(['Pending', 'warn'])
+    const tone = (v: string) => rowOf(v).querySelector('.iii-cloud-hist-state')
+    const dot = (v: string) => tone(v)?.querySelector('.cl-dot')?.getAttribute('data-tone')
+    expect([tone('v3')?.textContent, dot('v3')]).toEqual(['Failed', 'alert'])
+    expect([tone('v4')?.textContent, dot('v4')]).toEqual(['Pending', 'warn'])
   })
 })
 
@@ -130,7 +132,7 @@ describe('restore', () => {
     const b = byText('button', 'Restore') as HTMLButtonElement
     expect(rowOf('v1').contains(b)).toBe(true)
     expect(b.getAttribute('aria-label')).toBe('Restore v1')
-    expect(links()).toContain('In iii cloud')
+    expect(links()).toContain('History in iii cloud')
     expect(section().textContent).toContain("A failed version can't be restored.")
   })
 

@@ -6,8 +6,9 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, Eyebrow, Skeleton } from '@iii-dev/console-ui'
-import { ChevronDown, ExternalLink } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
+import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import {
   restartEngine,
@@ -23,6 +24,9 @@ import { LOCKED_WHY, useLocked } from './hub'
 import { ago, cap, envPageUrl, plainMessage, plural, projectName } from './model'
 import { NewTabHint } from './parts'
 import type { EnvHealth, EnvMachines, MachineGroup, MachineSize, MachineUsagePoint, ScaleEvent, Status } from './types'
+
+/** The scale events the panel lists (its count says the same number). */
+const SCALE_ROWS = 10
 
 // ---- What the numbers mean --------------------------------------------------------------------------------------
 
@@ -255,13 +259,25 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
       <div className="cl-ov cl-mch">
         <cl.PageHead eyebrow={eyebrow} title="Machines" />
         {machines.error ? (
-          <EmptyState
-            title="iii cloud didn't answer"
-            description={`${plainMessage(machines.error)} The machines of ${envName || 'this environment'} are not shown until it does.`}
-            action={{ label: 'Try again', onClick: () => machines.refetch() }}
+          <ReadError
+            headline="iii cloud didn't answer"
+            detail={`${plainMessage(machines.error)} The machines of ${envName || 'this environment'} are not shown until it does.`}
+            retry={machines.refetch}
           />
         ) : (
-          <Skeleton className="iii-cloud-skeleton" />
+          <>
+            <cl.KpiStrip label="Machines">
+              {['Groups', 'Replicas running', 'Busiest CPU', 'Busiest memory', 'Restarts · 24h'].map((t) => (
+                <cl.Kpi key={t} label={t} value={<Skeleton className="cl-mch-skel-kpi" />} />
+              ))}
+            </cl.KpiStrip>
+            <cl.Panel title="Groups" role="region" aria-label="Groups" flush>
+              <SkelRows rows={3} />
+            </cl.Panel>
+            <cl.Panel title="Scale events" role="region" aria-label="Scale events" flush>
+              <SkelRows rows={2} />
+            </cl.Panel>
+          </>
         )}
       </div>
     )
@@ -349,7 +365,6 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
         <EmptyState
           title={`${envName} is stopped`}
           description="Nothing answers until it starts again. Its resources and data are kept."
-          action={locked ? undefined : { label: `Start ${envName}`, onClick: doStart }}
         />
       ) : m.groups.length === 0 ? (
         <EmptyState
@@ -389,15 +404,7 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
             role="region"
             aria-label="Groups"
             flush
-            end={
-              sizeUrl ? (
-                <a className="iii-cloud-linkbtn" href={sizeUrl} target="_blank" rel="noreferrer">
-                  Change size in iii cloud
-                  <ExternalLink size={16} aria-hidden />
-                  <NewTabHint />
-                </a>
-              ) : null
-            }
+            end={sizeUrl ? <CloudLink href={sizeUrl}>Change size in iii cloud</CloudLink> : null}
           >
             <div className="cl-mch-table">
               <div className="cl-mch-row cl-mch-head" aria-hidden="true">
@@ -519,7 +526,7 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
 
           <cl.Panel
             title="Scale events"
-            count={events.data?.events.length}
+            count={events.data ? Math.min(events.data.events.length, SCALE_ROWS) : undefined}
             role="region"
             aria-label="Scale events"
             flush
@@ -530,7 +537,7 @@ export function MachinesPlace({ host, status, envId }: { host: Host; status: Sta
               </p>
             ) : events.data?.events.length ? (
               <ul className="cl-mch-events">
-                {events.data.events.slice(0, 10).map((e) => (
+                {events.data.events.slice(0, SCALE_ROWS).map((e) => (
                   <li key={`${e.at}${e.group}${e.to}`}>
                     <EventLine e={e} group />
                   </li>
@@ -564,7 +571,7 @@ function EventLine({ e, group }: { e: ScaleEvent; group?: boolean }) {
       <span className="cl-mch-sub">{ago(e.at)}</span>
       {group ? <span className="iii-cloud-mono">{e.group}</span> : null}
       <span>{`${e.from} → ${plural(e.to, 'replica')}`}</span>
-      <span className="cl-mch-sub">{cap(e.reason)}</span>
+      {/^replicas? changed$/i.test(e.reason) ? null : <span className="cl-mch-sub">{cap(e.reason)}</span>}
     </span>
   )
 }
