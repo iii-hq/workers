@@ -275,8 +275,8 @@ class AgentProfileTests(unittest.TestCase):
         # An empty function search also once led the agent to replace the tool the user named with a substitute
         # of its own choosing, recorded as an assumption. The rule, the ask and the refusal must stay.
         self.assertIn("\n## A tool the user names\n", self.body)
-        section = self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0]
-        for needed in ("Delegate first", "Do not open a browser, install anything or ask the\n   person before that child has tried",
+        section = " ".join(self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Delegate first", "Do not open a browser, install anything or ask the person before that child has tried",
                        "directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
                        "An empty search is not proof", "do not record it as an assumption"):
             with self.subTest(needed=needed):
