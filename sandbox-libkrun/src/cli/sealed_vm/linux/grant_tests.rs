@@ -161,7 +161,7 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
         read_only: ro,
     });
     let (c, _control) = UnixStream::pair().unwrap();
-    let (d, _bytes) = UnixStream::pair().unwrap();
+    let (d, bytes) = UnixStream::pair().unwrap();
     let channels = (c, d);
     let receive = || {
         let (tx, rx) = UnixDatagram::pair().unwrap();
@@ -204,7 +204,11 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
     cfg.exact.as_mut().unwrap().channels[1] = alias.as_raw_fd();
     assert!(confined::validate_ports(&cfg).is_err());
     cfg.exact.as_mut().unwrap().channels[1] = plan.keep[1].as_raw_fd();
-    drop(_bytes);
+    // EOF from the mediator's end. Shut the socket down instead of dropping
+    // it: a spawn in a parallel test holds a copy of every descriptor until
+    // its exec, and that copy keeps a dropped peer open. `_copy` stands for it.
+    let _copy = bytes.try_clone().unwrap();
+    bytes.shutdown(Shutdown::Write).unwrap();
     assert!(confined::validate_ports(&cfg).is_err());
     cfg.exact.as_mut().unwrap().channels[1] = cfg.gate;
     assert!(cfg.validate().is_err());
