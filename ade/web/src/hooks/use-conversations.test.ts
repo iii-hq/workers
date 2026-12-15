@@ -30,6 +30,7 @@ import {
   type HydrationRun,
   type HydrationUpsert,
   harnessStartingModel,
+  isArchivedMetadata,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -49,6 +50,7 @@ import {
   shouldReplayQueuedCompletion,
   startingModel,
   unsentDraft,
+  withoutConversationTree,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -2705,5 +2707,42 @@ describe('harnessStartingModel', () => {
       harnessStartingModel('acp-a', 'acp-b', null, keys, 'acp-a/one'),
     ).toBeNull()
     expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', [], null)).toBeNull()
+  })
+})
+
+describe('archived conversations (chat-archive §1, §7)', () => {
+  it('reads the mark as a number only', () => {
+    expect(isArchivedMetadata({ archived_at: 1_795_000_000_000 })).toBe(true)
+    expect(isArchivedMetadata({ archived_at: null })).toBe(false)
+    expect(isArchivedMetadata({ archived_at: 'yesterday' })).toBe(false)
+    expect(isArchivedMetadata({})).toBe(false)
+    expect(isArchivedMetadata(undefined)).toBe(false)
+  })
+
+  it('takes a conversation out with its sub-agents and side chats only', () => {
+    const list = [
+      conversation({ id: 'root' }),
+      conversation({ id: 'sub', parentId: 'root' }),
+      conversation({ id: 'subsub', parentId: 'sub' }),
+      conversation({ id: 'side', sessionMetadata: { side_chat_of: 'root' } }),
+      conversation({ id: 'other' }),
+      conversation({ id: 'other-sub', parentId: 'other' }),
+      conversation({ id: 'loop-a', parentId: 'loop-b' }),
+      conversation({ id: 'loop-b', parentId: 'loop-a' }),
+      conversation({ id: 'draft', draft: true }),
+    ]
+    expect(withoutConversationTree(list, 'root').map((c) => c.id)).toEqual([
+      'other',
+      'other-sub',
+      'loop-a',
+      'loop-b',
+      'draft',
+    ])
+    // A child whose root is not listed still goes.
+    expect(
+      withoutConversationTree(list.slice(1), 'root').map((c) => c.id),
+    ).toEqual(['other', 'other-sub', 'loop-a', 'loop-b', 'draft'])
+    // Nothing of the tree listed: the same array.
+    expect(withoutConversationTree(list, 'gone')).toBe(list)
   })
 })

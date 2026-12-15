@@ -647,6 +647,44 @@ function reconcileLegacySkillMigration(
   }
 }
 
+/** chat-archive §1: a conversation is archived when its root session's
+ * metadata has `archived_at` (epoch ms), which only `session::archive` and
+ * `session::unarchive` write. */
+export function isArchivedMetadata(
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+  return typeof metadata?.archived_at === 'number'
+}
+
+/** The list without `rootId` and every conversation under it (sub-agents
+ * through `parentId`, side chats through `metadata.side_chat_of`): an archived
+ * conversation leaves the sidebar with its tree. The same array when none of
+ * them is listed. */
+export function withoutConversationTree(
+  conversations: Conversation[],
+  rootId: string,
+): Conversation[] {
+  const byId = new Map(conversations.map((c) => [c.id, c]))
+  const parentOf = (c: Conversation): string | undefined => {
+    if (c.parentId) return c.parentId
+    const side = c.sessionMetadata?.side_chat_of
+    return typeof side === 'string' && side.length > 0 ? side : undefined
+  }
+  const inTree = (c: Conversation): boolean => {
+    const seen = new Set<string>()
+    let id: string | undefined = c.id
+    while (id !== undefined && !seen.has(id)) {
+      if (id === rootId) return true
+      seen.add(id)
+      const listed = byId.get(id)
+      id = listed ? parentOf(listed) : undefined
+    }
+    return false
+  }
+  const kept = conversations.filter((c) => c.draft || !inTree(c))
+  return kept.length === conversations.length ? conversations : kept
+}
+
 /** Merge `patch` into session metadata; an `undefined` value removes the key. */
 export function patchSessionMetadata(
   metadata: Readonly<Record<string, unknown>> | undefined,
@@ -2176,6 +2214,11 @@ export function useConversations(
               const existing = current.find(
                 (conversation) => conversation.id === sessionId,
               )
+              // An archived conversation is not listed (chat-archive §7),
+              // whatever event asked for its meta.
+              if (meta && isArchivedMetadata(meta.metadata)) {
+                return withoutConversationTree(current, sessionId)
+              }
               if (!meta) {
                 return existing && !existing.draft
                   ? current.filter(
@@ -2479,6 +2522,27 @@ export function useConversations(
           const current = conversationsRef.current.find(
             (conversation) => conversation.id === event.session_id,
           )
+          if (isArchivedMetadata(event.metadata)) {
+            // Archived (chat-archive §7): it leaves the sidebar with its
+            // sub-agents and side chats. Delivery is unordered: an archive
+            // older than what this conversation already shows (an Undo's
+            // unarchive) is stale. Unarchiving sends an event without the
+            // key, which re-reads the conversation below as unknown.
+            if (
+              current?.serverMetadataUpdatedAt !== undefined &&
+              event.timestamp < current.serverMetadataUpdatedAt
+            )
+              return
+            invalidateSessionMetaLookup(event.session_id)
+            conversationsRef.current = withoutConversationTree(
+              conversationsRef.current,
+              event.session_id,
+            )
+            setConversations((list) =>
+              withoutConversationTree(list, event.session_id),
+            )
+            return
+          }
           const known = current !== undefined
           const next = current && applyConversationMetadataEvent(current, event)
           // Like editMeta: an edit before the next render builds on this event.

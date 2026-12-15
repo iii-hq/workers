@@ -70,6 +70,12 @@ export function setSessionListHasMoreForTests(next: boolean): void {
   setListHasMore(next)
 }
 
+/**
+ * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
+ * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
+ * which a session-manager that predates `session::archive` ignores (it has no
+ * archived conversations to hide).
+ */
 export async function listSessions(): Promise<SessionMeta[]> {
   const client = await getIiiClient()
   const resp = await client.call<{
@@ -77,7 +83,7 @@ export async function listSessions(): Promise<SessionMeta[]> {
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc' },
+    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
     { timeoutMs: 10_000 },
   )
   setListHasMore(Boolean(resp?.next_cursor))

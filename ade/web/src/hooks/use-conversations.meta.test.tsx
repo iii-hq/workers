@@ -341,3 +341,86 @@ describe('working directory moved by the harness', () => {
     expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/repo.feat' } })
   })
 })
+
+describe('archived conversations leave the sidebar (chat-archive §7)', () => {
+  const listed = (sessionId: string) =>
+    api.conversations.some((c) => c.id === sessionId && !c.draft)
+  const sub: SessionMeta = {
+    ...meta,
+    session_id: 'saved-chat-sub',
+    title: 'Lint pass',
+    metadata: { parent_session_id: id, spawned_by: 'agent', depth: 1 },
+  }
+  const archivedMeta: SessionMeta = {
+    ...meta,
+    metadata: { ...meta.metadata, archived_at: 1_795_000_000_000 },
+  }
+  const archiveEvent = (timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: archivedMeta.metadata,
+      timestamp,
+    })
+  const unarchiveEvent = (timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: meta.metadata,
+      timestamp,
+    })
+
+  async function remountWith(metas: SessionMeta[]) {
+    await act(async () => root.unmount())
+    localStorage.clear()
+    vi.mocked(listSessions).mockResolvedValue(metas)
+    root = createRoot(host)
+    await act(async () => root.render(<Probe />))
+  }
+
+  it('drops an archived conversation with its sub-agents, without reading it', async () => {
+    await remountWith([meta, sub])
+    expect(listed(sub.session_id)).toBe(true)
+    const reads = vi.mocked(getSession).mock.calls.length
+    await act(async () => archiveEvent(1_795_000_000_000))
+    expect(listed(id)).toBe(false)
+    expect(listed(sub.session_id)).toBe(false)
+    expect(vi.mocked(getSession).mock.calls.length).toBe(reads)
+    expect(setSessionMeta).not.toHaveBeenCalled()
+  })
+
+  it('reads an unarchived conversation back into the list', async () => {
+    await act(async () => archiveEvent(1_795_000_000_000))
+    expect(listed(id)).toBe(false)
+    vi.mocked(getSession).mockResolvedValue(meta)
+    await act(async () => unarchiveEvent(1_795_000_000_500))
+    await vi.waitFor(() => expect(listed(id)).toBe(true))
+    expect(getSession).toHaveBeenCalledWith(id)
+  })
+
+  it('ignores an archive older than the unarchive it already showed', async () => {
+    // Undo: the unarchive's event is delivered before the archive's.
+    await act(async () => unarchiveEvent(1_795_000_000_500))
+    await act(async () => archiveEvent(1_795_000_000_000))
+    expect(listed(id)).toBe(true)
+  })
+
+  it('never lists an archived meta another event asked for', async () => {
+    await act(async () => archiveEvent(1_795_000_000_000))
+    vi.mocked(getSession).mockResolvedValue(archivedMeta)
+    // A late status change of the archived conversation (Stop and archive).
+    await act(async () =>
+      handlers.onStatusChanged?.({
+        session_id: id,
+        status: 'done',
+        previous_status: 'working',
+        timestamp: 1_795_000_000_100,
+      }),
+    )
+    await vi.waitFor(() => expect(getSession).toHaveBeenCalledWith(id))
+    await act(async () => {})
+    expect(listed(id)).toBe(false)
+  })
+})
