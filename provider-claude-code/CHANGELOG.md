@@ -378,7 +378,9 @@
   worker starts Claude Code again for the conversation (sub-agents last written before that
   start), and when the worker restarts and finds the conversation's Claude Code no longer
   running, or running in a process (`ps -o etime=`) that started after the sub-agent last
-  wrote. A later resume revives it as above.
+  wrote. A later resume revives it as above. The transcript's time and the start are
+  compared as precisely as the file system keeps them: in whole milliseconds, a sub-agent
+  last written just before the start, in the same millisecond, stayed running.
 - **A permission answered in the Chat no longer leaves the turn waiting on Claude Code's
   terminal** (chat-harnesses H19). Claude Code 2.1.346 does not take the hook's answer for
   a tool that asks the person each time, such as claude-artifacts' `read_all_comments`
