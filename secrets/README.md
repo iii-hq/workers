@@ -459,8 +459,8 @@ Before every call, `secrets` checks who would receive it:
 that name, in `secrets`' own namespace, with the function among its own;
 otherwise nothing is sent. A put or get then fails with
 `SECRET_BACKEND_UNAVAILABLE` and writes no record; a delete, whose record is
-already removed, leaves the item in the backend and logs it. The lookups count
-against the call's `timeout_ms`. This stops a connection that registered the
+already removed, leaves the item in the backend and logs it. This stops a
+connection that registered the
 backend's function ids without that worker's name (on iii 0.27.1 the engine
 otherwise names the id's first segment as its worker); it does not stop a
 process that registers under the backend worker's own name while the real one
@@ -469,6 +469,11 @@ call, which includes the moment the real worker disconnects: the engine still
 lists it then while another connection may already have taken its function
 ids. A backend worker named `iii-cli:…` is refused, since the engine lets any
 number of connections use such a name.
+
+The lookups count against the call's `timeout_ms`. A put or get is not sent
+once they took half of it or more, since it could time out and still land. A
+delete is sent with whatever is left, since its record is already removed;
+only when nothing is left is it not sent, and the item is left and logged.
 
 A failure is the reply `{"error": {"code", "message"}}`. `BACKEND_AUTH_FAILED`
 passes through as itself; any other code becomes `BACKEND_ERROR`. Its

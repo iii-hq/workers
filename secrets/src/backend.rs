@@ -268,9 +268,15 @@ async fn invoke(
     let left = target
         .timeout_ms
         .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-    // The lookups take a millisecond or two. One that took half the budget
-    // or more leaves a call that may time out and land late, so none is sent.
-    if left == 0 || left.saturating_mul(2) <= target.timeout_ms {
+    // The lookups take a millisecond or two. After lookups that took half
+    // the budget or more, a put or get may time out and land late, so none
+    // is sent. A delete's record is already removed, so one not sent leaves
+    // the item in the backend for good: it is sent with whatever is left.
+    let refused = match op {
+        "delete" => left == 0,
+        _ => left == 0 || left.saturating_mul(2) <= target.timeout_ms,
+    };
+    if refused {
         return Err(unavailable(format!(
             "`{function_id}` was not asked: finding who serves it took {} of {} ms",
             target.timeout_ms - left,
@@ -474,6 +480,8 @@ pub mod testing {
         /// Who the engine says serves a function: `None` (the default) is the
         /// worker the id names; `Some(None)` is no worker.
         pub host: Mutex<Option<Option<String>>>,
+        /// Take this long to say who serves a function.
+        pub lookup_delay: Mutex<Option<std::time::Duration>>,
     }
 
     impl StandIn {
@@ -563,6 +571,10 @@ pub mod testing {
                     ) {
                         return Err(error);
                     }
+                }
+                let lookup_delay = *self.lookup_delay.lock().unwrap();
+                if let Some(delay) = lookup_delay {
+                    tokio::time::sleep(delay).await;
                 }
                 if *self.missing.lock().unwrap() {
                     return Ok(None);
@@ -745,6 +757,60 @@ mod tests {
         // The named worker serves it: the call goes through.
         *stand_in.host.lock().unwrap() = Some(Some("vault-keeper".into()));
         assert!(put(&stand_in, &target(), "A", &value).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn after_slow_lookups_a_delete_is_still_sent_with_what_is_left() {
+        let stand_in = StandIn::default();
+        let value: SecretString = "x-value-123456".into();
+        let reference = put(&stand_in, &target(), "A", &value).await.unwrap();
+        stand_in.calls.lock().unwrap().clear();
+        stand_in.timeouts.lock().unwrap().clear();
+        // The lookups take 600 of the 1000 ms.
+        *stand_in.lookup_delay.lock().unwrap() = Some(std::time::Duration::from_millis(600));
+        let target = Target {
+            worker: "vault-keeper".into(),
+            timeout_ms: 1_000,
+        };
+        // A put or get could time out and land late: neither is sent.
+        for error in [
+            put(&stand_in, &target, "A", &value).await.unwrap_err(),
+            get(&stand_in, &target, "A", &reference).await.unwrap_err(),
+        ] {
+            assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+            assert!(error.message.contains("was not asked"), "{error}");
+        }
+        assert!(stand_in.calls.lock().unwrap().is_empty());
+        // The record of a delete is already removed: it is sent, given only
+        // what the lookups left.
+        delete(&stand_in, &target, "A", &reference).await.unwrap();
+        assert!(stand_in.value(&reference).is_none());
+        let timeouts = stand_in.timeouts.lock().unwrap().clone();
+        assert_eq!(timeouts.len(), 1, "{timeouts:?}");
+        assert_eq!(timeouts[0].0, "vault-keeper::secrets::delete");
+        assert!((1..=400).contains(&timeouts[0].1), "{timeouts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_delete_with_no_time_left_is_not_sent() {
+        let stand_in = StandIn::default();
+        let reference = put(&stand_in, &target(), "A", &"x-value-123456".into())
+            .await
+            .unwrap();
+        stand_in.calls.lock().unwrap().clear();
+        // The lookups take the whole budget.
+        *stand_in.lookup_delay.lock().unwrap() = Some(std::time::Duration::from_millis(1_000));
+        let target = Target {
+            worker: "vault-keeper".into(),
+            timeout_ms: 1_000,
+        };
+        let error = delete(&stand_in, &target, "A", &reference)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+        assert!(error.message.contains("was not asked"), "{error}");
+        assert!(stand_in.calls.lock().unwrap().is_empty());
+        assert!(stand_in.value(&reference).is_some());
     }
 
     #[tokio::test]
