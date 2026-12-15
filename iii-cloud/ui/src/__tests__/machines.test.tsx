@@ -91,7 +91,7 @@ describe('the tab', () => {
     await board('manage-home')
     await settle()
     const labels = [...el.querySelectorAll('.cl-tabs [role=tab], nav [role=tab], nav button')].map((b) => b.textContent)
-    const names = ['Logs', 'Machines', 'Secrets']
+    const names = ['Logs', 'Machines', 'Resources']
     const idx = names.map((n) => labels.findIndex((l) => l?.startsWith(n)))
     expect(idx[0]).toBeGreaterThanOrEqual(0)
     expect(idx[1]).toBe(idx[0] + 1)
