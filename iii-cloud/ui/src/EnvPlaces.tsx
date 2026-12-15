@@ -6,6 +6,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { ExternalLink, FolderOpen } from 'lucide-react'
 import * as cl from './cloud'
+import { Domains } from './Domains'
 import { canOpenIde, openInIde } from './ide'
 import { envPageUrl, sourceLabel, tilde } from './model'
 import { ActivityList } from './OverviewPanels'
@@ -47,6 +48,7 @@ export function SettingsPlace({ host, status, envId }: { host: Host; status: Sta
   return (
     <>
       <cl.PageHead eyebrow={env} title="Settings" />
+      <Domains host={host} status={status} envId={envId} />
       <cl.Panel title="Folder" aria-label="Folder" role="region">
         <cl.Facts>
           <cl.Fact label="Path">
