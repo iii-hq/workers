@@ -137,6 +137,21 @@ function Choice({ line, children }: { line: string; children: ReactNode }) {
 }
 
 /** Deploying from this page: one header, then the body the state asks for. */
+/** The Check while its environment loads: the page head and two panels, in the shape they will have (C10). */
+function CheckSkeleton() {
+  return (
+    <div className="iii-cloud-cs" data-place="" role="status" aria-busy="true" aria-label="Reading the check">
+      <div className="cl-skel-head">
+        <Skeleton className="cl-skel-title" />
+        <Skeleton className="cl-skel-h" />
+        <Skeleton className="cl-skel-sub" />
+      </div>
+      <cl.PanelSkeleton rows={2} label="Reading the stages" />
+      <cl.PanelSkeleton rows={3} label="Reading the findings" />
+    </div>
+  )
+}
+
 export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'deploy'>>) {
   const inShell = useContext(InShell)
   const act = useActions(host)
@@ -183,7 +198,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (state === 'switching') {
-    body = <Skeleton className="iii-cloud-skeleton" />
+    checkPlace = true
+    body = <CheckSkeleton />
   } else if (route.review && route.deploy) {
     // A held deployment's plan, read and approved here; it may be one only iii cloud's list knows.
     checkPlace = true
@@ -983,7 +999,7 @@ function Watching({
               </button>
             </p>
           ) : (
-            <Skeleton className="iii-cloud-cs-skel" />
+            <cl.SkelRows rows={2} />
           )}
         </div>
       </cl.Panel>
@@ -1041,7 +1057,7 @@ function Watching({
             ) : read.error ? (
               <p className="iii-cloud-cs-sub">{read.error.message}</p>
             ) : (
-              <Skeleton className="iii-cloud-cs-skel" />
+              <cl.SkelRows rows={3} />
             )
           ) : (
             lines.map((l, i) => (
@@ -1223,12 +1239,7 @@ function Follow({
       <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={() => setCanceling(true)}>
         {`Cancel deployment #${d.number}`}
       </button>
-      {d.console_url ? (
-        <a className="iii-cloud-link iii-cloud-small" href={d.console_url} target="_blank" rel="noreferrer">
-          Open it in iii cloud
-          <NewTabHint />
-        </a>
-      ) : null}
+      {d.console_url ? <cl.CloudLink href={d.console_url}>Open it in iii cloud</cl.CloudLink> : null}
     </span>
   )
   // What stays live is iii cloud's list (a rollback in the console moves it), never the worker's memory.
@@ -1329,7 +1340,7 @@ function Follow({
                 <Button size="sm" variant="secondary" onClick={() => setCanceling(true)}>
                   {`Cancel deployment #${d.number}`}
                 </Button>
-                {d.console_url ? <LinkButton href={d.console_url}>Open it in iii cloud</LinkButton> : null}
+                {d.console_url ? <cl.CloudLink href={d.console_url}>Open it in iii cloud</cl.CloudLink> : null}
               </span>
             }
           />

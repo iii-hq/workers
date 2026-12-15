@@ -7,7 +7,6 @@ import { useState } from 'react'
 import * as cl from './cloud'
 import { cloudMissing, localMissing, valuesPlan } from './findings'
 import { plainMessage, plural } from './model'
-import { ReadFailed } from './OverviewPanels'
 import { Dot, Mono } from './parts'
 import type { ValueItem } from './types'
 import type { ValuesRead } from './ValuesEditor'
@@ -162,9 +161,9 @@ export function ValuesCard({
             <Skeleton className="iii-cloud-cs-skel iii-cloud-cs-skel-btn" />
           </div>
         ) : read.error || unreadable || noAnswer ? (
-          <ReadFailed
+          <cl.ReadError
             what="the names"
-            note={
+            detail={
               read.error
                 ? plainMessage(read.error)
                 : noAnswer

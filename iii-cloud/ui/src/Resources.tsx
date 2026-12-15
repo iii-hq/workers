@@ -17,11 +17,9 @@ import {
   Input,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Box, ChevronDown, Database as DbIcon, Inbox, Plus, RotateCw, Server as ServerIcon, Zap } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { useCloud } from './api'
-import { ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import {
   addSchema,
@@ -94,14 +92,14 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
       <div className="cl-ov rs">
         {head()}
         {read.error ? (
-          <ReadError
+          <cl.ReadError
             headline="iii cloud didn't answer"
             detail={`${plainMessage(read.error)} The resources of ${env} are not shown until it does.`}
             retry={read.refetch}
           />
         ) : (
           <cl.Panel title="Resources" role="region" aria-label="Reading the resources" flush>
-            <SkelRows rows={4} />
+            <cl.SkelRows rows={4} />
           </cl.Panel>
         )}
       </div>
@@ -126,6 +124,9 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
   const current = filters.find((f) => f.value === filter) ?? filters[0]
   const servers = serversOf(databases.filter((d) => current.keep(d.resource)))
   const shown = rest.filter(current.keep)
+  const kinds = KIND_GROUPS.map((g) => ({ ...g, rows: shown.filter((r) => r.kind === g.kind) })).filter(
+    (g) => g.rows.length > 0,
+  )
   const first = serversOf(databases)[0]?.databases[0]?.resource ?? rest[0]
   const opened = open === undefined ? first.id : open
   const toggle = (id: string) => setOpen(opened === id ? null : id)
@@ -163,14 +164,27 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
           tone: f.value === 'attention' ? ('warn' as const) : undefined,
         }))}
       />
-      {servers.map((s) => (
-        <ServerPanel key={s.tier} server={s} opened={opened} toggle={toggle} peek={peek} />
+      {servers.map((s, n) => (
+        <ServerPanel
+          key={s.tier}
+          server={s}
+          opened={opened}
+          toggle={toggle}
+          peek={peek}
+          foot={!kinds.length && n === servers.length - 1 ? FOOTNOTE : undefined}
+        />
       ))}
-      {KIND_GROUPS.map(({ kind, title }) => {
-        const rows = shown.filter((r) => r.kind === kind)
-        if (rows.length === 0) return null
+      {kinds.map(({ kind, title, rows }, n) => {
         return (
-          <cl.Panel key={kind} title={title} count={rows.length} flush aria-label={`${title} in ${env}`} role="region">
+          <cl.Panel
+            key={kind}
+            title={title}
+            count={rows.length}
+            flush
+            aria-label={`${title} in ${env}`}
+            role="region"
+            foot={n === kinds.length - 1 ? FOOTNOTE : undefined}
+          >
             <Heads cols={['Resource', 'State', 'Latest reading', 'Read by', 'Data']} />
             <ul className="rs-list">
               {rows.map((r) => (
@@ -191,7 +205,6 @@ export function ResourcesPlace({ host, status, envId }: { host: Host; status: St
           </cl.Panel>
         )
       })}
-      <p className="rs-foot">Removing a worker never deletes data. Deleted resources keep their data 7 days.</p>
       {live ? (
         <AskDialog
           ask={live}
@@ -300,16 +313,20 @@ function RestSummary({ r, others }: { r: CloudResource; others: string[] }) {
   )
 }
 
+const FOOTNOTE = 'Removing a worker never deletes data. Deleted resources keep their data 7 days.'
+
 function ServerPanel({
   server,
   opened,
   toggle,
   peek,
+  foot,
 }: {
   server: Server
   opened: string | null
   toggle: (id: string) => void
   peek: (r: CloudResource, d?: Database) => ReactNode
+  foot?: string
 }) {
   const [name, about] = SERVER[server.tier]
   const read = server.databases.flatMap((d) => (readable(d.resource) && d.resource.reading ? [d.resource.reading] : []))
@@ -324,6 +341,7 @@ function ServerPanel({
       aria-label={`Postgres · ${name}`}
       role="region"
       end={total ? <span className="rs-sub">{total}</span> : undefined}
+      foot={foot}
     >
       <p className="rs-about">
         <ServerIcon size={16} aria-hidden />
@@ -497,7 +515,7 @@ function Peek({
                 <cl.Fact label="Workers read">
                   <span className="rs-names">
                     {names.map((n) => (
-                      <CopyLine key={n} text={n} />
+                      <cl.CodeLine key={n}>{n}</cl.CodeLine>
                     ))}
                   </span>
                 </cl.Fact>
@@ -656,19 +674,6 @@ function Peek({
         </cl.PeekActions>
       )}
     </>
-  )
-}
-
-/** A name the workers read, on the code ground with its Copy. */
-function CopyLine({ text }: { text: string }) {
-  const copy = useCopyFlash(text, 3000)
-  return (
-    <span className="rs-copyline">
-      <cl.CodeLine>{text}</cl.CodeLine>
-      <Button size="sm" variant="ghost" aria-label={`Copy ${text}`} onClick={copy.copy}>
-        {copy.state === 'copied' ? 'Copied' : 'Copy'}
-      </Button>
-    </span>
   )
 }
 
@@ -980,7 +985,9 @@ function AliasDialog({
       <p className="rs-note">Its workers read:</p>
       <span className="rs-names">
         {names.map((n) => (
-          <cl.CodeLine key={n}>{n}</cl.CodeLine>
+          <cl.CodeLine key={n} copy={false}>
+            {n}
+          </cl.CodeLine>
         ))}
       </span>
     </Confirm>

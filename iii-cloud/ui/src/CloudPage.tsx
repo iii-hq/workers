@@ -132,7 +132,7 @@ export function CloudPage({
               variant="alert"
               headline="The iii cloud worker is not answering"
               detail="Open the console's Workers page to see if iii-cloud runs. This page keeps trying."
-              action={<RetryButton label="Retry" onRetry={() => refresh(true)} />}
+              action={<RetryButton label="Try again" onRetry={() => refresh(true)} />}
             />
           ) : loaded ? (
             <EmptyState icon={Cloud} title="No status yet" description="The iii-cloud worker has not reported." />

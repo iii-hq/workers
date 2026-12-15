@@ -298,8 +298,10 @@ function EnvPage(props: ManageProps) {
   return (
     <>
       {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
-      {(home || ['deployments', 'machines', 'resources', 'secrets', 'activity', 'settings'].includes(route.at)) &&
-      inShell ? null : (
+      {/* A failed record has the page head of its own (FailureCard); the Deployments tab is the way back. */}
+      {((home || ['deployments', 'machines', 'resources', 'secrets', 'activity', 'settings'].includes(route.at)) &&
+        inShell) ||
+      (record && isFailedDeploy(record)) ? null : (
         <PathBar
           path={pathOf(route, status)}
           status={status}
@@ -310,7 +312,7 @@ function EnvPage(props: ManageProps) {
           end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
         >
           {/* The overview says its state and address under the bar (the head; a phone's Live now card). */}
-          {chip && !home && !(record && isFailedDeploy(record)) ? <StateChip live={chip} /> : null}
+          {chip && !home ? <StateChip live={chip} /> : null}
         </PathBar>
       )}
       <div

@@ -4,7 +4,6 @@
 
 import type { LogLine } from './follow'
 import { plain } from './loglines'
-import { plural } from './model'
 
 const RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 }
 
@@ -92,9 +91,6 @@ export function sampleNote(read: number, total: number | null): string | null {
   if (total === null || read >= total) return null
   return `Counts in the newest ${read.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} lines`
 }
-
-/** "5 lines" for a pattern's count. */
-export const linesOf = (n: number) => plural(n, 'line')
 
 /** The lines of each of `n` equal buckets from `from` to `to` (ms); a line outside them is in none. */
 export function buckets(lines: readonly LogLine[], from: number, to: number, n = 24): number[] {

@@ -2,7 +2,8 @@
 // these, so a screen says what it shows, not how it is drawn. Import as `import * as cl from '../cloud'`.
 // Tokens are the console's; the look is the cloud's (css/cloud.css). Colour is never alone: a tone has a dot and a word.
 
-import { Eyebrow, PanelHeader, SegmentedControl, Panel as UiPanel } from '@iii-dev/console-ui'
+import { Button, Eyebrow, PanelHeader, SegmentedControl, Panel as UiPanel } from '@iii-dev/console-ui'
+import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import type { ReactNode } from 'react'
 
 /** The cloud's tones: ok (live, ready), warn (needs you), alert (failed), info (checking, deploying), idle (not deployed). */
@@ -19,6 +20,7 @@ export const Dot = ({ tone = 'idle', ring }: { tone?: CloudTone; ring?: boolean 
 export function Panel({
   title,
   count,
+  after,
   end,
   tone,
   flush,
@@ -29,6 +31,8 @@ export function Panel({
 }: {
   title?: ReactNode
   count?: ReactNode
+  /** A line of 12 px meta after the title and its count ("the first row is the one to look at"). */
+  after?: ReactNode
   end?: ReactNode
   tone?: 'warn'
   /** No padding in the body: rows and tables run to the edge. */
@@ -38,6 +42,7 @@ export function Panel({
   className?: string
   children?: ReactNode
   'aria-label'?: string
+  'aria-busy'?: boolean | 'true'
   role?: string
 }) {
   return (
@@ -48,6 +53,7 @@ export function Panel({
             {tone === 'warn' ? <Dot tone="warn" /> : null}
             <Eyebrow>{title}</Eyebrow>
             {count !== undefined ? <Count tone={tone}>{count}</Count> : null}
+            {after ? <span className="cl-panel-after">{after}</span> : null}
           </span>
           {end ? <span className="cl-panel-end">{end}</span> : null}
         </PanelHeader>
@@ -181,9 +187,9 @@ export function Kpi({
   )
 }
 
-/** The Needs-you panel: amber, titled with its count, `hint` beside the title ("the first row is the one to look at"), rows inside. */
+/** The Needs-you panel: amber, titled with its count, `hint` after the count ("the first row is the one to look at"), rows inside. */
 export const NeedsYou = ({ count, hint, children }: { count: number; hint?: ReactNode; children: ReactNode }) => (
-  <Panel tone="warn" title="Needs you" count={count} end={hint} flush aria-label="Needs you" role="region">
+  <Panel tone="warn" title="Needs you" count={count} after={hint} flush aria-label="Needs you" role="region">
     {children}
   </Panel>
 )
@@ -362,8 +368,31 @@ export const PeekColumn = ({ label, children }: { label: string; children: React
 /** The row of buttons under a peek. */
 export const PeekActions = ({ children }: { children: ReactNode }) => <div className="cl-peek-actions">{children}</div>
 
-/** One line of code or a command, mono on the code ground (a URL, a sha, a command to run). */
-export const CodeLine = ({ children }: { children: ReactNode }) => <code className="cl-code">{children}</code>
+/**
+ * One line of code or a command, mono on the code ground (a URL, a sha, a command to run). A text line carries its
+ * Copy; `copy={false}` leaves it out, `copyLabel` is the button's accessible name (default "Copy <text>").
+ */
+export function CodeLine({
+  children,
+  copy = true,
+  copyLabel,
+}: {
+  children: ReactNode
+  copy?: boolean
+  copyLabel?: string
+}) {
+  const text = typeof children === 'string' ? children : ''
+  const flash = useCopyFlash(text, 3000)
+  if (!copy || !text) return <code className="cl-code">{children}</code>
+  return (
+    <span className="cl-codeline">
+      <code className="cl-code">{children}</code>
+      <Button size="sm" variant="ghost" aria-label={copyLabel ?? `Copy ${text}`} onClick={flash.copy}>
+        {flash.state === 'copied' ? 'Copied' : 'Copy'}
+      </Button>
+    </span>
+  )
+}
 
 /** A page's head: `eyebrow` (mono caps), the 28 px `title` with its state `pill`, a `sub` line, and the page's `actions` at the end. */
 export function PageHead({

@@ -7,7 +7,6 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   Eyebrow,
-  Panel,
   Skeleton,
 } from '@iii-dev/console-ui'
 import { Ellipsis, ExternalLink, RotateCw } from 'lucide-react'
@@ -31,6 +30,7 @@ import {
   LIST_SHOWN,
   needsAction,
   type Origin,
+  percent,
   plainMessage,
   rollbackTarget,
   servingId,
@@ -218,7 +218,7 @@ function Kpis({
           />
           <cl.Kpi
             label="Success rate"
-            value={done ? `${Math.round((stats.summary.counts.ready / done) * 100)}%` : 'None yet'}
+            value={done ? percent((stats.summary.counts.ready / done) * 100) : 'None yet'}
             unit={done ? `${stats.summary.counts.ready} of ${done}` : undefined}
             tone={stats.summary.counts.failed ? 'alert' : undefined}
             sub={
@@ -432,7 +432,33 @@ export function Deployments({
           </span>
         </div>
       ) : null}
-      <Panel className="iii-cloud-panel iii-cloud-deptable" role="region" aria-label="Deployments">
+      <cl.Panel
+        flush
+        role="region"
+        aria-label="Deployments"
+        foot={
+          failed || (locked && onRollback) || deploys.length ? (
+            <>
+              {failed ? (
+                <span role="status">
+                  {`${typeof failed === 'object' ? plainMessage(failed) : "iii cloud didn't answer."} Only the deployments this machine made are listed. Refresh tries again.`}
+                </span>
+              ) : null}
+              {locked && onRollback ? <span role="status">{LOCKED_WHY}</span> : null}
+              {deploys.length ? (
+                <>
+                  <span className="iii-cloud-grow">{`Showing ${deploys.length} of ${rows.length}`}</span>
+                  {rest > 0 ? (
+                    <Button variant="secondary" size="sm" onClick={() => setShown(shown + 20)}>
+                      {`Show ${Math.min(20, rest)} more`}
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+            </>
+          ) : undefined
+        }
+      >
         {reading ? (
           // The list's own shape: a row per deployment, number, commit and time.
           <div className="iii-cloud-depskel" aria-busy>
@@ -676,27 +702,7 @@ export function Deployments({
             </ul>
           </>
         )}
-        {failed ? (
-          <p className="iii-cloud-desc iii-cloud-depfoot" role="status">
-            {`${typeof failed === 'object' ? plainMessage(failed) : "iii cloud didn't answer."} Only the deployments this machine made are listed. Refresh tries again.`}
-          </p>
-        ) : null}
-        {locked && onRollback ? (
-          <p className="iii-cloud-desc iii-cloud-depfoot" role="status">
-            {LOCKED_WHY}
-          </p>
-        ) : null}
-        {deploys.length ? (
-          <div className="iii-cloud-depfoot">
-            <span className="iii-cloud-grow iii-cloud-barscap">{`Showing ${deploys.length} of ${rows.length}`}</span>
-            {rest > 0 ? (
-              <Button variant="secondary" size="sm" onClick={() => setShown(shown + 20)}>
-                {`Show ${Math.min(20, rest)} more`}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </Panel>
+      </cl.Panel>
       {retrying ? (
         <RetryDialog
           host={host}

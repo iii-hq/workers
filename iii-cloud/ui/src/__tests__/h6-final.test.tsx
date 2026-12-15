@@ -68,7 +68,8 @@ describe('rr-final-01: Refresh says it when iii cloud cannot be reached', () => 
     expect(said()?.getAttribute('title')).toContain("Couldn't reach iii cloud")
     ui.narrow = true
     await show(s)
-    expect(said()).toBeTruthy()
+    // A phone keeps Refresh alone; the stale notice says the rest.
+    expect(said()).toBeUndefined()
   })
 
   it('is not drawn when iii cloud answered', async () => {

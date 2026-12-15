@@ -91,17 +91,6 @@ export const StateChip = ({ live }: { live: { label: string; tone: Tone } }) => 
 export type { Health }
 export { Section }
 
-/** "11 of 11 workers up", or that it is stopped, with the dot it gets. */
-export function healthOf(h: Health, envName: string): { text: string; tone: Tone } {
-  if (h.status === 'stopped') return { text: `${envName} is stopped`, tone: 'ghost' }
-  const all = h.workers ?? []
-  const up = all.filter((w) => w.ready).length
-  return {
-    text: `${up} of ${all.length} workers up`,
-    tone: h.status === 'healthy' ? 'ok' : h.status === 'degraded' ? 'warn' : 'alert',
-  }
-}
-
 // ---- the next-action card ----
 
 /** What the card at the top of an environment says, one at a time. */
@@ -735,7 +724,6 @@ export function useEnvReads(host: Host, status: Status, envId: string, serving: 
   const histogram = useCloud<LogHistogram>(host, status, envId, logs ? '/logs/histogram' : null)
   return { health, machines: machines.data, histogram: histogram.data }
 }
-export type EnvReads = ReturnType<typeof useEnvReads>
 
 // ---- the watch: the first 10 minutes of what went live ----
 

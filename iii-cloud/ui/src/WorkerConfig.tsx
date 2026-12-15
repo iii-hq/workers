@@ -8,7 +8,6 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, Input, Select, ShadcnTextarea } from '@iii-dev/console-ui'
 import { Lock } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { ReadError, SkelRows } from './CloudBits'
 import * as cl from './cloud'
 import { applyConfig, saveConfigDraft, useConfig } from './cloudData'
 import { plainMessage, plural } from './model'
@@ -485,14 +484,14 @@ export function WorkerConfig({ wc, envName, narrow }: { wc: WorkerConfigState; e
         />
       ) : null}
       {config.error ? (
-        <ReadError
+        <cl.ReadError
           headline={`Couldn't read ${envName}'s worker config from iii cloud`}
           detail={plainMessage(config.error)}
           retry={config.refetch}
         />
       ) : !view ? (
         <cl.Panel title="Worker config" role="region" aria-label="Worker config" flush>
-          <SkelRows rows={3} />
+          <cl.SkelRows rows={3} />
         </cl.Panel>
       ) : wc.workers.length === 0 ? (
         <p className="iii-cloud-desc">No worker of {envName} has config fields yet.</p>

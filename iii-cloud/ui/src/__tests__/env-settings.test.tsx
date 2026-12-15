@@ -237,7 +237,7 @@ describe('the states', () => {
   it('loading: no counts, four quiet rows', async () => {
     await open({}, devSecretValues, {}, { 'iii-cloud::values': never, 'iii-cloud::api': never })
     await settle()
-    expect(el.querySelectorAll('.iii-cloud-set-srow')).toHaveLength(4)
+    expect(el.querySelectorAll('.cl-skel-row')).toHaveLength(4)
     expect(el.querySelector('.iii-cloud-set-bar')).toBeNull()
     expect(text()).not.toContain('need a value')
     expect(text()).not.toContain('reads 0 names')
@@ -293,7 +293,7 @@ describe('the states', () => {
     expect(text()).not.toContain('Needs a value')
     expect(text()).not.toContain('Takes effect')
     const before = h.calls.filter((c) => c.id === 'iii-cloud::api').length
-    await click(btn('Retry'))
+    await click(btn('Try again'))
     await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api').length).toBeGreaterThan(before)
   })

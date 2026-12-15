@@ -533,7 +533,7 @@ describe('the environment page', () => {
     expect(side('Data')).toContain('State defaultused by stateReady')
     expect(side('Other environments')).toContain('production')
     // Activity closes the left column (canvas b03); the secrets are a tab with their count.
-    expect(el.querySelector('[aria-label="Activity"] .cl-ov-foot')?.textContent).toBe(
+    expect(el.querySelector('[aria-label="Activity"] .cl-panel-foot')?.textContent).toBe(
       'The newest entries of dev: checks here and deployments.',
     )
     expect(el.querySelector('.cl-tabs')?.textContent).toContain('Secrets & variables22')

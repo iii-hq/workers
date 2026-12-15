@@ -6,7 +6,7 @@ import type { Host } from '@iii-dev/console-ui'
 import * as cl from './cloud'
 import { Domains } from './Domains'
 import { envPageUrl, projectName } from './model'
-import { ActivityList, CloudLink } from './OverviewPanels'
+import { ActivityList } from './OverviewPanels'
 import type { Route } from './route'
 import type { Status } from './types'
 
@@ -49,7 +49,7 @@ export function SettingsPlace({ host, status, envId }: { host: Host; status: Sta
       {url ? (
         <cl.Panel
           title="In iii cloud"
-          end={<CloudLink href={url}>Settings in iii cloud</CloudLink>}
+          end={<cl.CloudLink href={url}>Settings in iii cloud</cl.CloudLink>}
           aria-label="Settings in iii cloud"
           role="region"
         >

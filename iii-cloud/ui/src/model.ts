@@ -1159,6 +1159,10 @@ export function stageRows(d: Deploy): StageRow[] {
 /** First letter upper-cased. */
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
+/** A percentage as the cloud writes it, everywhere: 0%, 0.01%, 0.23%, 4.1%, 5%, 100%. */
+export const percent = (p: number) =>
+  `${p === 0 ? 0 : p < 1 ? Math.max(0.01, Math.round(p * 100) / 100) : Math.round(p * 10) / 10}%`
+
 /** The agent states that count as the agent being at work. */
 export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
 /** An agent is at work for this environment (the one test "Do it for me" and the cards share). */

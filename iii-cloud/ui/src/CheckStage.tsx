@@ -117,7 +117,7 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import { Dot, ErrorPanel, LinkButton, Mono, Notice, PageAction, Spinner, useNow } from './parts'
+import { Dot, ErrorPanel, Mono, Notice, PageAction, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { AgentRun, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -1112,7 +1112,11 @@ function Acts({ acts, deployLocked }: { acts: Act[]; deployLocked: boolean }) {
   return (
     <span className="iii-cloud-cs-acts">
       {acts.map((act) =>
-        act.href ? (
+        act.href && act.label.endsWith('in iii cloud') ? (
+          <cl.CloudLink key={act.label} href={act.href}>
+            {act.label}
+          </cl.CloudLink>
+        ) : act.href ? (
           <Button key={act.label} asChild size="sm" variant="secondary">
             <a href={act.href} target="_blank" rel="noreferrer">
               {act.label}
@@ -2472,7 +2476,7 @@ export function CheckStage(props: CheckStageProps) {
           Ignore this warning for now
         </Button>
         {envPageUrl(s, 'config') ? (
-          <LinkButton href={envPageUrl(s, 'config') as string}>Open in iii cloud</LinkButton>
+          <cl.CloudLink href={envPageUrl(s, 'config') as string}>Open in iii cloud</cl.CloudLink>
         ) : null}
       </span>
     ) : null

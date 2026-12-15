@@ -96,12 +96,6 @@
   font-size: 12px;
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-dlg-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 12px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-skeleton {
   display: block;
   height: 120px;

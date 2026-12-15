@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, Skeleton } from '@iii-dev/console-ui'
-import { ArrowUpRight, Box, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
+import { Box, Database, FolderOpen, HardDrive, Layers, ListOrdered, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -11,9 +11,9 @@ import * as cl from './cloud'
 import { useMachineUsage, useTraffic } from './cloudData'
 import { blockingCount } from './findings'
 import { canOpenIde, openInIde } from './ide'
-import { ago, cap, deployOrigin, plainMessage, plural, sha7, sourceLabel, type Tone, tilde } from './model'
+import { ago, cap, deployOrigin, percent, plainMessage, plural, sha7, sourceLabel, type Tone, tilde } from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
-import { monoShas, NewTabHint, Notice, type ReadState, RetryButton } from './parts'
+import { monoShas, type ReadState } from './parts'
 import type { Route } from './route'
 import type {
   Activity,
@@ -38,87 +38,6 @@ const Th = ({ children }: { children: string }) => (
     <Eyebrow>{children}</Eyebrow>
   </th>
 )
-
-/** A panel's shape while it reads: its head band and a few rows, never a line of loose text (C10). */
-export function PanelSkeleton({ rows = 3, label }: { rows?: number; label: string }) {
-  return (
-    <cl.Panel title={<Skeleton className="cl-ov-skel-title" />} flush aria-busy="true" aria-label={label} role="region">
-      <ol className="cl-ov-rows">
-        {Array.from({ length: rows }, (_, n) => (
-          <li key={n} className="cl-ov-row">
-            <Skeleton className="cl-ov-skel" />
-          </li>
-        ))}
-      </ol>
-    </cl.Panel>
-  )
-}
-
-/** A read that failed, in the page's one pattern (C9): the alert Notice with the page's words and a retry. */
-export function ReadFailed({
-  what,
-  error,
-  note,
-  retry,
-}: {
-  what: string
-  error?: WorkerError | null
-  note?: string
-  retry?: () => void
-}) {
-  return (
-    <Notice
-      variant="alert"
-      headline={`${what.replace(/^(?!iii )./, (c) => c.toUpperCase())} couldn't be read`}
-      detail={note ?? (error ? plainMessage(error) : undefined)}
-      action={
-        retry ? (
-          <RetryButton
-            label="Try again"
-            onRetry={() => {
-              retry()
-              return new Promise((done) => setTimeout(done, 800))
-            }}
-          />
-        ) : undefined
-      }
-    />
-  )
-}
-
-/** What a panel shows while its read is out (a skeleton) or after it failed (the Notice). */
-export function Unread({
-  what,
-  state,
-  retry,
-  note,
-  rows,
-}: {
-  what: string
-  state: Exclude<ReadState, 'ok'>
-  retry?: () => void
-  note?: string
-  rows?: number
-}) {
-  return state === 'reading' ? (
-    <PanelSkeleton rows={rows} label={`Reading ${what}`} />
-  ) : (
-    <ReadFailed what={what} note={note} retry={retry} />
-  )
-}
-
-/** A panel-head link out to iii cloud: a ghost sm button with the arrow, "… in iii cloud" (C11). */
-export function CloudLink({ href, children }: { href: string; children: string }) {
-  return (
-    <Button asChild variant="ghost" size="sm">
-      <a href={href} target="_blank" rel="noreferrer">
-        {children}
-        <ArrowUpRight aria-hidden />
-        <NewTabHint />
-      </a>
-    </Button>
-  )
-}
 
 // ---- Health: numbers from the router's counters and the machines' usage ----
 
@@ -169,8 +88,7 @@ export const erroring = (b: { requests: number; errors: number }) => b.requests 
 /** The share of 5xx in "0.2%" (two decimals under 1 %, one over, never "0%" while any failed). */
 export function share(errors: number, requests: number): string {
   if (!requests) return '0%'
-  const p = (errors / requests) * 100
-  return `${p === 0 ? 0 : p < 1 ? Math.max(0.01, Math.round(p * 100) / 100) : Math.round(p * 10) / 10}%`
+  return percent((errors / requests) * 100)
 }
 
 const READING_MS = 15 * 60_000
@@ -333,11 +251,9 @@ export function HealthStrip({ host, status, envId }: { host: Host; status: Statu
         flush={view === 'table' && !!sum && !none}
         aria-label="Requests at the router"
         role="region"
-      >
-        {t && sum && !none ? (
-          <>
-            <TrafficChart buckets={t.buckets} period={period} view={view} />
-            <p className="cl-ov-foot">
+        foot={
+          t && sum && !none ? (
+            <>
               {t.as_of ? `Counted at the router · last at ${clock(t.as_of)}` : 'Counted at the router'}
               {view === 'chart' ? (
                 <>
@@ -351,12 +267,16 @@ export function HealthStrip({ host, status, envId }: { host: Host; status: Statu
                   </span>
                 </>
               ) : null}
-            </p>
-          </>
+            </>
+          ) : undefined
+        }
+      >
+        {t && sum && !none ? (
+          <TrafficChart buckets={t.buckets} period={period} view={view} />
         ) : (
           <div className="cl-ov-chartstate">
             {failed ? (
-              <ReadFailed what="the requests" error={traffic.error} retry={traffic.refetch} />
+              <cl.ReadError what="the requests" error={traffic.error} retry={traffic.refetch} />
             ) : none ? (
               <p className="cl-ov-line" role="status">{`No requests reached the router in the last ${word}.`}</p>
             ) : (
@@ -394,7 +314,7 @@ export function WorkersTable({
 }) {
   const [opened, setOpened] = useState<string[]>([])
   if (!health && read !== 'ok')
-    return <Unread what="the workers" state={read} retry={retry} note={error ? plainMessage(error) : undefined} />
+    return <cl.Unread what="the workers" state={read} retry={retry} note={error ? plainMessage(error) : undefined} />
   if (!health?.workers?.length) return null
   const ws = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
   const up = ws.filter((w) => w.ready).length
@@ -408,12 +328,15 @@ export function WorkersTable({
       count={`${up} of ${ws.length} up`}
       end={
         restartUrl ? (
-          <CloudLink href={restartUrl}>{trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}</CloudLink>
+          <cl.CloudLink href={restartUrl}>{trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}</cl.CloudLink>
         ) : undefined
       }
       flush
       aria-label="Workers"
       role="region"
+      foot={
+        engine ? `Engine iii ${engine.version} · ${engine.status === 'ready' ? 'running' : engine.status}` : undefined
+      }
     >
       <div className="cl-ov-scroll">
         <table className="cl-ov-table" data-stack="">
@@ -485,9 +408,6 @@ export function WorkersTable({
           </tbody>
         </table>
       </div>
-      {engine ? (
-        <p className="cl-ov-foot">{`Engine iii ${engine.version} · ${engine.status === 'ready' ? 'running' : engine.status}`}</p>
-      ) : null}
     </cl.Panel>
   )
 }
@@ -508,7 +428,7 @@ export function DataList({ host, status, envId }: { host: Host; status: Status; 
   const state: ReadState = read.data ? 'ok' : read.error ? 'failed' : 'reading'
   if (state !== 'ok')
     return (
-      <Unread
+      <cl.Unread
         what="the data iii cloud made"
         state={state}
         retry={read.refetch}
@@ -555,7 +475,24 @@ export function FolderPanel({ host, status, envId }: { host: Host; status: Statu
   if (!project) return null
   const ide = canOpenIde(host)
   return (
-    <cl.Panel title="Folder" flush aria-label="Folder" role="region">
+    <cl.Panel
+      title="Folder"
+      flush
+      aria-label="Folder"
+      role="region"
+      foot={
+        ide ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
+          >
+            <FolderOpen aria-hidden />
+            Open in IDE
+          </Button>
+        ) : undefined
+      }
+    >
       <div className="cl-ov-folder">
         <cl.Facts>
           <cl.Fact label="Path">
@@ -588,18 +525,6 @@ export function FolderPanel({ host, status, envId }: { host: Host; status: Statu
           ) : null}
         </cl.Facts>
       </div>
-      {ide ? (
-        <div className="cl-ov-foot">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
-          >
-            <FolderOpen aria-hidden />
-            Open in IDE
-          </Button>
-        </div>
-      ) : null}
     </cl.Panel>
   )
 }
@@ -649,7 +574,7 @@ export function OtherEnvironments({
               <span className="cl-ov-strong cl-ov-mono">{e.name}</span>
               <span className="cl-ov-sub">{[e.branch, lines[e.id]?.text].filter(Boolean).join(' · ')}</span>
             </span>
-            <Button variant="secondary" size="sm" onClick={() => go({ at: 'env', env: e.id })}>
+            <Button className="cl-xs" variant="secondary" size="sm" onClick={() => go({ at: 'env', env: e.id })}>
               Open
             </Button>
           </li>
@@ -780,6 +705,7 @@ export function ActivityList({
       flush
       aria-label="Activity"
       role="region"
+      foot={foot}
     >
       {rows.length ? (
         <ol className="cl-ov-rows">
@@ -805,25 +731,24 @@ export function ActivityList({
             <li key={n} className="cl-ov-row cl-ov-act">
               <Skeleton className="cl-ov-skel-stamp" />
               <span className="cl-ov-text">
-                <Skeleton className="cl-ov-skel" />
-                <Skeleton className="cl-ov-skel cl-ov-skel-sub" />
+                <Skeleton className="cl-skel" />
+                <Skeleton className="cl-skel cl-ov-skel-sub" />
               </span>
             </li>
           ))}
         </ol>
       ) : a.error ? (
         <div className="cl-ov-panelnote">
-          <ReadFailed what={`${env}'s activity`} error={a.error} retry={a.refetch} />
+          <cl.ReadError what={`${env}'s activity`} error={a.error} retry={a.refetch} />
         </div>
       ) : (
         <p className="cl-ov-line">{`Nothing here yet: ${env} has no checks or deployments. The first check of ${env} shows here, then each deployment.`}</p>
       )}
       {rows.length && a.error ? (
         <div className="cl-ov-panelnote">
-          <ReadFailed what="iii cloud's entries" error={a.error} retry={a.refetch} />
+          <cl.ReadError what="iii cloud's entries" error={a.error} retry={a.refetch} />
         </div>
       ) : null}
-      {foot ? <p className="cl-ov-foot">{foot}</p> : null}
     </cl.Panel>
   )
 }

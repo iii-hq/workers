@@ -21,8 +21,8 @@ import {
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
-import { CloudLink, ReadError, SkelRows } from './CloudBits'
 import { ConnectView } from './ConnectView'
+import * as cl from './cloud'
 import { preselected } from './findings'
 import { useActions } from './hub'
 import {
@@ -488,14 +488,14 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       </div>
       <div className="iii-cloud-val-body">
         {read.error ? (
-          <ReadError
+          <cl.ReadError
             headline="Couldn't read the names your compose file reads"
             detail={plainMessage(read.error)}
             retry={read.refetch}
           />
         ) : !v ? (
           read.loading ? (
-            <SkelRows rows={3} />
+            <cl.SkelRows rows={3} />
           ) : null
         ) : pasting ? (
           <div className="iii-cloud-val-paste">
@@ -643,7 +643,7 @@ export function ReadOnly({ host, status, values }: { host: Host; status: Status;
       headline="An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser."
       detail={
         <span className="iii-cloud-row iii-cloud-val-roacts">
-          {url ? <CloudLink href={url}>{values.environment}'s values in iii cloud</CloudLink> : null}
+          {url ? <cl.CloudLink href={url}>{values.environment}'s values in iii cloud</cl.CloudLink> : null}
           <Button
             size="sm"
             variant="secondary"

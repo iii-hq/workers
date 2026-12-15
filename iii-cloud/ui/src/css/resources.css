@@ -16,18 +16,6 @@
   color: var(--color-ink-faint);
   font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .rs-foot {
-  display: flex;
-  align-items: center;
-  min-height: 45px;
-  margin: 0;
-  padding: 0 16px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-ink-faint);
-  font-size: 12px;
-}
 
 /* The columns: a server's databases and the rest of the kinds. */
 [data-iii-ui='iii-cloud'] .rs-head[data-cols='rest'],
@@ -216,17 +204,6 @@
 [data-iii-ui='iii-cloud'] .rs .cl-peek .cl-fact > dd {
   min-width: 0;
   font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .rs-copyline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .rs-copyline > .cl-code {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
 }
 
 /* Dialogs. */
