@@ -14,6 +14,10 @@ fn main() {
         "vendor/quickjs/libunicode.c",
         "vendor/quickjs/cutils.c",
     ];
+    // The target's, not the build host's: a build script's own cfg is the host.
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    let target = var("TARGET");
+    let msvc = var("CARGO_CFG_TARGET_ENV") == "msvc";
     let mut build = cc::Build::new();
     build
         .files(files)
@@ -22,12 +26,26 @@ fn main() {
         .define("_GNU_SOURCE", None)
         .define("NDEBUG", None)
         .define("CONFIG_VERSION", Some("\"2026-06-04\""))
-        .std("gnu11")
         .opt_level(2)
         .debug(false)
-        .flag("-funsigned-char")
-        .flag("-fwrapv")
-        .warnings(false)
+        .warnings(false);
+    if msvc {
+        // Windows: clang-cl, never MSVC's cl, which has none of the GNU extensions QuickJS is written in; the
+        // app's native/windows (vendor/windows) for the pthread.h and sys/time.h QuickJS takes from a Unix. The
+        // 128-bit division of its BigInt (__udivti3) links against Rust's own compiler builtins.
+        if !compiler_set(&target) {
+            build.compiler(clang_cl());
+        }
+        build
+            .include("vendor/windows")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .flag("/clang:-std=gnu11")
+            .flag("/J") // char unsigned
+            .flag("/clang:-fwrapv");
+    } else {
+        build.std("gnu11").flag("-funsigned-char").flag("-fwrapv");
+    }
+    build
         .flag_if_supported("-Wno-sign-compare")
         .flag_if_supported("-Wno-unused-parameter")
         .flag_if_supported("-Wno-unused-function")
@@ -36,9 +54,8 @@ fn main() {
         .flag_if_supported("-Wno-implicit-fallthrough")
         .flag_if_supported("-Wno-missing-field-initializers");
     build.compile("iiiui");
-    // The target's, not the build host's: a build script's own cfg is the host. musl's libc holds the maths and the
-    // threads itself, and an -lm there finds the build host's glibc libm.a, which needs glibc's errno.
-    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    // musl's libc holds the maths and the threads itself, and an -lm there finds the build host's glibc libm.a, which
+    // needs glibc's errno. Windows's are in its C runtime and kernel32, which Rust links anyway.
     let unix = var("CARGO_CFG_TARGET_FAMILY")
         .split(',')
         .any(|f| f == "unix");
@@ -48,4 +65,30 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// A C compiler named for this target (CC_<target>, TARGET_CC, CC), as cargo-xwin sets: cc uses it then.
+fn compiler_set(target: &str) -> bool {
+    [
+        format!("CC_{target}"),
+        format!("CC_{}", target.replace('-', "_")),
+        "TARGET_CC".to_string(),
+        "CC".to_string(),
+    ]
+    .iter()
+    .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+/// clang-cl on PATH, or where LLVM's Windows installer puts it (GitHub's Windows images have it there).
+fn clang_cl() -> std::path::PathBuf {
+    let installed = std::path::Path::new(r"C:\Program Files\LLVM\bin\clang-cl.exe");
+    let on_path = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|dir| dir.join("clang-cl.exe").is_file() || dir.join("clang-cl").is_file())
+    });
+    if !on_path && installed.is_file() {
+        installed.to_path_buf()
+    } else {
+        "clang-cl".into()
+    }
 }

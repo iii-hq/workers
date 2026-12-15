@@ -622,7 +622,9 @@ typedef enum {
 } JSClosureTypeEnum;
 
 typedef struct JSClosureVar {
-    JSClosureTypeEnum closure_type : 3;
+    /* iiiui local patch: a JSClosureTypeEnum. Microsoft's ABI makes an enum bit-field signed, which read the values
+       from JS_CLOSURE_GLOBAL_DECL on as negative */
+    uint8_t closure_type : 3;
     uint8_t is_lexical : 1; /* lexical variable */
     uint8_t is_const : 1; /* const variable (is_lexical = 1 if is_const = 1 */
     uint8_t var_kind : 4; /* see JSVarKindEnum */

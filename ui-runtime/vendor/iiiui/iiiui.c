@@ -1,13 +1,25 @@
 /*
  * iiiui: see iiiui.h. The host globals live in iiiui_host.c, the bin-v1 encoder in iiiui_bin.c.
  */
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "iiiui_internal.h"
+
+/* After QuickJS's headers: <windows.h> defines its own TRUE and FALSE. */
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 #ifndef CONFIG_VERSION
 #error "Bellard's QuickJS needs CONFIG_VERSION (the release date, e.g. \"2026-06-04\")"
@@ -20,6 +32,20 @@ int64_t iiiui_now_ns(void) {
      * (iiiui_vm_set_deadline(vm, 1): "stop it now") would not have passed on the next read. CLOCK_UPTIME_RAW is
      * mach_absolute_time in ns and stops in sleep, as Linux's CLOCK_MONOTONIC does. */
     return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#elif defined(_WIN32)
+    /* QueryPerformanceCounter ticks in 100 ns on most machines, so a deadline 1 ns from now could still be ahead on the
+     * next read, as with Apple's CLOCK_MONOTONIC: each read here, in any thread, returns at least 1 ns more than the one
+     * before. */
+    static _Atomic int64_t last;
+    LARGE_INTEGER count, freq;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&freq);
+    int64_t t = count.QuadPart / freq.QuadPart * 1000000000 + count.QuadPart % freq.QuadPart * 1000000000 / freq.QuadPart;
+    int64_t prev = atomic_load_explicit(&last, memory_order_relaxed);
+    do {
+        if (t <= prev) t = prev + 1;
+    } while (!atomic_compare_exchange_weak_explicit(&last, &prev, t, memory_order_relaxed, memory_order_relaxed));
+    return t;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -243,12 +269,49 @@ static int interrupt_handler(JSRuntime *rt, void *opaque) {
 #define WD_REPEAT_NS 1000000
 #define WD_MAX_WAIT_NS 60000000000LL /* a far deadline: wake now and then (a 32-bit time_t can't hold INT64_MAX ns) */
 
-static pthread_mutex_t wd_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t wd_cond;
-static pthread_once_t wd_once = PTHREAD_ONCE_INIT;
 static iiiui_vm *wd_vms;   /* every VM that set a deadline, until it is freed */
 static int wd_running;     /* the thread runs (in this process: a fork's child has none) */
 static int64_t wd_wake;    /* when the thread wakes next; 0 = when signalled */
+
+static void wd_loop(void);
+
+/* The lock, the condition variable and the thread, on each system's own. */
+#if defined(_WIN32)
+static SRWLOCK wd_mutex = SRWLOCK_INIT;
+static CONDITION_VARIABLE wd_cond = CONDITION_VARIABLE_INIT;
+
+static void wd_init(void) {}
+static void wd_lock(void) { AcquireSRWLockExclusive(&wd_mutex); }
+static void wd_unlock(void) { ReleaseSRWLockExclusive(&wd_mutex); }
+static void wd_signal(void) { WakeConditionVariable(&wd_cond); }
+
+/* Under wd_mutex: waits until `until` (iiiui_now_ns; 0 = none) or a signal. Windows waits whole milliseconds, rounded
+ * up, and wakes on its timer's tick (up to ~16 ms late): the engine's own polls stop most scripts sooner. */
+static void wd_wait(int64_t until) {
+    DWORD ms = INFINITE;
+    if (until) {
+        int64_t rel = until - iiiui_now_ns();
+        ms = rel <= 0 ? 0 : (DWORD)((rel + 999999) / 1000000);
+    }
+    SleepConditionVariableSRW(&wd_cond, &wd_mutex, ms, 0);
+}
+
+static DWORD WINAPI wd_main(LPVOID arg) {
+    (void)arg;
+    wd_loop();
+    return 0;
+}
+
+static int wd_start(void) {
+    HANDLE t = CreateThread(NULL, 0, wd_main, NULL, 0, NULL);
+    if (!t) return -1;
+    CloseHandle(t);
+    return 0;
+}
+#else
+static pthread_mutex_t wd_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wd_cond;
+static pthread_once_t wd_once = PTHREAD_ONCE_INIT;
 
 static void wd_prepare(void) { pthread_mutex_lock(&wd_mutex); }
 static void wd_parent(void) { pthread_mutex_unlock(&wd_mutex); }
@@ -258,7 +321,7 @@ static void wd_child(void) {
     pthread_mutex_unlock(&wd_mutex);
 }
 
-static void wd_init(void) {
+static void wd_init_once(void) {
 #if defined(__APPLE__)
     pthread_cond_init(&wd_cond, NULL);
 #else
@@ -271,8 +334,17 @@ static void wd_init(void) {
     pthread_atfork(wd_prepare, wd_parent, wd_child);
 }
 
-/* Under wd_mutex: waits until `until` (iiiui_now_ns) or a signal. */
+static void wd_init(void) { pthread_once(&wd_once, wd_init_once); }
+static void wd_lock(void) { pthread_mutex_lock(&wd_mutex); }
+static void wd_unlock(void) { pthread_mutex_unlock(&wd_mutex); }
+static void wd_signal(void) { pthread_cond_signal(&wd_cond); }
+
+/* Under wd_mutex: waits until `until` (iiiui_now_ns; 0 = none) or a signal. */
 static void wd_wait(int64_t until) {
+    if (!until) {
+        pthread_cond_wait(&wd_cond, &wd_mutex);
+        return;
+    }
 #if defined(__APPLE__)
     int64_t rel = until - iiiui_now_ns();
     if (rel < 0) rel = 0;
@@ -286,7 +358,26 @@ static void wd_wait(int64_t until) {
 
 static void *wd_main(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&wd_mutex);
+    wd_loop();
+    return NULL;
+}
+
+static int wd_start(void) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+#if defined(__APPLE__)
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+    pthread_t t;
+    int rc = pthread_create(&t, &attr, wd_main, NULL) == 0 ? 0 : -1;
+    pthread_attr_destroy(&attr);
+    return rc;
+}
+#endif
+
+static void wd_loop(void) {
+    wd_lock();
     for (;;) {
         int64_t now = iiiui_now_ns(), next = 0;
         for (iiiui_vm *v = wd_vms; v; v = v->wd_next) {
@@ -300,47 +391,35 @@ static void *wd_main(void *arg) {
         }
         if (next && next - now > WD_MAX_WAIT_NS) next = now + WD_MAX_WAIT_NS;
         wd_wake = next;
-        if (next) wd_wait(next);
-        else pthread_cond_wait(&wd_cond, &wd_mutex);
+        wd_wait(next);
     }
-    return NULL;
 }
 
 /* 0, or -1 when the thread can't start: the engine's own polls still stop the script, within 10 000 steps. */
 static int wd_arm(iiiui_vm *vm, int64_t deadline) {
-    pthread_once(&wd_once, wd_init);
-    pthread_mutex_lock(&wd_mutex);
+    wd_init();
+    wd_lock();
     if (!vm->wd_linked) {
         vm->wd_next = wd_vms;
         wd_vms = vm;
         vm->wd_linked = 1;
     }
-    if (!wd_running) {
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-#if defined(__APPLE__)
-        pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
-#endif
-        pthread_t t;
-        if (pthread_create(&t, &attr, wd_main, NULL) == 0) wd_running = 1;
-        pthread_attr_destroy(&attr);
-    }
-    if (wd_wake == 0 || deadline < wd_wake) pthread_cond_signal(&wd_cond);
+    if (!wd_running && wd_start() == 0) wd_running = 1;
+    if (wd_wake == 0 || deadline < wd_wake) wd_signal();
     int rc = wd_running ? 0 : -1;
-    pthread_mutex_unlock(&wd_mutex);
+    wd_unlock();
     return rc;
 }
 
 static void wd_forget(iiiui_vm *vm) {
-    pthread_mutex_lock(&wd_mutex);
+    wd_lock();
     if (vm->wd_linked)
         for (iiiui_vm **p = &wd_vms; *p; p = &(*p)->wd_next)
             if (*p == vm) {
                 *p = vm->wd_next;
                 break;
             }
-    pthread_mutex_unlock(&wd_mutex);
+    wd_unlock();
 }
 
 int iiiui_vm_set_deadline(iiiui_vm *vm, uint64_t ns_from_now) {
