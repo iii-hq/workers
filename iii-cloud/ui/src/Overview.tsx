@@ -55,8 +55,9 @@ import { ProposedDialog } from './ProposedDialog'
 import { Guard, Mono, NewTabHint, readOf, Unread } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
-import type { Proposed, Route } from './route'
+import type { OverviewView, Proposed, Route } from './route'
 import { useEnvLines } from './Sidebar'
+import { Timeline } from './Timeline'
 import type { CloudDeployment, Deploy, DeploymentList, Domains, Members, SitePreview, Status } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
@@ -75,6 +76,8 @@ export function OverviewHead({
   go,
   rollback,
   onRollback,
+  view,
+  onView,
 }: {
   status: Status
   envId: string
@@ -88,6 +91,9 @@ export function OverviewHead({
   /** The deployment a rollback would bring back; null: none can be. */
   rollback: CloudDeployment | null
   onRollback: (d: CloudDeployment) => void
+  /** Health (none) or Timeline: the page's two views of the same reads. */
+  view?: OverviewView
+  onView: (v: OverviewView | undefined) => void
 }) {
   const p = status.project
   const env = p?.environments.find((e) => e.id === envId)
@@ -144,32 +150,42 @@ export function OverviewHead({
         )
       }
       actions={
-        serving ? (
-          <>
-            <Button
-              variant="secondary"
-              onClick={() => go({ at: 'logs', env: envId, deploy: serving.id, source: 'worker', level: 'warn' })}
-            >
-              <ScrollText aria-hidden />
-              Logs
-            </Button>
-            {rollback ? (
-              <Button variant="secondary" onClick={() => onRollback(rollback)}>
-                <Undo2 aria-hidden />
-                {`Roll back to #${rollback.number}`}
+        <>
+          <cl.ViewToggle<'health' | OverviewView>
+            value={view ?? 'health'}
+            onChange={(v) => onView(v === 'timeline' ? v : undefined)}
+            options={[
+              { value: 'health', label: 'Health' },
+              { value: 'timeline', label: 'Timeline' },
+            ]}
+          />
+          {serving ? (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => go({ at: 'logs', env: envId, deploy: serving.id, source: 'worker', level: 'warn' })}
+              >
+                <ScrollText aria-hidden />
+                Logs
               </Button>
-            ) : null}
-            {url ? (
-              <Button variant="secondary" asChild>
-                <a href={url} target="_blank" rel="noreferrer">
-                  Visit
-                  <ArrowUpRight aria-hidden />
-                  <NewTabHint />
-                </a>
-              </Button>
-            ) : null}
-          </>
-        ) : undefined
+              {rollback ? (
+                <Button variant="secondary" onClick={() => onRollback(rollback)}>
+                  <Undo2 aria-hidden />
+                  {`Roll back to #${rollback.number}`}
+                </Button>
+              ) : null}
+              {url ? (
+                <Button variant="secondary" asChild>
+                  <a href={url} target="_blank" rel="noreferrer">
+                    Visit
+                    <ArrowUpRight aria-hidden />
+                    <NewTabHint />
+                  </a>
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+        </>
       }
     />
   )
@@ -491,6 +507,7 @@ export function EnvHome({
   envId,
   go,
   propose,
+  view,
 }: {
   host: Host
   status: Status
@@ -498,6 +515,8 @@ export function EnvHome({
   go: (r: Route) => void
   /** What an agent proposed: its dialog opens on arrival. */
   propose?: Proposed
+  /** The Overview's second view, from the address. */
+  view?: OverviewView
 }) {
   const feed = useDeployments(host, status, envId)
   const cloud = feed.data
@@ -576,158 +595,171 @@ export function EnvHome({
         go={go}
         rollback={live ? target : null}
         onRollback={setRollingBack}
+        view={view}
+        onView={(v) => go({ at: 'env', env: envId, ...(v ? { view: v } : {}) })}
       />
-      <EnvKpis
-        status={status}
-        envId={envId}
-        serving={live}
-        health={health ?? null}
-        machines={machines ?? null}
-        histogram={reads.histogram}
-      />
-      <div className="cl-ov-next">
-        <Guard host={host} what="The environment's status">
-          {restarting ? (
-            <WatchWarn
-              host={host}
-              status={status}
-              envId={envId}
-              watch={{ ...watch, health, seen }}
-              target={target}
-              onRollback={setRollingBack}
-              go={go}
-            />
-          ) : (next.state === 'current' || next.state === 'empty') && (promoteRead !== 'ok' || feedRead !== 'ok') ? (
-            // "Nothing new to deploy" and "Nothing is live" are answers: a read that failed or is going says that instead.
-            <Unread
-              what={feedRead !== 'ok' ? 'what is deployed' : 'what the other environment has'}
-              state={feedRead === 'failed' || promoteRead === 'failed' ? 'failed' : 'reading'}
-              note={feed.error ? plainMessage(feed.error) : undefined}
-              retry={() => {
-                feed.refetch()
-                retryPromote()
-              }}
-            />
-          ) : (
-            <NextCard
-              host={host}
-              status={status}
-              envId={envId}
-              next={next}
-              go={go}
-              buttons={
-                failed ? (
-                  <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
-                ) : next.promote ? (
-                  <PromoteAction host={host} status={status} promote={next.promote} />
-                ) : undefined
-              }
-            >
-              {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
-              {failed && live && env && missing.read && missing.commits?.length !== 0 ? (
-                <CommitList
-                  status={status}
-                  heading={`In #${failed.number}, not live on ${env.name} yet${missing.commits ? `: ${plural(missing.commits.length, 'commit')} since #${live.number}` : ''}`}
-                  commits={missing.commits}
-                  compare={compareUrl(status, live.sha, failed.commit.sha)}
-                />
-              ) : null}
-              {next.promote ? (
-                <CommitList
-                  status={status}
-                  heading={`On ${next.promote.from.name}, not on ${next.promote.to.name}: ${plural(next.promote.commits.length, 'commit')}`}
-                  commits={next.promote.commits}
-                  compare={compareUrl(status, next.promote.target.sha, next.promote.serving.sha)}
-                />
-              ) : null}
-            </NextCard>
-          )}
+      {view === 'timeline' ? (
+        <Guard host={host} what="The timeline">
+          <Timeline host={host} status={status} envId={envId} go={go} />
         </Guard>
-        {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
-        {plan.issues && next.state !== 'blocked' && !restarting ? (
-          <NextCard
-            host={host}
+      ) : (
+        <>
+          <EnvKpis
             status={status}
             envId={envId}
-            next={{
-              ...blockedNext(status, envId, { issues: plan.issues, source: plan.source }),
-              action: undefined,
-              wait: false,
-            }}
-            go={go}
-            again={plan.again}
-            label="Also"
-          >
-            <PlanIssues issues={plan.issues} />
-          </NextCard>
-        ) : null}
-      </div>
-      {live ? (
-        <Guard host={host} what="Health">
-          <HealthStrip host={host} status={status} envId={envId} />
-        </Guard>
-      ) : null}
-      <Guard host={host} what="Live now">
-        {fresh && env ? (
-          <NotDeployedPanel env={env} />
-        ) : live && env ? (
-          feedRead === 'failed' ? (
-            <Unread
-              what="the deployment list"
-              state="failed"
-              note={feed.error ? `${plainMessage(feed.error)} Roll back and the history wait for it` : undefined}
-              retry={feed.refetch}
-            />
-          ) : null
-        ) : !live && env ? (
-          feedRead === 'failed' ? (
-            <Unread what="what is deployed" state="failed" retry={feed.refetch} />
-          ) : (
-            <Skeleton className="iii-cloud-skeleton" />
-          )
-        ) : null}
-      </Guard>
-      <div className="cl-ov-cols">
-        <div className="cl-ov-col">
-          {live ? (
-            <Guard host={host} what="The workers">
-              <WorkersTable
-                health={health ?? null}
-                read={health ? 'ok' : watch.open ? (watch.healthError ? 'failed' : 'reading') : readOf(reads.health)}
-                error={watch.open ? null : reads.health.error}
-                retry={watch.open ? watch.readHealth : reads.health.refetch}
-                machines={machines ?? null}
-                restartUrl={env ? envPageUrl(status, '', env.name) : null}
-              />
+            serving={live}
+            health={health ?? null}
+            machines={machines ?? null}
+            histogram={reads.histogram}
+          />
+          <div className="cl-ov-next">
+            <Guard host={host} what="The environment's status">
+              {restarting ? (
+                <WatchWarn
+                  host={host}
+                  status={status}
+                  envId={envId}
+                  watch={{ ...watch, health, seen }}
+                  target={target}
+                  onRollback={setRollingBack}
+                  go={go}
+                />
+              ) : (next.state === 'current' || next.state === 'empty') &&
+                (promoteRead !== 'ok' || feedRead !== 'ok') ? (
+                // "Nothing new to deploy" and "Nothing is live" are answers: a read that failed or is going says that instead.
+                <Unread
+                  what={feedRead !== 'ok' ? 'what is deployed' : 'what the other environment has'}
+                  state={feedRead === 'failed' || promoteRead === 'failed' ? 'failed' : 'reading'}
+                  note={feed.error ? plainMessage(feed.error) : undefined}
+                  retry={() => {
+                    feed.refetch()
+                    retryPromote()
+                  }}
+                />
+              ) : (
+                <NextCard
+                  host={host}
+                  status={status}
+                  envId={envId}
+                  next={next}
+                  go={go}
+                  buttons={
+                    failed ? (
+                      <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
+                    ) : next.promote ? (
+                      <PromoteAction host={host} status={status} promote={next.promote} />
+                    ) : undefined
+                  }
+                >
+                  {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
+                  {failed && live && env && missing.read && missing.commits?.length !== 0 ? (
+                    <CommitList
+                      status={status}
+                      heading={`In #${failed.number}, not live on ${env.name} yet${missing.commits ? `: ${plural(missing.commits.length, 'commit')} since #${live.number}` : ''}`}
+                      commits={missing.commits}
+                      compare={compareUrl(status, live.sha, failed.commit.sha)}
+                    />
+                  ) : null}
+                  {next.promote ? (
+                    <CommitList
+                      status={status}
+                      heading={`On ${next.promote.from.name}, not on ${next.promote.to.name}: ${plural(next.promote.commits.length, 'commit')}`}
+                      commits={next.promote.commits}
+                      compare={compareUrl(status, next.promote.target.sha, next.promote.serving.sha)}
+                    />
+                  ) : null}
+                </NextCard>
+              )}
             </Guard>
-          ) : fresh ? (
-            <NoWorkersPanel envName={env?.name ?? 'it'} />
-          ) : null}
-          {activity}
-        </div>
-        <div className="cl-ov-col">
-          {fresh ? null : (
-            <Guard host={host} what="Data">
-              <DataList host={host} status={status} envId={envId} />
-            </Guard>
-          )}
-          {others}
-          {live && env ? (
-            <Guard host={host} what="The deployment">
-              <DeploymentPanel
+            {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
+            {plan.issues && next.state !== 'blocked' && !restarting ? (
+              <NextCard
                 host={host}
                 status={status}
                 envId={envId}
-                envName={env.name}
-                feed={cloud ?? null}
-                members={members}
+                next={{
+                  ...blockedNext(status, envId, { issues: plan.issues, source: plan.source }),
+                  action: undefined,
+                  wait: false,
+                }}
                 go={go}
-                watch={watch.open ? <WatchStrip watch={watch} /> : null}
-              />
+                again={plan.again}
+                label="Also"
+              >
+                <PlanIssues issues={plan.issues} />
+              </NextCard>
+            ) : null}
+          </div>
+          {live ? (
+            <Guard host={host} what="Health">
+              <HealthStrip host={host} status={status} envId={envId} />
             </Guard>
           ) : null}
-        </div>
-      </div>
+          <Guard host={host} what="Live now">
+            {fresh && env ? (
+              <NotDeployedPanel env={env} />
+            ) : live && env ? (
+              feedRead === 'failed' ? (
+                <Unread
+                  what="the deployment list"
+                  state="failed"
+                  note={feed.error ? `${plainMessage(feed.error)} Roll back and the history wait for it` : undefined}
+                  retry={feed.refetch}
+                />
+              ) : null
+            ) : !live && env ? (
+              feedRead === 'failed' ? (
+                <Unread what="what is deployed" state="failed" retry={feed.refetch} />
+              ) : (
+                <Skeleton className="iii-cloud-skeleton" />
+              )
+            ) : null}
+          </Guard>
+          <div className="cl-ov-cols">
+            <div className="cl-ov-col">
+              {live ? (
+                <Guard host={host} what="The workers">
+                  <WorkersTable
+                    health={health ?? null}
+                    read={
+                      health ? 'ok' : watch.open ? (watch.healthError ? 'failed' : 'reading') : readOf(reads.health)
+                    }
+                    error={watch.open ? null : reads.health.error}
+                    retry={watch.open ? watch.readHealth : reads.health.refetch}
+                    machines={machines ?? null}
+                    restartUrl={env ? envPageUrl(status, '', env.name) : null}
+                  />
+                </Guard>
+              ) : fresh ? (
+                <NoWorkersPanel envName={env?.name ?? 'it'} />
+              ) : null}
+              {activity}
+            </div>
+            <div className="cl-ov-col">
+              {fresh ? null : (
+                <Guard host={host} what="Data">
+                  <DataList host={host} status={status} envId={envId} />
+                </Guard>
+              )}
+              {others}
+              {live && env ? (
+                <Guard host={host} what="The deployment">
+                  <DeploymentPanel
+                    host={host}
+                    status={status}
+                    envId={envId}
+                    envName={env.name}
+                    feed={cloud ?? null}
+                    members={members}
+                    go={go}
+                    watch={watch.open ? <WatchStrip watch={watch} /> : null}
+                  />
+                </Guard>
+              ) : null}
+            </div>
+          </div>
+        </>
+      )}
       {propose ? (
         <ProposedDialog
           host={host}
