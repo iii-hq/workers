@@ -355,6 +355,30 @@ fn end_exact(proof: Option<Pending>, vmm: &io::Result<std::process::ExitStatus>)
     }
 }
 
+/// The VMM's end, as `Owner::wait` reads it. `kill` stops a VMM that still
+/// runs. The packet relay ends as the VMM exits (its EOF), most often before
+/// the reap: then the VMM's own exit 0 is still an orderly end.
+async fn vmm_end(
+    mut stopped: oneshot::Receiver<()>,
+    mut reaped: tokio::task::JoinHandle<io::Result<()>>,
+    relay: impl Future<Output = io::Result<()>>,
+    kill: impl FnOnce(),
+) -> io::Result<()> {
+    let flat = |r: Result<io::Result<()>, tokio::task::JoinError>| r.map_err(io::Error::other)?;
+    let (result, relay_ended) = tokio::select! {
+        biased;
+        _ = &mut stopped => (Err(io::Error::other("sealed VMM cancelled")), false),
+        r = &mut reaped => return flat(r),
+        r = relay => (r.and(Err(io::Error::other("sealed packet relay ended"))), true),
+    };
+    kill();
+    let reaped = flat(reaped.await);
+    if relay_ended && reaped.is_ok() {
+        return reaped;
+    }
+    result
+}
+
 async fn boot(
     plan: BootPlan,
     received: ReceivedGrants,
@@ -595,7 +619,7 @@ async fn boot(
     let status = child.stdout.take();
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
     // outer future cannot cancel wait(2) or release/remove the cgroup early.
-    let mut reaped = tokio::task::spawn_blocking(move || {
+    let reaped = tokio::task::spawn_blocking(move || {
         let status = child.wait();
         end_exact(end, &status);
         let result = status.and_then(|s| {
@@ -608,22 +632,11 @@ async fn boot(
         group.retire()?;
         result
     });
-    let (stop, mut stopped) = oneshot::channel();
+    let (stop, stopped) = oneshot::channel();
     let (finish, done) = oneshot::channel();
     let for_relay = RelayGuard(process.clone());
     tokio::spawn(async move {
-        let result = tokio::select! {
-            biased;
-            _ = &mut stopped => Err(io::Error::other("sealed VMM cancelled")),
-            r = &mut reaped => {
-                let _ = finish.send(r.map_err(io::Error::other).and_then(|v|v));
-                return;
-            }
-            r = relay => r.and(Err(io::Error::other("sealed packet relay ended"))),
-        };
-        drop(for_relay);
-        let _ = reaped.await;
-        let _ = finish.send(result);
+        let _ = finish.send(vmm_end(stopped, reaped, relay, move || drop(for_relay)).await);
     });
     let mut owner = Owner {
         process,
@@ -876,6 +889,39 @@ mod tests {
             !*failure.borrow(),
             "the refusal closed the lanes before the proof"
         );
+    }
+
+    /// The relay ends with the VMM: its own exit decides. A stop never is an
+    /// orderly end, and a relay that ends while the VMM runs is killed.
+    #[tokio::test]
+    async fn a_relay_that_ends_with_the_vmm_leaves_its_exit() {
+        for (by, vmm_exit_0, ok) in [
+            ("relay", true, true),
+            ("relay", false, false),
+            ("stop", true, false),
+        ] {
+            let (stop, stopped) = oneshot::channel();
+            let (kill, killed) = std::sync::mpsc::channel();
+            let reaped = tokio::task::spawn_blocking(move || {
+                // The reap comes after the relay's EOF, and after a kill.
+                killed.recv().unwrap();
+                if vmm_exit_0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("sealed VMM failed"))
+                }
+            });
+            let relay = async move {
+                if by == "relay" {
+                    Err(io::ErrorKind::UnexpectedEof.into())
+                } else {
+                    drop(stop);
+                    std::future::pending().await
+                }
+            };
+            let end = vmm_end(stopped, reaped, relay, move || kill.send(()).unwrap()).await;
+            assert_eq!(end.is_ok(), ok, "{by} {vmm_exit_0}");
+        }
     }
 
     #[test]
