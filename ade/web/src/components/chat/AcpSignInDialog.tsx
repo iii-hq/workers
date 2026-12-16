@@ -114,7 +114,7 @@ export function AcpSignInDialog({
   /** Where F6 and the first focus go while the terminal shows. */
   const leaveRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
-  /** The sign-in this window saw before its terminal: its size counts. */
+  /** The sign-in this window saw before its terminal: it answers the program. */
   const [begun, setBegun] = useState<string | null>(null)
   const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
   const ids = useId()

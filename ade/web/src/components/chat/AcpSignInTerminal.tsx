@@ -71,7 +71,7 @@ export default function AcpSignInTerminal({
   rows: number
   /** False once the command ended: nothing is typed any more. */
   live: boolean
-  /** This window saw the sign-in begin, so its size counts from the start. */
+  /** This window saw the sign-in begin, so it answers the program from the start. */
   first: boolean
   onReader: (reader: TerminalReader | null) => void
   /** F6: the focus leaves the terminal. */
@@ -119,15 +119,19 @@ export default function AcpSignInTerminal({
     let sending = false
     let typed = ''
     let size: Size | null = null
-    /** This window sets the size: it saw the start, or the person came to it last. */
-    let owner = first
-    /** Resets whose kept output xterm has not parsed yet. */
+    /** This window sets the size: the person opened it, or came to it, last. */
+    let owner = true
+    /** It answers the program's queries: from when the others know its size. */
+    let answers = first
+    /** The next output is from before this window opened. */
+    let kept = !first
+    /** Writes of kept output that xterm has not parsed yet. */
     let quiet = 0
     /** The sizes this window sent that the worker has not shown yet, oldest first. */
     const sent: Size[] = []
 
     const entered = () => {
-      owner = true
+      owner = answers = true
       if (!region) return
       region.textContent = ''
       region.setAttribute('aria-live', 'assertive')
@@ -171,7 +175,7 @@ export default function AcpSignInTerminal({
         size = w
         sent.push(w)
       }
-      owner = true
+      owner = answers = true
       typed += data
       pump()
     }
@@ -190,11 +194,12 @@ export default function AcpSignInTerminal({
       const i = sent.findIndex((m) => same(m, s))
       if (i >= 0) {
         sent.splice(0, i + 1)
+        answers = true
         // The box may have changed back meanwhile, to the size xterm had.
         boxChanged()
         return
       }
-      owner = false
+      owner = answers = false
       sent.length = 0
     }
 
@@ -210,11 +215,11 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    // Only the window that sets the size answers queries, and not for old
+    // Only the window the person came to last answers queries, and not for old
     // output: else every window types its answers. A modified F3 in another
     // window is lost with them.
     const data = t.onData((d) => {
-      if (!ANSWER.test(d) || (owner && !quiet)) type.current(d)
+      if (!ANSWER.test(d) || (answers && !quiet)) type.current(d)
     })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)
@@ -226,18 +231,22 @@ export default function AcpSignInTerminal({
         // xterm parses a write later: a repaint must land in the new grid.
         resize.current({ cols: c, rows: r })
         const end = output.start + output.bytes.length
+        const gap = output.start > offset
+        const old = gap || kept
+        kept = false
         if (end <= offset) return
-        if (output.start > offset) {
-          // Output was dropped: start clean and ask the program to repaint.
-          t.reset()
-          quiet++
-          t.write(output.bytes, () => {
-            quiet--
-          })
+        // Output was dropped: start clean and ask the program to repaint.
+        if (gap) t.reset()
+        if (old) quiet++
+        t.write(
+          output.bytes.subarray(Math.max(0, offset - output.start)),
+          () => {
+            if (old) quiet--
+          },
+        )
+        if (gap) {
           size ??= { cols: c, rows: r }
           pump()
-        } else {
-          t.write(output.bytes.subarray(offset - output.start))
         }
         offset = end
       },

@@ -263,25 +263,30 @@ describe('the sign-in terminal', () => {
     expect(inputs()).toEqual([{ data: 'a' }, { data: 'b' }])
   })
 
-  it('a_first_window_sends_its_size_and_a_later_one_only_when_typing', async () => {
-    xterm.fit.proposal = { cols: 100, rows: 30 }
-    await render({ first: true })
-    expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+  // Else it keeps the few rows a phone left, with the link out of sight.
+  it.each([true, false])(
+    'sends its size when it opens, and then as its box changes (first: %s)',
+    async (first) => {
+      xterm.fit.proposal = { cols: 100, rows: 30 }
+      await render({ first, cols: 46, rows: 6 })
+      expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+      await answerInput()
+      xterm.fit.proposal = { cols: 120, rows: 30 }
+      await act(async () => resized?.())
+      expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
+    },
+  )
 
-    act(() => root?.unmount())
-    root = null
-    sent.calls = []
-    await render({ first: false })
-    expect(inputs()).toEqual([])
-    await act(async () => resized?.())
-    expect(inputs()).toEqual([])
-    await type('a')
-    expect(inputs()).toEqual([{ data: 'a', cols: 100, rows: 30 }])
+  it('sends no size once another device set one, until the person types', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    const update = await render({ first: true })
     await answerInput()
-    // Its box changes after it sent the last size.
-    xterm.fit.proposal = { cols: 120, rows: 30 }
+    await update({ cols: 100, rows: 30 })
+    await update({ cols: 46, rows: 24 })
     await act(async () => resized?.())
-    expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
+    expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+    await type('a')
+    expect(inputs().at(-1)).toEqual({ data: 'a', cols: 100, rows: 30 })
   })
 
   it('keeps its size while the worker answers its earlier ones', async () => {
@@ -353,19 +358,16 @@ describe('the sign-in terminal', () => {
   // The worker repaints on a size it has: every key would flicker.
   it('sends its size once, not again with each key before the worker answers', async () => {
     xterm.fit.proposal = { cols: 100, rows: 30 }
-    const update = await render()
+    await render()
     await type('a')
+    await answerInput()
     await answerInput()
     await type('b')
     expect(inputs()).toEqual([
-      { data: 'a', cols: 100, rows: 30 },
+      { cols: 100, rows: 30 },
+      { data: 'a' },
       { data: 'b' },
     ])
-    // Another device typed and set its own size: this one takes it back.
-    await update({ cols: 60, rows: 20 })
-    await answerInput()
-    await type('c')
-    expect(inputs().at(-1)).toEqual({ data: 'c', cols: 100, rows: 30 })
   })
 
   it('sends no size with what is typed when the worker has it already', async () => {

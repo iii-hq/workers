@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { FitAddon } from '@xterm/addon-fit'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,6 +52,7 @@ afterEach(() => {
   root = null
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 async function render(first: boolean) {
@@ -92,7 +94,7 @@ describe('the sign-in terminal with xterm', () => {
     expect(typed().join('')).toContain('\x1b[1;1R')
   })
 
-  it('a window that does not set the size answers nothing, and keeps it so', async () => {
+  it('a window opened on a sign-in that runs already answers nothing', async () => {
     await render(false)
     await take(0, QUERIES)
     await take(QUERIES.length, '\x1b[6n')
@@ -103,9 +105,25 @@ describe('the sign-in terminal with xterm', () => {
     await render(false)
     document.querySelector('textarea')?.focus()
     await take(0, '\x1b[6n')
+    expect(typed()).toEqual([])
+    await take(4, '\x1b[6n')
     expect(typed()).toEqual(['\x1b[1;1R'])
     // The focus stays in this window while the person types on a phone.
-    await take(4, '\x1b[6n', 46)
+    await take(8, '\x1b[6n', 46)
+    expect(typed()).toHaveLength(1)
+  })
+
+  // The other windows stop when they see its size: else nobody answers.
+  it('a window opened later answers once the worker has its size, but not the kept output', async () => {
+    vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({
+      cols: 100,
+      rows: 24,
+    })
+    await render(false)
+    expect(sent.inputs).toEqual([{ cols: 100, rows: 24 }])
+    await take(0, QUERIES, 100)
+    expect(typed()).toEqual([])
+    await take(QUERIES.length, '\x1b[6n', 100)
     expect(typed()).toHaveLength(1)
   })
 
