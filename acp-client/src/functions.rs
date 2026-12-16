@@ -73,6 +73,8 @@ pub struct InputRequest {
     /// The terminal's size: columns and rows, only both together.
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    /// The id of the window that asks, 1 to 64 bytes: it owns the terminal from now on, sets its size and answers its program's queries. Not a permission.
+    pub owner: Option<String>,
 }
 
 /// The harness finds these in its registry snapshot's internal ids, so they
@@ -321,7 +323,7 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.sign_in_start(&request.agent).await.map_err(Error::Handler) }
         })
         .description(
-            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows; its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner (from input) handles; its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
         )
         .metadata(internal())
         .observable(false),
@@ -364,12 +366,13 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
             let m = m.clone();
             async move {
                 let size = request.cols.zip(request.rows);
-                let state = m.sign_in_input(&request.id, request.secret_data, size);
+                let (data, owner) = (request.secret_data, request.owner);
+                let state = m.sign_in_input(&request.id, data, size, owner);
                 state.await.map_err(Error::Handler)
             }
         })
         .description(
-            "Type secret_data (UTF-8, at most 65 536 bytes) into the terminal of a sign-in in state terminal, and set its size with cols (2 to 500) and rows (2 to 300) together; the same size again makes the program repaint. Answers its state at once.",
+            "Type secret_data (UTF-8, at most 65 536 bytes; at most 1 MiB waits for the program to read it) into the terminal of a sign-in in state terminal, set its size with cols (2 to 500) and rows (2 to 300) together, and with owner (1 to 64 bytes) make that window the terminal's owner; the same size again makes the program repaint. Answers its state at once.",
         )
         .metadata(internal())
         .observable(false),

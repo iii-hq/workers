@@ -695,7 +695,7 @@ async fn nothing_secret_is_logged() {
         printed(&s, &terminal.id, |t| t.contains("Unlogged output")).await;
         let typed = Some("unlogged-input\r".to_string());
         s.manager
-            .sign_in_input(&terminal.id, typed, None)
+            .sign_in_input(&terminal.id, typed, None, None)
             .await
             .unwrap();
         let end = until(&s, terminal, ended).await;
@@ -792,13 +792,13 @@ async fn printed(s: &Started, id: &str, done: impl Fn(&str) -> bool) -> String {
 #[cfg(unix)]
 async fn type_in(s: &Started, id: &str, text: &str) {
     let data = Some(text.to_string());
-    s.manager.sign_in_input(id, data, None).await.unwrap();
+    s.manager.sign_in_input(id, data, None, None).await.unwrap();
 }
 
 #[cfg(unix)]
 async fn resize(s: &Started, id: &str, cols: u16, rows: u16) {
     let size = Some((cols, rows));
-    s.manager.sign_in_input(id, None, size).await.unwrap();
+    s.manager.sign_in_input(id, None, size, None).await.unwrap();
 }
 
 #[cfg(unix)]
@@ -908,6 +908,52 @@ async fn a_size_is_kept_and_the_same_size_repaints() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn the_window_that_asks_owns_the_terminal_to_the_end() {
+    let OnAccount { s, _dir, .. } =
+        boot_login("echo up; sleep 30", json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let (id, version) = (&terminal.id, terminal.version);
+    assert_eq!(terminal.owner, None);
+    let input = |data: Option<&str>, size, owner: Option<&str>| {
+        let (data, owner) = (data.map(str::to_string), owner.map(str::to_string));
+        s.manager.sign_in_input(id, data, size, owner)
+    };
+    let newer = |version| s.manager.sign_in_status(id, version, None);
+
+    input(None, None, Some("a")).await.unwrap();
+    let owned = newer(version).await.unwrap();
+    assert_eq!(owned.owner.as_deref(), Some("a"));
+    assert_eq!(owned.version, version + 1);
+    assert_eq!((owned.cols, owned.rows), (Some(80), Some(24)));
+
+    // An owner and a size are one change.
+    input(None, Some((100, 30)), Some("b")).await.unwrap();
+    let both = newer(version + 1).await.unwrap();
+    assert_eq!(both.owner.as_deref(), Some("b"));
+    assert_eq!((both.cols, both.rows), (Some(100), Some(30)));
+    assert_eq!(both.version, version + 2);
+
+    // The same owner again, and an input without one, change nothing.
+    input(None, None, Some("b")).await.unwrap();
+    input(Some("x"), None, None).await.unwrap();
+    let same = newer(version + 2).await.unwrap();
+    assert_eq!(
+        (same.owner.as_deref(), same.version),
+        (Some("b"), version + 2)
+    );
+
+    for wrong in ["", &"x".repeat(65)] {
+        let refused = input(None, None, Some(wrong)).await.unwrap_err();
+        assert_eq!(refused, "An owner is 1 to 64 bytes.");
+    }
+    input(None, None, Some(&"x".repeat(64))).await.unwrap();
+    let end = s.manager.sign_in_cancel(id).await.unwrap();
+    assert_eq!(end.state, Phase::Cancelled);
+    assert_eq!(end.owner, Some("x".repeat(64)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_command_that_fails_says_so_and_keeps_its_output() {
     let command = r#": > "$ACCOUNT"; echo no luck; exit 3"#;
     let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
@@ -978,7 +1024,10 @@ async fn input_after_the_command_exited_is_refused() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let refused = loop {
         assert!(Instant::now() < deadline, "input was still taken");
-        let typed = s.manager.sign_in_input(id, Some("x".into()), None).await;
+        let typed = s
+            .manager
+            .sign_in_input(id, Some("x".into()), None, None)
+            .await;
         if let Err(refused) = typed {
             break refused;
         }
@@ -1049,7 +1098,11 @@ async fn input_a_command_does_not_read_waits_up_to_a_bound() {
     let mut taken = 0;
     let refused = loop {
         assert!(taken < 64, "4 MiB were taken");
-        match s.manager.sign_in_input(id, Some(chunk.clone()), None).await {
+        match s
+            .manager
+            .sign_in_input(id, Some(chunk.clone()), None, None)
+            .await
+        {
             Ok(_) => taken += 1,
             Err(refused) => break refused,
         }
@@ -1087,7 +1140,7 @@ async fn a_terminal_is_one_of_several_ways() {
 async fn input_needs_a_terminal_and_a_bound() {
     let OnAccount { s, _dir, .. } = two_ways().await;
     let choose = terminal(&s).await;
-    let typed = |text: String| s.manager.sign_in_input(&choose.id, Some(text), None);
+    let typed = |text: String| s.manager.sign_in_input(&choose.id, Some(text), None, None);
     assert_eq!(
         typed("x".into()).await.unwrap_err(),
         "This sign-in has no terminal open."

@@ -106,6 +106,10 @@ pub struct SignInState {
     pub cols: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
+    /// The window that sets the terminal's size and answers its program's
+    /// queries, from the first `input` that names one to the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// In `waiting` and `failed`, and any output `status` was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<Secret>,
@@ -144,6 +148,8 @@ const STOPPED: &str = "acp-client stopped.";
 const NO_TERMINAL: &str = "This sign-in has no terminal open.";
 const TOO_MUCH: &str = "That is too much to send at once.";
 const UNREAD: &str = "The command has not read what was typed before.";
+const NOT_AN_OWNER: &str = "An owner is 1 to 64 bytes.";
+const MAX_OWNER_BYTES: usize = 64;
 /// The most one `input` carries, in bytes.
 const MAX_INPUT_BYTES: usize = 65_536;
 /// The most typed bytes that wait for the command to read them.
@@ -174,6 +180,8 @@ struct Input {
     typed: Option<(String, OwnedSemaphorePermit)>,
     /// Columns and rows.
     size: Option<(u16, u16)>,
+    /// The window that owns the terminal from now on.
+    owner: Option<String>,
 }
 
 struct Record {
@@ -339,6 +347,7 @@ impl Manager {
             other_ways: false,
             cols: None,
             rows: None,
+            owner: None,
             secret: None,
         });
         let (screen_tx, screen) = watch::channel(Screen::default());
@@ -427,13 +436,14 @@ impl Manager {
         Ok(answer)
     }
 
-    /// Types `data` into the sign-in's terminal and sets its size (columns,
-    /// rows); gives its state as it was.
+    /// Types `data` into the sign-in's terminal, sets its size (columns,
+    /// rows) and gives it to the window `owner`; gives its state as it was.
     pub async fn sign_in_input(
         &self,
         id: &str,
         data: Option<String>,
         size: Option<(u16, u16)>,
+        owner: Option<String>,
     ) -> Result<SignInState, String> {
         let records = self.sign_ins.records();
         let record = records.get(id).ok_or(OVER)?;
@@ -447,6 +457,12 @@ impl Manager {
         if data.as_ref().is_some_and(|d| d.len() > MAX_INPUT_BYTES) {
             return Err(TOO_MUCH.into());
         }
+        if owner
+            .as_ref()
+            .is_some_and(|o| !(1..=MAX_OWNER_BYTES).contains(&o.len()))
+        {
+            return Err(NOT_AN_OWNER.into());
+        }
         let typed = match data.filter(|d| !d.is_empty()) {
             Some(data) => {
                 let waiting = record.waiting.clone();
@@ -456,7 +472,7 @@ impl Manager {
             }
             None => None,
         };
-        let input = Input { typed, size };
+        let input = Input { typed, size, owner };
         // Closed once the command stopped.
         record.input.send(input).map_err(|_| NO_TERMINAL)?;
         Ok(state)
@@ -823,22 +839,32 @@ async fn by_command(
     let code = loop {
         tokio::select! {
             code = terminal.wait() => break code,
-            Some(Input { typed, size: asked }) = pty.typed.recv() => {
+            Some(Input { typed, size: asked, owner }) = pty.typed.recv() => {
+                let mut sized = None;
                 if let Some((cols, rows)) = asked {
                     let asked = (cols.clamp(2, MAX_COLS), rows.clamp(2, MAX_ROWS));
-                    if asked == size() {
+                    if asked != size() {
+                        terminal.resize(asked.0, asked.1);
+                        sized = Some(asked);
+                    } else if !repainting {
                         // The kernel signals only a change, and programs compare sizes.
                         terminal.resize(asked.0, asked.1 - 1);
                         repaint.as_mut().reset(tokio::time::Instant::now() + REPAINT_AFTER);
                         repainting = true;
-                    } else {
-                        terminal.resize(asked.0, asked.1);
-                        // Not `to`: that would clear `other_ways`.
-                        tx.send_modify(|s| {
-                            (s.cols, s.rows) = (Some(asked.0), Some(asked.1));
-                            s.version += 1;
-                        });
                     }
+                }
+                let owner = owner.filter(|o| tx.borrow().owner.as_ref() != Some(o));
+                if sized.is_some() || owner.is_some() {
+                    // Not `to`: that would clear `other_ways`. One version for both.
+                    tx.send_modify(|s| {
+                        if let Some((cols, rows)) = sized {
+                            (s.cols, s.rows) = (Some(cols), Some(rows));
+                        }
+                        if owner.is_some() {
+                            s.owner = owner;
+                        }
+                        s.version += 1;
+                    });
                 }
                 if let Some((data, permit)) = typed {
                     terminal.write(data, permit);
@@ -1253,6 +1279,7 @@ mod tests {
             other_ways: false,
             cols: None,
             rows: None,
+            owner: None,
             secret: Some(secret),
         };
         let waiting = Secret {
@@ -1307,6 +1334,7 @@ mod tests {
                 other_ways: false,
                 cols: None,
                 rows: None,
+                owner: None,
                 secret: None,
             });
             let (end, ended) = mpsc::unbounded_channel();
@@ -1340,6 +1368,7 @@ mod tests {
             other_ways: false,
             cols: None,
             rows: None,
+            owner: None,
             secret: Some(Secret {
                 message: Some("m".into()),
                 ..Secret::default()
