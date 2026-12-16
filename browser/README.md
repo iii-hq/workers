@@ -463,15 +463,16 @@ sinking the batch). `dynamic-fetch` and `stealthy-fetch` additionally accept
 over HTTP and loads the page in Chromium, as `dynamic-fetch` would, only when
 the answer is an HTML page that is a JavaScript shell (a script and almost no
 text) or was refused (status 403 or 503, or a Cloudflare challenge page).
-`tier` says which produced the result: `http` or `dynamic`. With `format` set,
-a PDF or Office answer on the HTTP tier comes back as markdown, as on `fetch`.
+`tier` says which produced the result: `http` or `dynamic`. An HTML page over
+1 MiB is never taken for a shell. In safe mode, with `format` set, a PDF or
+Office answer on the HTTP tier comes back as markdown, as on `fetch`.
 When Chromium fails or its page is no better, you get the HTTP page and a
 `warnings` entry saying why. It takes only `url` and the output options
 `fetch` takes; any other key is ignored, so each tier uses its own timeout and
 no cookies or headers are sent. A refused connection or a timeout fails the
 call, as on `fetch`; a 4xx or 5xx answer comes back as a page with its
-`status`. A call takes at most about 2 minutes: 90 s for HTTP, then one 30 s
-Chromium load.
+`status`. A call takes at most about 2.5 minutes: 90 s for HTTP, then one
+Chromium load of 30 s, or of 60 s when the page hangs.
 
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,

@@ -18,6 +18,10 @@ const SHELL_EMPTY: usize = 60;
 const SHELL_THIN: usize = 300;
 const SHELL_MAX: usize = 1_500;
 const SHELL_HEAVY_BYTES: usize = 20_000;
+/// A larger page is not parsed and counts as all text: a shell is small, and a 32 MiB page took 4 GB to parse.
+const PARSE_MAX: usize = 1 << 20;
+/// Characters of Chromium's error that the warning carries; a page can write that text.
+const ERROR_MAX: usize = 300;
 
 /// Why the HTTP page went to Chromium.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,11 +32,28 @@ pub enum Escalation {
 
 /// Spec rule 9: non-whitespace characters of the `main_content_only` text render.
 pub fn visible_chars(html: &str) -> usize {
-    doc_visible_chars(&dom::parse(html))
+    if html.len() > PARSE_MAX {
+        return html.len();
+    }
+    doc_visible_chars(dom::parse(html))
 }
 
-fn doc_visible_chars(doc: &Doc) -> usize {
-    markdown::render(doc, "text", None, true).map_or(0, |text| {
+fn doc_visible_chars(mut doc: Doc) -> usize {
+    // The render reads `font-size:0.9em` and `min-width:0` as hidden, so drop every style that does not hide for sure.
+    let hides = [
+        "display:none",
+        "display: none",
+        "visibility:hidden",
+        "visibility: hidden",
+    ];
+    let ids: Vec<_> = doc.tree.descendants(doc.tree.root()).collect();
+    for id in ids {
+        let style = doc.tree.attribute(id, "style");
+        if style.is_some_and(|style| !hides.iter().any(|hide| style.contains(hide))) {
+            doc.tree.remove_attribute(id, "style");
+        }
+    }
+    markdown::render(&doc, "text", None, true).map_or(0, |text| {
         text.chars().filter(|c| !c.is_whitespace()).count()
     })
 }
@@ -51,12 +72,12 @@ pub fn escalation(page: &PageData) -> Option<Escalation> {
     if REFUSED_STATUSES.contains(&status) || cloudflare_challenge_type(&page.html).is_some() {
         return Some(Escalation::Refused);
     }
-    if !(200..400).contains(&status) {
+    if !(200..400).contains(&status) || page.html.len() > PARSE_MAX {
         return None;
     }
     let doc = dom::parse(&page.html);
     doc.first_by_tag("script")?;
-    let (v, b) = (doc_visible_chars(&doc), page.html.len());
+    let (v, b) = (doc_visible_chars(doc), page.html.len());
     (v < SHELL_EMPTY
         || (v < SHELL_THIN && v * 100 < b * 3)
         || (v < SHELL_MAX && b > SHELL_HEAVY_BYTES && v * 100 < b))
@@ -70,7 +91,11 @@ pub fn keep_rendered(why: Escalation, fetched: &PageData, rendered: &PageData) -
     }
     let (before, after) = (visible_chars(&fetched.html), visible_chars(&rendered.html));
     match why {
-        Escalation::Shell => after > 0 && after * 10 >= before * 8,
+        Escalation::Shell => {
+            rendered.status.is_none_or(|status| status < 400)
+                && after > 0
+                && after * 10 >= before * 8
+        }
         Escalation::Refused => after > before.max(200),
     }
 }
@@ -82,9 +107,14 @@ pub fn fallback_warning(why: Escalation, error: Option<&str>) -> String {
         Escalation::Refused => "the site refused the HTTP request",
     };
     let outcome = match (error, why) {
-        (Some(e), _) => format!(", but Chromium failed: {e}"),
+        (Some(e), _) => {
+            let e: String = e.chars().take(ERROR_MAX).collect();
+            format!(", but Chromium failed: {e}")
+        }
         (None, Escalation::Shell) => ", but the Chromium page was no better".to_string(),
-        (None, Escalation::Refused) => ", and the Chromium page was refused too".to_string(),
+        (None, Escalation::Refused) => {
+            ", and the Chromium page was refused too or had little text".to_string()
+        }
     };
     format!("{lead}{outcome}. This is the HTTP page.")
 }
@@ -201,6 +231,22 @@ mod tests {
             2
         );
         assert_eq!(visible_chars("<p>abc</p>"), 3); // a fragment: body_or_root falls back to the root
+        for style in [
+            "font-size:0.9em",
+            "min-width:0",
+            "opacity: 0.95",
+            "display:flex;height:0",
+        ] {
+            let html = format!(r#"<body><main style="{style}"><p>abc</p></main></body>"#);
+            assert_eq!(visible_chars(&html), 3, "{style}");
+        }
+    }
+
+    #[test]
+    fn a_page_over_the_parse_limit_is_never_parsed() {
+        let html = format!("<script></script>{}", "<li>".repeat(PARSE_MAX / 4));
+        assert_eq!(escalation(&html_page(200, &html)), None);
+        assert_eq!(visible_chars(&html), html.len());
     }
 
     #[test]
@@ -394,6 +440,13 @@ mod tests {
         assert!(!keep_rendered(Escalation::Refused, &p(300), &p(300)));
         assert!(keep_rendered(Escalation::Refused, &p(300), &p(301)));
         assert!(!keep_rendered(Escalation::Refused, &p(10), &challenge));
+        // A good answer is not replaced by an error page. A refused one can be: some sites serve the app with a 403.
+        let denied = PageData {
+            status: Some(403),
+            ..p(500)
+        };
+        assert!(!keep_rendered(Escalation::Shell, &p(0), &denied));
+        assert!(keep_rendered(Escalation::Refused, &p(10), &denied));
     }
 
     #[test]
@@ -412,8 +465,10 @@ mod tests {
         );
         assert_eq!(
             fallback_warning(Escalation::Refused, None),
-            "the site refused the HTTP request, and the Chromium page was refused too. This is the HTTP page."
+            "the site refused the HTTP request, and the Chromium page was refused too or had little text. This is the HTTP page."
         );
+        let long = fallback_warning(Escalation::Shell, Some(&"é".repeat(1_000_000)));
+        assert!(long.chars().count() < 450, "{}", long.len());
     }
 
     async fn ok(page: PageData) -> Result<PageData, String> {

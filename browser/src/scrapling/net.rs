@@ -178,6 +178,8 @@ fn auto_browser_options(
 
 /// Spec 06 rules 1, 4, 10 and 13: the HTTP page, then one fresh Chromium when
 /// it is a shell or refused. Both tiers' options are read before any request.
+const AUTO_LOAD_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn auto_page(
     config: &WorkerConfig,
     mode: HttpMode,
@@ -193,7 +195,10 @@ async fn auto_page(
     let options = auto_browser_options(config, request)?;
     auto_fetch::run(fetch::fetch_page(url, &http, policy), || async {
         let browser = RawBrowser::start(config, &options, false, false).await?;
-        browser.fetch(url, &options, false).await
+        // A page that never yields would otherwise hold the call for 180 s more.
+        tokio::time::timeout(AUTO_LOAD_MAX, browser.fetch(url, &options, false))
+            .await
+            .unwrap_or_else(|_| Err("the page did not finish loading in 60 s".to_string()))
     })
     .await
 }
