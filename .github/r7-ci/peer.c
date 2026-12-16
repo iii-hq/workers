@@ -17,9 +17,12 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-/* The exact-files step in progress. If it fails, the verifier gets one fixed
- * 16-byte frame "r7-peer-failed" + two digits (this order), never text. */
-enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B, OPEN_RW_B, REFUSE_TRUNCATE_B, REFUSE_APPEND_B, REFUSE_CHMOD_B, REFUSE_UTIMES_B, REFUSE_FALLOCATE_B, REFUSE_SHARED_MAP_B };
+/* The step in progress. If it fails, the verifier gets one fixed 16-byte
+ * frame "r7-peer-failed" + two digits (this order), never text. */
+enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B, OPEN_RW_B, REFUSE_TRUNCATE_B, REFUSE_APPEND_B, REFUSE_CHMOD_B, REFUSE_UTIMES_B, REFUSE_FALLOCATE_B, REFUSE_SHARED_MAP_B, LIST_FOLDER, HIDE_NOTE, READ_NOTE, NOTE_REQUEST, REFUSE_NOTE_WRITE, HIDE_PROTECTED, READ_FILE, REFUSE_WRITE_FILE, FILES_REQUEST, WRITE_FILE };
+/* The caps of one run (owner decision 2026-12-16): the multi-folder lane has
+ * FOLDERS live folders, the many-files lane RO_FILES + RW_FILES exact files. */
+enum { FOLDERS = 32, RO_FILES = 1022, RW_FILES = 2, PATH_SIZE = 64 };
 static int peer = -1, step = NO_STEP;
 static void need(int ok) {
     if (ok) return;
@@ -74,28 +77,81 @@ static void file_reply(int sock, const char *path) {
     need(fd >= 0); getbytes(fd, value, sizeof(value)); need(close(fd) == 0);
     putbytes(sock, value, sizeof(value));
 }
-static void notes(int february) {
-    DIR *dir = opendir("/notas"); need(dir != NULL); unsigned int jan = 0, feb = 0;
-    for (;;) {
-        errno = 0; struct dirent *e = readdir(dir);
-        if (!e) { need(errno == 0); break; }
-        const char *n = e->d_name;
-        if (!strcmp(n, ".") || !strcmp(n, "..")) continue;
-        if (!strcmp(n, "janeiro.csv")) jan++; else if (!strcmp(n, "fevereiro.csv")) feb++; else need(0);
-    }
-    need(closedir(dir) == 0 && jan == 1 && feb == (unsigned int)february);
+/* Folder i of n: /notas alone, else /notas-00 to /notas-31. A note of
+ * several folders carries its folder's number, so a view that shows another
+ * folder's note fails its listing. */
+static void folder_path(char *out, int n, int i) {
+    int k = n == 1 ? snprintf(out, PATH_SIZE, "/notas") : snprintf(out, PATH_SIZE, "/notas-%02d", i);
+    need(k > 0 && k < PATH_SIZE);
 }
-static void live(int sock, const char *label) {
-    const char prefix[] = "sealed-canary-"; char path[128];
+static void note_name(char *out, int n, int i, const char *month) {
+    int k = n == 1 ? snprintf(out, PATH_SIZE, "%s.csv", month) : snprintf(out, PATH_SIZE, "%s-%02d.csv", month, i);
+    need(k > 0 && k < PATH_SIZE);
+}
+static void note_path(char *out, int n, int i, const char *month) {
+    int k = n == 1 ? snprintf(out, PATH_SIZE, "/notas/%s.csv", month)
+                   : snprintf(out, PATH_SIZE, "/notas-%02d/%s-%02d.csv", i, month, i);
+    need(k > 0 && k < PATH_SIZE);
+}
+/* After the verifier's 'N': February in one folder, or in the even ones of several. */
+static int february(int n, int i) { return n == 1 || i % 2 == 0; }
+static void notes(int n, int i, int with_february) {
+    char dir[PATH_SIZE], jan[PATH_SIZE], feb[PATH_SIZE];
+    folder_path(dir, n, i); note_name(jan, n, i, "janeiro"); note_name(feb, n, i, "fevereiro");
+    DIR *d = opendir(dir); need(d != NULL); unsigned int seen_jan = 0, seen_feb = 0;
+    for (;;) {
+        errno = 0; struct dirent *e = readdir(d);
+        if (!e) { need(errno == 0); break; }
+        const char *name = e->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!strcmp(name, jan)) seen_jan++; else if (!strcmp(name, feb)) seen_feb++; else need(0);
+    }
+    need(closedir(d) == 0 && seen_jan == 1 && seen_feb == (unsigned int)with_february);
+}
+/* The workspace marker the guest must not see; label is the verifier's canary. */
+static void marker_path(char *out, size_t size, const char *label) {
+    const char prefix[] = "sealed-canary-";
     need(!strncmp(label, prefix, sizeof(prefix)-1) && strlen(label) == sizeof(prefix)-1 + 24);
     for (const char *p=label+sizeof(prefix)-1; *p; p++) need(isxdigit((unsigned char)*p));
-    int n = snprintf(path,sizeof(path),"/%s/.iii/protected-marker",label);
-    need(n > 0 && (size_t)n < sizeof(path));
-    notes(0); hidden("/notas/fevereiro.csv"); file_reply(sock,"/notas/janeiro.csv");
-    char event; getbytes(sock,&event,1); need(event=='N');
-    notes(1); hidden(path); refused("/notas/fevereiro.csv", O_WRONLY);
-    refused("/notas/from-guest.csv", O_CREAT | O_EXCL | O_WRONLY);
-    file_reply(sock,"/notas/fevereiro.csv");
+    int n = snprintf(out,size,"/%s/.iii/protected-marker",label);
+    need(n > 0 && (size_t)n < size);
+}
+/* Live read-only folders, before the verifier's 'N': each lists only its
+ * January note, which the peer reads. */
+static void folders_before(int sock, int n) {
+    peer = sock; char path[PATH_SIZE];
+    for (int i = 0; i < n; i++) {
+        step = LIST_FOLDER; notes(n, i, 0);
+        step = HIDE_NOTE; note_path(path, n, i, "fevereiro"); hidden(path);
+        step = READ_NOTE; note_path(path, n, i, "janeiro"); file_reply(sock, path);
+    }
+    step = NO_STEP;
+}
+/* After 'N' on the same connection: the folders that get February list both
+ * notes, the others still only January. No write or new file reaches any
+ * folder, and the workspace stays hidden. */
+static void folders_after(int sock, int n, const char *marker) {
+    peer = sock; char path[PATH_SIZE], dir[PATH_SIZE], made[PATH_SIZE + 16];
+    step = NOTE_REQUEST; char event; getbytes(sock,&event,1); need(event=='N');
+    for (int i = 0; i < n; i++) {
+        step = LIST_FOLDER; notes(n, i, february(n, i));
+        note_path(path, n, i, "fevereiro");
+        if (february(n, i)) { step = REFUSE_NOTE_WRITE; refused(path, O_WRONLY); }
+        else { step = HIDE_NOTE; hidden(path); }
+        step = REFUSE_NOTE_WRITE; folder_path(dir, n, i);
+        int k = snprintf(made, sizeof(made), "%s/from-guest.csv", dir); need(k > 0 && (size_t)k < sizeof(made));
+        refused(made, O_CREAT | O_EXCL | O_WRONLY);
+    }
+    step = HIDE_PROTECTED; hidden(marker);
+    for (int i = 0; i < n; i++) {
+        if (!february(n, i)) continue;
+        step = READ_NOTE; note_path(path, n, i, "fevereiro"); file_reply(sock, path);
+    }
+    step = NO_STEP;
+}
+static void live(int sock, const char *label, int n) {
+    char marker[128]; marker_path(marker, sizeof(marker), label);
+    folders_before(sock, n); folders_after(sock, n, marker);
 }
 /* A call outside the mediated contract (positional reads and writes only).
  * The mediator, the kernel or the jail's own filter refuses it. */
@@ -123,16 +179,20 @@ static void contract_b(void) {
     need(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && beyond(errno));
     need(close(fd) == 0);
 }
-/* A RO and B RW. The jail lane (EXACT_FILES=rw) also runs contract_b(). Its
- * verifier asks for the write with 'w', so a peer started for the other lane
- * fails at the request. */
-static void exact(int sock, int jail) {
+/* A RO and B RW: the first reads and checks. The jail (EXACT_FILES=rw, and
+ * the mixed lane on the jail) also runs contract_b(). */
+static void read_ab(int sock, int jail) {
     peer = sock;
     step = READ_A; file_reply(sock,"/data/a");
     step = READ_B; file_reply(sock,"/data/b");
     step = REFUSE_WRITE_A; refused("/data/a",O_WRONLY);
     step = HIDE_SIBLING; hidden("/data/sibling");
     if (jail) contract_b();
+}
+/* The positional write into B. The jail's verifier asks with 'w', so a peer
+ * that did not run contract_b() fails at the request. */
+static void write_b(int sock, int jail) {
+    peer = sock;
     step = WRITE_REQUEST; char event; uint32_t net_size; getbytes(sock,&event,1); need(event==(jail ? 'w' : 'W'));
     getbytes(sock,&net_size,sizeof(net_size)); size_t size=ntohl(net_size);
     need(size == 2*1024*1024+37); /* fixed test vector, not an adapter limit */
@@ -143,6 +203,13 @@ static void exact(int sock, int jail) {
     memset(body,0,size); at=0;
     while(at<size){ssize_t n=pread(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
     need(close(fd)==0); step = NO_STEP; putbytes(sock,body,size); free(body);
+}
+static void exact(int sock, int jail) { read_ab(sock, jail); write_b(sock, jail); }
+/* One live folder, A RO and B RW in one run: the folder's first notes, A and
+ * B, the folder's new note, then the write into B. */
+static void mixed(int sock, const char *label, int jail) {
+    char marker[128]; marker_path(marker, sizeof(marker), label);
+    folders_before(sock, 1); read_ab(sock, jail); folders_after(sock, 1, marker); write_b(sock, jail);
 }
 /* Read-only A and B (the jail lane): no write to either; after the host
  * replaces B by name, B still reads the granted object. */
@@ -158,17 +225,51 @@ static void exact_ro(int sock) {
     step = REREAD_B; file_reply(sock,"/data/b");
     step = NO_STEP;
 }
+/* The many-files lane: /data/r0000 to /data/r1021 RO, /data/w0 and /data/w1
+ * RW. Every file is read, every RO file refuses a write open, and each RW
+ * file takes the verifier's new bytes in place. */
+static void file_path(char *out, int rw, int i) {
+    int k = rw ? snprintf(out, PATH_SIZE, "/data/w%d", i) : snprintf(out, PATH_SIZE, "/data/r%04d", i);
+    need(k > 0 && k < PATH_SIZE);
+}
+static void many(int sock) {
+    peer = sock; char path[PATH_SIZE];
+    for (int i = 0; i < RO_FILES + RW_FILES; i++) {
+        step = READ_FILE; file_path(path, i >= RO_FILES, i >= RO_FILES ? i - RO_FILES : i); file_reply(sock, path);
+    }
+    for (int i = 0; i < RO_FILES; i++) { step = REFUSE_WRITE_FILE; file_path(path, 0, i); refused(path, O_WRONLY); }
+    step = HIDE_SIBLING; hidden("/data/sibling");
+    step = FILES_REQUEST; char event; getbytes(sock,&event,1); need(event=='M');
+    unsigned char fresh[RW_FILES][16]; getbytes(sock, fresh, sizeof(fresh));
+    for (int i = 0; i < RW_FILES; i++) {
+        step = WRITE_FILE; file_path(path, 1, i); unsigned char back[16];
+        int fd = open(path, O_RDWR | O_CLOEXEC); need(fd >= 0);
+        need(pwrite(fd, fresh[i], sizeof(back), 0) == (ssize_t)sizeof(back));
+        need(pread(fd, back, sizeof(back), 0) == (ssize_t)sizeof(back));
+        need(close(fd) == 0); putbytes(sock, back, sizeof(back));
+    }
+    step = NO_STEP;
+}
 int main(void) {
     int sock=dial("ALLOW_PORT"); need(sock>=0);
     struct timeval io_limit = { .tv_sec = 45 }; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&io_limit,sizeof(io_limit))==0);
     need(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&io_limit,sizeof(io_limit))==0);
     unsigned char challenge[16]; getbytes(sock,challenge,sizeof(challenge)); need(dial("DENY_PORT")==-1);
     putbytes(sock,challenge,sizeof(challenge));
-    const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES");
-    if(label && !files) live(sock,label);
-    else if(!label && files && !strcmp(files,"ro")) exact_ro(sock);
-    else if(!label && files && !strcmp(files,"rw")) exact(sock, 1);
-    else {need(!label && files && !strcmp(files,"1")); exact(sock, 0);}
+    /* The harness names the lane: LIVE_NOTES alone, with LIVE_FOLDERS (the
+     * folder count) or with EXACT_FILES (mixed); EXACT_FILES alone. */
+    const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES"), *folders=getenv("LIVE_FOLDERS");
+    if(label && !files && !folders) live(sock, label, 1);
+    else if(label && !files && folders) {
+        char *end = NULL; long n = strtol(folders, &end, 10); need(*folders && !*end && n == FOLDERS);
+        live(sock, label, FOLDERS);
+    }
+    else if(label && files && !folders && !strcmp(files,"1")) mixed(sock, label, 0);
+    else if(label && files && !folders && !strcmp(files,"rw")) mixed(sock, label, 1);
+    else if(!label && !folders && files && !strcmp(files,"ro")) exact_ro(sock);
+    else if(!label && !folders && files && !strcmp(files,"rw")) exact(sock, 1);
+    else if(!label && !folders && files && !strcmp(files,"many")) many(sock);
+    else {need(!label && !folders && files && !strcmp(files,"1")); exact(sock, 0);}
     /* Stay live until the supervisor stops this exact instance; no successful timeout. */
     struct timeval no_limit = {0}; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&no_limit,sizeof(no_limit))==0);
     char end; ssize_t n; do {n=read(sock,&end,1);} while(n<0 && errno==EINTR);

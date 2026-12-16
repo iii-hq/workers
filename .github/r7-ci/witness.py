@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import resource
 import secrets
 import socket
 import struct
@@ -21,10 +22,25 @@ PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 
               b'05': 'write-request', b'06': 'held-inode-pwrite', b'07': 'refuse-write-b',
               b'08': 'reread-request', b'09': 'reread-b', b'10': 'open-rw-b', b'11': 'refuse-truncate-b',
               b'12': 'refuse-append-b', b'13': 'refuse-chmod-b', b'14': 'refuse-utimes-b',
-              b'15': 'refuse-fallocate-b', b'16': 'refuse-shared-map-b'}
-# exact-files: A RO and B RW on the VM. exact-ro: A and B RO on the jail.
-# exact-rw: A RO and B RW on the jail.
-EXACT = {'exact-files': 'x86_64', 'exact-ro': 'aarch64', 'exact-rw': 'aarch64'}
+              b'15': 'refuse-fallocate-b', b'16': 'refuse-shared-map-b', b'17': 'list-folder',
+              b'18': 'hide-note', b'19': 'read-note', b'20': 'note-request', b'21': 'refuse-note-write',
+              b'22': 'hide-protected', b'23': 'read-file', b'24': 'refuse-write-file',
+              b'25': 'files-request', b'26': 'write-file'}
+# The architectures of each scenario. exact-files: A RO and B RW on the VM.
+# exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail.
+# mixed: one live folder, A RO and B RW in one run. multi-folder: FOLDERS live
+# folders. many-files: RO_FILES read-only and RW_FILES read-write exact files.
+BOTH = ('x86_64', 'aarch64')
+SCENARIOS = {'live-folder': BOTH, 'exact-files': ('x86_64',), 'exact-ro': ('aarch64',),
+             'exact-rw': ('aarch64',), 'mixed': BOTH, 'multi-folder': BOTH, 'many-files': BOTH}
+# The scenarios with a private exact project (execute.py makes it).
+EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'mixed', 'many-files')
+# The caps of one run (owner decision 2026-12-16), equal to peer.c's.
+FOLDERS = 32
+RO_FILES, RW_FILES = 1022, 2
+# The live folders of each scenario that has any.
+LIVE = {'live-folder': 1, 'mixed': 1, 'multi-folder': FOLDERS}
+PLACEMENT_NAME = re.compile(r'notes-[0-9a-f]{32}')
 
 
 def remaining(until):
@@ -152,19 +168,100 @@ def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
     return identity
 
 
+def note_name(n, i, month):
+    """peer.c's names: one folder holds janeiro.csv; folder i of several, janeiro-<i>.csv."""
+    return f'{month}.csv' if n == 1 else f'{month}-{i:02d}.csv'
+
+
+def gets_february(n, i):
+    """After 'N': one folder, or the even folders of several, get a February note."""
+    return n == 1 or i % 2 == 0
+
+
+def placement_names(msg, n):
+    """The harness's publisher placements, in the order it maps them to the guest."""
+    if n == 1:
+        require(isinstance(msg, dict) and set(msg) == {'stage', 'name'} and msg['stage'] == 'placement'
+                and isinstance(msg['name'], str) and PLACEMENT_NAME.fullmatch(msg['name']),
+                'unrecognized live placement')
+        return [msg['name']]
+    names = msg.get('names') if isinstance(msg, dict) else None
+    require(isinstance(msg, dict) and set(msg) == {'stage', 'names'} and msg['stage'] == 'placement'
+            and isinstance(names, list) and len(names) == n
+            and all(isinstance(x, str) and PLACEMENT_NAME.fullmatch(x) for x in names)
+            and len(set(names)) == n, 'unrecognized live placement')
+    return names
+
+
+def unchanged(files):
+    """Bytes, size, mode and owner of each held host file."""
+    for fd, value, meta in files:
+        confirm_bytes(fd, value)
+        require(owner(fd) == meta, 'granted file mode or owner changed')
+
+
+def room_for(n):
+    """The verifier holds every granted file open. Its own soft limit only: the
+    harness started before verify() and keeps the unit's limit."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and soft < n:
+        require(hard == resource.RLIM_INFINITY or hard >= n, 'open file limit below the file cap')
+        resource.setrlimit(resource.RLIMIT_NOFILE, (n, hard))
+
+
+def folder_notes(sock, until, step, publisher_files, folders, jan):
+    """After the peer read each January note: February in the folders that get
+    it, on the same connection. Each publisher keeps exactly its own notes, so
+    nothing crossed from one folder to another."""
+    n = len(folders)
+    feb = [secrets.token_bytes(16) if gets_february(n, i) else None for i in range(n)]
+    for i, (folder, value) in enumerate(zip(folders, feb)):
+        if value is not None:
+            note = open_at(publisher_files, folder, note_name(n, i, 'fevereiro'), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            require(os.write(note, value) == len(value), 'short February write')
+    send_bytes(sock, b'N', until)
+    for value in feb:
+        if value is not None:
+            require(peer_reply(sock, 16, until, step) == value, 'new note not observed on the same connection')
+    step('folder-notes')
+    for i, (folder, first, value) in enumerate(zip(folders, jan, feb)):
+        notes = [(note_name(n, i, 'janeiro'), first)]
+        if value is not None:
+            notes.append((note_name(n, i, 'fevereiro'), value))
+        require(sorted(os.listdir(folder)) == sorted(name for name, _ in notes), 'publisher listing changed')
+        for name, expected in notes:
+            confirm_bytes(open_at(publisher_files, folder, name, os.O_RDONLY), expected)
+    publisher_files.close()  # No verifier fd pins a mount across stop.
+
+
+def held_write(sock, files, stack, request, until, step):
+    """The host replaces B by name; a positional write of more than 2 MiB and
+    its read-back must reach only the original B."""
+    os.rename('b', 'held-b', src_dir_fd=files, dst_dir_fd=files)
+    substitute = secrets.token_bytes(16)
+    replacement = create_file(stack, files, 'b', substitute)
+    payload = secrets.token_bytes(LARGE)
+    send_bytes(sock, request + struct.pack('>I', len(payload)) + payload, until)
+    require(peer_reply(sock, len(payload), until, step) == payload, 'peer did not read back the write')
+    return replacement, substitute, payload
+
+
 def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda _: None):
     # step() names the check in progress (a fixed key), for the failure summary only.
     exact = scenario in EXACT
-    require((exact or scenario == 'live-folder') and exact == (placement is not None), 'wrong scenario')
+    require(scenario in SCENARIOS and exact == (placement is not None), 'wrong scenario')
     arch = os.uname().machine
-    require(arch in ('x86_64', 'aarch64') and (not exact or arch == EXACT[scenario]), 'wrong architecture')
+    require(arch in SCENARIOS[scenario], 'wrong architecture')
     boundary = 'vm' if arch == 'x86_64' else 'jail'
+    folders = LIVE.get(scenario, 0)
     key, seal = 'r7-' + secrets.token_hex(16), secrets.token_hex(16)
     label = 'sealed-canary-' + secrets.token_hex(12)
     with ExitStack() as stack:
         leaf = LeafWitness(delegated_parent())
         stack.callback(leaf.close)
-        project = placement[1] if exact else open_at(stack, None, LIVE_PROJECT, os.O_DIRECTORY)
+        files = placement[1] if exact else None
+        # The worker's workspace: in the live project when the run has a folder.
+        project = open_at(stack, None, LIVE_PROJECT, os.O_DIRECTORY) if folders else files
         os.mkdir(label, mode=0o700, dir_fd=project)
         workspace = open_at(stack, project, label, os.O_DIRECTORY)
         os.mkdir('.iii', mode=0o700, dir_fd=workspace)
@@ -173,27 +270,39 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         guard = create_file(stack, reserved, 'protected-marker', guard_value)
         allow, deny = listen(stack), listen(stack)
         first, second = secrets.token_bytes(16), secrets.token_bytes(16)
-        if exact:
-            a = create_file(stack, project, 'a', first)
-            b = create_file(stack, project, 'b', second)
+        jan = [first] + [secrets.token_bytes(16) for _ in range(folders - 1)] if folders else []
+        modes = []  # (fd, mode and owner) that must hold after the write and after stop
+        if scenario == 'many-files':
+            room_for(RO_FILES + RW_FILES + 256)
+            names = [f'r{i:04d}' for i in range(RO_FILES)] + [f'w{i}' for i in range(RW_FILES)]
+            values = [first] + [secrets.token_bytes(16) for _ in names[1:]]
+            granted = [create_file(stack, files, name, value) for name, value in zip(names, values)]
+            modes = [(fd, owner(fd)) for fd in granted]
+            sibling = create_file(stack, files, 'sibling', guard_value)
+        elif exact:
+            a_value = secrets.token_bytes(16) if folders else first
+            a = create_file(stack, files, 'a', a_value)
+            b = create_file(stack, files, 'b', second)
             b_owner = owner(b)
-            sibling = create_file(stack, project, 'sibling', guard_value)
+            sibling = create_file(stack, files, 'sibling', guard_value)
         mark(71)  # Placement exchange and publisher observation.
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         msg = receive(ctrl, until)
-        if exact:
-            require(msg == {'stage': 'placement'}, 'unexpected exact placement')
-        else:
-            require(isinstance(msg, dict) and set(msg) == {'stage', 'name'} and msg['stage'] == 'placement'
-                    and isinstance(msg['name'], str) and re.fullmatch(r'notes-[0-9a-f]{32}', msg['name']),
-                    'unrecognized live placement')
-            name = msg['name']
+        if folders:
+            placed = placement_names(msg, folders)
             publisher_files = stack.enter_context(ExitStack())
-            folder = open_at(publisher_files, project, name, os.O_DIRECTORY)
-            mounted = check_publisher(folder, project, name)
-            note = open_at(publisher_files, folder, 'janeiro.csv', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            require(os.write(note, first) == len(first), 'short January write')
+            publishers, mounts = [], []
+            for name in placed:
+                folder = open_at(publisher_files, project, name, os.O_DIRECTORY)
+                mounts.append(check_publisher(folder, project, name))
+                publishers.append(folder)
+            for i, (folder, value) in enumerate(zip(publishers, jan)):
+                note = open_at(publisher_files, folder, note_name(folders, i, 'janeiro'),
+                               os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                require(os.write(note, value) == len(value), 'short January write')
+        else:
+            require(msg == {'stage': 'placement'}, 'unexpected exact placement')
         identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))
@@ -204,6 +313,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         require(read_bytes(sock, 16, until) == challenge and peer_reply(sock, 16, until, step) == first,
                 'peer did not observe the authorized original bytes')
         mark(74)  # Scenario effects and negative controls.
+        kept = []  # (fd, bytes) of the exact project, checked again after stop
         if scenario == 'exact-ro':
             # The peer reads B and is refused every write. The host then
             # replaces B by name and writes new bytes into the original B
@@ -227,38 +337,65 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             confirm_bytes(a, first)
             step('unchanged-sibling')
             confirm_bytes(sibling, guard_value)
+        elif scenario == 'many-files':
+            # Each file is its own grant: its own bytes, at its own guest path.
+            for value in values[1:]:
+                require(peer_reply(sock, 16, until, step) == value, 'peer did not read every granted file')
+            # The host replaces each RW file by name; the new bytes must reach
+            # only the original, in place.
+            replacements = []
+            for i in range(RW_FILES):
+                os.rename(f'w{i}', f'held-w{i}', src_dir_fd=files, dst_dir_fd=files)
+                substitute = secrets.token_bytes(16)
+                replacements.append((create_file(stack, files, f'w{i}', substitute), substitute))
+            fresh = [secrets.token_bytes(16) for _ in range(RW_FILES)]
+            send_bytes(sock, b'M' + b''.join(fresh), until)
+            for value in fresh:
+                require(peer_reply(sock, 16, until, step) == value, 'peer did not read back the write')
+            values[RO_FILES:] = fresh
+            step('held-inode-bytes')
+            for fd, value in zip(granted[RO_FILES:], fresh):
+                confirm_bytes(fd, value)
+            step('unchanged-granted')
+            unchanged([(fd, value, meta) for (fd, meta), value in zip(modes, values)])
+            kept = list(zip(granted, values)) + replacements + [(sibling, guard_value)]
+            step('unchanged-replacement')
+            for fd, value in replacements:
+                confirm_bytes(fd, value)
+            step('unchanged-sibling')
+            confirm_bytes(sibling, guard_value)
         elif exact:
+            # exact-files and exact-rw: A was the first reply. mixed: the
+            # folder's January note was; then A and B, the folder's new note,
+            # and the write.
+            if folders:
+                require(peer_reply(sock, 16, until, step) == a_value, 'peer did not observe original RO file')
             require(peer_reply(sock, 16, until, step) == second, 'peer did not observe original RW file')
-            os.rename('b', 'held-b', src_dir_fd=project, dst_dir_fd=project)
-            substitute = secrets.token_bytes(16)
-            replacement = create_file(stack, project, 'b', substitute)
-            payload = secrets.token_bytes(LARGE)
+            if folders:
+                folder_notes(sock, until, step, publisher_files, publishers, jan)
             # On the jail the peer first runs its refusal checks on B; only a
             # peer that ran them answers this request ('w', not 'W').
-            request = b'w' if scenario == 'exact-rw' else b'W'
-            send_bytes(sock, request + struct.pack('>I', len(payload)) + payload, until)
-            require(peer_reply(sock, len(payload), until, step) == payload, 'peer did not read back the write')
+            request = b'w' if boundary == 'jail' else b'W'
+            replacement, substitute, payload = held_write(sock, files, stack, request, until, step)
             step('held-inode-bytes')
             confirm_bytes(b, second[:7] + payload)
-            if scenario == 'exact-rw':
+            if scenario != 'exact-files':
+                modes = [(b, b_owner)]
                 step('unchanged-mode-b')
                 require(owner(b) == b_owner, 'granted file mode or owner changed')
-            kept = [(b, second[:7] + payload), (replacement, substitute), (a, first), (sibling, guard_value)]
+            kept = [(b, second[:7] + payload), (replacement, substitute), (a, a_value), (sibling, guard_value)]
             step('unchanged-replacement')
             confirm_bytes(replacement, substitute)
             step('unchanged-a')
-            confirm_bytes(a, first)
+            confirm_bytes(a, a_value)
             step('unchanged-sibling')
             confirm_bytes(sibling, guard_value)
         else:
-            note = open_at(publisher_files, folder, 'fevereiro.csv', os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            require(os.write(note, second) == len(second), 'short February write')
-            send_bytes(sock, b'N', until)
-            require(read_bytes(sock, 16, until) == second, 'new note not observed on the same connection')
-            require(sorted(os.listdir(folder)) == ['fevereiro.csv', 'janeiro.csv'], 'publisher listing changed')
-            confirm_bytes(open_at(publisher_files, folder, 'janeiro.csv', os.O_RDONLY), first)
-            confirm_bytes(open_at(publisher_files, folder, 'fevereiro.csv', os.O_RDONLY), second)
-            publisher_files.close()  # No verifier fd pins this mount across stop.
+            # live-folder and multi-folder: each folder's January note, then
+            # February in the folders that get it.
+            for value in jan[1:]:
+                require(peer_reply(sock, 16, until, step) == value, 'peer did not observe each folder note')
+            folder_notes(sock, until, step, publisher_files, publishers, jan)
         step('unchanged-guard')
         confirm_bytes(guard, guard_value)
         step('deny-listener')
@@ -287,9 +424,9 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             step('unchanged-after-stop')
             for fd, value in kept + [(guard, guard_value)]:
                 confirm_bytes(fd, value)
-            if scenario == 'exact-rw':
-                require(owner(b) == b_owner, 'granted file mode or owner changed')
-        else:
+            for fd, meta in modes:
+                require(owner(fd) == meta, 'granted file mode or owner changed')
+        for name, mounted in zip(placed if folders else [], mounts if folders else []):
             try:
                 uncovered = open_at(stack, project, name, os.O_DIRECTORY)
             except FileNotFoundError:

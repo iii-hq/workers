@@ -12,15 +12,22 @@ plan() {
     # Exact files on the jail: A and B read-only, or A read-only and B read-write.
     aarch64:exact-ro) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_ro;;
     aarch64:exact-rw) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_rw;;
+    # N mounts in one run, on both boundaries (witness.py): a live folder with
+    # an RO and an RW exact file; 32 live folders; 1024 exact files (the caps).
+    x86_64:mixed|aarch64:mixed) echo worker_vm::sealed_start::platform_tests::selected_managed_mixed;;
+    x86_64:multi-folder|aarch64:multi-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_multi_folder;;
+    x86_64:many-files|aarch64:many-files) echo worker_vm::sealed_start::platform_tests::selected_managed_many_files;;
     *) return 1;;
   esac
 }
+# The lanes with a live folder: the product's publisher mounts each one.
+has_folder() { [[ $1 == live-folder || $1 == mixed || $1 == multi-folder ]]; }
 image_packages() {
   local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve)
   case "$1" in
     # fusermount3 for the publisher mount; the product serves FUSE itself.
-    live-folder) packages+=(fuse3);;
-    exact-files|exact-ro|exact-rw) ;;
+    live-folder|mixed|multi-folder) packages+=(fuse3);;
+    exact-files|exact-ro|exact-rw|many-files) ;;
     *) return 1;;
   esac
   printf '%s\n' "${packages[@]}"
@@ -104,7 +111,7 @@ audit=$(chroot "$r" /usr/bin/dpkg --audit)
 if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
 printf 'R7 image stage: package database clean\n'
 stage=publisher-config
-if [[ $scenario == live-folder ]]; then echo user_allow_other > "$r/etc/fuse.conf"; fi
+if has_folder "$scenario"; then echo user_allow_other > "$r/etc/fuse.conf"; fi
 # A booted host gets /etc/mtab from systemd-tmpfiles (debian.conf). Package
 # configuration above had no /proc, so tmpfiles did not run. A non-root
 # `fusermount3 -u` reads /etc/mtab to find the caller's mount.
@@ -172,10 +179,10 @@ accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax
 [[ $arch == x86_64 ]] || accept_props+=(-p ProtectKernelTunables=no -p ProtectProc=default)
 devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
-# live-folder: the product's publisher (x86_64) and the jail launcher's read
-# view (aarch64). exact-ro and exact-rw: the jail launcher's stage per file.
-# The VM's exact files go through the guest kernel instead.
-if [[ $scenario == live-folder || $scenario == exact-ro || $scenario == exact-rw ]]; then
+# A live folder: the product's publisher, on both boundaries. The jail: also
+# the launcher's read view and its stages for exact files. The VM's exact
+# files go through the guest kernel instead.
+if has_folder "$scenario" || [[ $arch != x86_64 ]]; then
   devices+=(/dev/fuse)
 fi
 device_props=()

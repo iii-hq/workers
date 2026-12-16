@@ -18,15 +18,24 @@ phase=62
 mount -t tmpfs -o "size=64m,nodev,nosuid,noexec,mode=0700,uid=$uid,gid=$gid" tmpfs /iii-note-state
 mkdir -p /run/r7
 mount -t tmpfs -o "size=1g,nodev,nosuid,mode=0700,uid=$uid,gid=$gid" tmpfs /run/r7
-if [[ $scenario == live-folder ]]; then
+# A live folder (the publisher's project) and exact files (execute.py's
+# project in /dev/shm); the mixed lane has both.
+case $scenario in
+ live-folder|multi-folder) folder=1 exact=0;;
+ mixed) folder=1 exact=1;;
+ exact-files|exact-ro|exact-rw|many-files) folder=0 exact=1;;
+ *) exit 1;;
+esac
+if (( folder )); then
  mount -t tmpfs -o "size=256m,nodev,nosuid,noexec,mode=0711,uid=$uid,gid=$gid" tmpfs /iii-note-project
  [[ -u /usr/bin/fusermount3 && -c /dev/fuse ]]
  # Keep setuid FUSE delegation available, not general-purpose setuid tools.
-else
+fi
+if (( exact )); then
  mkdir -p /dev/shm
  mount -t tmpfs -o size=256m,nodev,nosuid,noexec,mode=1777 tmpfs /dev/shm
- # The jail launcher mounts each exact file itself (no setuid helper).
- [[ ( $scenario != exact-ro && $scenario != exact-rw ) || -c /dev/fuse ]]
+ # The jail launcher mounts the exact files itself (no setuid helper).
+ [[ $(uname -m) == x86_64 || -c /dev/fuse ]]
 fi
 phase=63
 cd /

@@ -48,9 +48,11 @@ r7_accept_checks=(
   ineligible-disposable-exact-project invalid-evidence-metadata invalid-evidence-metadata-length
   invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
   new-note-not-observed-on-the-same-connection no-definite-child-exit
-  no-live-observation-before-stop no-unique-mount-id original-processes-or-sealed-leaf-survived-stop
-  peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
+  no-live-observation-before-stop no-unique-mount-id open-file-limit-below-the-file-cap
+  original-processes-or-sealed-leaf-survived-stop
+  peer-did-not-observe-each-folder-note peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
   peer-did-not-observe-the-authorized-original-bytes peer-did-not-read-back-the-write
+  peer-did-not-read-every-granted-file
   peer-did-not-read-the-granted-object-again peer-reported-a-failed-step peer-survived-stop
   publisher-is-not-a-distinct-fuse-mount publisher-listing-changed publisher-was-not-empty
   publisher-was-not-removed
@@ -75,8 +77,10 @@ r7_accept_steps=(
   refuse-write-b reread-request reread-b
   open-rw-b refuse-truncate-b refuse-append-b refuse-chmod-b refuse-utimes-b
   refuse-fallocate-b refuse-shared-map-b
-  held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-replacement unchanged-a unchanged-sibling
-  unchanged-guard deny-listener leaf-alive unchanged-after-stop
+  list-folder hide-note read-note note-request refuse-note-write hide-protected
+  read-file refuse-write-file files-request write-file
+  held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
+  unchanged-sibling folder-notes unchanged-guard deny-listener leaf-alive unchanged-after-stop
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on

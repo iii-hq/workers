@@ -40,6 +40,30 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
+          - label: 'Mixed folder and files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: mixed
+          - label: 'Mixed folder and files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: mixed
+          - label: '32 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: multi-folder
+          - label: '32 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: multi-folder
+          - label: '1024 files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '1024 files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
     defaults:
       run:
         shell: bash
@@ -115,6 +139,30 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
+          - label: 'Mixed folder and files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: mixed
+          - label: 'Mixed folder and files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: mixed
+          - label: '32 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: multi-folder
+          - label: '32 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: multi-folder
+          - label: '1024 files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '1024 files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
     defaults:
       run:
         shell: bash

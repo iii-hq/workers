@@ -85,9 +85,9 @@ def main(scenario, case, *, mark, facts=None):
     facts = Facts() if facts is None else facts
     # /infra contains only reviewed, base-owned verifier code. -I excludes cwd.
     sys.path.insert(0, '/infra')
-    from witness import EXACT, verify
+    from witness import EXACT, SCENARIOS, verify
     from observations import Check
-    if os.getuid() == 0 or os.getgroups() or scenario not in ('live-folder', *EXACT):
+    if os.getuid() == 0 or os.getgroups() or scenario not in SCENARIOS:
         raise Check('unexpected acceptance identity or scenario')
     env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR',
                                         'SEALED_TEST_ADAPTER', 'SEALED_TEST_PEER')}

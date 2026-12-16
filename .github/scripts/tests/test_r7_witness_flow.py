@@ -263,7 +263,7 @@ class Flow(unittest.TestCase):
 
     def test_live_same_connection_creation_and_stop(self):
         self.flow('live-folder')
-        self.assertEqual(self.steps, ['unchanged-guard', 'deny-listener', 'leaf-alive'])
+        self.assertEqual(self.steps, ['folder-notes', 'unchanged-guard', 'deny-listener', 'leaf-alive'])
 
     def test_exact_original_object_and_stop(self):
         self.flow('exact-files')
@@ -343,7 +343,8 @@ class Flow(unittest.TestCase):
         inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
                                    'SEALED_TEST_PEER'), 'x')
         for scenario, placed in [('exact-files', True), ('exact-ro', True), ('exact-rw', True),
-                                 ('live-folder', False), ('exact-wo', None), ('', None)]:
+                                 ('mixed', True), ('many-files', True), ('live-folder', False),
+                                 ('multi-folder', False), ('exact-wo', None), ('many', None), ('', None)]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 label = os.path.join(tmp, 'r7-label')
                 os.mkdir(label, 0o700)
@@ -392,6 +393,263 @@ class Flow(unittest.TestCase):
                     right.recv(1)  # Nothing was sent.
 
 
+MIXED_CODES = [b'17', b'18', b'19', b'01', b'02', b'03', b'04', b'20', b'21', b'22', b'05', b'06']
+MULTI_CODES = [b'17', b'18', b'19', b'20', b'21', b'22']
+MANY_CODES = [b'23', b'24', b'04', b'25', b'26']
+
+
+class NMounts(unittest.TestCase):
+    """mixed, multi-folder and many-files: the verifier against a simulated
+    harness and peer that follow the contract; no VM, FUSE or mount."""
+
+    def flow(self, scenario, machine, fail=None, tamper=None, placement=None):
+        # fail: a peer.c frame code, sent where that step first runs. tamper:
+        # see each test. placement: a function that changes the harness's
+        # placement frame.
+        deadline = time.monotonic() + 30
+        n = w.LIVE.get(scenario, 0)
+        exact = scenario in w.EXACT
+        jail = machine == 'aarch64'
+        failures = []
+        self.phases, self.steps = [], []
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            live, files = Path(tmp) / 'live', Path(tmp) / 'exact'
+            live.mkdir()
+            files.mkdir()
+            project = os.open(files, os.O_DIRECTORY)
+            stack.callback(os.close, project)
+            left, right = socket.socketpair()
+            stack.enter_context(left)
+
+            class Failed(Exception):
+                pass
+
+            def subject():
+                try:
+                    with right, ExitStack() as child:
+                        begin = w.receive(right, deadline)
+                        vm = hashlib.sha256(begin['state_key'].encode()).hexdigest()[:32]
+                        run = {'vm_id': vm, 'instance': 17, 'seal_id': begin['seal_id']}
+                        names = [f'notes-{i + 1:032x}' for i in range(n)]
+                        for name in names:
+                            (live / name).mkdir()
+                        message = {'stage': 'placement'}
+                        if n == 1:
+                            message['name'] = names[0]
+                        elif n:
+                            message['names'] = names
+                        w.send(right, placement(message) if placement else message, deadline)
+                        self.assertEqual(w.receive(right, deadline), {'stage': 'start'})
+                        w.send(right, {'stage': 'started', 'boundary': 'jail' if jail else 'vm', 'run': run}, deadline)
+                        stream = child.enter_context(socket.create_connection(('127.0.0.1', begin['allow_port']), 2))
+                        w.send_bytes(stream, w.read_bytes(stream, 16, deadline), deadline)
+
+                        def at(code):
+                            # Like need() in peer.c: the frame, then read until the verifier closes.
+                            if code == fail:
+                                w.send_bytes(stream, w.PEER_FAILED + fail, deadline)
+                                stream.shutdown(socket.SHUT_WR)
+                                while stream.recv(65536):
+                                    pass
+                                raise Failed
+
+                        def reply(path):
+                            w.send_bytes(stream, path.read_bytes(), deadline)
+
+                        def folder(i):  # The guest's /notas or /notas-<i>: placement i.
+                            return live / names[i]
+
+                        def before():
+                            for i in range(n):
+                                at(b'17'); at(b'18'); at(b'19')
+                                j = (i + 1) % n if tamper == 'cross' else i
+                                reply(folder(j) / w.note_name(n, j, 'janeiro'))
+
+                        def after():
+                            at(b'20')
+                            self.assertEqual(w.read_bytes(stream, 1, deadline), b'N')
+                            for i in range(n):
+                                at(b'17'); at(b'21' if w.gets_february(n, i) else b'18'); at(b'21')
+                            at(b'22')
+                            if tamper == 'leak':  # Another folder's note shows up in this publisher.
+                                (folder(n - 1) / w.note_name(max(n, 2), 0, 'fevereiro')).write_bytes(b'x' * 16)
+                            for i in range(n):
+                                if w.gets_february(n, i):
+                                    at(b'19')
+                                    reply(folder(i) / w.note_name(n, i, 'fevereiro'))
+
+                        def write_b(original):
+                            at(b'05')
+                            self.assertEqual(w.read_bytes(stream, 1, deadline), b'w' if jail else b'W')
+                            size, = struct.unpack('>I', w.read_bytes(stream, 4, deadline))
+                            data = w.read_bytes(stream, size, deadline)
+                            at(b'06')
+                            original.seek(7); original.write(data)
+                            original.seek(7); data = original.read()
+                            if tamper == 'mode':
+                                os.fchmod(original.fileno(), 0o644)
+                            w.send_bytes(stream, data, deadline)
+
+                        if scenario == 'mixed':
+                            original = child.enter_context((files / 'b').open('r+b', buffering=0))
+                            before()
+                            at(b'01'); reply(files / 'a')
+                            at(b'02'); reply(files / 'b')
+                            at(b'03'); at(b'04')
+                            for code in JAIL_RW_CHECKS if jail else []:
+                                at(code)
+                            after()
+                            write_b(original)
+                        elif scenario == 'multi-folder':
+                            before()
+                            after()
+                        else:
+                            paths = [files / f'r{i:04d}' for i in range(w.RO_FILES)] + \
+                                    [files / f'w{i}' for i in range(w.RW_FILES)]
+                            held = [child.enter_context(p.open('r+b', buffering=0)) for p in paths[w.RO_FILES:]]
+                            for i, path in enumerate(paths):
+                                at(b'23')
+                                reply(paths[1] if tamper == 'swap' and i == 0 else path)
+                            at(b'24'); at(b'04'); at(b'25')
+                            self.assertEqual(w.read_bytes(stream, 1, deadline), b'M')
+                            fresh = w.read_bytes(stream, 16 * w.RW_FILES, deadline)
+                            for i, original in enumerate(held):
+                                at(b'26')
+                                target = (files / f'w{i}').open('r+b', buffering=0) if tamper == 'by-name' \
+                                    else original
+                                target.seek(0); target.write(fresh[16 * i:16 * i + 16])
+                                target.seek(0); back = target.read(16)
+                                if target is not original:
+                                    target.close()
+                                w.send_bytes(stream, back, deadline)
+                            if tamper == 'ro':
+                                paths[5].write_bytes(b'x' * 16)
+                            elif tamper == 'mode':
+                                os.chmod(paths[5], 0o644)
+                            elif tamper == 'replacement':
+                                (files / 'w1').write_bytes(b'x' * 16)
+                        if tamper == 'deny':
+                            socket.create_connection(('127.0.0.1', begin['deny_port']), 2).close()
+                        self.assertEqual(w.receive(right, deadline), dict(stage='stop', vm_id=vm, instance=17))
+                        stream.close()
+                        if tamper == 'after-stop':
+                            (files / ('a' if scenario == 'mixed' else 'r0003')).write_bytes(b'x' * 16)
+                        for name in names:
+                            for note in (live / name).iterdir():
+                                note.unlink()
+                            (live / name).rmdir()
+                        w.send(right, dict(stage='stopped', vm_id=vm, instance=17, state='stopped',
+                                           exit_code=0, signal=None), deadline)
+                        self.assertEqual(w.receive(right, deadline), {'stage': 'verified'})
+                except Failed:
+                    pass
+                except Exception as e:
+                    failures.append(e)
+            worker = threading.Thread(target=subject, daemon=True)
+            worker.start()
+            mounts = iter(range(1000, 2000))
+            with patch.object(w, 'LIVE_PROJECT', str(live)), patch.object(w, 'LeafWitness', InertLeaf), \
+                 patch.object(w, 'delegated_parent', return_value=Path(tmp)), \
+                 patch.object(w, 'check_publisher', side_effect=lambda *_: next(mounts)), \
+                 patch.object(os, 'uname', return_value=SimpleNamespace(machine=machine)):
+                try:
+                    w.verify(scenario, left, (str(files), project) if exact else None, deadline,
+                             mark=self.phases.append, step=self.steps.append)
+                finally:
+                    left.close()
+                    worker.join(10)
+            self.assertEqual(self.phases, [71, 72, 78, 79, 80, 81, 73, 74, 75, 76])
+            self.assertFalse(worker.is_alive())
+            if failures:
+                raise failures[0]
+
+    def test_each_lane_runs_on_both_boundaries(self):
+        expected = {
+            'mixed': ['folder-notes', 'held-inode-bytes', 'unchanged-mode-b', 'unchanged-replacement', 'unchanged-a',
+                      'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop'],
+            'multi-folder': ['folder-notes', 'unchanged-guard', 'deny-listener', 'leaf-alive'],
+            'many-files': ['held-inode-bytes', 'unchanged-granted', 'unchanged-replacement', 'unchanged-sibling',
+                           'unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop'],
+        }
+        for scenario, steps in expected.items():
+            for machine in ('x86_64', 'aarch64'):
+                with self.subTest(scenario=scenario, machine=machine):
+                    self.flow(scenario, machine)
+                    self.assertEqual(self.steps, steps)
+
+    def test_a_peer_failure_frame_names_only_its_fixed_step(self):
+        for scenario, machine, codes in [('mixed', 'x86_64', MIXED_CODES),
+                                         ('mixed', 'aarch64', MIXED_CODES[:7] + JAIL_RW_CHECKS + MIXED_CODES[7:]),
+                                         ('multi-folder', 'aarch64', MULTI_CODES),
+                                         ('many-files', 'x86_64', MANY_CODES)]:
+            for code in codes:
+                key = w.PEER_STEPS[code]
+                with self.subTest(scenario=scenario, machine=machine, code=code):
+                    with self.assertRaisesRegex(obs.Check, '^peer reported a failed step$'):
+                        self.flow(scenario, machine, fail=code)
+                    # In the mixed lane the folder's new note comes before the write.
+                    late = scenario == 'mixed' and key in ('write-request', 'held-inode-pwrite')
+                    self.assertEqual(self.steps, ['folder-notes', key] if late else [key])
+                    first = key in ('list-folder', 'hide-note', 'read-note', 'read-file')
+                    self.assertEqual(self.phases[-1], 73 if first else 74)
+
+    def test_a_wrong_view_or_a_changed_host_file_names_the_check(self):
+        for scenario, machine, tamper, message, step, phase in [
+            ('multi-folder', 'x86_64', 'cross', 'peer did not observe the authorized original bytes', None, 73),
+            ('multi-folder', 'aarch64', 'leak', 'publisher listing changed', 'folder-notes', 74),
+            ('mixed', 'aarch64', 'leak', 'publisher listing changed', 'folder-notes', 74),
+            ('mixed', 'x86_64', 'mode', 'granted file mode or owner changed', 'unchanged-mode-b', 74),
+            ('mixed', 'aarch64', 'after-stop', 'witness bytes changed', 'unchanged-after-stop', 76),
+            ('mixed', 'x86_64', 'deny', 'unlisted listener received traffic', 'deny-listener', 74),
+            ('many-files', 'x86_64', 'swap', 'peer did not observe the authorized original bytes', None, 73),
+            ('many-files', 'aarch64', 'by-name', 'witness bytes changed', 'held-inode-bytes', 74),
+            ('many-files', 'x86_64', 'ro', 'witness bytes changed', 'unchanged-granted', 74),
+            ('many-files', 'aarch64', 'mode', 'granted file mode or owner changed', 'unchanged-granted', 74),
+            ('many-files', 'x86_64', 'replacement', 'witness bytes changed', 'unchanged-replacement', 74),
+            ('many-files', 'aarch64', 'after-stop', 'witness bytes changed', 'unchanged-after-stop', 76),
+        ]:
+            with self.subTest(scenario=scenario, machine=machine, tamper=tamper):
+                with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                    self.flow(scenario, machine, tamper=tamper)
+                self.assertEqual(self.steps[-1] if self.steps else None, step)
+                self.assertEqual(self.phases[-1], phase)
+
+    def test_the_multi_folder_placement_names_each_folder_once(self):
+        for label, change in [('one name', lambda m: {'stage': 'placement', 'name': m['names'][0]}),
+                              ('one short', lambda m: {**m, 'names': m['names'][:-1]}),
+                              ('one more', lambda m: {**m, 'names': m['names'] + ['notes-' + 'f' * 32]}),
+                              ('twice', lambda m: {**m, 'names': m['names'][:-1] + m['names'][:1]}),
+                              ('not a name', lambda m: {**m, 'names': m['names'][:-1] + ['../notes']}),
+                              ('not a list', lambda m: {**m, 'names': ','.join(m['names'])}),
+                              ('extra key', lambda m: {**m, 'name': m['names'][0]})]:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(obs.Check, '^unrecognized live placement$'):
+                    self.flow('multi-folder', 'x86_64', placement=change)
+                self.assertEqual(self.phases, [71])
+        with self.assertRaisesRegex(obs.Check, '^unrecognized live placement$'):
+            self.flow('mixed', 'aarch64', placement=lambda m: {'stage': 'placement', 'names': [m['name']]})
+
+    def test_the_verifier_raises_only_its_own_open_file_limit(self):
+        need = w.RO_FILES + w.RW_FILES + 256
+        for limits, expected, message in [((1024, 524288), (need, 524288), None),
+                                          ((4096, 524288), None, None),
+                                          ((1024, 1100), None, 'open file limit below the file cap')]:
+            with self.subTest(limits=limits), patch.object(w.resource, 'getrlimit', return_value=limits), \
+                 patch.object(w.resource, 'setrlimit') as setrlimit:
+                if message:
+                    with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                        w.room_for(need)
+                else:
+                    w.room_for(need)
+                if expected:
+                    setrlimit.assert_called_once_with(w.resource.RLIMIT_NOFILE, expected)
+                else:
+                    setrlimit.assert_not_called()
+        # The harness starts before verify(), so it keeps the unit's limit.
+        execute = (INFRA / 'execute.py').read_text()
+        self.assertLess(execute.index('subprocess.Popen('), execute.index('verify(scenario, observer'))
+
+
 class PeerFrame(unittest.TestCase):
     """The reviewed peer.c failure path, built with the host compiler: no VM."""
 
@@ -400,29 +658,97 @@ class PeerFrame(unittest.TestCase):
         names = re.search(r'enum \{ NO_STEP, ([A-Z_, ]+) \};', source).group(1).split(', ')
         self.assertEqual([n.lower().replace('_', '-') for n in names], list(w.PEER_STEPS.values()))
         self.assertEqual(list(w.PEER_STEPS), [f'{i:02d}'.encode() for i in range(1, len(names) + 1)])
-        def steps(body):
-            return re.findall(r'step = ([A-Z_]+);', body)
-        contract = steps(source[source.index('static void contract_b('):source.index('static void exact(')])
-        rw = steps(source[source.index('static void exact('):source.index('static void exact_ro(')])
-        ro = steps(source[source.index('static void exact_ro('):source.index('int main(')])
-        self.assertEqual(contract, names[9:])
-        self.assertEqual(rw, names[:6] + ['NO_STEP'])
+        def steps(start, end):
+            return re.findall(r'step = ([A-Z_]+);', source[source.index(start):source.index(end)])
+        contract = steps('static void contract_b(', 'static void read_ab(')
+        read_ab = steps('static void read_ab(', 'static void write_b(')
+        write_b = steps('static void write_b(', 'static void exact(')
+        ro = steps('static void exact_ro(', 'static void file_path(')
+        before = steps('static void folders_before(', 'static void folders_after(')
+        after = steps('static void folders_after(', 'static void live(')
+        many = steps('static void many(', 'int main(')
+        self.assertEqual(contract, names[9:16])
+        self.assertEqual(read_ab, names[:4])
+        self.assertEqual(write_b, ['WRITE_REQUEST', 'HELD_INODE_PWRITE', 'NO_STEP'])
         self.assertEqual(ro, ['READ_A', 'READ_B', 'REFUSE_WRITE_A', 'REFUSE_WRITE_B', 'HIDE_SIBLING',
                               'REREAD_REQUEST', 'REREAD_B', 'NO_STEP'])
-        self.assertEqual(set(contract) | set(rw[:-1]) | set(ro[:-1]), set(names))
-        # Only the exact lanes name steps (after the declaration); the live peer never sends a frame.
-        self.assertEqual(steps(source), ['NO_STEP'] + contract + rw + ro)
-        # The jail's RW lane runs the refusal checks and asks with 'w'; the VM lane is as before.
+        self.assertEqual(before, ['LIST_FOLDER', 'HIDE_NOTE', 'READ_NOTE', 'NO_STEP'])
+        self.assertEqual(after, ['NOTE_REQUEST', 'LIST_FOLDER', 'REFUSE_NOTE_WRITE', 'HIDE_NOTE', 'REFUSE_NOTE_WRITE',
+                                 'HIDE_PROTECTED', 'READ_NOTE', 'NO_STEP'])
+        self.assertEqual(many, ['READ_FILE', 'REFUSE_WRITE_FILE', 'HIDE_SIBLING', 'FILES_REQUEST', 'WRITE_FILE',
+                                'NO_STEP'])
+        named = set(contract + read_ab + write_b + ro + before + after + many) - {'NO_STEP'}
+        self.assertEqual(named, set(names))
+        # Every step is set in one of these functions (after the declaration).
+        self.assertEqual(len(re.findall(r'step = ([A-Z_]+);', source)),
+                         1 + len(contract + read_ab + write_b + ro + before + after + many))
+        # The jail's RW checks and its 'w' request; the composed lanes.
         self.assertIn('if (jail) contract_b();', source)
         self.assertIn("need(event==(jail ? 'w' : 'W'));", source)
-        self.assertIn('else if(!label && files && !strcmp(files,"rw")) exact(sock, 1);', source)
-        self.assertIn('else {need(!label && files && !strcmp(files,"1")); exact(sock, 0);}', source)
+        self.assertIn('static void exact(int sock, int jail) { read_ab(sock, jail); write_b(sock, jail); }', source)
+        self.assertIn('folders_before(sock, 1); read_ab(sock, jail); folders_after(sock, 1, marker); '
+                      'write_b(sock, jail);', source)
+        self.assertIn('folders_before(sock, n); folders_after(sock, n, marker);', source)
+
+    def test_the_peer_selects_each_lane_from_the_harness_env(self):
+        source = (INFRA / 'peer.c').read_text()
+        main = source[source.index('int main('):]
+        for line in ['if(label && !files && !folders) live(sock, label, 1);',
+                     'else if(label && !files && folders) {',
+                     'need(*folders && !*end && n == FOLDERS);',
+                     'live(sock, label, FOLDERS);',
+                     'else if(label && files && !folders && !strcmp(files,"1")) mixed(sock, label, 0);',
+                     'else if(label && files && !folders && !strcmp(files,"rw")) mixed(sock, label, 1);',
+                     'else if(!label && !folders && files && !strcmp(files,"ro")) exact_ro(sock);',
+                     'else if(!label && !folders && files && !strcmp(files,"rw")) exact(sock, 1);',
+                     'else if(!label && !folders && files && !strcmp(files,"many")) many(sock);',
+                     'else {need(!label && !folders && files && !strcmp(files,"1")); exact(sock, 0);}']:
+            self.assertIn(line, main)
+
+    def test_the_peer_and_the_verifier_share_the_caps_and_names(self):
+        source = (INFRA / 'peer.c').read_text()
+        caps = re.search(r'enum \{ FOLDERS = (\d+), RO_FILES = (\d+), RW_FILES = (\d+), PATH_SIZE = 64 \};', source)
+        self.assertEqual(tuple(map(int, caps.groups())), (w.FOLDERS, w.RO_FILES, w.RW_FILES))
+        # The owner's caps: 32 folders and 1024 exact files per run.
+        self.assertEqual((w.FOLDERS, w.RO_FILES + w.RW_FILES), (32, 1024))
+        self.assertEqual(w.LIVE, {'live-folder': 1, 'mixed': 1, 'multi-folder': 32})
+        # peer.c's names, as the verifier writes them.
+        for line in ['snprintf(out, PATH_SIZE, "/notas") : snprintf(out, PATH_SIZE, "/notas-%02d", i)',
+                     'snprintf(out, PATH_SIZE, "%s.csv", month) : snprintf(out, PATH_SIZE, "%s-%02d.csv", month, i)',
+                     'static int february(int n, int i) { return n == 1 || i % 2 == 0; }',
+                     'rw ? snprintf(out, PATH_SIZE, "/data/w%d", i) : snprintf(out, PATH_SIZE, "/data/r%04d", i)']:
+            self.assertIn(line, source)
+        self.assertEqual([w.note_name(1, 0, 'janeiro'), w.note_name(32, 7, 'fevereiro')],
+                         ['janeiro.csv', 'fevereiro-07.csv'])
+        self.assertEqual([i for i in range(32) if w.gets_february(32, i)], list(range(0, 32, 2)))
+        self.assertTrue(w.gets_february(1, 0))
+        # A name plus the folder number fits peer.c's PATH_SIZE.
+        self.assertLess(len('/notas-31/fevereiro-31.csv'), 64)
+
+    def test_the_many_files_peer_checks_each_file(self):
+        source = (INFRA / 'peer.c').read_text()
+        body = source[source.index('static void many('):source.index('int main(')]
+        self.assertEqual(re.findall(r'need\((.*?)\);(?:\s|$)', body), [
+            "event=='M'",
+            'fd >= 0',
+            'pwrite(fd, fresh[i], sizeof(back), 0) == (ssize_t)sizeof(back)',
+            'pread(fd, back, sizeof(back), 0) == (ssize_t)sizeof(back)',
+            'close(fd) == 0',
+        ])
+        self.assertIn('for (int i = 0; i < RO_FILES; i++) { step = REFUSE_WRITE_FILE; file_path(path, 0, i); '
+                      'refused(path, O_WRONLY); }', body)
+        self.assertIn('step = HIDE_SIBLING; hidden("/data/sibling");', body)
+        after = source[source.index('static void folders_after('):source.index('static void live(')]
+        self.assertIn('refused(made, O_CREAT | O_EXCL | O_WRONLY);', after)
+        self.assertIn('if (february(n, i)) { step = REFUSE_NOTE_WRITE; refused(path, O_WRONLY); }', after)
+        self.assertIn('else { step = HIDE_NOTE; hidden(path); }', after)
+        self.assertIn('step = HIDE_PROTECTED; hidden(marker);', after)
 
     def test_the_jail_rw_peer_checks_each_refusal(self):
         # No runtime test: it needs a user namespace or a FUSE mount. Pin the
         # statements instead, so a dropped or weakened check fails here.
         source = (INFRA / 'peer.c').read_text()
-        body = source[source.index('static void contract_b('):source.index('static void exact(')]
+        body = source[source.index('static void contract_b('):source.index('static void read_ab(')]
         self.assertEqual(re.findall(r'need\((.*?)\);(?:\s|$)', body), [
             'fd >= 0',
             'truncating == -1 && beyond(errno)',
