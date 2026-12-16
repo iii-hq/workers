@@ -4,14 +4,13 @@ use std::io::{self, Read, Write};
 
 pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
-// Internal launcher-only variant, never accepted as a file descriptor number.
+// Refused by the launcher since `FOLDERS_V2` and `EXACT_V3`. Kept only for
+// the host's old one-folder and one-stage-per-file words: remove when the
+// host sends `view_args`.
 pub const FILTERED: &str = "filtered-read-v1";
-// `exact-files-v2:<modes>`: one private FUSE stage per exact file. `<modes>`
-// is `ro` or `rw` per slot, in slot order, joined by commas (1 to 64).
 pub const EXACT: &str = "exact-files-v2";
-// Frozen for R7 N mounts (TODO(A): parse and serve these, then remove
-// FILTERED and EXACT). The view tail is zero, one or two words, in this order:
-// `folders-v2:<K>` (1 to MAX_FOLDERS) for the one folders stage, then
+// The view tail is zero, one or two words, in this order: `folders-v2:<K>`
+// (1 to MAX_FOLDERS) for the one folders stage, then
 // `exact-files-v3:<modes>` (1 to MAX_EXACT_FILES) for the one files stage.
 pub const FOLDERS_V2: &str = "folders-v2";
 pub const EXACT_V3: &str = "exact-files-v3";
@@ -121,7 +120,7 @@ pub fn exact_modes(read_only: &[bool]) -> String {
     words.join(",")
 }
 
-/// Strict: 1 to 64 items, each `ro` or `rw`; nothing else.
+/// Strict: 1 to `MAX_EXACT_FILES` items, each `ro` or `rw`; nothing else.
 pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
     let read_only = modes
         .split(',')
@@ -131,7 +130,9 @@ pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    (1..=64).contains(&read_only.len()).then_some(read_only)
+    (1..=iii_supervisor::sealed_gate::MAX_EXACT_FILES)
+        .contains(&read_only.len())
+        .then_some(read_only)
 }
 
 /// The launcher's view tail for `folders` read-only folders and exact files
@@ -195,13 +196,13 @@ mod tests {
             vec![true],
             vec![false],
             vec![true, false, true],
-            vec![false; 64],
+            vec![false; 1024],
         ] {
             let text = exact_modes(&modes);
             assert_eq!(parse_exact_modes(&text), Some(modes));
         }
         assert_eq!(exact_modes(&[true, false]), "ro,rw");
-        let many = vec!["ro"; 65].join(",");
+        let many = vec!["ro"; 1025].join(",");
         for bad in [
             "", ",", "ro,", ",ro", "ro,,rw", "RO", "r", "rwx", "ro rw", " ro", "1", &many,
         ] {
