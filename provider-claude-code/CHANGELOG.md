@@ -253,10 +253,16 @@
   person's (a permission dialog, any other dialog, one whose footer a hint
   such as "ctrl+d again to cancel" took, its options numbered or not, as
   the account question's "❯ Go Back": a prompt is one whose box closes
-  right under it, Claude Code's mode and status lines below; or its
-  spinner right over the prompt's box, "✻ Working… (esc to interrupt)", as
-  work began after the listing, not a transcript line or a draft quoting
-  those words), its sub-agents counted again once the terminal is read
+  under it, right under it or under more lines of a draft, several lines
+  or one a narrow pane wraps, when the box's frame is right over it,
+  Claude Code's mode and status lines below; or Claude Code at work, as
+  work began after the listing: its running spinner over the prompt's
+  box, tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
+  ↓ 110.0k tokens)", read from Claude Code 2.1.348 and the tmux worker's
+  screen, where "esc to interrupt" is only in the footer), or "esc to
+  interrupt" in the footer under the box, which a narrow pane may cut;
+  not a transcript line or a draft quoting those words), its sub-agents
+  counted again once the terminal is read
   (those Claude Code reported started, not one still being set up, that
   wrote to their transcript within 10 minutes): a terminal that shows nothing
   yet, or cannot be read, is looked at again, and the restart holds at the
@@ -276,19 +282,27 @@
   at work before), or did not list the session, says that rather than that
   Claude Code is at work, and so does
   one whose session could not be stopped. tmux not answering the restart's
-  question in time is asked once more. A Stop while the launch decides,
-  tmux is asked (for the account at a restart, or for a pinned account's
-  folder at any turn's start, the start after a trust card included, even
-  when tmux answers), the launch waits for another of the conversation's,
-  Claude Code's daemon is asked whether the session runs, Claude Code
-  stops (its `claude stop` still pending, for the restart or for any
-  turn's: another model, another folder) or the restart moves the
-  conversation to its account's folder ends the turn cancelled at once,
-  not failed nor after the Stop's grace (each step still runs to its end,
-  and one that fails after the Stop does not fail the turn), and starts
-  nothing: the session is left stopped, and the next turn starts Claude
-  Code as any. The turn is checked again before anything of the session
-  changes and right before Claude Code starts. A restart with no session to stop that
+  question in time is asked once more, within the wait: a launch that
+  gets to the restart after it does not ask, and one whose question gets
+  no answer by then is not asked again; both hold as late. A Stop while
+  the launch decides, tmux is asked (for the account at a restart, or for
+  a pinned account's folder at any turn's start, the start after a trust
+  card included, even when tmux answers), the launch waits for another of
+  the conversation's, Claude Code's daemon is asked (by the restart:
+  whether the session is idle yet, whether it runs, what it does, whether
+  it ended; by any launch: whether the session runs) or its terminal is
+  read, Claude Code stops (its `claude stop` still pending, for the
+  restart or for any turn's: another model, another folder) or the
+  restart moves the conversation to its account's folder ends the turn
+  cancelled at once, not failed nor after the Stop's grace (each step
+  still runs to its end, and one that fails after the Stop does not fail
+  the turn), and starts nothing. The session is left as those steps left
+  it: running when the Stop came before Claude Code was stopped, or when
+  its `claude stop` failed; stopped once that stop went through, and the
+  next turn starts Claude Code again as any. The turn is checked again
+  before anything of the session changes, right before the conversation
+  moves (after the old folder's daemon said the session ended) and right
+  before Claude Code starts. A restart with no session to stop that
   gets to Claude Code's start only after its wait (another launch of the
   conversation, or tmux, held it) starts nothing ("…it could not start
   again within the wait that follows the error…: retry this
@@ -299,23 +313,28 @@
   answer, or still listed, and it holds, nothing moved); an answer read
   after the wait confirms nothing. A Stop or a limit once the conversation
   moved leaves it in its account's folder, where its next turn runs. A
-  pinned account that became the global one only during the restart (the
-  turn's end found it in its own folder, where the conversation ran) is
-  not moved into the slot: the turn fails before anything changes, the
-  conversation left where it ran ("…the account became the global one
-  while Claude Code was restarting on it…: retry this conversation."). One
-  found global restarts in the slot while tmux, asked again before the
-  conversation moves there and right before the start, within the wait (a
-  later answer starts nothing), still says so: another account global by
-  then holds it ("…another account became the global one before Claude
-  Code restarted on it…: retry this conversation."), the conversation left
-  where it ran when the switch came before the move. Those answers are what
-  holds: a switch during the move leaves the conversation copied into the
-  slot (a move never deletes), its next turn moving it to its account's
-  folder; one after the last answer, before Claude Code reads the slot's
-  sign-in, is not seen, as at any turn's start (the stream proxy still
-  decides each Messages API request's sign-in by the conversation's
-  account). A `harness.config_dir` that names a pinned account's
+  pinned account restarts where the turn's end found its sign-in (the
+  slot while it is global, else its own folder), and only there: one the
+  launch finds elsewhere (made global since, or another account made
+  global, either way) holds before anything changes, the conversation
+  left where it ran ("…while Claude Code was restarting on it the account
+  became the global one or stopped being it, so Claude Code did not
+  restart on it: retry this conversation."; the next message finds the
+  account where it is then). tmux is asked again, within the wait (a
+  later answer starts nothing), right before the conversation moves and
+  right before the start, for either folder: the sign-in elsewhere by then
+  holds it the same way, the conversation left where it ran when the
+  change came before the move. Those answers are what holds: a switch
+  during the move leaves the conversation copied into the folder it moved
+  to (a move never deletes), its next turn moving it to where its
+  account's sign-in is then; one after the last answer, before Claude
+  Code reads the folder's sign-in, is not seen, as at any turn's start
+  (the stream proxy still decides each Messages API request's sign-in by
+  the conversation's account). The worker's words for a turn that does
+  not run again (it held, or its account has no sign-in) stay as written,
+  whatever the account's name quotes: an account named "Invalid API Key
+  Lab" no longer turns a held restart's words into "…refused the sign-in
+  again after it restarted…". A `harness.config_dir` that names a pinned account's
   folder (by its path, or the same folder on disk) is never restarted in
   either.
   A usage limit or an account failure the proxy saw while the restart asked
@@ -334,7 +353,10 @@
   replaced before its launch began, or while the folder was trusted, no
   longer starts Claude Code with its model, effort or permission mode for
   the turn that replaced it, and a trust card answered on the card (no turn
-  running) yields to a message's turn that runs by its start. Claude Code's error lines are those its
+  running) yields to a message's turn that runs by its start, as does one
+  whose answer comes while a turn with a message of its own runs (its
+  settings recorded as the turn is created); an agent's sub-agent's card,
+  answered while the turn that asked runs on, starts Claude Code for it. Claude Code's error lines are those its
   error opens, or follows a label that ends in ": " ("Step 2 · Please run
   /login first" is not one); in a failed `Agent` result each one, in Claude
   Code 2.1.348's words ("Agent terminated early due to an API error: Failed

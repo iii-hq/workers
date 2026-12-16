@@ -2,7 +2,7 @@
 //! prompt, following slash commands, stopping, and noticing a turn Claude
 //! Code ended without saying so.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,16 +92,16 @@ pub enum Held {
     /// Its daemon lists it idle, but its terminal never showed in time
     /// what it does (nothing drawn, or no client attached).
     Unread,
-    /// No session ran, and the launch got to Claude Code's start only after
-    /// the wait (another launch of the conversation, or tmux, took it).
+    /// The launch got to a step only after the wait (another launch of the
+    /// conversation, or tmux, took it): tmux's answer about the account,
+    /// or Claude Code's start with no session to stop.
     Late,
-    /// The pinned account it restarts on was the global one, and another
-    /// account became global before Claude Code started in the slot.
-    Switched,
-    /// The pinned account became the global one during the restart (its
-    /// turn's end found it in its own folder), while the conversation ran
-    /// there: the restart does not move it into the slot.
-    IntoSlot,
+    /// The pinned account changed place during the restart: it became the
+    /// global one, or stopped being it (another account did), between the
+    /// turn's end and the launch, or before the conversation moved, or
+    /// before Claude Code started. Its sign-in is not where the restart
+    /// was to read it.
+    Relocated,
 }
 
 /// The restart a turn that runs again after a sign-in error asks of its
@@ -120,10 +120,10 @@ pub(crate) struct SignInRestart {
     /// after the turn's end), in ms: the launch's own look at the session
     /// goes on until then.
     pub until: u64,
-    /// Whether the turn's end found the account's sign-in in the slot (the
-    /// global account's): a pinned one found there only by the launch
-    /// became the global account during the restart.
-    pub slot: bool,
+    /// The folder the turn's end found the account's sign-in in (`None`:
+    /// the slot, the global account's): a pinned account the launch finds
+    /// elsewhere changed place during the restart.
+    pub home: Option<PathBuf>,
 }
 
 impl SignInRestart {
@@ -219,13 +219,16 @@ impl Worker {
     /// Code restarts even where it runs as the turn wants, so it reads the
     /// sign-in anew. Decided under the launch lock, from what holds then:
     /// the account it runs on, as tmux says now (the global one, or the
-    /// pinned one in its folder), signed in and never in the folder
-    /// harness.config_dir names (the notice names it); Claude Code's daemon
-    /// lists the session idle, or busy only on a dialog Claude Code shows
-    /// on a refused sign-in, as its terminal shows it; and, right before
-    /// anything of the session changes and again before Claude Code starts,
-    /// the turn still runs (not stopped, not replaced) and the proxy saw no
-    /// limit or account failure for it. `owner`: whom the `want` is for
+    /// pinned one in its folder, where the turn's end found it), signed in
+    /// and never in the folder harness.config_dir names (the notice names
+    /// it); Claude Code's daemon lists the session idle, or busy only on a
+    /// dialog Claude Code shows on a refused sign-in, as its terminal shows
+    /// it; and, right before anything of the session changes, before the
+    /// conversation moves and again before Claude Code starts, the turn
+    /// still runs (not stopped, not replaced), the proxy saw no limit or
+    /// account failure for it, and a pinned account's sign-in is still in
+    /// the folder it restarts in. A Stop during any of its asks ends the
+    /// turn at once. `owner`: whom the `want` is for
     /// ([`Owner`]): every check is about that turn, and one that no longer
     /// runs (stopped, ended, or replaced before its launch began) launches
     /// nothing; a launch for no turn yields to a message's turn.
@@ -288,47 +291,52 @@ impl Worker {
             return Err(EnsureError::Stopped);
         }
         // What a restart on its sign-in runs on, resolved and checked
-        // together, as tmux says now, not as the turn's end found it (a
-        // switch may have come since): the pinned account, by its id, in
-        // its folder (the slot's while it is global); else whichever
-        // account is global, in the worker's own folder (a conversation
-        // with no account at all follows it, as `sign_in_end` reads it).
-        // It holds a sign-in, and the folder it restarts in is one tmux
-        // keeps: never the one harness.config_dir names. tmux that does
-        // not answer in time is asked once more.
+        // together, as tmux says now (a switch may have come since the
+        // turn's end): the pinned account, by its id, in its folder (the
+        // slot's while it is global), which must be where the turn's end
+        // found it; else whichever account is global, in the worker's own
+        // folder (a conversation with no account at all follows it, as
+        // `sign_in_end` reads it). It holds a sign-in, and the folder it
+        // restarts in is one tmux keeps: never the one harness.config_dir
+        // names. tmux that does not answer in time is asked once more,
+        // within the wait.
         let mut sign_in_label = restart.map(|r| r.label.clone());
-        // A pinned account that restarts in the slot, being the global one:
-        // asked again before the conversation moves there and right before
-        // Claude Code starts there.
-        let mut on_slot: Option<String> = None;
+        // A pinned account restarted on: where its sign-in is, asked again
+        // before the conversation moves and right before Claude Code starts.
+        let mut pinned_place: Option<String> = None;
         if let Some(restart) = restart {
             let pinned = self
                 .with(id, |s| {
                     s.account.clone().filter(SessAccount::pinned).map(|a| a.id)
                 })
                 .flatten();
+            // Past the wait (the lock came late), tmux is not asked; an
+            // answer after it (or none by then) authorizes nothing.
+            if restart.left().is_zero() {
+                tracing::info!(session = %id, turn = %restart.turn_id, "the launch got to the restart on its sign-in after the wait: nothing restarts");
+                return Err(EnsureError::SignInHeld(Held::Late));
+            }
             let (asked, ended) = self
                 .watching_stop(
                     id,
                     asking.as_deref(),
-                    self.sign_in_now_asking(pinned.as_deref(), 2),
+                    tokio::time::timeout(
+                        restart.left(),
+                        self.sign_in_now_asking(pinned.as_deref(), 2),
+                    ),
                 )
                 .await;
             if ended {
                 return Err(EnsureError::Stopped);
             }
+            let Some(asked) = asked.ok().filter(|_| !restart.left().is_zero()) else {
+                tracing::info!(session = %id, turn = %restart.turn_id, "tmux did not say within the wait where the account's sign-in is: nothing restarts");
+                return Err(EnsureError::SignInHeld(Held::Late));
+            };
             match asked {
                 Ok(place) => {
                     if pinned.is_some() {
-                        wanted = match &place.home {
-                            crate::accounts::AccountHome::Global => None,
-                            crate::accounts::AccountHome::Folder(dir) => {
-                                (!crate::cli::folder::is_slot(dir)).then(|| dir.clone())
-                            }
-                        };
-                        if wanted.is_none() {
-                            on_slot = pinned.clone();
-                        }
+                        wanted = crate::cli::folder::sign_in_folder(&place.home);
                     }
                     // The worker's own folder, or the account's when it is
                     // the same one.
@@ -346,6 +354,15 @@ impl Worker {
                             },
                         ));
                     }
+                    // A pinned account whose sign-in is elsewhere than the
+                    // turn's end found it (made global, or no longer global,
+                    // since): nothing of the session changes, and the turn
+                    // holds; the next message resolves the account anew.
+                    if pinned.is_some() && wanted != restart.home {
+                        tracing::info!(session = %id, turn = %restart.turn_id, ended_in = ?restart.home, now_in = ?wanted, "the pinned account changed place during the restart on its sign-in: nothing restarts");
+                        return Err(EnsureError::SignInHeld(Held::Relocated));
+                    }
+                    pinned_place = pinned;
                     if place.label != restart.label {
                         tracing::info!(session = %id, turn = %restart.turn_id, was = %restart.label, now = %place.label, "the Claude Code account changed before Claude Code restarted on its sign-in");
                     }
@@ -385,15 +402,27 @@ impl Worker {
             (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
             (Some(bg_id), _) => match restart {
                 // A restart on its sign-in asks within its wait: a daemon
-                // that does not answer by then holds it.
-                Some(restart) => match bg::find_strict_within(&config, bg_id, restart.left()).await
-                {
-                    Ok(row) => row.is_some(),
-                    Err(error) => {
-                        tracing::info!(session = %id, turn = %restart.turn_id, %error, "Claude Code's daemon could not say in time whether the session runs: nothing restarts");
-                        return Err(EnsureError::SignInHeld(Held::Unseen));
+                // that does not answer by then holds it. A Stop meanwhile
+                // ends the turn at once.
+                Some(restart) => {
+                    let (found, ended) = self
+                        .watching_stop(
+                            id,
+                            asking.as_deref(),
+                            bg::find_strict_within(&config, bg_id, restart.left()),
+                        )
+                        .await;
+                    if ended {
+                        return Err(EnsureError::Stopped);
                     }
-                },
+                    match found {
+                        Ok(row) => row.is_some(),
+                        Err(error) => {
+                            tracing::info!(session = %id, turn = %restart.turn_id, %error, "Claude Code's daemon could not say in time whether the session runs: nothing restarts");
+                            return Err(EnsureError::SignInHeld(Held::Unseen));
+                        }
+                    }
+                }
                 // A Stop while the daemon is asked ends the turn at once,
                 // whatever it answers.
                 None => {
@@ -411,20 +440,6 @@ impl Worker {
             _ => false,
         };
         let moving = folder != wanted;
-        // A pinned account that became the global one during the restart
-        // (its turn's end found it in its own folder): tmux switched global
-        // accounts as Claude Code restarted, and the conversation is not
-        // moved into the slot on it. Nothing of the session changes: it
-        // stays where it ran, and the turn holds; retried, it starts as any
-        // turn does.
-        if let Some(restart) = restart
-            && on_slot.is_some()
-            && moving
-            && !restart.slot
-        {
-            tracing::info!(session = %id, turn = %restart.turn_id, "the pinned account became the global one during the restart: the conversation is not moved into the slot");
-            return Err(EnsureError::SignInHeld(Held::IntoSlot));
-        }
         // The daemon of the folder it starts in keeps its saved options. A
         // move has the new folder's daemon forget the session, so it starts
         // there with every flag.
@@ -481,7 +496,11 @@ impl Worker {
         // Listed idle, but its terminal showed nothing the last look could
         // read.
         let mut unread = false;
-        let busy = match &bg_id {
+        // A Stop while a restart on its sign-in looks (its daemon asked, its
+        // terminal read) ends the turn at once.
+        let (busy, ended) = self
+            .watching_stop(id, restart.and(asking.as_deref()), async {
+        match &bg_id {
             Some(bg_id) if running && !fits => loop {
                 // A restart on its sign-in decides within its wait: past it,
                 // nothing restarts.
@@ -491,7 +510,7 @@ impl Worker {
                 let look = self
                     .restart_look_within(&config, bg_id, restart.map(SignInRestart::left))
                     .await;
-                ran_in = look.cwd.clone().or(ran_in);
+                ran_in = look.cwd.clone().or(ran_in.take());
                 let subagents = self.running_subagents(id);
                 if subagents > 0 {
                     tracing::info!(session = %id, subagents, "sub-agents of the session still run");
@@ -575,7 +594,12 @@ impl Worker {
                     || (look.busy && !self.held_by_account_question(id, bg_id).await);
             },
             _ => false,
-        };
+        }
+            })
+            .await;
+        if ended {
+            return Err(EnsureError::Stopped);
+        }
         let step = start_step(running, fits, busy);
         // A restart on its sign-in is the turn's that asked for it: stopped
         // or replaced since, or ended by a limit or an account failure the
@@ -666,8 +690,8 @@ impl Worker {
             }
             self.set_pane(id, None);
             // A Stop while Claude Code stops ends the turn cancelled at
-            // once; the session is left stopped, which the next turn starts
-            // again as any.
+            // once; the stop runs to its end, and a session it stopped is
+            // left stopped, which the next turn starts again as any.
             let (stopped, ended) = self
                 .watching_stop(id, asking.as_deref(), bg::stop(&config, bg_id))
                 .await;
@@ -683,7 +707,17 @@ impl Worker {
                 // for): gone by then, it goes on; listed, or no answer, it
                 // holds.
                 if let Some(restart) = restart {
-                    match crate::cli::folder::listed_within(&config, bg_id, restart.left()).await {
+                    let (listed, ended) = self
+                        .watching_stop(
+                            id,
+                            asking.as_deref(),
+                            crate::cli::folder::listed_within(&config, bg_id, restart.left()),
+                        )
+                        .await;
+                    if ended {
+                        return Err(EnsureError::Stopped);
+                    }
+                    match listed {
                         // Gone: said below.
                         Some(false) => {}
                         listed => {
@@ -712,14 +746,6 @@ impl Worker {
         // starts again as any.
         if let Some(restart) = restart {
             self.restart_still_wanted(id, restart)?;
-            // Before the conversation moves there: a pinned account no
-            // longer global holds the restart, nothing moved.
-            if let Some(account) = &on_slot
-                && moving
-            {
-                self.slot_still_holds(id, restart, account, asking.as_deref())
-                    .await?;
-            }
         }
         if moving {
             // A restart on its sign-in has the old folder's daemon say that
@@ -746,6 +772,24 @@ impl Worker {
                 }
                 _ => false,
             };
+            // Right before the conversation moves, after that wait: the turn
+            // still wants it (not replaced, no limit the proxy saw), and a
+            // pinned account's sign-in is still in the folder it moves to
+            // (made global, or no longer global, meanwhile: it holds with
+            // nothing moved).
+            if let Some(restart) = restart {
+                self.restart_still_wanted(id, restart)?;
+                if let Some(account) = &pinned_place {
+                    self.place_still_holds(
+                        id,
+                        restart,
+                        account,
+                        wanted.as_deref(),
+                        asking.as_deref(),
+                    )
+                    .await?;
+                }
+            }
             // Run to its end (never cut mid-copy); a Stop meanwhile ends
             // the turn at once, and nothing starts after.
             let (moved, ended) = self
@@ -820,14 +864,21 @@ impl Worker {
         // The last word, right before Claude Code starts, after every wait
         // above: the turn still wants it (not stopped, nor replaced, nor
         // ended by a limit the proxy saw); a restart on its sign-in with no
-        // session to stop starts only within its wait; and a pinned account
-        // that restarts in the slot is still the one there (asked again,
-        // once: the move and the forgetting above took a while).
+        // session to stop starts only within its wait; and a pinned
+        // account's sign-in is still in the folder Claude Code starts in
+        // (asked again, once: the move and the forgetting above took a
+        // while).
         match restart {
             Some(restart) => {
-                if let Some(account) = &on_slot {
-                    self.slot_still_holds(id, restart, account, asking.as_deref())
-                        .await?;
+                if let Some(account) = &pinned_place {
+                    self.place_still_holds(
+                        id,
+                        restart,
+                        account,
+                        wanted.as_deref(),
+                        asking.as_deref(),
+                    )
+                    .await?;
                 }
                 self.restart_still_wanted(id, restart)?;
                 if !running && restart.left().is_zero() {
@@ -1089,6 +1140,22 @@ impl Worker {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
+        // What a turn that types its message wants `claude` to run with.
+        let provider = payload["provider"].as_str();
+        let want = Want {
+            model: if provider.is_none_or(|p| p == PROVIDER) {
+                payload["model"]
+                    .as_str()
+                    .and_then(crate::cli::catalog::model_id)
+            } else {
+                None
+            },
+            effort: payload["thinking_level"]
+                .as_str()
+                .and_then(crate::cli::catalog::effort_for)
+                .map(str::to_string),
+            skip_permissions: crate::cli::skip::from_turn(&payload),
+        };
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
             // it, and only the person answers a sub-agent's cards.
@@ -1135,11 +1202,18 @@ impl Worker {
             // What a Run types is the person's message unless it is a retry's
             // "continue", or the message Claude Code already got.
             turn.untyped = delivers;
-            s.turn = Some(turn);
             // The entry of that message, recorded once it is typed.
             let entry = Some(entry_id)
                 .filter(|e| delivers && !e.is_empty())
                 .map(str::to_string);
+            // Kept on a turn that types its message as it starts (one way
+            // to tell it from a card's answer): a run again after a sign-in
+            // error starts Claude Code the same way.
+            if matches!(plan, Plan::Run) {
+                turn.want = Some(want.clone());
+                turn.entry = entry.clone();
+            }
+            s.turn = Some(turn);
             Some((plan, message, entry, recovering))
         })
         .flatten();
@@ -1175,29 +1249,6 @@ impl Worker {
                 tokio::spawn(async move { me.answer_by_message(&sid, &message).await });
             }
             Some(Plan::Run) => {
-                let provider = payload["provider"].as_str();
-                let want = Want {
-                    model: if provider.is_none_or(|p| p == PROVIDER) {
-                        payload["model"]
-                            .as_str()
-                            .and_then(crate::cli::catalog::model_id)
-                    } else {
-                        None
-                    },
-                    effort: payload["thinking_level"]
-                        .as_str()
-                        .and_then(crate::cli::catalog::effort_for)
-                        .map(str::to_string),
-                    skip_permissions: crate::cli::skip::from_turn(&payload),
-                };
-                // Kept on the turn: a run again after a sign-in error starts
-                // Claude Code the same way.
-                self.with(&session_id, |s| {
-                    if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
-                        turn.want = Some(want.clone());
-                        turn.entry = entry.clone();
-                    }
-                });
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
                 tracing::info!(
                     turn = %turn_id, model = ?want.model, effort = ?want.effort,
@@ -1435,9 +1486,17 @@ impl Worker {
         let answer = self
             .open_card(id, &question, request, crate::cli::hooks::Abort::default())
             .await;
-        // The asking turn ended when the card opened. A message that answered
-        // it runs as a turn already; an answer on the card opens a wake next.
-        let answering = self.with(id, |s| s.turn_id()).flatten();
+        // The asking turn ended when the card opened (not an agent's
+        // sub-agent's). A message that answered it runs as a turn already;
+        // an answer on the card opens a wake next. A turn with a message of
+        // its own to type (sent once the card was answered) is no answer:
+        // it starts Claude Code with its own settings.
+        let (answering, own_message) = self
+            .with(id, |s| match &s.turn {
+                Some(t) => (Some(t.id.clone()), t.id != turn_id && t.want.is_some()),
+                None => (None, false),
+            })
+            .unwrap_or_default();
         let allowed = answer
             .as_ref()
             .is_some_and(|a| !a.cancelled && crate::cli::ask::trusts(&card_answer_json(a)));
@@ -1476,6 +1535,10 @@ impl Worker {
             }
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "trusting the folder failed"),
+        }
+        if own_message {
+            tracing::info!(session = %id, turn = ?answering, "a message's turn runs as the trust card's answer comes: it starts Claude Code with its own settings");
+            return None;
         }
         // The answer's turn, as captured: one replaced or ended meanwhile
         // starts nothing. With no turn, the wake the answer opens next: a
@@ -1805,10 +1868,9 @@ impl Worker {
             Held::Unstopped => crate::cli::accounts::restart_unstopped(&label),
             Held::Unread => crate::cli::accounts::restart_unread(&label),
             Held::Late => crate::cli::accounts::restart_late(&label),
-            Held::Switched => crate::cli::accounts::restart_switched(&label),
-            Held::IntoSlot => crate::cli::accounts::restart_into_slot(&label),
+            Held::Relocated => crate::cli::accounts::restart_relocated(&label),
         };
-        let failure = crate::cli::accounts::Failure::Api { message };
+        let failure = crate::cli::accounts::Failure::Written { message };
         self.end_sign_in(id, turn_id, failure).await;
     }
 
@@ -1899,17 +1961,20 @@ impl Worker {
         }
     }
 
-    /// For a restart on its sign-in in the slot, the pinned `account`
-    /// being the global one when the launch resolved it: tmux, asked again
-    /// right before Claude Code starts there, still says so. Another
-    /// account global by then (its sign-in the slot's now) holds the
-    /// restart (`Held::Switched`); no answer in time, or no sign-in, ends
-    /// the turn on that (`SignInEnded`).
-    async fn slot_still_holds(
+    /// For a restart on its sign-in of the pinned `account`, whose sign-in
+    /// the launch found in `folder` (`None`: the slot, it being the global
+    /// account): tmux, asked again right before the conversation moves
+    /// there and before Claude Code starts there, still says so. Made
+    /// global, or no longer global, by then (the sign-in in that folder
+    /// is another account's, or none) holds the restart
+    /// (`Held::Relocated`); no answer within the wait holds it too
+    /// (`Held::Late`); no sign-in ends the turn on that (`SignInEnded`).
+    async fn place_still_holds(
         self: &Arc<Self>,
         id: &str,
         restart: &SignInRestart,
         account: &str,
+        folder: Option<&Path>,
         asking: Option<&str>,
     ) -> Result<(), EnsureError> {
         // Within what is left of the wait: an answer after it authorizes
@@ -1925,17 +1990,19 @@ impl Worker {
             return Err(EnsureError::Stopped);
         }
         let Some(asked) = asked.ok().filter(|_| !restart.left().is_zero()) else {
-            tracing::info!(session = %id, turn = %restart.turn_id, %account, "tmux did not say within the wait that the pinned account is still the global one: nothing starts");
+            tracing::info!(session = %id, turn = %restart.turn_id, %account, "tmux did not say within the wait where the pinned account's sign-in is: nothing starts");
             return Err(EnsureError::SignInHeld(Held::Late));
         };
         match asked {
-            Ok(place) if matches!(place.home, crate::accounts::AccountHome::Global) => Ok(()),
-            Ok(_) => {
-                tracing::info!(session = %id, turn = %restart.turn_id, %account, "another account became the global one before Claude Code restarted in the slot: nothing starts");
-                Err(EnsureError::SignInHeld(Held::Switched))
+            Ok(place) if crate::cli::folder::sign_in_folder(&place.home).as_deref() == folder => {
+                Ok(())
+            }
+            Ok(place) => {
+                tracing::info!(session = %id, turn = %restart.turn_id, %account, was = ?folder, home = ?place.home, "the pinned account changed place before Claude Code restarted on its sign-in: nothing starts");
+                Err(EnsureError::SignInHeld(Held::Relocated))
             }
             Err(end) => {
-                tracing::info!(session = %id, turn = %restart.turn_id, %account, "the pinned account has no sign-in in the slot any more: nothing starts");
+                tracing::info!(session = %id, turn = %restart.turn_id, %account, "the pinned account has no sign-in any more: nothing starts");
                 Err(EnsureError::SignInEnded(end.into_failure()))
             }
         }
@@ -1951,6 +2018,14 @@ impl Worker {
         turn_id: &str,
         failure: crate::cli::accounts::Failure,
     ) {
+        // Its words are the worker's (where to sign in, why it held): they
+        // are never read again as Claude Code's own sign-in error.
+        let failure = match failure {
+            crate::cli::accounts::Failure::Api { message } => {
+                crate::cli::accounts::Failure::Written { message }
+            }
+            other => other,
+        };
         let stopped = self.with(id, |s| match &s.turn {
             Some(turn) if turn.id == turn_id && turn.stopping => true,
             Some(turn) if turn.id == turn_id => {
@@ -2105,7 +2180,7 @@ impl Worker {
                 want,
             } => (message, entry, want),
         };
-        let SignInEnd::RunAgain { label, moved, slot } = end else {
+        let SignInEnd::RunAgain { label, moved, home } = end else {
             unreachable!("only a run again commits a run again");
         };
         tracing::info!(
@@ -2119,7 +2194,7 @@ impl Worker {
             entry,
             want,
             label,
-            slot,
+            home,
         };
         tokio::spawn(self.clone().run_again(again));
         Recovery::Running
@@ -2146,7 +2221,7 @@ impl Worker {
                 entry,
                 want,
                 label,
-                slot,
+                home,
             } = again;
             let until = now_ms() + SIGN_IN_IDLE_MS;
             let way = match self.restart_way(&id, &turn_id, until).await {
@@ -2171,7 +2246,7 @@ impl Worker {
                 turn_id: turn_id.clone(),
                 label,
                 until,
-                slot,
+                home,
             };
             self.run_turn(&id, &turn_id, &message, entry, want, Some(restart))
                 .await;
@@ -2184,7 +2259,13 @@ impl Worker {
     /// not say by then (each listing is bounded by what is left of the
     /// wait); else `Some(Ok(()))`: idle, gone, or only waiting on a dialog
     /// (never a permission prompt), which the launch reads on its terminal.
-    async fn restart_way(&self, id: &str, turn_id: &str, until: u64) -> Option<Result<(), Held>> {
+    /// A Stop while the daemon is asked ends the turn at once (`None`).
+    pub(crate) async fn restart_way(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        until: u64,
+    ) -> Option<Result<(), Held>> {
         let Some(bg_id) = self.with(id, |s| s.bg.clone()).flatten() else {
             return Some(Ok(()));
         };
@@ -2200,7 +2281,17 @@ impl Worker {
                 return Some(Err(held));
             }
             let working = self.running_subagents(id) > 0;
-            match bg::find_strict_within(&config, &bg_id, left()).await {
+            let (found, ended) = self
+                .watching_stop(
+                    id,
+                    Some(turn_id),
+                    bg::find_strict_within(&config, &bg_id, left()),
+                )
+                .await;
+            if ended {
+                return None;
+            }
+            match found {
                 Ok(None) if !working => return Some(Ok(())),
                 // Idle by its row: the launch reads its terminal too
                 // (`pane::other_choice`) before it stops anything.
@@ -2911,7 +3002,7 @@ struct RunAgain {
     entry: Option<String>,
     want: Want,
     label: String,
-    slot: bool,
+    home: Option<PathBuf>,
 }
 
 /// What the end of a turn that failed on Claude Code's sign-in writes,
@@ -3277,6 +3368,43 @@ mod tests {
         assert!(!report_moot(Some(Some("t1".into())), "t1"));
         assert!(report_moot(Some(Some("t2".into())), "t1"));
         assert!(report_moot(None, "t1"));
+    }
+
+    // Prevents: a held restart's words read again as Claude Code's sign-in
+    // error when the account's label quotes one ("Invalid API Key Lab"),
+    // and replaced by words that say Claude Code refused the sign-in again
+    // after it restarted, which it never did: the worker's words stay,
+    // with their reason and what to do (PR #2313 review).
+    #[tokio::test]
+    async fn a_held_restarts_words_stay_whatever_the_accounts_label_says() {
+        let root = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(root.path());
+        crate::cli::worker::tests_support::record_calls(&w);
+        let label = "Invalid API Key Lab";
+        for (held, words) in [
+            (Held::AtWork, crate::cli::accounts::restart_held(label)),
+            (
+                Held::Relocated,
+                crate::cli::accounts::restart_relocated(label),
+            ),
+        ] {
+            let mut sess = crate::cli::sess::Sess::new("c1", "/w");
+            let mut turn = Turn::new("t1", now_ms());
+            turn.sign_in_retried = true;
+            turn.sign_in_label = Some(label.to_string());
+            sess.turn = Some(turn);
+            w.world().sessions.insert("c1".into(), sess);
+            w.end_held("c1", "t1", held).await;
+            let report = crate::cli::worker::tests_support::calls(&w)
+                .into_iter()
+                .rev()
+                .find(|(f, p)| f == "harness::turn::report" && p["turn_id"] == "t1")
+                .map(|(_, p)| p)
+                .expect("the turn's end");
+            assert_eq!(report["status"], "failed");
+            assert_eq!(report["reason"], words);
+            assert_eq!(report["failure"]["retryable"], true);
+        }
     }
 
     // Prevents: a trust card (and the wake it opens with no turn) for a

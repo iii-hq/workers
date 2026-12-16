@@ -346,6 +346,15 @@ pub(crate) fn is_slot(dir: &Path) -> bool {
     })
 }
 
+/// The folder Claude Code runs in for an account whose sign-in is at
+/// `home`: `None` for the slot (the global account's), else its own.
+pub(crate) fn sign_in_folder(home: &crate::accounts::AccountHome) -> Option<PathBuf> {
+    match home {
+        crate::accounts::AccountHome::Global => None,
+        crate::accounts::AccountHome::Folder(dir) => (!is_slot(dir)).then(|| dir.clone()),
+    }
+}
+
 /// Claude Code's transcript of session `uuid` under the config folder
 /// `dir`: `projects/<cwd's folder>/<uuid>.jsonl`, else in any project folder.
 fn find_transcript(dir: &Path, cwd: &str, uuid: &str) -> Option<PathBuf> {

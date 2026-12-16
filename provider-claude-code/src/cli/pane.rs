@@ -379,22 +379,28 @@ pub fn other_choice(screen: &str) -> bool {
 /// again to cancel" took still is: the last `❯` on the screen is its
 /// prompt's, not a dialog's option (`❯ 1. Yes`, one of two or more
 /// numbered lines: one alone is text typed at the prompt), its box closes
-/// right under it (its frame; with none, only Claude Code's mode and
-/// shortcuts lines follow), and nothing under it reads as a dialog's body
-/// (its question, its options whatever mark points at them, a frame
-/// besides the prompt box's, or any other line before the box's frame: the
-/// account question's "❯ Go Back" over a hint is a dialog). What follows the
-/// box's frame is its footer (mode, status line, a hint). Never while it
-/// works (its spinner right over the prompt's box, "✻ Working… (esc to
-/// interrupt)": work began after its daemon listed it idle; a transcript
-/// line that quotes those words is no spinner). None while nothing is
-/// drawn (a client attached anew): it cannot say.
+/// under it (its frame right under it, or under more lines of a draft when
+/// the box's frame is right over it; with no frame, only Claude Code's mode
+/// and shortcuts lines follow), and nothing under it reads as a dialog's
+/// body (its question, its options whatever mark points at them, a frame
+/// besides the prompt box's, or any other line: the account question's
+/// "❯ Go Back" over a hint is a dialog). What follows the box's frame is
+/// its footer (mode, status line, a hint). Never while it works (work began
+/// after its daemon listed it idle): its running spinner over the prompt's
+/// box ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)",
+/// tips under it), or "esc to interrupt" in its footer, which a narrow
+/// pane may cut. A transcript line or a draft that quotes those words is
+/// neither. None while nothing is drawn (a client attached anew): it
+/// cannot say.
 pub fn quiet_for_restart(screen: &str) -> Option<bool> {
-    // Claude Code's spinner line: its glyph first, then what it does, and
-    // "esc to interrupt" while it works.
+    // Claude Code's spinner while it works: its glyph first, what it does
+    // ending in "…", then its clock and counters, if any. A finished turn's
+    // line has no "…" ("✻ Sautéed for 0s · done 6:41 PM").
     static SPINNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^[·✢✳✶✻✽*]\s*\S.*\besc to interrupt\b").unwrap()
+        regex::Regex::new(r"^[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…(?:\s*\(.*)?$").unwrap()
     });
+    static INTERRUPT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\besc to interrupt\b").unwrap());
     // What Claude Code draws right under its prompt with no frame between:
     // its mode and shortcuts lines.
     static IDLE_FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -413,14 +419,23 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
         .filter(|l| !l.is_empty())
         .collect();
     let last_prompt = lines.iter().rposition(|l| l.starts_with('❯'));
-    // Its spinner right over the prompt's box (a tip under it at most).
+    // Its running spinner over the prompt's box, up to the person's message
+    // (tips under it, wrapped in a narrow pane), or "esc to interrupt" in
+    // the footer under the box.
     let working = last_prompt.is_some_and(|p| {
-        lines[..p]
+        let spinner = lines[..p]
             .iter()
             .rev()
             .filter(|l| !DIALOG_FRAME.is_match(l))
-            .take(3)
-            .any(|l| SPINNER.is_match(l))
+            .take_while(|l| !l.starts_with('❯'))
+            .take(12)
+            .any(|l| SPINNER.is_match(l));
+        let below = &lines[p + 1..];
+        let footer = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
+            Some(end) => &below[end + 1..],
+            None => below,
+        };
+        spinner || footer.iter().any(|l| INTERRUPT.is_match(l))
     });
     if working {
         return Some(false);
@@ -448,10 +463,14 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     if numbered(lines[prompt]) && options > 1 {
         return Some(false);
     }
-    // The prompt's box closes right under its `❯`; with no frame, only its
-    // mode and shortcuts lines follow it.
+    // The prompt's box closes right under its `❯`, or under more lines of
+    // a draft (several lines, or one a narrow pane wraps) when its frame is
+    // right over the `❯`; with no frame, only its mode and shortcuts lines
+    // follow it.
+    let framed = prompt > 0 && DIALOG_FRAME.is_match(lines[prompt - 1]);
     let boxed = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
-        Some(end) => end == 0,
+        Some(0) => true,
+        Some(_) => framed,
         None => below.iter().all(|l| IDLE_FOOTER.is_match(l)),
     };
     let body = !boxed
@@ -773,6 +792,32 @@ pub(crate) mod tests {
     /// `waitingFor: "permission prompt"`.
     pub(crate) const PERMISSION: &str = "❯ Write the probe file\n\n● Running 1 shell command…\n  ⎿  $ echo probe > /home/dev/app/probe.txt\n\n{frame}\n Bash command\n Write the probe file\n\n{dashes}\n echo probe > /home/dev/app/probe.txt\n{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /home/dev/app from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel\n{frame} ok ─";
 
+    /// Claude Code at work, as the tmux worker's fixture keeps it: its
+    /// spinner's clock and counters, a tip under it, and "esc to interrupt"
+    /// only in the footer under the prompt's box.
+    const WORKING: &str = "● I'll read the configuration first.\n\n● Read(src/config.rs)\n  ⎿  Read 123 lines\n\n✻ Harmonizing… (16m 46s · ↓ 110.0k tokens · thought for 4s)\n  ⎿  Tip: Use /btw to ask a quick side question without interrupting Claude's current work\n\n{frame}\n❯ \n{frame}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage\n  ● main\n  ◯ fork  Checking the parser";
+
+    /// Claude Code 2.1.348 at work 8 seconds into a turn, captured live: no
+    /// clock yet on its spinner.
+    const WORKING_EARLY: &str = "❯ Read the notes please\n✶ Lollygagging…\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt";
+
+    /// A draft of two lines in Claude Code 2.1.348's prompt box under its
+    /// refusal of the sign-in, captured live.
+    const DRAFT_TWO_LINES: &str = "  Thought for 1s, read 1 file\n∷ Please run /login · API Error: 401 Invalid bearer token\n{frame}\n❯ First line of the draft\n  second line of the draft\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// A draft a pane 40 columns wide wraps, captured live (what Claude
+    /// Code drew over the box included).
+    const DRAFT_WRAPPED: &str = "∷ Please run /login · API Error:\n  401 Invalid bearer token\n          ctrl+y to paste deleted text\n{frame}\n❯ First line of the draftRead the\n  notes in the docs folder and tell me\n  what they say\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348's refusal of the sign-in after a thought and a
+    /// tool call (a Read), captured live: the thought is drawn with no
+    /// spinner glyph.
+    const REFUSED_AFTER_THINKING: &str = "❯ Read the notes\n  Thought for 1s, read 1 file\n∷ Please run /login · API Error: 401 Invalid bearer token\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348 at work in a pane 40 columns wide, captured
+    /// live: the tip under its spinner takes three lines.
+    const WORKING_NARROW: &str = "❯ Read the notes please\n✢ Lollygagging… (56s)\n  ⎿  Tip: Use /btw to ask a side\n     question without interrupting\n     Claude\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on · esc to interrupt";
+
     /// An older permission dialog at the bottom of a session.
     const PERMISSION_OLD: &str = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
 
@@ -933,6 +978,40 @@ pub(crate) mod tests {
         );
         assert_ne!(draft, REFUSED_401);
         assert_eq!(quiet_for_restart(&drawn(&draft)), Some(true));
+        // A draft of two lines, or one a narrow pane wraps, in the prompt's
+        // box (2.1.348, captured live): still its prompt. So is its prompt
+        // under a refusal that followed a thought and a tool call.
+        for draft in [DRAFT_TWO_LINES, DRAFT_WRAPPED, REFUSED_AFTER_THINKING] {
+            assert_eq!(quiet_for_restart(&drawn(draft)), Some(true), "{draft}");
+        }
+        // Its spinner with more after the clock, as older versions draw it.
+        assert_eq!(
+            quiet_for_restart(&drawn(
+                "✻ Working… (12s · ↑ 1.2k tokens) · esc to interrupt\n{frame}\n❯ \n{frame}\n  ? for shortcuts"
+            )),
+            Some(false)
+        );
+        // Claude Code at work, as it draws it (2.1.348, captured live): its
+        // spinner over the box with or without its clock, tips under it
+        // wrapped in a narrow pane, "esc to interrupt" in the footer only;
+        // and with that tail cut by a narrow pane.
+        for screen in [
+            WORKING,
+            WORKING_EARLY,
+            WORKING_NARROW,
+            &WORKING.replace(
+                "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage",
+                "  ⏵⏵ bypass permissions on",
+            ),
+            &WORKING_EARLY.replace(" · esc to interrupt", ""),
+            &WORKING_NARROW.replace(" · esc to interrupt", ""),
+            // Its spinner out of sight (a long task list under it), its
+            // footer still saying so.
+            "● Working through the list\n{frame}\n❯ \n{frame}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
+        }
+        assert!(WORKING.contains("esc to interrupt") && !WORKING.contains("…\u{20}(esc"));
         // At work over its prompt (work began after its daemon listed it
         // idle), after a refusal or not.
         for screen in [
