@@ -2,14 +2,20 @@
 //! connected data lane from FRV1. The helper is outside the guest PID namespace.
 //! It is this binary (`__jail-view`) with the VM's view backend and the
 //! vendored virtio-fs server behind `iii_filesystem::fuse_dev`.
-use super::{drain::Failure, frame, owner::Stop, unsupported};
+use super::{
+    confine::{confine, probe},
+    drain::Failure,
+    frame,
+    owner::Stop,
+    unsupported,
+};
 use crate::cli::jail_boot;
 use iii_filesystem::{LiveViewFs, fuse_dev};
 use std::{
     fs::File,
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{
             fs::{FileTypeExt, MetadataExt},
             net::UnixStream,
@@ -47,14 +53,25 @@ pub(crate) fn serve_view(endpoint: OwnedFd, device: OwnedFd) -> i32 {
         if !endpoint.metadata()?.file_type().is_socket() {
             return Err(unsupported("view endpoint is not a socket"));
         }
-        view(UnixStream::from(OwnedFd::from(endpoint)), &device)
+        view(UnixStream::from(OwnedFd::from(endpoint)), &device, |fd| {
+            confine(fd).map(drop)
+        })
     });
     if served.is_ok() { 0 } else { 1 }
 }
 
-/// The VM's admission and backend, served from a host FUSE device.
-fn view(endpoint: UnixStream, device: &impl fuse_dev::Device) -> io::Result<()> {
-    fuse_dev::serve(device, Arc::new(LiveViewFs::connect(endpoint)?))
+/// The VM's admission and backend, served from a host FUSE device. The
+/// issuer admits the view first; `confine` (`confine::confine` in the
+/// process) runs before the first kernel request.
+pub(super) fn view(
+    endpoint: UnixStream,
+    device: &impl fuse_dev::Device,
+    confine: impl FnOnce(RawFd) -> io::Result<()>,
+) -> io::Result<()> {
+    let fd = endpoint.as_raw_fd();
+    let fs = Arc::new(LiveViewFs::connect(endpoint)?);
+    confine(fd)?;
+    fuse_dev::serve(device, fs)
 }
 
 fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
@@ -102,6 +119,19 @@ impl Helper {
     pub fn start(ctl: &UnixStream, endpoint: UnixStream, stop: &Stop) -> io::Result<Self> {
         let device = File::from(fd(ctl, frame::DEVICE)?);
         fuse_device(&device)?;
+        // The view's own stderr is /dev/null: say here, once per start, that
+        // it will run without Landlock, or why it cannot start.
+        use std::io::Write;
+        match probe() {
+            Ok(None) => {}
+            Ok(Some(line)) => {
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+            Err(line) => {
+                let _ = writeln!(io::stderr(), "{line}");
+                return Err(io::Error::other(line));
+            }
+        }
         let watch = endpoint.try_clone()?;
         let mut cmd = Command::new("/proc/self/exe");
         cmd.arg(VIEW_MODE)
@@ -204,19 +234,19 @@ mod tests {
         use std::io::Write;
         let (host, peer) = UnixStream::pair().unwrap();
         let issuer = thread::spawn(move || serve_flat_read(host, Root(0)));
-        view(peer, &Unmounted).unwrap();
+        view(peer, &Unmounted, |_| Ok(())).unwrap();
         issuer.join().unwrap().unwrap();
         // A root with content, a closed service or a queued stale reply is refused.
         let (host, peer) = UnixStream::pair().unwrap();
         let issuer = thread::spawn(move || serve_flat_read(host, Root(1)));
-        assert!(view(peer, &Unmounted).is_err());
+        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
         issuer.join().unwrap().unwrap();
         let (host, peer) = UnixStream::pair().unwrap();
         drop(host);
-        assert!(view(peer, &Unmounted).is_err());
+        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
         let (mut host, peer) = UnixStream::pair().unwrap();
         host.write_all(b"stale").unwrap();
-        assert!(view(peer, &Unmounted).is_err());
+        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
     }
     #[test]
     fn view_mode_refuses_a_device_that_is_not_fuse() {

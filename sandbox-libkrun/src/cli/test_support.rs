@@ -41,3 +41,94 @@ pub(crate) fn lock_home() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+/// A `fusermount3` mount for a kernel test. Drop stops and reaps the server
+/// process, then unmounts lazily if the test did not, so a failed assertion
+/// never leaves a mount over a temporary directory that is being removed.
+/// Declare it after that directory: locals drop in reverse order.
+#[cfg(target_os = "linux")]
+pub(crate) struct FuseMount {
+    path: std::path::PathBuf,
+    server: Option<std::process::Child>,
+    mounted: bool,
+}
+#[cfg(target_os = "linux")]
+impl FuseMount {
+    /// Mount `path` with `options`: the guard and the FUSE device.
+    pub(crate) fn new(path: &std::path::Path, options: &str) -> (Self, std::fs::File) {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream, unix::process::CommandExt};
+        let (local, comm) = UnixStream::pair().unwrap();
+        local
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut mount = std::process::Command::new("/usr/bin/fusermount3");
+        mount
+            .env_clear()
+            .env("_FUSE_COMMFD", "1")
+            .args(["-o", options, "--"])
+            .arg(path)
+            .stdout(OwnedFd::from(comm));
+        // SAFETY: async-signal-safe syscall only.
+        unsafe {
+            mount.pre_exec(|| {
+                libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                );
+                Ok(())
+            });
+        }
+        let mut child = mount.spawn().unwrap();
+        // Our copy of `comm` closes: a failed fusermount3 is EOF, not a timeout.
+        drop(mount);
+        let received = crate::sealed::handoff::packet::receive(&local, &mut [0]);
+        // Before any assertion: whatever fusermount3 mounted is undone.
+        let guard = Self {
+            path: path.to_owned(),
+            server: None,
+            mounted: true,
+        };
+        let status = child.wait().unwrap();
+        let (_, fds) = received.unwrap();
+        let [device]: [std::fs::File; 1] = fds.try_into().unwrap();
+        assert!(status.success());
+        (guard, device)
+    }
+    /// The process that serves the mount; stopped on an early drop.
+    pub(crate) fn serve(&mut self, server: std::process::Child) {
+        self.server = Some(server);
+    }
+    /// The explicit unmount of a passing test: it must succeed.
+    pub(crate) fn unmount(&mut self) {
+        let status = std::process::Command::new("/usr/bin/fusermount3")
+            .env_clear()
+            .args(["-u", "--"])
+            .arg(&self.path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        self.mounted = false;
+    }
+    /// The server, for its exit after `unmount`.
+    pub(crate) fn server(&mut self) -> std::process::Child {
+        self.server.take().expect("a server process")
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for FuseMount {
+    fn drop(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+        if self.mounted {
+            let _ = std::process::Command::new("/usr/bin/fusermount3")
+                .env_clear()
+                .args(["-u", "-z", "--"])
+                .arg(&self.path)
+                .status();
+        }
+    }
+}
