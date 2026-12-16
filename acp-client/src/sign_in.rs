@@ -342,8 +342,8 @@ impl Manager {
 }
 
 /// The sign-in's task: its work, until it ends, a cancel, or the time is
-/// up. In `checking` the agent signed in: only the probe's verdict, or an
-/// end that is not the person's, ends it.
+/// up. In `checking` the agent signed in: only the probe's verdict, or a
+/// settings change, a removed entry or a stopping worker, ends it.
 async fn run(
     manager: Arc<Manager>,
     entry: AgentEntry,
@@ -496,6 +496,8 @@ async fn work(
         let mut open = true;
         loop {
             tokio::select! {
+                // Polled first: its first poll sends the login, which `unanswered` already counts.
+                biased;
                 answer = &mut answer => break answer,
                 message = inbound.recv(), if open => match message {
                     Some(Inbound::Request { id, method, params })
@@ -560,7 +562,7 @@ async fn work(
     })
     .await
     .map_err(|_| GONE.to_string())?
-    .map_err(|_| GONE.to_string())?;
+    .map_err(|e| if e == STOPPING { STOPPED } else { GONE }.to_string())?;
     match (row.state.as_str(), exited) {
         ("ready", _) => Ok(()),
         (_, Some(exited)) => Err(exited),
