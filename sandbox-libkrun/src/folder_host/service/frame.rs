@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 const MAGIC: [u8; 4] = *b"FHR1";
 const LIMIT: usize = 4096;
+/// F12b: the one start request of a private manager (every mode). Other
+/// frames keep `LIMIT`.
+pub(in crate::folder_host) const REQUEST_LIMIT: usize = 1 << 20;
 
 pub(in crate::folder_host) fn remaining(end: Instant) -> io::Result<Duration> {
     end.checked_duration_since(Instant::now())
@@ -61,10 +64,25 @@ pub(in crate::folder_host) fn read<T: DeserializeOwned>(
     s: &UnixStream,
     end: Instant,
 ) -> io::Result<T> {
+    read_within(s, end, LIMIT)
+}
+
+/// The start request of a private manager: one frame of at most
+/// `REQUEST_LIMIT` bytes.
+pub(in crate::folder_host) fn read_request<T: DeserializeOwned>(
+    s: &UnixStream,
+    end: Instant,
+) -> io::Result<T> {
+    read_within(s, end, REQUEST_LIMIT)
+}
+
+/// One frame of at most `limit` bytes. A larger header is refused before
+/// any byte of its body is read.
+fn read_within<T: DeserializeOwned>(s: &UnixStream, end: Instant, limit: usize) -> io::Result<T> {
     let mut head = [0; 8];
     read_bytes(s, &mut head, end)?;
     let len = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
-    if head[..4] != MAGIC || !(1..=LIMIT).contains(&len) {
+    if head[..4] != MAGIC || !(1..=limit).contains(&len) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid folder frame",
@@ -102,6 +120,38 @@ mod tests {
         }
         assert_eq!(read::<usize>(&rx, end).unwrap(), 42);
         expect(&rx, b'A', end).unwrap();
+    }
+
+    /// A start request of 1 MiB is read whole; one byte more, or any frame
+    /// past 4096 bytes on the ordinary reader, is refused from the header.
+    #[test]
+    fn the_start_request_alone_may_reach_one_mebibyte() {
+        let end = || Instant::now() + Duration::from_secs(5);
+        let text = |len: usize| "a".repeat(len - 2);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        let writer = std::thread::spawn(move || {
+            let body = serde_json::to_vec(&text(REQUEST_LIMIT)).unwrap();
+            let mut tx = &tx;
+            tx.write_all(b"FHR1").unwrap();
+            tx.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
+            tx.write_all(&body).unwrap();
+        });
+        assert_eq!(
+            read_request::<String>(&rx, end()).unwrap().len(),
+            REQUEST_LIMIT - 2
+        );
+        writer.join().unwrap();
+        for (len, request) in [(REQUEST_LIMIT + 1, true), (LIMIT + 1, false)] {
+            let (mut tx, rx) = UnixStream::pair().unwrap();
+            tx.write_all(b"FHR1").unwrap();
+            tx.write_all(&(len as u32).to_be_bytes()).unwrap();
+            let got = if request {
+                read_request::<String>(&rx, end())
+            } else {
+                read::<String>(&rx, end())
+            };
+            assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

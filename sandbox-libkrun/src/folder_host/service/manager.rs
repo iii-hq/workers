@@ -3,35 +3,78 @@
 
 //! Private one-shot manager. Only trusted process deployment supplies the token,
 //! state HOME, executable, provider, and one project root. No daemon listener.
+//!
+//! ```text
+//! admin    -> FHR1 Start {mode, ..}           (4096 bytes at most)
+//!          -> 'P' + project fd                (exact and grants with exact_root)
+//! delivery <- FHR1 deployed receipt
+//! admin    -> FHR1 WorkerStartSealedRequest   (REQUEST_LIMIT, 1 MiB)
+//! delivery <- started, then stopped receipts  (private_folder_exchange)
+//! ```
 
 use super::{HANDSHAKE, frame};
-use crate::sealed::start_failure::{StartCode, StartRefusal};
+use crate::sealed::{
+    caps::MAX_FOLDERS,
+    start_failure::{StartCode, StartRefusal},
+};
 use crate::wire::{SealBoundary, State, WorkerStartSealedRequest, WorkerStopRequest};
 use crate::worker_vm::WorkerVms;
 use crate::{sandbox_daemon::SandboxError, sealed::handoff::BootEndpoints};
 use serde::{Deserialize, Serialize};
-use std::{io, os::unix::net::UnixStream, path::Path, time::Instant};
+use std::{
+    io,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream as Socket,
     time::timeout,
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Start {
-    mode: Mode,
-}
-#[derive(Deserialize)]
-enum Mode {
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode", deny_unknown_fields)]
+pub(super) enum Start {
+    // Empty struct variants: a unit variant would ignore extra fields.
     #[serde(rename = "private-mounted-manager-v1")]
-    Mounted,
+    Mounted {},
     #[serde(rename = "private-exact-manager-v1")]
-    Exact,
+    Exact {},
+    /// F12: `folders` publisher folders (0 to 32) and, with `exact_root`,
+    /// the exact files' project; at least one of them.
+    #[serde(rename = "private-grants-manager-v1")]
+    Grants {
+        folders: usize,
+        exact_root: Option<PathBuf>,
+    },
 }
 #[derive(Serialize)]
 struct Deployed<'a> {
     managed_folder: &'a Path,
+}
+#[derive(Serialize)]
+struct Granted<'a> {
+    managed_folders: &'a [PathBuf],
+    exact_project: bool,
+}
+/// How the run's one start request is admitted.
+enum Session {
+    Folder(PathBuf),
+    Exact,
+    Grants(Vec<PathBuf>),
+}
+
+/// The exact project's descriptor: one `P` packet on `admin`.
+fn project(admin: &UnixStream) -> io::Result<std::fs::File> {
+    admin.set_read_timeout(Some(HANDSHAKE))?;
+    let mut tag = [0];
+    let (n, files) = crate::sealed::handoff::packet::receive(admin, &mut tag)?;
+    let [project] = <[_; 1]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
+    if n != 1 || tag != *b"P" || !project.metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(project)
 }
 
 // The ordinary stop request is forwards compatible. The private one-shot
@@ -84,8 +127,8 @@ pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::
     if !std::env::var("III_SANDBOX_WORKER_TOKEN").is_ok_and(|v| !v.is_empty()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let (manager, label) = match start.mode {
-        Mode::Mounted => {
+    let (manager, session) = match start {
+        Start::Mounted {} => {
             let (manager, label) = WorkerVms::from_env().with_mounted_publisher()?;
             frame::write(
                 &delivery,
@@ -94,39 +137,58 @@ pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::
                 },
                 Instant::now() + HANDSHAKE,
             )?;
-            (manager, Some(label))
+            (manager, Session::Folder(label))
         }
-        Mode::Exact => {
-            admin.set_read_timeout(Some(HANDSHAKE))?;
-            let mut tag = [0];
-            let (n, files) = crate::sealed::handoff::packet::receive(&admin, &mut tag)?;
-            let [project] = <[_; 1]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
-            if n != 1 || tag != *b"P" || !project.metadata()?.is_dir() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let manager = WorkerVms::from_env().with_exact_project(project)?;
+        Start::Exact {} => {
+            let manager = WorkerVms::from_env().with_exact_project(project(&admin)?)?;
             frame::write(
                 &delivery,
                 &serde_json::json!({"exact_project":true}),
                 Instant::now() + HANDSHAKE,
             )?;
-            (manager, None)
+            (manager, Session::Exact)
+        }
+        Start::Grants {
+            folders,
+            exact_root,
+        } => {
+            if folders > MAX_FOLDERS || (folders == 0 && exact_root.is_none()) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut manager = WorkerVms::from_env();
+            let exact_project = exact_root.is_some();
+            if let Some(root) = exact_root {
+                manager = manager.with_exact_placement(project(&admin)?, root)?;
+            }
+            let (manager, labels) = manager.with_mounted_publishers(folders)?;
+            frame::write(
+                &delivery,
+                &Granted {
+                    managed_folders: &labels,
+                    exact_project,
+                },
+                Instant::now() + HANDSHAKE,
+            )?;
+            (manager, Session::Grants(labels))
         }
     };
-    let req: WorkerStartSealedRequest = frame::read(&admin, Instant::now() + 6 * HANDSHAKE)?;
+    let req: WorkerStartSealedRequest =
+        frame::read_request(&admin, Instant::now() + 6 * HANDSHAKE)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        match label {
-            Some(label) => {
+        let (admin, delivery) = (socket(admin)?, socket(delivery)?);
+        match session {
+            Session::Folder(label) => {
                 manager
-                    .private_folder_session(req, &label, socket(admin)?, socket(delivery)?)
+                    .private_folder_session(req, &label, admin, delivery)
                     .await
             }
-            None => {
+            Session::Exact => manager.private_exact_session(req, admin, delivery).await,
+            Session::Grants(labels) => {
                 manager
-                    .private_exact_session(req, socket(admin)?, socket(delivery)?)
+                    .private_grants_session(req, &labels, admin, delivery)
                     .await
             }
         }
@@ -242,6 +304,53 @@ async fn more_input(s: &Socket) {
     while s.readable().await.is_ok() {
         if !matches!(s.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
             break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    fn parse(text: &str) -> serde_json::Result<Start> {
+        serde_json::from_str(text)
+    }
+
+    #[test]
+    fn every_manager_mode_is_one_strict_object() {
+        assert!(matches!(
+            parse(r#"{"mode":"private-mounted-manager-v1"}"#),
+            Ok(Start::Mounted {})
+        ));
+        assert!(matches!(
+            parse(r#"{"mode":"private-exact-manager-v1"}"#),
+            Ok(Start::Exact {})
+        ));
+        let grants = parse(
+            r#"{"mode":"private-grants-manager-v1","folders":32,"exact_root":"/dev/shm/r7-x"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            grants,
+            Start::Grants { folders: 32, exact_root: Some(ref p) } if p == Path::new("/dev/shm/r7-x")
+        ));
+        assert!(matches!(
+            parse(r#"{"mode":"private-grants-manager-v1","folders":2,"exact_root":null}"#),
+            Ok(Start::Grants {
+                folders: 2,
+                exact_root: None
+            })
+        ));
+        for bad in [
+            r#"{"mode":"private-exact-manager-v1","folders":1}"#,
+            r#"{"mode":"private-mounted-manager-v1","extra":true}"#,
+            r#"{"mode":"private-grants-manager-v1","exact_root":null}"#,
+            r#"{"mode":"private-grants-manager-v1","folders":-1,"exact_root":null}"#,
+            r#"{"mode":"private-grants-manager-v1","folders":1,"exact_root":null,"x":0}"#,
+            r#"{"mode":"private-grants-manager-v2","folders":1,"exact_root":null}"#,
+            r#"{"folders":1,"exact_root":null}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
         }
     }
 }
