@@ -99,9 +99,23 @@ fn probed(path: &Path, e: io::Error) -> io::Error {
     // SAFETY: as above.
     let stat = errno(unsafe { libc::stat(c.as_ptr(), st.as_mut_ptr()) } == 0);
     let again = pin(path).err().and_then(|e| e.raw_os_error()).unwrap_or(0);
+    // The same open as a raw syscall, path-only and as a directory read.
+    let raw = |flags: libc::c_int| {
+        // SAFETY: a valid C path; a returned descriptor is closed at once.
+        let fd = unsafe { libc::syscall(libc::SYS_openat, libc::AT_FDCWD, c.as_ptr(), flags, 0) };
+        if fd >= 0 {
+            // SAFETY: the descriptor this call just returned.
+            unsafe { libc::close(fd as RawFd) };
+        }
+        errno(fd >= 0)
+    };
+    let path_only = raw(libc::O_PATH | libc::O_CLOEXEC);
+    let read = raw(libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
     io::Error::new(
         e.kind(),
-        format!("{e} (then statfs {statfs}, stat {stat}, open {again})"),
+        format!(
+            "{e} (statfs {statfs}, stat {stat}, again {again}, raw O_PATH {path_only}, raw read {read})"
+        ),
     )
 }
 /// A FUSE mount with every `FLAGS` restriction.
@@ -202,8 +216,10 @@ impl Stage {
             .into_iter()
             .enumerate()
             .map(|(i, (path, under))| {
-                let root = pin(&path).map_err(|e| probed(&path, e))?;
-                let root = at(format_args!("stage {i} root open"), Ok(root))?;
+                let root = at(
+                    format_args!("stage {i} root open"),
+                    pin(&path).map_err(|e| probed(&path, e)),
+                )?;
                 at(format_args!("stage {i} root"), verify_root(&root))?;
                 if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
