@@ -813,7 +813,7 @@ impl Turn {
             // checked against the agent's updated list.
             if live.values.absorb_config_answer(&answer) {
                 self.manager
-                    .update_cache(&self.entry.key, |c| {
+                    .update_cache(&self.entry.key, self.sign_ins, |c| {
                         c.absorb_config_answer(&answer);
                     })
                     .await;
@@ -1367,7 +1367,7 @@ impl Turn {
             Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
                 live.values.absorb_update(&update);
                 self.manager
-                    .update_cache(&self.entry.key, |c| c.absorb_update(&update))
+                    .update_cache(&self.entry.key, self.sign_ins, |c| c.absorb_update(&update))
                     .await;
             }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {

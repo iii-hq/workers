@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::sign_in::{OVER, Phase, Secret, SignInState, SignInTimings};
 use serde_json::{Value, json};
@@ -168,7 +169,10 @@ async fn one_method_starts_at_once_and_ends_signed_in() {
 #[tokio::test]
 async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
     let device = json!({"id": "device", "name": "Device code", "description": "Open a page"});
-    let OnAccount { s, _dir, .. } = signed_out(json!({"link_methods": [device]}), false).await;
+    let gate = tempfile::tempdir().unwrap();
+    let held = gate.path().join("answer");
+    let script = json!({"link_methods": [device], "wait_for": {"authenticate": held}});
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
     let started = s.manager.sign_in_start("fake").await.unwrap();
     let choose = until(&s, started, |st| st.state != Phase::Starting).await;
     assert_eq!(choose.state, Phase::Choose, "{choose:?}");
@@ -188,7 +192,9 @@ async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
         .await
         .unwrap();
     assert!(chosen.version > choose.version);
+    assert_eq!(chosen.state, Phase::Waiting, "{chosen:?}");
     assert!(chosen.other_ways, "{chosen:?}");
+    std::fs::write(&held, "").unwrap();
     let end = until(&s, chosen, ended).await;
     assert_eq!(end.state, Phase::Done, "{end:?}");
     assert_eq!(logged(&s, "authenticate"), [json!({"methodId": "device"})]);
@@ -325,6 +331,23 @@ async fn an_agent_that_dies_fails_the_sign_in_at_once() {
     assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
     let why = failure(&end);
     assert!(why.contains("token store is locked"), "{why}");
+    // The login went out: the agent may have signed in before it died.
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_dies_signed_in_ends_signed_in() {
+    let gate = tempfile::tempdir().unwrap();
+    let held = gate.path().join("answer");
+    let script =
+        json!({"wait_for": {"authenticate": held}, "answers": {"authenticate": {"exit": 3}}});
+    let OnAccount { s, account, _dir } = signed_out(script, false).await;
+    let first = waiting(&s).await;
+    std::fs::write(&account, "").unwrap();
+    std::fs::write(&held, "").unwrap();
+    let end = until(&s, first, ended).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
 }
 
 #[tokio::test]
@@ -346,6 +369,7 @@ async fn the_agents_error_is_the_reason() {
     let OnAccount { s, _dir, .. } =
         signed_out(json!({"answers": {"authenticate": error}}), false).await;
     assert_eq!(failure(&run_to_end(&s).await), "denied");
+    assert_eq!(s.manager.sign_in_count("fake"), 0);
 }
 
 #[tokio::test]
@@ -371,8 +395,9 @@ async fn cancel_ends_it_and_a_start_after_it_begins_anew() {
     let first = waiting(&s).await;
     let cancelled = s.manager.sign_in_cancel(&first.id).await.unwrap();
     assert_eq!(cancelled.state, Phase::Cancelled);
+    // Once the probe that follows an unanswered login is done too.
     #[cfg(target_os = "linux")]
-    assert!(!agent_running(&s.agent));
+    eventually("the agent stopped", || async { !agent_running(&s.agent) }).await;
     let again = s.manager.sign_in_cancel(&first.id).await.unwrap();
     assert_eq!(again, cancelled);
     let next = s.manager.sign_in_start("fake").await.unwrap();
@@ -398,26 +423,58 @@ async fn its_folder_is_removed_only_after_its_agent_stopped() {
     let s = boot_deaf(script).await;
     let first = waiting(&s).await;
     s.manager.sign_in_cancel(&first.id).await.unwrap();
+    // The first: the probe after the cancel starts another process.
     let eof = logged(&s, "eof");
-    assert_eq!(eof, [json!({"cwd": true})]);
-    assert!(!s.agent.cwds().last().unwrap().exists());
+    assert_eq!(eof.first(), Some(&json!({"cwd": true})));
+    assert!(!s.agent.cwds()[1].exists());
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_cancel_while_checking_still_counts_and_probes() {
+async fn a_cancel_while_checking_waits_for_the_probe() {
     let dir = tempfile::tempdir().unwrap();
     // Outlives its input's end too: `checking` lasts the whole stop grace.
     let script = json!({"account": dir.path().join("account"), "ignore_cancel": true});
     let s = boot_deaf(script).await;
     let started = s.manager.sign_in_start("fake").await.unwrap();
     let checking = until(&s, started, |st| st.state == Phase::Checking).await;
-    let cancelled = s.manager.sign_in_cancel(&checking.id).await.unwrap();
+    let end = s.manager.sign_in_cancel(&checking.id).await.unwrap();
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+    assert_eq!(row_state(&s).await, "ready");
+}
+
+#[tokio::test]
+async fn the_time_limit_does_not_end_a_check() {
+    let gate = tempfile::tempdir().unwrap();
+    let held = gate.path().join("answer");
+    let short = SignInTimings {
+        whole: Duration::from_secs(2),
+        ..timings()
+    };
+    let script = json!({"wait_for": {"authenticate": held}});
+    let OnAccount { s, account, _dir } = signed_out_with(script, false, short).await;
+    let at = Instant::now();
+    let first = waiting(&s).await;
+    // The probe's `initialize` hangs until its own limit, past the sign-in's.
+    s.agent
+        .rewrite(json!({"account": account, "answers": {"initialize": {"hang": true}}}));
+    std::fs::write(&held, "").unwrap();
+    let end = until(&s, first, ended).await;
+    assert!(at.elapsed() >= Duration::from_secs(2), "{:?}", at.elapsed());
+    let why = failure(&end);
+    assert!(!why.contains("took longer"), "{why}");
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_login_is_unanswered_still_counts_and_probes() {
+    let OnAccount { s, account, _dir } = signed_out(hanging(), false).await;
+    let first = waiting(&s).await;
+    // The agent signed in but never said so.
+    std::fs::write(&account, "").unwrap();
+    let cancelled = s.manager.sign_in_cancel(&first.id).await.unwrap();
     assert_eq!(cancelled.state, Phase::Cancelled);
-    eventually("the count rose", || async {
-        s.manager.sign_in_count("fake") == 1
-    })
-    .await;
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
     eventually("the probe ran", || async { row_state(&s).await == "ready" }).await;
 }
 
@@ -440,7 +497,8 @@ async fn it_ends_when_its_time_is_up() {
     let end = run_to_end(&s).await;
     assert_eq!(failure(&end), "The sign-in took longer than 1 second.");
     #[cfg(target_os = "linux")]
-    assert!(!agent_running(&s.agent));
+    eventually("the agent stopped", || async { !agent_running(&s.agent) }).await;
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
 }
 
 #[tokio::test]
@@ -518,6 +576,32 @@ async fn shutdown_ends_it() {
     #[cfg(target_os = "linux")]
     assert!(!agent_running(&s.agent));
     assert!(s.manager.sign_in_start("fake").await.is_err());
+}
+
+#[tokio::test]
+async fn a_probe_after_shutdown_gives_no_row() {
+    let OnAccount { s, _dir, .. } = signed_in(json!({}), false).await;
+    s.manager.shutdown().await;
+    assert_eq!(
+        s.manager.probe("fake").await.unwrap_err(),
+        "acp-client is stopping."
+    );
+}
+
+#[tokio::test]
+async fn a_partial_write_from_before_a_sign_in_is_dropped() {
+    let OnAccount { s, _dir, .. } = signed_out(json!({}), false).await;
+    let before = s.manager.sign_in_count("fake");
+    assert_eq!(run_to_end(&s).await.state, Phase::Done);
+    s.manager
+        .update_cache("fake", before, |c| c.status = ProbeStatus::SignIn)
+        .await;
+    assert_eq!(row_state(&s).await, "ready");
+    let now = s.manager.sign_in_count("fake");
+    s.manager
+        .update_cache("fake", now, |c| c.status = ProbeStatus::SignIn)
+        .await;
+    assert_eq!(row_state(&s).await, "sign_in");
 }
 
 #[tokio::test]
@@ -699,11 +783,52 @@ async fn a_sign_out_with_no_answer_still_probes() {
     .await;
     // The agent signed out but never said so.
     std::fs::remove_file(&account).unwrap();
-    assert_eq!(
-        out.await.unwrap().unwrap_err(),
-        format!("{NAME} did not sign out.")
-    );
+    assert_eq!(out.await.unwrap().unwrap().state, "sign_in");
     assert_eq!(row_state(&s).await, "sign_in");
+}
+
+#[tokio::test]
+async fn a_sign_out_the_probe_contradicts_says_so() {
+    let script = json!({"logout": true, "answers": {"logout": {"result": {}}}});
+    let OnAccount { s, _dir, .. } = signed_in(script, false).await;
+    assert_eq!(
+        s.manager.sign_out("fake").await.unwrap_err(),
+        format!(
+            "{NAME} still answers after the sign-out. It may have another sign-in, such as an API key."
+        )
+    );
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+}
+
+#[tokio::test]
+async fn a_sign_out_that_waited_for_a_changed_entry_asks_nothing() {
+    let script = json!({"logout": true, "answers": {"logout": {"hang": true}}});
+    let OnAccount { s, _dir, .. } = signed_in(script, false).await;
+    let first = {
+        let manager = s.manager.clone();
+        tokio::spawn(async move { manager.sign_out("fake").await })
+    };
+    eventually("the logout went out", || async {
+        !logged(&s, "logout").is_empty()
+    })
+    .await;
+    let second = {
+        let manager = s.manager.clone();
+        tokio::spawn(async move { manager.sign_out("fake").await })
+    };
+    // Lets the second take its snapshot and wait for the probe lock.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut changed = s.config.clone();
+    changed["agents"]["fake"]["env"]["SOMETHING"] = json!("else");
+    s.manager
+        .apply_config(RawConfig::from_value(&changed))
+        .await;
+    assert!(first.await.unwrap().is_err());
+    assert_eq!(
+        second.await.unwrap().unwrap_err(),
+        "The agent's settings changed. Start again."
+    );
+    assert_eq!(logged(&s, "logout").len(), 1);
 }
 
 /// A prompt that answers after `delay_ms`, with `error` when it has one.

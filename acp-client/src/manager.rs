@@ -33,6 +33,8 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
 
+pub(crate) const STOPPING: &str = "acp-client is stopping.";
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentRow {
     /// The key of the agent's entry.
@@ -320,10 +322,10 @@ impl Manager {
             (fresh, gone, shell)
         };
         for (key, _) in &gone {
-            self.end_sign_ins(key, false);
+            self.end_sign_ins(key, None);
         }
         for entry in &fresh {
-            self.end_sign_ins(&entry.key, true);
+            self.end_sign_ins(&entry.key, Some(&entry.fingerprint()));
         }
         // In the background: a login shell runs the person's startup files.
         if let Some(shell) = shell {
@@ -722,6 +724,10 @@ impl Manager {
     /// The probe of `key` and its row after it; the caller holds its probe lock.
     pub(crate) async fn probe_row(&self, key: &str) -> Result<AgentRow, String> {
         self.probe_held(key, true).await;
+        // The probe did not run: the row would be from before.
+        if self.is_closing() {
+            return Err(STOPPING.into());
+        }
         let (entry, cache) = self.snapshot(key)?;
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
@@ -736,23 +742,28 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry. For a live
-    /// session's partial update: a probe running meanwhile still stores its result.
-    pub async fn update_cache(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
-        self.write_cache(key, None, f).await;
+    /// stores it. Does nothing for a key with no enabled entry. `since`: the
+    /// sign-in count the sending process started under; a process from before
+    /// a sign-in or sign-out writes nothing. For a live session's partial
+    /// update: a probe running meanwhile still stores its result.
+    pub async fn update_cache(
+        &self,
+        key: &str,
+        since: u64,
+        f: impl FnOnce(&mut AgentCache) + Send,
+    ) {
+        self.write_cache(key, since, false, f).await;
     }
 
     /// `update_cache` with what a turn's `initialize` or `session/new` found:
     /// newer than any probe already running, which then stores nothing.
-    /// `since`: the sign-in count its process started under; a process
-    /// from before a sign-in or sign-out writes nothing.
     pub(crate) async fn record_outcome(
         &self,
         key: &str,
         since: u64,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
-        self.write_cache(key, Some(since), f).await;
+        self.write_cache(key, since, true, f).await;
     }
 
     /// Whether the agent's turns, lists and history loads offer ACP v1.
@@ -785,16 +796,18 @@ impl Manager {
         self.persist(key, &cache).await;
     }
 
+    /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
     async fn write_cache(
         &self,
         key: &str,
-        since: Option<u64>,
+        since: u64,
+        outcome: bool,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
-            if since.is_some_and(|since| since != self.sign_in_count(key)) {
+            if since != self.sign_in_count(key) {
                 return;
             }
             let Some(fingerprint) = inner
@@ -812,7 +825,7 @@ impl Manager {
                 .or_insert_with(|| AgentCache::new(&fingerprint));
             f(cache);
             let cache = cache.clone();
-            if since.is_some() {
+            if outcome {
                 *inner.outcomes.entry(key.to_string()).or_default() += 1;
             }
             cache

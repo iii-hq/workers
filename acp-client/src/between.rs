@@ -356,7 +356,7 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
             live.values.absorb_update(&update);
             manager
-                .update_cache(key, |c| c.absorb_update(&update))
+                .update_cache(key, live.sign_ins, |c| c.absorb_update(&update))
                 .await;
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {

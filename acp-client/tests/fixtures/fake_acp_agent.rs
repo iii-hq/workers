@@ -19,6 +19,8 @@
 //!   and waits for its answer, on a thread of its own. It does not apply to
 //!   `session/prompt` unless `answers` scripts that method: an unscripted
 //!   prompt uses `prompts[i].permission`.
+//! - `wait_for`: `{"<method>": <path>}`: that request is handled as usual,
+//!   on a thread of its own, once a file exists at the path.
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
@@ -343,6 +345,16 @@ impl Agent {
                         &params["sessionId"],
                         &agent.script["ask_before"][method.as_str()],
                     );
+                    agent.request(&id, &method, &params);
+                });
+            }
+            (Some(method), Some(id)) if self.script["wait_for"].get(method).is_some() => {
+                let (agent, id, method) = (self.clone(), id.clone(), method.to_string());
+                std::thread::spawn(move || {
+                    let gate = agent.script["wait_for"][method.as_str()].as_str();
+                    while !Path::new(gate.unwrap_or_default()).exists() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                     agent.request(&id, &method, &params);
                 });
             }

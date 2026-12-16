@@ -18,7 +18,7 @@ use crate::builtin::iii_cli_env;
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
-use crate::manager::{AgentRow, Manager};
+use crate::manager::{AgentRow, Manager, STOPPING};
 use crate::permission::single_line;
 use crate::probe::{self, Failure};
 use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
@@ -119,6 +119,8 @@ type End = (Phase, Option<&'static str>);
 
 struct Record {
     agent: String,
+    /// Of the entry it started with.
+    fingerprint: String,
     state: watch::Receiver<SignInState>,
     end: mpsc::UnboundedSender<End>,
     /// Taken by the first valid `choose`.
@@ -176,12 +178,20 @@ impl SignIns {
         records.get(id).map(|r| r.state.clone()).ok_or(OVER.into())
     }
 
-    /// Ends the running sign-ins of `key`, or of every agent, and gives their states.
-    pub(crate) fn end(&self, key: Option<&str>, end: End) -> Vec<watch::Receiver<SignInState>> {
+    /// Ends the running sign-ins of `key`, or of every agent, but those the
+    /// entry of fingerprint `keep` started, and gives their states.
+    pub(crate) fn end(
+        &self,
+        key: Option<&str>,
+        keep: Option<&str>,
+        end: End,
+    ) -> Vec<watch::Receiver<SignInState>> {
         let records = self.records();
         records
             .values()
-            .filter(|r| key.is_none_or(|k| r.agent == k) && !r.state.borrow().state.ended())
+            .filter(|r| key.is_none_or(|k| r.agent == k))
+            .filter(|r| keep.is_none_or(|f| r.fingerprint != f))
+            .filter(|r| !r.state.borrow().state.ended())
             .map(|r| {
                 let _ = r.end.send(end);
                 r.state.clone()
@@ -215,7 +225,7 @@ impl Manager {
         let mut records = self.sign_ins.records();
         // Under the lock `shutdown` ends them all with.
         if self.is_closing() {
-            return Err("acp-client is stopping.".into());
+            return Err(STOPPING.into());
         }
         // Under it too: an apply that changes the entry after this ends what it finds.
         let (entry, _) = self.snapshot(key)?;
@@ -249,6 +259,7 @@ impl Manager {
             id.clone(),
             Record {
                 agent: key.to_string(),
+                fingerprint: entry.fingerprint(),
                 state: rx,
                 end,
                 choice: Some(choice),
@@ -310,22 +321,29 @@ impl Manager {
         counts.get(key).copied().unwrap_or(0)
     }
 
-    /// Ends the running sign-ins of agents an apply removed or changed.
-    pub(crate) fn end_sign_ins(&self, key: &str, changed: bool) {
-        let why = if changed { CHANGED } else { GONE };
-        self.sign_ins.end(Some(key), (Phase::Failed, Some(why)));
+    /// Ends the running sign-ins of an agent an apply removed, or changed
+    /// to the entry of fingerprint `now`: one that entry started runs on.
+    pub(crate) fn end_sign_ins(&self, key: &str, now: Option<&str>) {
+        let why = if now.is_some() { CHANGED } else { GONE };
+        self.sign_ins
+            .end(Some(key), now, (Phase::Failed, Some(why)));
     }
 
     /// Ends every sign-in and waits until each ended: one past `checking`
     /// leaves the stop of its process to its own task.
     pub(crate) async fn end_all_sign_ins(&self) {
-        for state in self.sign_ins.end(None, (Phase::Failed, Some(STOPPED))) {
+        for state in self
+            .sign_ins
+            .end(None, None, (Phase::Failed, Some(STOPPED)))
+        {
             ended(state).await;
         }
     }
 }
 
-/// The sign-in's task: its work, until it ends, a cancel, or the time is up.
+/// The sign-in's task: its work, until it ends, a cancel, or the time is
+/// up. In `checking` the agent signed in: only the probe's verdict, or an
+/// end that is not the person's, ends it.
 async fn run(
     manager: Arc<Manager>,
     entry: AgentEntry,
@@ -335,23 +353,58 @@ async fn run(
     chosen: oneshot::Receiver<String>,
 ) {
     let timings = &manager.options.sign_in;
-    let (mut agent, mut tmp) = (None, None);
-    let (phase, why) = tokio::select! {
-        done = work(&manager, &entry, &tx, &mut agent, &mut tmp, chosen) => match done {
-            Ok(()) => (Phase::Done, None),
-            Err(why) => (Phase::Failed, Some(why)),
-        },
-        Some((phase, why)) = ends.recv() => (phase, why.map(str::to_string)),
-        _ = tokio::time::sleep(timings.whole) => {
-            let took = format!("The sign-in took longer than {}.", span(timings.whole));
-            (Phase::Failed, Some(took))
+    let (mut agent, mut tmp, mut unanswered) = (None, None, false);
+    let (phase, why) = {
+        let work = work(
+            &manager,
+            &entry,
+            &tx,
+            &mut agent,
+            &mut tmp,
+            &mut unanswered,
+            chosen,
+        );
+        tokio::pin!(work);
+        let late = tokio::time::sleep(timings.whole);
+        tokio::pin!(late);
+        let mut late_in_check = false;
+        let checking = || tx.borrow().state == Phase::Checking;
+        loop {
+            tokio::select! {
+                done = &mut work => break match done {
+                    Ok(()) => (Phase::Done, None),
+                    Err(why) => (Phase::Failed, Some(why)),
+                },
+                Some((phase, why)) = ends.recv() => {
+                    if phase != Phase::Cancelled || !checking() {
+                        break (phase, why.map(str::to_string));
+                    }
+                }
+                _ = &mut late, if !late_in_check => {
+                    if !checking() {
+                        let took = format!("The sign-in took longer than {}.", span(timings.whole));
+                        break (Phase::Failed, Some(took));
+                    }
+                    late_in_check = true;
+                }
+            }
         }
     };
+    // The login went out and got no answer: it may have worked. Before the
+    // stop: a turn that starts meanwhile must not reuse a process from before.
+    if unanswered {
+        manager.sign_ins.raise(&entry.key);
+    }
     if let Some(agent) = agent.take() {
         agent.stop(manager.options.probe.stop_grace).await;
     }
     // After the stop: the agent may still write in it.
     drop(tmp);
+    // Not awaited: a cancel answers once the agent stopped.
+    if unanswered {
+        let (manager, key) = (manager.clone(), entry.key.clone());
+        tokio::spawn(async move { manager.probe(&key).await });
+    }
     tracing::info!(agent = %entry.key, outcome = ?phase, "the sign-in ended");
     to(&tx, phase, |s| {
         s.secret = why.map(|why| Secret {
@@ -383,13 +436,15 @@ fn span(whole: Duration) -> String {
 }
 
 /// From the start to the probe's verdict; `agent` holds the process while
-/// it runs, and `tmp` its working folder.
+/// it runs, and `tmp` its working folder. `unanswered`: the login may have
+/// gone out and its answer is not in.
 async fn work(
     manager: &Arc<Manager>,
     entry: &AgentEntry,
     tx: &watch::Sender<SignInState>,
     agent: &mut Option<AgentProcess>,
     tmp: &mut Option<TempDir>,
+    unanswered: &mut bool,
     chosen: oneshot::Receiver<String>,
 ) -> Result<(), String> {
     let key = &entry.key;
@@ -432,6 +487,7 @@ async fn work(
     };
     let dropped = process.rpc.dropped_frames();
     let rpc = &process.rpc;
+    *unanswered = true;
     // In a block: the request borrows the process, which a failure below reads.
     let answer = {
         let answer = rpc.request(login, json!({"methodId": method}));
@@ -474,17 +530,23 @@ async fn work(
             }
         }
     };
-    match answer {
-        Ok(_) => {}
-        Err(RpcError::Remote { message, .. }) => return Err(message),
+    // An exit without an answer may follow a sign-in: the probe tells.
+    let exited = match answer {
+        Ok(_) => None,
+        Err(RpcError::Remote { message, .. }) => {
+            *unanswered = false;
+            return Err(message);
+        }
         Err(RpcError::Closed) => {
             let error = "The agent exited".to_string();
-            return Err(probe::with_stderr(process, error, grace).await);
+            Some(probe::with_stderr(process, error, grace).await)
         }
-    }
+    };
 
+    // From here the task below counts and probes.
+    *unanswered = false;
     to(tx, Phase::Checking, |_| {});
-    // On a task of its own: a cancel here must not lose the count or what the probe finds.
+    // On a task of its own: an end from outside here must not lose the count or what the probe finds.
     let (done, folder) = (agent.take(), tmp.take());
     let (manager, key) = (manager.clone(), key.clone());
     let row = tokio::spawn(async move {
@@ -499,9 +561,10 @@ async fn work(
     .await
     .map_err(|_| GONE.to_string())?
     .map_err(|_| GONE.to_string())?;
-    match row.state.as_str() {
-        "ready" => Ok(()),
-        "sign_in" => Err("The agent still asks for a sign-in.".into()),
+    match (row.state.as_str(), exited) {
+        ("ready", _) => Ok(()),
+        (_, Some(exited)) => Err(exited),
+        ("sign_in", None) => Err("The agent still asks for a sign-in.".into()),
         _ => Err(row
             .detail
             .unwrap_or_else(|| format!("The agent is {}.", row.state))),
@@ -585,7 +648,11 @@ impl Manager {
         let _one = one.lock().await;
         // After the lock, as a probe checks: a shutdown may have come while it waited.
         if self.is_closing() {
-            return Err("acp-client is stopping.".into());
+            return Err(STOPPING.into());
+        }
+        // Again: the entry may have changed while it waited.
+        if self.snapshot(key)?.0.fingerprint() != entry.fingerprint() {
+            return Err(CHANGED.into());
         }
         let Some(signing_out) = self.sign_ins.sign_out(key) else {
             return Err(format!("A sign-in to {name} is running. Cancel it first."));
@@ -647,12 +714,24 @@ impl Manager {
         // After the stop: the agent may still write in it.
         drop(tmp);
         drop(signing_out);
-        if unsure {
-            let _ = self.probe_row(key).await;
+        if !unsure {
+            outcome?;
         }
-        outcome?;
+        let row = self.probe_row(key).await;
+        if unsure {
+            return row
+                .ok()
+                .filter(|r| r.state == "sign_in")
+                .ok_or_else(did_not);
+        }
+        let row = row?;
+        if row.state == "ready" {
+            return Err(format!(
+                "{name} still answers after the sign-out. It may have another sign-in, such as an API key."
+            ));
+        }
         tracing::info!(agent = %key, "the agent signed out");
-        self.probe_row(key).await
+        Ok(row)
     }
 }
 
@@ -797,6 +876,37 @@ mod tests {
             let phase = serde_json::to_value(state.state).unwrap();
             assert!(traced.contains(phase.as_str().unwrap()), "{traced}");
         }
+    }
+
+    #[test]
+    fn a_changed_entry_ends_only_the_sign_ins_it_did_not_start() {
+        let sign_ins = SignIns::default();
+        let mut ends = vec![];
+        for (id, fingerprint) in [("old", "before"), ("new", "after")] {
+            let (_tx, state) = watch::channel(SignInState {
+                id: id.into(),
+                agent: "a".into(),
+                state: Phase::Waiting,
+                version: 2,
+                methods: vec![],
+                no_display: false,
+                other_ways: false,
+                secret: None,
+            });
+            let (end, ended) = mpsc::unbounded_channel();
+            let record = Record {
+                agent: "a".into(),
+                fingerprint: fingerprint.into(),
+                state,
+                end,
+                choice: None,
+            };
+            sign_ins.records().insert(id.into(), record);
+            ends.push(ended);
+        }
+        sign_ins.end(Some("a"), Some("after"), (Phase::Failed, Some(CHANGED)));
+        assert!(ends[0].try_recv().is_ok());
+        assert!(ends[1].try_recv().is_err());
     }
 
     #[test]
