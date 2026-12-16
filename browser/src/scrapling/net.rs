@@ -16,7 +16,7 @@ use crate::scrapling::crawl::{self, CrawlOpts, CrawlOutcome};
 use crate::scrapling::crawl_feed::{self, CrawlFeedHub, FeedSummary, IiiFeedSink};
 use crate::scrapling::fetch::{self, HttpMode, HttpOptions};
 use crate::scrapling::page::{self, PageData};
-use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
+use crate::scrapling::raw_browser::{self, RawBrowser, RawBrowserOptions};
 use crate::scrapling::sessions::{Registry, parse_type, uses_compat_only_options};
 use crate::session::Sessions;
 use crate::ssrf::SsrfPolicy;
@@ -137,6 +137,7 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
         let fetched = browser.fetch(&urls[0], &options, stealth).await?;
         return page::serialize_page(&fetched, &request, include_html, body_budget);
     }
+    raw_browser::ensure_chromium(&config, &options).await?;
     let body_budget = body_budget.map(|budget| budget / urls.len());
     let output = futures::stream::iter(urls.into_iter().map(|url| {
         let config = config.clone();
@@ -359,6 +360,12 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let mut feed = ctx.crawl_feed.start(&crawl_id)?;
 
     let http = opts.fetcher == "http";
+    if !http
+        && let Ok(options) =
+            RawBrowserOptions::from_payload(&one_shot_payload(&cfg, payload, false))
+    {
+        raw_browser::ensure_chromium(&cfg, &options).await?;
+    }
     let policy = ctx.policy();
     let mode = ctx.config.load().scrapling.security_mode;
     let outcome = crawl::run(

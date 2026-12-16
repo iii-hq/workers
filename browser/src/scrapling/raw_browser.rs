@@ -670,7 +670,7 @@ impl RawBrowser {
                 true,
             )
         } else {
-            let executable = chromium_executable(config, options.real_chrome)?;
+            let executable = chromium_executable(config, options.real_chrome).await?;
             // The exact-version pin exists for the compat fingerprint story
             // (its error message says so); safe mode must accept whatever
             // Chromium the system has or the default config is dead on every
@@ -2284,7 +2284,22 @@ fn box_origin(quad: &Value) -> Option<(f64, f64)> {
     (max_x > min_x && max_y > min_y).then_some((min_x, min_y))
 }
 
-fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<PathBuf, String> {
+/// The first-use Chromium install (iii cloud) once, before a bulk fetch or a
+/// crawl fans out, so N pages do not each wait on or report it. A no-op
+/// when `options` attach to a remote browser.
+pub(crate) async fn ensure_chromium(
+    config: &WorkerConfig,
+    options: &RawBrowserOptions,
+) -> Result<(), String> {
+    if options.cdp_url.is_some() {
+        return Ok(());
+    }
+    chromium_executable(config, options.real_chrome)
+        .await
+        .map(|_| ())
+}
+
+async fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<PathBuf, String> {
     if !config.scrapling.chromium_executable.is_empty() {
         let path = PathBuf::from(&config.scrapling.chromium_executable);
         return path.is_file().then_some(path).ok_or_else(|| {
@@ -2295,14 +2310,22 @@ fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<Path
     let mut interactive = config.clone();
     interactive.engine = crate::config::BrowserEngine::Chromium;
     interactive.executable.clear();
-    crate::chromium::resolve_executable(&interactive)
+    // The same first-use install a session start gets on iii cloud.
+    crate::chromium::install::ensure(&interactive)
+        .await
         .map(|resolved| resolved.path)
-        .ok_or_else(|| {
-            format!(
-                "{} (or configure browser.scrapling.chromium_executable)",
-                crate::chromium::missing_error(&interactive)
-            )
-        })
+        .map_err(scrapling_missing)
+}
+
+/// The `chromium_missing` error of `browser::dynamic-fetch`: the shared one,
+/// plus the scrapling-only way out. Anything else (`chromium_installing`,
+/// a failed install) passes through.
+fn scrapling_missing(e: String) -> String {
+    if e.starts_with(crate::chromium::MISSING_CODE) {
+        format!("{e} (or configure browser.scrapling.chromium_executable)")
+    } else {
+        e
+    }
 }
 
 fn certify_chromium(path: &Path) -> Result<(), String> {
@@ -2543,6 +2566,24 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn dynamic_fetch_keeps_main_missing_error_off_cloud() {
+        // What `ensure` returns off iii cloud is `missing_error` unchanged
+        // (install.rs: off_cloud_it_is_the_plain_missing_error); the
+        // dynamic-fetch path adds only its own way out, ADE advice intact.
+        let base = crate::chromium::missing_error(&WorkerConfig::default());
+        let got = scrapling_missing(base.clone());
+        assert_eq!(
+            got,
+            format!("{base} (or configure browser.scrapling.chromium_executable)")
+        );
+        assert!(got.starts_with(crate::chromium::MISSING_CODE), "{got}");
+        assert!(got.contains("Set up the harness"), "{got}");
+        // The cloud-only answers pass through untouched.
+        let installing = format!("{}: retry after 30 s", crate::chromium::INSTALLING_CODE);
+        assert_eq!(scrapling_missing(installing.clone()), installing);
+    }
 
     #[test]
     fn validates_defaults_and_safe_refusals() {

@@ -22,10 +22,15 @@ pub struct InstallSupport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     /// Where the download is kept (`III_BROWSER_CACHE_DIR`, else
-    /// `${XDG_CACHE_HOME:-~/.cache}/iii/browser`, plus `/chrome`).
+    /// `${XDG_CACHE_HOME:-~/.cache}/iii/browser`, plus `/chrome`; on iii
+    /// cloud the project volume's `data/cache` replaces `~/.cache`).
     pub dir: String,
     /// Roughly how big the download is.
     pub approx_download_mb: u64,
+    /// iii cloud only: the first browser call installs a missing Chromium by
+    /// itself (the answer can be `chromium_installing:`, retry after its hint).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_first_use: Option<bool>,
     /// Why there is no download here (unsupported platforms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -102,6 +107,7 @@ pub fn install_support() -> InstallSupport {
         platform: platform.map(str::to_string),
         dir: chromium::install_dir().display().to_string(),
         approx_download_mb: chromium::APPROX_DOWNLOAD_MB,
+        on_first_use: (platform.is_some() && chromium::on_iii_cloud()).then_some(true),
         reason: platform
             .is_none()
             .then(|| chromium::unsupported_reason(os, arch)),
@@ -157,6 +163,10 @@ mod tests {
         assert_eq!(support.supported, support.reason.is_none());
         assert!(support.dir.ends_with("chrome"), "{}", support.dir);
         assert_eq!(support.approx_download_mb, chromium::APPROX_DOWNLOAD_MB);
+        // Off iii cloud the key is absent: local output is main's.
+        assert_eq!(support.on_first_use, None);
+        let json = serde_json::to_value(&support).unwrap();
+        assert!(json.get("on_first_use").is_none(), "{json}");
     }
 
     #[test]

@@ -1826,6 +1826,7 @@ impl Sessions {
             emitter,
             iii,
         });
+        crate::chromium::install::set_emitter(sessions.emitter.clone());
         sessions.restore();
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
@@ -2159,6 +2160,18 @@ impl Sessions {
         tab: &Arc<Tab>,
         headful: Option<bool>,
     ) -> Result<Arc<Session>, String> {
+        // iii cloud: the first session of an environment installs Chromium.
+        // Before activate_lock and the browser slot, so the wait (up to 15 s)
+        // blocks no other tab, `browser::doctor` or shutdown.
+        {
+            let cfg = self.config.load_full();
+            if cfg.engine == BrowserEngine::Chromium
+                && self.browser.lock().await.is_none()
+                && crate::chromium::resolve_executable(&cfg).is_none()
+            {
+                crate::chromium::install::ensure(&cfg).await?;
+            }
+        }
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);

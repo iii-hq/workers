@@ -125,7 +125,10 @@ the wrong one.
 The worker can download its own Chromium. In the ADE, the setup wizard shows
 a **Browser** step with a **Download Chromium** button whenever the browser
 worker is installed and no Chromium is found (Set up the harness → Browser).
-From anywhere else:
+On iii cloud there is no ADE menu: the first browser call installs Chromium
+by itself (or call `browser::chromium::install`). The worker keeps its downloads on the project volume (`/project/data/cache`,
+unless `XDG_CACHE_HOME` or `III_BROWSER_CACHE_DIR` says otherwise), so deploys
+keep Chromium. From anywhere else:
 
 ```bash
 iii call browser::chromium::status        # what is found, and where it looked
@@ -176,7 +179,7 @@ does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
 Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
-recognises the marker and offers the install.
+recognises the marker and offers the install. On iii cloud the worker installs Chromium itself on first use (sessions and `browser::dynamic-fetch` alike): while it runs, the call answers `chromium_installing:` with a retry hint (about 30 s) instead.
 
 ### Engines
 

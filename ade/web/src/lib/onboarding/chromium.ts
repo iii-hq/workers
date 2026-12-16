@@ -30,6 +30,9 @@ export const BROWSER_DOCTOR_FN = 'browser::doctor'
 export const CHROMIUM_PROGRESS_FN = 'browser::on-chromium-install-progress'
 /** The marker the browser worker puts in every "no Chromium" error. */
 export const CHROMIUM_MISSING_MARKER = 'chromium_missing'
+/** iii cloud: the worker is installing Chromium itself; call again after the
+ * hinted wait. It is not "missing": the install button has nothing to add. */
+export const CHROMIUM_INSTALLING_MARKER = 'chromium_installing'
 /** How long the events may go quiet before the follower reads status once. */
 export const CHROMIUM_SILENCE_MS = 30_000
 /** Shown before the worker says how big its download is. */
@@ -526,6 +529,18 @@ export function manualInstall(platform?: ChromiumPlatform): ManualInstall {
     command: 'sudo apt install chromium',
     alternative:
       'On Fedora: sudo dnf install chromium. Or install Google Chrome from google.com/chrome.',
+  }
+}
+
+/** A browser tool error that says the worker is installing Chromium. */
+export function mentionsChromiumInstalling(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  try {
+    return (typeof value === 'string' ? value : JSON.stringify(value)).includes(
+      CHROMIUM_INSTALLING_MARKER,
+    )
+  } catch {
+    return false
   }
 }
 

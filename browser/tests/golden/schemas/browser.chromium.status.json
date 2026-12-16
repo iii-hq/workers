@@ -161,8 +161,15 @@
             "minimum": 0.0
           },
           "dir": {
-            "description": "Where the download is kept (`III_BROWSER_CACHE_DIR`, else `${XDG_CACHE_HOME:-~/.cache}/iii/browser`, plus `/chrome`).",
+            "description": "Where the download is kept (`III_BROWSER_CACHE_DIR`, else `${XDG_CACHE_HOME:-~/.cache}/iii/browser`, plus `/chrome`; on iii cloud the project volume's `data/cache` replaces `~/.cache`).",
             "type": "string"
+          },
+          "on_first_use": {
+            "description": "iii cloud only: the first browser call installs a missing Chromium by itself (the answer can be `chromium_installing:`, retry after its hint).",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "platform": {
             "description": "Chrome for Testing platform: `linux64`, `linux-arm64`, `mac-arm64`, `mac-x64`, or `win64`.",
