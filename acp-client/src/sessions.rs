@@ -128,6 +128,7 @@ impl Manager {
             session: None,
             path: agent_path.as_deref(),
             cwd,
+            also: &[],
         };
         let mut cache = self.cache(key).await.unwrap_or_else(|| AgentCache::new(""));
         let stop_grace = self.options.probe.stop_grace;

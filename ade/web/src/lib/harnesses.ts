@@ -320,10 +320,15 @@ function set(next: HarnessCatalog): void {
   for (const listener of listeners) listener()
 }
 
-/** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
-export function refreshHarnessCatalog(): Promise<HarnessCatalog> {
+/**
+ * Read the catalogue now; a newer read wins and a failed one keeps the last
+ * answer. A read in flight is shared, unless `fresh`: then a read starts
+ * after it, for an answer newer than a change just made.
+ */
+export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
   if (frozen) return Promise.resolve(current)
-  if (inflight) return inflight
+  if (inflight)
+    return fresh ? inflight.then(() => refreshHarnessCatalog()) : inflight
   const seq = ++readSeq
   inflight = (async () => {
     try {

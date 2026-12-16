@@ -19,6 +19,8 @@
 //!   and waits for its answer, on a thread of its own. It does not apply to
 //!   `session/prompt` unless `answers` scripts that method: an unscripted
 //!   prompt uses `prompts[i].permission`.
+//! - `wait_for`: `{"<method>": <path>}`: that request is handled as usual,
+//!   on a thread of its own, once a file exists at the path.
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
@@ -88,6 +90,19 @@
 //! - `refuse_v2`: an `initialize` that offers 2 is answered with this
 //!   JSON-RPC error (`{code, message}`); a v1 offer is answered as usual.
 //!   Without `protocol` and `refuse_v2`, a v2 offer gets the v1 answer.
+//! - `account`: a path. While that file does not exist `session/new` answers
+//!   error `-32000`; `authenticate` and `auth/login` create it and answer
+//!   `{}`; `logout` and `auth/logout` remove it and answer `{}`. `answers`
+//!   still wins over it.
+//! - `auth_methods`: replaces the default `authMethods`.
+//! - `link_methods`: appended to `authMethods` only when the client's
+//!   `initialize` declares `elicitation.url`.
+//! - `logout` (default false): the v1 `initialize` answer advertises
+//!   `agentCapabilities.auth.logout`.
+//! - `auth_methods_key`: the key the v1 `initialize` answer lists its
+//!   methods under, in place of `authMethods`.
+//! - `eof_note` (default false): at stdin EOF the agent logs the frame
+//!   `{"method": "eof", "params": {"cwd": <its working folder still exists>}}`.
 //!
 //! A `prompts` entry with `echo: true` first sends one `agent_message_chunk`
 //! that tells what the prompt carried: each text block verbatim, in a
@@ -96,7 +111,8 @@
 //! An `<update>` is the `update` object; it is sent as
 //! `session/update {sessionId, update}`, on the session its `session` key
 //! names (the key is not sent), else the request's. One with a `jsonrpc` key
-//! is a whole frame, sent as it is. One with one of these keys is a shorthand
+//! is a whole frame, sent as it is. A string is written as that line, which
+//! is not ACP. One with one of these keys is a shorthand
 //! for the updates it stands for (a `path` is read when the update is sent;
 //! `mimeType` defaults to the type its extension names):
 //!
@@ -201,6 +217,10 @@ fn main() {
         agent.log(&frame);
         agent.receive(frame);
     }
+    if agent.script["eof_note"] == json!(true) {
+        let cwd = std::env::current_dir().is_ok_and(|d| d.exists());
+        agent.log(&json!({"method": "eof", "params": {"cwd": cwd}}));
+    }
     if agent.script["ignore_cancel"] == json!(true) {
         loop {
             std::thread::park();
@@ -245,6 +265,11 @@ impl Agent {
     }
 
     fn send_update(&self, session: &Value, mut update: Value) {
+        if let Some(line) = update.as_str() {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+            return;
+        }
         if update.get("jsonrpc").is_some() {
             self.send(update);
             return;
@@ -323,6 +348,16 @@ impl Agent {
                     agent.request(&id, &method, &params);
                 });
             }
+            (Some(method), Some(id)) if self.script["wait_for"].get(method).is_some() => {
+                let (agent, id, method) = (self.clone(), id.clone(), method.to_string());
+                std::thread::spawn(move || {
+                    let gate = agent.script["wait_for"][method.as_str()].as_str();
+                    while !Path::new(gate.unwrap_or_default()).exists() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    agent.request(&id, &method, &params);
+                });
+            }
             (Some(method), Some(id)) => self.request(id, method, &params),
             // Other notifications are only logged.
             _ => {}
@@ -375,11 +410,28 @@ impl Agent {
         }
         if offers_v2 && self.script["protocol"] == json!(2) {
             self.v2.store(true, Ordering::SeqCst);
-            return json!({"result": self.initialize_v2()});
+            return json!({"result": self.initialize_v2(params)});
         }
         let v2 = self.v2.load(Ordering::SeqCst);
+        if let Some(account) = self.script["account"].as_str() {
+            match method {
+                "authenticate" | "auth/login" => {
+                    std::fs::write(account, "").expect("the account file is writable");
+                    return json!({"result": {}});
+                }
+                "logout" | "auth/logout" => {
+                    let _ = std::fs::remove_file(account);
+                    return json!({"result": {}});
+                }
+                "session/new" if !Path::new(account).exists() => {
+                    return json!({"error": {"code": -32000, "message": "Authentication required"}});
+                }
+                _ => {}
+            }
+        }
         let result = match method {
-            "initialize" => json!({
+            "initialize" => {
+                let mut answer = json!({
                 "protocolVersion": 1,
                 "agentInfo": {"name": "fake-acp-agent", "title": "Fake Agent", "version": "0.0.1"},
                 "agentCapabilities": {
@@ -387,10 +439,20 @@ impl Agent {
                     "promptCapabilities": {"image": self.script["prompt_image"] != json!(false)},
                     "sessionCapabilities": self.session_capabilities(),
                 },
-                "authMethods": [
-                    {"id": "login", "name": "Log in", "description": "Run `fake login` in the terminal"},
-                ],
-            }),
+                "authMethods": self.auth_methods(params, "id"),
+                });
+                if self.script["logout"] == json!(true) {
+                    answer["agentCapabilities"]["auth"] = json!({"logout": {}});
+                }
+                if let Some(key) = self.script["auth_methods_key"].as_str() {
+                    answer[key] = answer
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("authMethods")
+                        .unwrap();
+                }
+                answer
+            }
             "session/new" => {
                 let n = self.sessions.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut answer =
@@ -425,7 +487,7 @@ impl Agent {
     }
 
     /// The v2 `initialize` answer: the v1 one, renamed and with object markers.
-    fn initialize_v2(&self) -> Value {
+    fn initialize_v2(&self, params: &Value) -> Value {
         let mut session = json!({"prompt": {}});
         if self.script["prompt_image"] != json!(false) {
             session["prompt"]["image"] = json!({});
@@ -444,10 +506,28 @@ impl Agent {
             "protocolVersion": 2,
             "info": {"name": "fake-acp-agent", "title": "Fake Agent", "version": "0.0.1"},
             "capabilities": {"session": session, "auth": auth},
-            "authMethods": [
-                {"methodId": "login", "name": "Log in", "description": "Run `fake login` in the terminal"},
-            ],
+            "authMethods": self.auth_methods(params, "methodId"),
         })
+    }
+
+    /// `auth_methods` or the default one (its id under `id_key`), and
+    /// `link_methods` when the `initialize` `params` say links can be shown.
+    fn auth_methods(&self, params: &Value, id_key: &str) -> Value {
+        let mut methods = self.script.get("auth_methods").cloned().unwrap_or_else(|| {
+            json!([{id_key: "login", "name": "Log in", "description": "Run `fake login` in the terminal"}])
+        });
+        let caps = params
+            .get("clientCapabilities")
+            .or(params.get("capabilities"));
+        let links = caps.is_some_and(|c| c["elicitation"].get("url").is_some());
+        if let (true, Some(extra), Some(all)) = (
+            links,
+            self.script["link_methods"].as_array(),
+            methods.as_array_mut(),
+        ) {
+            all.extend(extra.iter().cloned());
+        }
+        methods
     }
 
     fn session_capabilities(&self) -> Value {
