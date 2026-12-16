@@ -1,0 +1,287 @@
+//! The proxy process: start bytes, roots check, confinement, drain. Each
+//! case runs the proxy in a child exec of this test binary (the filter and
+//! the Landlock domain hold for the whole process).
+use super::*;
+use crate::sealed::handoff::packet;
+use iii_filesystem::tree_proto::{self, Reply, Request, TOP, VERSION};
+use std::io::Read;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+const CHILD: &str = "folder_proxy::tests::child";
+const MODE_ENV: &str = "III_TEST_FOLDER_PROXY";
+
+/// The child side: fds 3 (control) and 4 (stream) for `run`, or a
+/// confinement probe on the roots at fds 3.. (RO, then RW).
+#[test]
+fn child() {
+    let Some(mode) = std::env::var_os(MODE_ENV) else {
+        return;
+    };
+    // SAFETY: the parent placed these descriptors for this process only.
+    let fd = |n: RawFd| unsafe { OwnedFd::from_raw_fd(n) };
+    let code = match mode.to_str() {
+        Some("run") => match run(UnixStream::from(fd(3)), UnixStream::from(fd(4))) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("proxy: {e}");
+                1
+            }
+        },
+        Some("confine") => probe(fd(3), fd(4)),
+        _ => 3,
+    };
+    std::process::exit(code);
+}
+
+/// Confine with an RO root and an RW root, then report what each path does.
+fn probe(ro: OwnedFd, rw: OwnedFd) -> i32 {
+    let roots = vec![(ro, true), (rw, false)];
+    let abi = confine::landlock(&roots).unwrap();
+    confine::seccomp().unwrap();
+    let at = |root: &OwnedFd, name: &[u8], flags: i32| {
+        let mode = if flags & libc::O_CREAT != 0 { 0o600 } else { 0 };
+        sys::open(std::os::fd::AsFd::as_fd(root), name, flags, mode)
+            .err()
+            .unwrap_or(0)
+    };
+    let outside = || {
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                libc::AT_FDCWD,
+                c"/etc/hostname".as_ptr(),
+                &[libc::O_RDONLY as u64 | libc::O_CLOEXEC as u64, 0, 0],
+                24usize,
+            )
+        };
+        if fd >= 0 { 0 } else { sys::errno() }
+    };
+    let socket = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    let socket = if socket >= 0 { 0 } else { sys::errno() };
+    let std_open = std::fs::File::open("/etc/hostname")
+        .err()
+        .and_then(|e| e.raw_os_error())
+        .unwrap_or(0);
+    println!(
+        "\nprobe landlock={} read_ro={} write_ro={} create_rw={} outside={} std_open={} socket={}",
+        abi.is_some(),
+        at(&roots[0].0, b"f", libc::O_RDONLY),
+        at(&roots[0].0, b"f", libc::O_WRONLY),
+        at(&roots[1].0, b"new", libc::O_WRONLY | libc::O_CREAT),
+        outside(),
+        std_open,
+        socket,
+    );
+    0
+}
+
+fn spawn(mode: &str, fds: Vec<OwnedFd>) -> Child {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", CHILD, "--test-threads=1", "--nocapture", "-q"])
+        .env(MODE_ENV, mode)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let raw: Vec<RawFd> = fds.iter().map(AsRawFd::as_raw_fd).collect();
+    // SAFETY: only fcntl and dup2 between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            let mut high = [-1; 8];
+            for (i, &fd) in raw.iter().enumerate() {
+                high[i] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 64);
+            }
+            for (i, &fd) in high[..raw.len()].iter().enumerate() {
+                if libc::dup2(fd, 3 + i as RawFd) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().unwrap();
+    drop(fds);
+    child
+}
+
+fn start_frame(dirs: &[&Path], read_only: impl Fn(usize) -> bool) -> Vec<u8> {
+    let folders = dirs
+        .iter()
+        .enumerate()
+        .map(|(j, d)| {
+            let m = std::fs::metadata(d).unwrap();
+            ProxyRoot {
+                read_only: read_only(j),
+                device: m.dev(),
+                inode: m.ino(),
+            }
+        })
+        .collect();
+    let start = ProxyStart {
+        run: SealRun {
+            vm_id: "test".into(),
+            instance: std::num::NonZeroU64::MIN,
+            seal_id: "a".repeat(32).try_into().unwrap(),
+        },
+        folders,
+        reserved: vec![],
+    };
+    let body = serde_json::to_vec(&start).unwrap();
+    [(body.len() as u32).to_le_bytes().as_slice(), &body].concat()
+}
+
+fn send_roots(manager: &UnixStream, dirs: &[&Path]) {
+    let files: Vec<_> = dirs
+        .iter()
+        .map(|d| std::fs::File::open(d).unwrap())
+        .collect();
+    let raw: Vec<RawFd> = files.iter().map(AsRawFd::as_raw_fd).collect();
+    for chunk in raw.chunks(FDS_PER_MESSAGE) {
+        packet::send(manager, &[ROOTS_BYTE], chunk).unwrap();
+    }
+}
+
+fn call(s: &mut UnixStream, id: u64, req: &Request) -> Reply {
+    tree_proto::write_request(s, id, req).unwrap();
+    let (got, raw) = tree_proto::read_reply(s).unwrap().unwrap();
+    assert_eq!(got, id);
+    Reply::decode(req.op(), &raw.unwrap()).unwrap()
+}
+
+#[test]
+fn three_hundred_roots_in_two_messages_serve_then_drain_on_revoke() {
+    let d = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..300).map(|j| d.path().join(format!("f{j}"))).collect();
+    for (j, p) in paths.iter().enumerate() {
+        std::fs::create_dir(p).unwrap();
+        std::fs::write(p.join("n"), j.to_string()).unwrap();
+    }
+    let dirs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    let (mut manager, control) = UnixStream::pair().unwrap();
+    let (mut view, stream) = UnixStream::pair().unwrap();
+    let mut child = spawn("run", vec![control.into(), stream.into()]);
+    manager
+        .write_all(&start_frame(&dirs, |j| j % 2 == 0))
+        .unwrap();
+    send_roots(&manager, &dirs);
+    let mut ready = [0];
+    manager.read_exact(&mut ready).unwrap();
+    assert_eq!(ready, [READY]);
+    assert_eq!(
+        call(&mut view, 1, &Request::Hello { version: VERSION }),
+        Reply::Hello { folders: 300 }
+    );
+    for j in [0u64, 249, 250, 299] {
+        let Reply::Entry(root) = call(
+            &mut view,
+            2,
+            &Request::Lookup {
+                parent: TOP,
+                name: j.to_string().into_bytes(),
+            },
+        ) else {
+            panic!()
+        };
+        assert_eq!(root.mode & 0o200 == 0, j % 2 == 0, "folder {j} mode");
+        let Reply::Entry(n) = call(
+            &mut view,
+            3,
+            &Request::Lookup {
+                parent: root.node,
+                name: b"n".to_vec(),
+            },
+        ) else {
+            panic!()
+        };
+        let Reply::Handle(h) = call(
+            &mut view,
+            4,
+            &Request::Open {
+                node: n.node,
+                flags: 0,
+            },
+        ) else {
+            panic!()
+        };
+        let Reply::Data(data) = call(
+            &mut view,
+            5,
+            &Request::Read {
+                handle: h,
+                offset: 0,
+                size: 16,
+            },
+        ) else {
+            panic!()
+        };
+        assert_eq!(data, j.to_string().into_bytes());
+    }
+    manager.write_all(&[REVOKE]).unwrap();
+    assert!(child.wait().unwrap().success(), "drained: exit 0");
+    assert!(tree_proto::read_reply(&mut view).unwrap().is_none());
+}
+
+#[test]
+fn a_root_that_is_not_the_admitted_directory_never_gets_ready() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    for case in ["identity", "count", "byte"] {
+        let (mut manager, control) = UnixStream::pair().unwrap();
+        let (_view, stream) = UnixStream::pair().unwrap();
+        let mut child = spawn("run", vec![control.into(), stream.into()]);
+        let stated: &[&Path] = if case == "count" { &[&a, &b] } else { &[&a] };
+        manager.write_all(&start_frame(stated, |_| true)).unwrap();
+        match case {
+            // The frame names `a`; the fd is `b`.
+            "identity" => send_roots(&manager, &[&b]),
+            // Two stated, one fd in the only message.
+            "count" => send_roots(&manager, &[&a]),
+            _ => {
+                let fd = std::fs::File::open(&a).unwrap();
+                packet::send(&manager, b"X", &[fd.as_raw_fd()]).unwrap();
+            }
+        }
+        let mut ready = [0];
+        assert_eq!(manager.read(&mut ready).unwrap_or(0), 0, "{case}: no READY");
+        assert!(!child.wait().unwrap().success(), "{case}");
+    }
+}
+
+#[test]
+fn the_confined_proxy_reaches_only_beneath_its_roots() {
+    let d = tempfile::tempdir().unwrap();
+    let (ro, rw) = (d.path().join("ro"), d.path().join("rw"));
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::create_dir(&rw).unwrap();
+    std::fs::write(ro.join("f"), b"x").unwrap();
+    let roots = vec![
+        OwnedFd::from(std::fs::File::open(&ro).unwrap()),
+        OwnedFd::from(std::fs::File::open(&rw).unwrap()),
+    ];
+    let child = spawn("confine", roots);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.starts_with("probe ")).unwrap();
+    let eperm = libc::EPERM;
+    let eacces = libc::EACCES;
+    if line.contains("landlock=true") {
+        assert_eq!(
+            line,
+            format!(
+                "probe landlock=true read_ro=0 write_ro={eacces} create_rw=0 outside={eacces} std_open={eperm} socket={eperm}"
+            )
+        );
+    } else {
+        // The filter alone: openat2 by path is the rules' to refuse.
+        assert!(
+            line.contains(&format!("std_open={eperm} socket={eperm}")),
+            "{line}"
+        );
+    }
+    assert!(rw.join("new").exists() || !line.contains("create_rw=0"));
+}

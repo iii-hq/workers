@@ -254,7 +254,7 @@ fn handles_check_their_file_at_every_use() {
     assert_eq!(t.handle(h).err(), Some(libc::EBADF));
     let dir = look(&t, 2, "dir").unwrap();
     let dh = t
-        .open_dir(dir.node, File::open(r.join("dir")).unwrap())
+        .open_dir(dir.node, File::open(r.join("dir")).unwrap().into())
         .unwrap();
     t.dir(dh).unwrap();
     t.close_all();

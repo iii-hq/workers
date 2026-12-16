@@ -71,7 +71,7 @@ struct Handle {
 
 struct Dir {
     node: u64,
-    dir: Arc<Mutex<File>>,
+    dir: Arc<Mutex<OwnedFd>>,
     id: Id,
 }
 
@@ -443,8 +443,9 @@ impl Tree {
             .ok_or(libc::EBADF)
     }
 
-    /// OPENDIR: `dir` is `node`'s directory, opened for reading.
-    pub(super) fn open_dir(&self, node: u64, dir: File) -> Result<u64, Errno> {
+    /// OPENDIR: `dir` is `node`'s directory, opened for reading. Its lock
+    /// keeps the offset of one READDIR page at a time.
+    pub(super) fn open_dir(&self, node: u64, dir: OwnedFd) -> Result<u64, Errno> {
         let id = sys::stat(dir.as_fd())?.id;
         let h = self.next_handle.fetch_add(1, Ordering::Relaxed);
         lock(&self.dirs).insert(
@@ -459,7 +460,7 @@ impl Tree {
     }
 
     /// The directory of `handle` after the same re-walk as `handle`.
-    pub(super) fn dir(&self, handle: u64) -> Result<(Folder, Arc<Mutex<File>>), Errno> {
+    pub(super) fn dir(&self, handle: u64) -> Result<(Folder, Arc<Mutex<OwnedFd>>), Errno> {
         let (node, dir, id) = {
             let dirs = lock(&self.dirs);
             let d = dirs.get(&handle).ok_or(libc::EBADF)?;

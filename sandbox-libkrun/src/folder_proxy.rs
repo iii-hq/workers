@@ -17,17 +17,25 @@
 //! After the roots check, the proxy writes `K` on fd 0 (ready). An `R` byte
 //! or a hang-up on fd 0 revokes: no new op is admitted, the ops in flight
 //! end, every handle closes, and the process exits 0 (the drain receipt).
-#![allow(dead_code)] // TODO(C): the proxy and its RO operations; TODO(D): `write`.
 
+mod confine; // C
 mod read; // C
 mod serve; // C
+mod start; // C
 mod sys; // C
 mod tree; // C
 mod write; // D
 
 use crate::wire::SealRun;
 use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::time::Duration;
 
+#[allow(dead_code)] // E: the manager spawns this mode.
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
@@ -35,9 +43,12 @@ pub(crate) const FDS_PER_MESSAGE: usize = 250;
 pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
 pub(crate) const READY: u8 = b'K';
+#[allow(dead_code)] // E sends it; any byte or EOF revokes here.
 pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;
+/// The start frame and every root message must arrive within this time.
+const START_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +69,44 @@ pub(crate) struct ProxyRoot {
     pub(crate) inode: u64,
 }
 
-/// C: the `__folder-proxy` entry.
-pub(crate) fn run_inherited() -> std::io::Result<()> {
-    todo!("C: receive ProxyStart and the roots, confine, serve fd 1")
+/// The `__folder-proxy` entry: fd 0 control, fd 1 the TreeFs stream. A
+/// start failure writes one short line on fd 2 (never folder content).
+pub(crate) fn run_inherited() -> io::Result<()> {
+    let take = |fd| -> io::Result<UnixStream> {
+        // SAFETY: fresh exec; the manager placed fds 0 and 1 for this mode
+        // and nothing else in this process owns them.
+        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        if !file.metadata()?.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "folder proxy: fds 0 and 1 must be sockets",
+            ));
+        }
+        Ok(UnixStream::from(OwnedFd::from(file)))
+    };
+    let result = take(0).and_then(|control| run(control, take(1)?));
+    if let Err(e) = &result {
+        let _ = writeln!(io::stderr(), "iii folder proxy: {e}");
+    }
+    result
 }
+
+/// Start, confine, report `READY`, serve until the revoke, drain.
+pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
+    control.set_read_timeout(Some(START_LIMIT))?;
+    let start = start::read_start(&control)?;
+    let roots = start::receive_roots(&control, start.folders.len())?;
+    let roots = start::check_roots(&start, roots)?;
+    control.set_read_timeout(None)?;
+    start::raise_nofile()?;
+    confine::landlock(&roots)?;
+    let reserved = start.reserved.iter().copied().collect();
+    let tree = tree::Tree::new(roots, reserved, MAX_NODES).map_err(io::Error::from_raw_os_error)?;
+    let server = serve::Server::start(Arc::new(tree), stream, control.try_clone()?)?;
+    confine::seccomp()?;
+    (&control).write_all(&[READY])?;
+    server.run()
+}
+
+#[cfg(test)]
+mod tests;
