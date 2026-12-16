@@ -785,6 +785,27 @@ describe('signing in to an ACP agent', () => {
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
   })
 
+  it('reads the last output when the cancel for another way finds it failed', async () => {
+    view.offset = 5
+    const failed = state({
+      state: 'failed',
+      version: 3,
+      cols: 80,
+      rows: 24,
+      message: 'The sign-in command ended with code 1.',
+    })
+    calls.cancelAcpSignIn.mockResolvedValue(failed)
+    await render(term)
+    await act(async () => button('Try another way')?.click())
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    expect(statuses.at(-1)).toMatchObject({ id: 's1', version: 0, offset: 0 })
+    await act(async () =>
+      statuses.at(-1)?.resolve({ ...failed, output: output(0, 'bye') }),
+    )
+    expect(view.taken).toEqual([[output(0, 'bye'), 80, 24]])
+    expect(text()).toContain('The sign-in command ended with code 1.')
+  })
+
   it('says when the terminal cannot be loaded, and Cancel still works', async () => {
     vi.resetModules()
     vi.doMock('./AcpSignInTerminal', () => {

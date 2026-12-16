@@ -323,6 +323,10 @@ export function AcpSignInDialog({
     // It may have ended otherwise meanwhile (signed in, or failed), or the
     // cancel failed after Cancel: read on, so its end is still told.
     if (ended) show(run, ended)
+    // The loop stops at an end without asking, and the output it dropped
+    // when woken would be lost.
+    const reader = readerRef.current
+    if (ended && reader && ENDED.has(ended.state)) void readEnded(reader)
     void follow(run, agent)
   }
 
