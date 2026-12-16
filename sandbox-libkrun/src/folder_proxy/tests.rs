@@ -80,6 +80,11 @@ fn probe(ro: OwnedFd, rw: OwnedFd) -> i32 {
 }
 
 fn spawn(mode: &str, fds: Vec<OwnedFd>) -> Child {
+    spawn_with(mode, fds, None)
+}
+
+/// `soft_nofile`: the child's soft descriptor limit (hard unchanged).
+fn spawn_with(mode: &str, fds: Vec<OwnedFd>, soft_nofile: Option<u64>) -> Child {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", CHILD, "--test-threads=1", "--nocapture", "-q"])
         .env(MODE_ENV, mode)
@@ -95,6 +100,17 @@ fn spawn(mode: &str, fds: Vec<OwnedFd>) -> Child {
             }
             for (i, &fd) in high[..raw.len()].iter().enumerate() {
                 if libc::dup2(fd, 3 + i as RawFd) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            if let Some(soft) = soft_nofile {
+                let mut lim = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim);
+                lim.rlim_cur = soft;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -432,4 +448,30 @@ fn the_confined_proxy_serves_every_rw_op() {
     assert_eq!(std::fs::read_dir(&rw).unwrap().count(), 0);
     manager.write_all(&[REVOKE]).unwrap();
     assert!(child.wait().unwrap().success(), "drained: exit 0");
+}
+
+/// The proxy raises its soft descriptor limit before it receives the
+/// roots: with a soft limit below the root count, recvmsg would cut them.
+#[test]
+fn more_roots_than_the_soft_descriptor_limit_still_arrive() {
+    let d = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..300).map(|j| d.path().join(format!("f{j}"))).collect();
+    for p in &paths {
+        std::fs::create_dir(p).unwrap();
+    }
+    let dirs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    let (mut manager, control) = UnixStream::pair().unwrap();
+    let (mut view, stream) = UnixStream::pair().unwrap();
+    let mut child = spawn_with("run", vec![control.into(), stream.into()], Some(64));
+    manager.write_all(&start_frame(&dirs, |_| true)).unwrap();
+    send_roots(&manager, &dirs);
+    let mut ready = [0];
+    assert_eq!(manager.read(&mut ready).unwrap_or(0), 1, "READY");
+    assert_eq!(ready, [READY]);
+    assert_eq!(
+        call(&mut view, 1, &Request::Hello { version: VERSION }),
+        Reply::Hello { folders: 300 }
+    );
+    manager.write_all(&[REVOKE]).unwrap();
+    assert!(child.wait().unwrap().success());
 }

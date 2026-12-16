@@ -94,11 +94,13 @@ pub(crate) fn run_inherited() -> io::Result<()> {
 /// Start, confine, report `READY`, serve until the revoke, drain.
 pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
     control.set_read_timeout(Some(START_LIMIT))?;
+    // Before the roots arrive: a soft limit below their count makes
+    // recvmsg cut the fds (MSG_CTRUNC).
+    start::raise_nofile()?;
     let start = start::read_start(&control)?;
     let roots = start::receive_roots(&control, start.folders.len())?;
     let roots = start::check_roots(&start, roots)?;
     control.set_read_timeout(None)?;
-    start::raise_nofile()?;
     confine::landlock(&roots)?;
     let reserved = start.reserved.iter().copied().collect();
     let tree = tree::Tree::new(roots, reserved, MAX_NODES).map_err(io::Error::from_raw_os_error)?;
