@@ -109,7 +109,7 @@ export function Library({
       onQuery('')
     } else if (e.key === 'Enter') {
       if (onRegistry && (rows === null || error)) return
-      if (onRegistry && needle && !visible.length) {
+      if (onRegistry && needle && !visible.length && !suggestions.length) {
         e.preventDefault()
         onRegistry(query.trim())
         return

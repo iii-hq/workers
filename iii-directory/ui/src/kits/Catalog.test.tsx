@@ -226,6 +226,29 @@ it('waits for installed kits on Enter but leaves explicit discovery available', 
   expect(button('Remove kit')).toBeTruthy()
 })
 
+it('opens the suggested installed kit on Enter without searching the registry', async () => {
+  await start('home')
+  const local = input('Filter installed kits')
+  local.focus()
+  await type('workfow', local)
+  expect(document.body.textContent).toContain('Did you mean')
+  expect(document.querySelector('[data-dir-row]')?.textContent).toContain(installed.kit)
+  await key('Enter')
+  await tick()
+  expect(search).not.toHaveBeenCalled()
+  expect(button('Remove kit')).toBeTruthy()
+})
+
+it('keeps explicit registry search available alongside a local suggestion', async () => {
+  await start('home')
+  await type('workfow', input('Filter installed kits'))
+  expect(document.body.textContent).toContain('Did you mean')
+  await click('Search the registry for “workfow”')
+  expect(input().value).toBe('workfow')
+  await tick()
+  expect(search).toHaveBeenCalledWith({ search: 'workfow' })
+})
+
 it('opens discovery on Enter for a confirmed local miss, even with no installed kits', async () => {
   listKits.mockResolvedValueOnce({ kits: [], pending: [] })
   await start('home')
