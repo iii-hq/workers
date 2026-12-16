@@ -1609,6 +1609,42 @@ fn plan_workers(
     out
 }
 
+fn warn_shared_worker_downgrades(
+    lock: &KitsLock,
+    workers: &[PlanWorker],
+    warnings: &mut Vec<Issue>,
+) {
+    for worker in workers {
+        if worker.action != WorkerAction::Update || worker.used_by.is_empty() {
+            continue;
+        }
+        let (Some(from), Some(to)) = (&worker.installed, &worker.to) else {
+            continue;
+        };
+        let (Ok(current), Ok(target)) = (semver::Version::parse(from), semver::Version::parse(to))
+        else {
+            continue;
+        };
+        if !target.cmp_precedence(&current).is_lt() {
+            continue;
+        }
+        let name = &worker.name;
+        for kit in &worker.used_by {
+            let range = &lock.kits[kit].workers[name];
+            if satisfies(range, to) == Some(false) {
+                warnings.push(Issue {
+                    code: "shared_worker_downgrade".into(),
+                    path: None,
+                    message: format!(
+                        "This plan would downgrade {name} from {from} to {to}. \
+                         {kit} requires {name} {range}."
+                    ),
+                });
+            }
+        }
+    }
+}
+
 fn needs_compose(workers: &[PlanWorker]) -> bool {
     workers.iter().any(|w| {
         matches!(
@@ -1921,6 +1957,7 @@ async fn build_install_plan_once(
     }
     sort_files(&mut plan_files);
     let workers = plan_workers(view, &kit, detail, None);
+    warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));
@@ -2484,6 +2521,7 @@ async fn build_update_plan_once(
     sort_files(&mut plan_files);
 
     let workers = plan_workers(view, &kit, detail, Some(&locked.workers));
+    warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));

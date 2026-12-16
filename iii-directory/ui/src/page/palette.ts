@@ -129,5 +129,12 @@ export function registerDirectoryPalette(host: Host): void {
       keywords: ['skill', 'create', 'add'],
       run: open({ collection: 'skills', action: 'create' }),
     },
+    {
+      id: 'install-kit',
+      title: 'Install kit',
+      detail: 'Search the registry or paste a kit reference',
+      keywords: ['kits', 'registry', 'directory'],
+      run: open({ collection: 'kits', action: 'install' }),
+    },
   ])
 }

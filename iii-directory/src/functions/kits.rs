@@ -168,7 +168,7 @@ pub struct IgnoreOutput {
 /// The registry client, rebuilt only when `registry_url` or the engine version change so its blob
 /// cache survives across calls.
 #[derive(Default)]
-struct RegistryCell {
+pub(super) struct RegistryCell {
     state: Mutex<CellState>,
 }
 
@@ -185,7 +185,7 @@ struct CellState {
 const VERSION_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 impl RegistryCell {
-    async fn get(&self, iii: &IIIClient, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
+    pub(super) async fn get(&self, iii: &IIIClient, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
         self.get_with(cfg, || async {
             let res = iii
                 .call(CallRequest {
