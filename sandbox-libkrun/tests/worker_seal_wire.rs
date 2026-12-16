@@ -181,3 +181,26 @@ fn journal_snapshot_and_notice_convert_without_fabricating_run_or_loss() {
     corrupt.dropped = 0;
     assert!(WorkerSealEventsResponse::from_journal(&request, corrupt).is_err());
 }
+
+/// The contract's `SEALED_GUEST_ENV`, `SEALED_ENGINE_GATEWAY` and the two
+/// direct operations, as literals: a rename on either side fails here.
+#[test]
+fn sealed_guest_env_and_gateway_constants_are_pinned() {
+    assert_eq!(
+        SEALED_GUEST_ENV,
+        [
+            "III_TOKEN",
+            "III_NAMESPACE",
+            "III_CONFIG_NAME",
+            "III_COMPOSE_DIR"
+        ]
+    );
+    for never in ["III_FX", "III_INTERFACE", "III_URL", "III_ENGINE_URL"] {
+        assert!(!SEALED_GUEST_ENV.contains(&never), "{never}");
+    }
+    assert_eq!(SEALED_ENGINE_GATEWAY, "100.96.0.1");
+    assert_eq!(
+        (WORKER_START_SEALED, WORKER_SEAL_EVENTS),
+        ("worker::start-sealed", "worker::seal-events")
+    );
+}
