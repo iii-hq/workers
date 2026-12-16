@@ -254,3 +254,55 @@ fn kernel_open_files_survive_the_workers_unlink_and_rename_over() {
     drop(manager);
     served.join().unwrap().unwrap();
 }
+
+/// The R7 lane layout (folder 0755, file 0600, both the host user's) under a
+/// mode-checking mount, as virtiofs does in the guest: the worker reads and
+/// creates only when the view reports it as the owner. With owner 0 a
+/// non-root worker is "other": EACCES. A chown to another id is EPERM.
+#[test]
+#[ignore]
+fn the_reported_owner_gets_the_owner_bits() {
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    assert_ne!(me.0, 0, "run as a non-root user");
+    for (owner, works) in [(me, true), ((0, 0), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
+        fs::create_dir(&rw).unwrap();
+        fs::create_dir(&mnt).unwrap();
+        open_to_all(&rw, 0o755);
+        fs::write(rw.join("x"), b"data").unwrap();
+        open_to_all(&rw.join("x"), 0o600);
+
+        let (view, manager, served) = proxy(&[(&rw, false)]);
+        let fs = TreeViewFs::new(view).unwrap().owned_by(owner.0, owner.1);
+        let options = "rw,nosuid,nodev,noexec,default_permissions";
+        let (mut mount, device) = FuseMount::new(&mnt, options);
+        let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+        let top = mnt.join("0");
+
+        let read = fs::read(top.join("x"));
+        let made = fs::write(top.join("new"), b"n");
+        if works {
+            assert_eq!(read.unwrap(), b"data");
+            made.unwrap();
+            assert_eq!(fs::read(rw.join("new")).unwrap(), b"n");
+            let meta = fs::metadata(top.join("x")).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), me);
+            // A chown to the reported owner changes nothing; another is EPERM.
+            std::os::unix::fs::chown(top.join("x"), Some(me.0), Some(me.1)).unwrap();
+            let other = std::os::unix::fs::chown(top.join("x"), Some(me.0 + 1), None);
+            assert_eq!(errno(other), Some(libc::EPERM));
+            assert_eq!(fs::metadata(rw.join("x")).unwrap().mode() & 0o7777, 0o600);
+        } else {
+            assert_eq!(errno(read), Some(libc::EACCES));
+            assert_eq!(errno(made), Some(libc::EACCES));
+            assert!(!rw.join("new").exists());
+        }
+
+        mount.unmount();
+        kernel.join().unwrap().unwrap();
+        drop(manager);
+        served.join().unwrap().unwrap();
+    }
+}

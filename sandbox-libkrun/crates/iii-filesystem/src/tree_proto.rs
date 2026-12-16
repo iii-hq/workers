@@ -828,7 +828,8 @@ mod tests {
         let a = Attr {
             node: 5,
             size: 1 << 33,
-            mode: libc::S_IFREG | 0o644,
+            // S_IFREG | 0o644; libc's S_IFREG is u16 on macOS.
+            mode: 0o100_644,
             nlink: 1,
             ..Attr::default()
         };
