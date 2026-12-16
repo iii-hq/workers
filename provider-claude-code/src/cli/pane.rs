@@ -372,18 +372,45 @@ pub fn other_choice(screen: &str) -> bool {
     permission_dialog(screen).is_some() || (open_dialog(screen).is_some() && !sign_in_wait(screen))
 }
 
+/// Whether the terminal shows Claude Code quiet enough to restart on its
+/// sign-in while its daemon lists it idle: waiting only on its sign-in
+/// ([`sign_in_wait`]), or at its prompt with no choice of the person's
+/// ([`other_choice`]), the last `❯` on the screen its prompt's, not a
+/// dialog's option (`❯ 1. Yes`), which stays while a hint such as "ctrl+d
+/// again to cancel" takes the dialog's footer and nothing else reads it as
+/// a dialog. None while nothing is drawn (a client attached anew): it
+/// cannot say.
+pub fn quiet_for_restart(screen: &str) -> Option<bool> {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯\s*\d+\.\s").unwrap());
+    if screen.trim().is_empty() {
+        return None;
+    }
+    if sign_in_wait(screen) {
+        return Some(true);
+    }
+    let last = screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with('❯'));
+    Some(last.is_some_and(|l| !OPTION.is_match(l)) && !other_choice(screen))
+}
+
 /// The last line of output above the prompt's box at the bottom of the
-/// terminal (its frame, then its `❯` line), without the mark Claude Code
-/// draws before it (`⎿`, `∷`, `●`, `⏺`, `✻`).
+/// terminal (its frame, then its `❯` line, the last `❯` on the screen: a
+/// dialog's options under it mean no prompt shows), without the mark
+/// Claude Code draws before it (`⎿`, `∷`, `●`, `⏺`, `✻`).
 fn last_output(screen: &str) -> Option<&str> {
     let lines: Vec<&str> = screen
         .split('\n')
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
         .collect();
-    let prompt = (1..lines.len()).rev().find(|i| {
-        lines[*i].trim_start().starts_with('❯') && DIALOG_FRAME.is_match(lines[*i - 1])
-    })?;
+    let prompt = (0..lines.len())
+        .rev()
+        .find(|i| lines[*i].trim_start().starts_with('❯'))
+        .filter(|i| *i > 0 && DIALOG_FRAME.is_match(lines[*i - 1]))?;
     let line = lines[..prompt - 1].last()?;
     Some(line.trim_start_matches(|c: char| c.is_whitespace() || "⎿∷●⏺✻".contains(c)))
 }
@@ -751,6 +778,43 @@ pub(crate) mod tests {
             assert!(!other_choice(&drawn(screen)), "{screen}");
         }
         assert!(!other_choice(BELONGS));
+    }
+
+    // Prevents: a Claude Code its daemon lists idle restarted on its
+    // sign-in while its terminal shows a permission dialog whose footer a
+    // hint took ("ctrl+d again to cancel": no dialog reads there then), or
+    // shows nothing yet (a client attached anew), as if it sat at its
+    // prompt (PR #2313 review).
+    #[test]
+    fn only_a_prompt_with_no_choice_is_quiet_for_a_restart() {
+        let hint = PERMISSION.replace("tab to amend · esc to cancel", "ctrl+d again to cancel");
+        assert_ne!(hint, PERMISSION);
+        // Read as no dialog at all, yet its options show.
+        assert_eq!(open_dialog(&drawn(&hint)), None);
+        assert_eq!(permission_dialog(&drawn(&hint)), None);
+        assert!(!other_choice(&drawn(&hint)));
+        assert!(!sign_in_wait(&drawn(&hint)));
+        assert_eq!(quiet_for_restart(&drawn(&hint)), Some(false));
+        // Under a refused turn's prompt box, too.
+        let under = format!("{REFUSED_401}\n{hint}");
+        assert!(!sign_in_wait(&drawn(&under)));
+        assert_eq!(quiet_for_restart(&drawn(&under)), Some(false));
+        for screen in [PERMISSION, PERMISSION_OLD] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
+        }
+        // At its prompt, after a refusal or not; or on its sign-in only.
+        for screen in [
+            REFUSED_NOT_LOGGED_IN,
+            REFUSED_401,
+            LOGIN,
+            "❯ \n? for shortcuts",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(true), "{screen}");
+        }
+        // Nothing drawn yet: it cannot say.
+        for screen in ["", "\n   \n"] {
+            assert_eq!(quiet_for_restart(screen), None, "{screen:?}");
+        }
     }
 
     // Prevents: the prompt's `❯` in the account question taken for the

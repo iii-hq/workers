@@ -700,7 +700,9 @@ the old one; for a pinned one, it asks tmux again for that account's
 folder and sign-in. A conversation that runs
 in a `harness.config_dir` of its own (not `~/.claude`) is not restarted on
 `~/.claude`'s sign-in, which it does not read, nor in its own folder
-(a pinned account that became global meanwhile runs there): the turn
+(a pinned account that became global meanwhile runs there, and so does
+one whose folder `harness.config_dir` names, by its path or as the same
+folder on disk): the turn
 fails, before anything stops, saying which
 folder's sign-in was refused, and to point `harness.config_dir` at a
 signed-in Claude Code folder or remove it so conversations follow Claude
@@ -709,10 +711,12 @@ Nothing is ever typed into the Claude Code that refused the sign-in: the
 worker waits up to 10 seconds for its daemon to list the session idle (each
 `claude agents` bounded by what is left of them), as Claude Code 2.1.348
 lists one that refused its sign-in, its prompt under its error line ("Once
-fixed, resend your message"), while its terminal shows no choice of the
-person's (a permission dialog, or any other dialog, holds it even listed
-idle); one gone (no terminal client, no session listed) starts again at
-once. One listed waiting restarts all the same when its terminal shows it
+fixed, resend your message"), once its terminal shows its prompt with no
+choice of the person's (a permission dialog, or any other dialog, holds it
+even listed idle, and so does one whose footer a hint such as "ctrl+d
+again to cancel" took; a terminal that shows nothing yet, or cannot be
+read, is looked at again); one gone (no terminal client, no session
+listed) starts again at once. One listed waiting restarts all the same when its terminal shows it
 waits only on its sign-in (a dialog titled with its "Select login method"
 choice, the question about the account a session belongs to, or its
 prompt under its sign-in error line), as long as its daemon still
@@ -734,10 +738,19 @@ say in time what this conversation's session is doing (it did not answer,
 or did not list the session)…: retry this conversation."), and one that
 could not be stopped says so. A Stop meanwhile, even one that comes just
 before the restart, while tmux is asked (for the account, or for its
-folder at the start of any turn, the one after a trust card included) or
-while Claude Code stops for the restart, ends the turn cancelled at once
+folder at the start of any turn, the one after a trust card included,
+whether tmux answers or not), while Claude Code stops for the restart
+(its `claude stop` still pending) or while the restart moves the
+conversation to its account's folder, ends the turn cancelled at once
 (not after the Stop's 8-second grace) and starts nothing (the next turn starts
-Claude Code as any); a new message
+Claude Code as any): the turn is checked again right before Claude Code
+starts. A restart with no session to stop that gets to Claude Code's
+start only after the 10 seconds (another launch of the conversation, or
+tmux, held it) starts nothing ("…it could not start again within the wait
+that follows the error…: retry this conversation."), and a pinned account
+that was global restarts in `~/.claude` only while tmux, asked again right
+before the start, still says so ("…another account became the global one
+before Claude Code restarted on it…: retry this conversation."); a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
 meanwhile waits in the harness's queue. A usage limit or an account

@@ -249,8 +249,11 @@
   session listed) starts again at once. Claude Code 2.1.348 lists a process
   that refused its sign-in idle (checked live: a folder with no
   credentials, a 401 at the start of a turn or after a tool ran), so it
-  restarts, unless its terminal shows a choice of the person's (a
-  permission dialog, any other dialog) all the same; one listed waiting
+  restarts, only once its terminal shows its prompt with no choice of the
+  person's (a permission dialog, any other dialog, one whose footer a hint
+  such as "ctrl+d again to cancel" took): a terminal that shows nothing
+  yet, or cannot be read, is looked at again, and the restart holds at the
+  wait's end; one listed waiting
   restarts only when its terminal shows it waits on its sign-in (a dialog
   titled with its "Select login method" choice, as `/login` draws it, not
   one that only says those words in its body; the account question; or
@@ -263,9 +266,22 @@
   one whose session could not be stopped. tmux not answering the restart's
   question in time is asked once more. A Stop while the launch decides,
   tmux is asked (for the account at a restart, or for a pinned account's
-  folder at any turn's start, the start after a trust card included) or
-  Claude Code stops for the restart ends the turn cancelled at once, not
-  failed nor after the Stop's grace, and starts nothing.
+  folder at any turn's start, the start after a trust card included, even
+  when tmux answers) or Claude Code stops for the restart (its `claude
+  stop` still pending) ends the turn cancelled at once, not failed nor
+  after the Stop's grace, and starts nothing; so does one while the
+  restart moves the conversation to its account's folder, checked again
+  right before Claude Code starts. A restart with no session to stop that
+  gets to Claude Code's start only after its wait (another launch of the
+  conversation, or tmux, held it) starts nothing ("…it could not start
+  again within the wait that follows the error…: retry this
+  conversation."). A pinned account found global restarts in the slot
+  only while tmux, asked again right before the start, still says so:
+  another account global by then holds it ("…another account became the
+  global one before Claude Code restarted on it…: retry this
+  conversation."). A `harness.config_dir` that names a pinned account's
+  folder (by its path, or the same folder on disk) is never restarted in
+  either.
   A usage limit or an account failure the proxy saw while the restart asked
   tmux ends the turn on it: never overwritten by the account's signed-out
   words, never followed by a restart. A pinned account is asked for again
@@ -284,8 +300,10 @@
   into Claude Code's terminal (`claude attach` in its folder): it says to
   retry the conversation, and that Claude Code accounts in the iii app or
   the ADE show the account's state; one whose stop failed (or timed out)
-  with the session gone all the same says it ended, to send the message
-  again.
+  asks Claude Code's daemon for up to 5 seconds (the liveness pass waits
+  on it, where a hanging daemon held it for minutes): the session gone, it
+  says it ended, to send the message again; still listed, that it still
+  waits; no answer, that the worker could not confirm the session ended.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

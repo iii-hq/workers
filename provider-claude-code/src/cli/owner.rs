@@ -41,6 +41,32 @@ const COPY_LISTED_MS: u64 = if cfg!(test) { 2_000 } else { 15_000 };
 /// How long Claude Code may take to draw the session or a dialog again.
 pub(crate) const DRAW_MS: u64 = if cfg!(test) { 1_500 } else { 3_000 };
 
+/// How long a turn held by the account question, whose session could not
+/// be stopped, asks its daemon whether the session ended: the liveness
+/// pass waits on it.
+const ENDED_CHECK_MS: u64 = if cfg!(test) { 3_000 } else { 5_000 };
+
+/// Whether the daemon of `config`'s folder still lists the background
+/// session `bg` (after a stop that failed): asked again a few times within
+/// [`ENDED_CHECK_MS`], as a stop may take a moment to show. None when it
+/// did not answer by then.
+async fn listed_after_stop(config: &crate::cli::config::Config, bg: &str) -> Option<bool> {
+    let until = now_ms() + ENDED_CHECK_MS;
+    let left = || Duration::from_millis(until.saturating_sub(now_ms()));
+    let mut listed = None;
+    while !left().is_zero() {
+        match bg::find_strict_within(config, bg, left()).await {
+            Ok(None) => return Some(false),
+            Ok(Some(_)) => listed = Some(true),
+            Err(error) => {
+                tracing::debug!(%bg, %error, "the daemon could not say whether the session ended")
+            }
+        }
+        tokio::time::sleep(left().min(Duration::from_millis(300))).await;
+    }
+    listed
+}
+
 pub(crate) const DOWN: &[u8] = b"\x1b[B";
 pub(crate) const UP: &[u8] = b"\x1b[A";
 
@@ -218,15 +244,20 @@ impl Worker {
         // Never into the session: no command, no folder to sign in from.
         let then = match bg::stop(&config, bg).await {
             Ok(()) => "Claude Code stopped without running the message; send it again.",
-            Err(error) => match self.ended_in(&config, bg).await {
-                // The stop failed (or timed out), but the session is gone.
-                Ok(()) => {
+            // The stop failed (or timed out): what its daemon lists now,
+            // asked within a short while (the liveness pass waits on it).
+            Err(error) => match listed_after_stop(&config, bg).await {
+                Some(false) => {
                     tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, but it ended");
                     "Claude Code's session ended without running the message; send it again."
                 }
-                Err(still) => {
-                    tracing::warn!(%error, %still, session = %id, %bg, "stopping a session held by the account question failed");
+                Some(true) => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, and it still runs");
                     "Claude Code still waits on that question and could not be stopped: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
+                }
+                None => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, and its daemon did not say in time whether it ended");
+                    "Claude Code could not be stopped, and the worker could not confirm that its session ended: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
                 }
             },
         };
@@ -280,14 +311,35 @@ impl Worker {
         }
     }
 
-    /// Whether the background session `bg` of the conversation shows, now, a
-    /// choice that waits on the person other than its sign-in's
-    /// ([`pane::other_choice`]: a permission dialog, another dialog), what
-    /// its daemon lists it as. Attaches to look; none when it cannot.
-    pub async fn shows_another_choice(self: &Arc<Self>, id: &str, bg: &str) -> bool {
-        match self.attach(id, bg).await {
-            Ok(pane) => pane::other_choice(&pane.screen()),
-            Err(_) => false,
+    /// Whether the background session `bg` of the conversation shows, now,
+    /// Claude Code quiet enough to restart on its sign-in, whatever its
+    /// daemon lists it as ([`pane::quiet_for_restart`]: at its prompt with
+    /// no choice of the person's, or waiting only on its sign-in). None
+    /// when it cannot say: nothing drawn within `within` (a client
+    /// attached anew draws a moment later), or no client attaches. Attaches
+    /// to look.
+    pub async fn quiet_for_restart(
+        self: &Arc<Self>,
+        id: &str,
+        bg: &str,
+        within: Duration,
+    ) -> Option<bool> {
+        let pane = match self.attach(id, bg).await {
+            Ok(pane) => pane,
+            Err(error) => {
+                tracing::debug!(session = %id, %bg, %error, "no client attaches to read the terminal");
+                return None;
+            }
+        };
+        let until = std::time::Instant::now() + within;
+        loop {
+            if let Some(quiet) = pane::quiet_for_restart(&pane.screen()) {
+                return Some(quiet);
+            }
+            if std::time::Instant::now() >= until || !pane.alive() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -754,39 +806,56 @@ esac
     // the account's state shows.
     #[tokio::test]
     async fn an_account_question_that_cannot_be_stopped_sends_no_one_into_a_session() {
-        let listed = r#"[{\"id\":\"ab12cd34\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"u1\",\"status\":\"idle\"}]"#;
+        let listed =
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#;
+        // The fixture is the daemon's JSON as it prints it: a row, not an
+        // error.
+        assert!(serde_json::from_str::<serde_json::Value>(listed).is_ok());
+        let listed = format!("echo '{listed}'");
         for (stop, agents, says) in [
             (
                 "exit 0",
-                listed,
+                listed.as_str(),
                 "Claude Code stopped without running the message; send it again.",
             ),
             // The stop failed, but the session is gone.
             (
                 "exit 1",
-                "[]",
+                "echo '[]'",
                 "Claude Code's session ended without running the message; send it again.",
             ),
+            // The stop failed, and the daemon lists it running.
             (
                 "exit 1",
-                listed,
-                "could not be stopped: retry this conversation",
+                listed.as_str(),
+                "Claude Code still waits on that question and could not be stopped: retry this conversation",
+            ),
+            // The stop failed, and the daemon does not answer: not a
+            // listing's 20 seconds, ten times over.
+            (
+                "exit 1",
+                "exec sleep 30",
+                "Claude Code could not be stopped, and the worker could not confirm that its session ended: retry this conversation",
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
             let w = fake_worker_with(
                 root,
-                &format!(
-                    "#!/bin/sh\ncase \"$1\" in agents) echo '{agents}' ;; stop) {stop} ;; esac\n"
-                ),
+                &format!("#!/bin/sh\ncase \"$1\" in agents) {agents} ;; stop) {stop} ;; esac\n"),
             );
             w.with("c1", |s| {
                 s.config_dir = Some(root.join("accounts/work"));
                 s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms() - 10_000));
             });
+            let started = std::time::Instant::now();
             w.fail_on_account_question("c1", "t1", "ab12cd34", None)
                 .await;
+            assert!(
+                started.elapsed() < Duration::from_millis(ENDED_CHECK_MS + 10_000),
+                "{:?}",
+                started.elapsed()
+            );
             let reason = crate::cli::worker::tests_support::calls(&w)
                 .into_iter()
                 .find(|(f, _)| f == "harness::turn::report")
