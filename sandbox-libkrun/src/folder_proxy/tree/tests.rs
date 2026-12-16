@@ -89,6 +89,10 @@ fn a_host_move_or_replacement_makes_the_node_stale() {
     std::fs::create_dir(root.join("dir")).unwrap();
     std::fs::write(root.join("dir/f"), b"2").unwrap();
     assert_eq!(t.walk(f.node).err(), Some(errno::STALE));
+    // The old `g` stays open: a file system may give its inode number to
+    // the new `g` once it is gone. Such a reuse is the same path in the
+    // same grant, so it opens nothing outside it.
+    let old_g = std::fs::File::open(root.join("g")).unwrap();
     std::fs::remove_file(root.join("g")).unwrap();
     std::fs::write(root.join("g"), b"2").unwrap();
     assert_eq!(t.walk(g.node).err(), Some(errno::STALE));
@@ -96,6 +100,7 @@ fn a_host_move_or_replacement_makes_the_node_stale() {
     let g2 = look(&t, 2, "g").unwrap();
     assert_ne!(g2.node, g.node);
     t.walk(g2.node).unwrap();
+    drop(old_g);
     // A symlink in place of a directory on the path is never followed.
     std::fs::remove_dir_all(root.join("dir")).unwrap();
     symlink(d.path().join("out"), root.join("dir")).unwrap();
