@@ -14,6 +14,7 @@ use std::io::{self, Read};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -79,22 +80,31 @@ impl Server {
         });
         let (queue, jobs) = sync_channel(QUEUE);
         let jobs = Arc::new(Mutex::new(jobs));
+        // Every thread is fully started before `start` returns: the
+        // caller's syscall filter comes next, and glibc aborts a thread that
+        // cannot register rseq (the process then dies of SIGSEGV).
+        let started = Arc::new(Barrier::new(WORKERS + 2));
         let workers = (0..WORKERS)
             .map(|i| {
-                let (shared, jobs) = (shared.clone(), jobs.clone());
+                let (shared, jobs, started) = (shared.clone(), jobs.clone(), started.clone());
                 std::thread::Builder::new()
                     .name(format!("folder-proxy-{i}"))
-                    .spawn(move || work(&shared, &jobs))
+                    .spawn(move || {
+                        settled(&started);
+                        work(&shared, &jobs)
+                    })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let watch = shared.clone();
+        let (watch, control_started) = (shared.clone(), started.clone());
         std::thread::Builder::new()
             .name("folder-proxy-control".into())
             .spawn(move || {
+                settled(&control_started);
                 // `R`, any other byte, an error or EOF: revoke.
                 let _ = (&control).read(&mut [0]);
                 watch.revoke();
             })?;
+        started.wait();
         Ok(Self {
             shared,
             reader: stream,
@@ -140,6 +150,12 @@ impl Server {
             Err(io::Error::other("a folder proxy worker failed"))
         }
     }
+}
+
+/// A new thread's first allocation (its arena), then the start barrier.
+fn settled(started: &Barrier) {
+    std::hint::black_box(Vec::<u8>::with_capacity(64));
+    started.wait();
 }
 
 fn work(shared: &Shared, jobs: &Mutex<Receiver<(u64, Request)>>) {
