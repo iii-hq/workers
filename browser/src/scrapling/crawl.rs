@@ -7,22 +7,29 @@
 //! isolation — is testable against a canned link graph with no network and no
 //! browser. Only the closure passed in at registration does I/O.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Value, json};
+use url::Position;
 
 use crate::config::SecurityMode;
 use crate::scrapling::dom;
 use crate::scrapling::page::{PageData, serialize_page};
+use crate::scrapling::robots::{self, Robots};
 
 /// The RPC response carries only a sample; the full set is retained by
 /// `crawl_feed` for `browser::crawl::items`.
 const SAMPLE_MAX: usize = 10;
 /// Ceiling on the per-page politeness delay (see the note where it is read).
 const MAX_DOWNLOAD_DELAY_SECS: f64 = 300.0;
+/// Spec rule 17: `robots_skipped` lists at most this many URLs.
+const ROBOTS_SKIPPED_MAX: usize = 100;
+/// Spec rule 20: robots.txt requests per crawl.
+const MAX_ROBOTS_ORIGINS: usize = 50;
 const PATH_PATTERN_SIZE_LIMIT: usize = 256 * 1024;
 const PATH_PATTERN_NEST_LIMIT: u32 = 50;
 
@@ -32,6 +39,7 @@ pub struct CrawlOpts {
     pub fetcher: String,
     pub allowed_domains: Vec<String>,
     pub same_domain: bool,
+    pub ignore_robots: bool,
     pub include_subdomains: bool,
     pub include_paths: regex::bytes::RegexSet,
     pub exclude_paths: regex::bytes::RegexSet,
@@ -99,6 +107,7 @@ impl CrawlOpts {
                 .map(|value| ascii_host(&value))
                 .collect(),
             same_domain: payload.get("same_domain").is_none_or(json_truthy),
+            ignore_robots: payload.get("ignore_robots").is_some_and(json_truthy),
             include_subdomains: payload
                 .get("include_subdomains")
                 .filter(|value| !value.is_null())
@@ -391,6 +400,47 @@ pub fn fetch_payload(payload: &Value, url: &str) -> Value {
     Value::Object(request)
 }
 
+/// The robots.txt URL of an http(s) URL's origin (no user info, no query)
+/// and the path and query its rules match. Spec rules 10 and 11.
+fn robots_target(url: &str) -> Option<(String, String)> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    Some((
+        format!("{}/robots.txt", u.origin().ascii_serialization()),
+        u[Position::BeforePath..Position::AfterQuery].to_string(),
+    ))
+}
+
+/// One origin's rules from its robots.txt answer (spec rules 13 to 15).
+/// `Ok(None)` is a host the egress policy refused: no rules. `Err` holds the
+/// rule 14 warning.
+fn origin_rules(
+    robots_url: &str,
+    fetched: Result<Option<PageData>, String>,
+) -> Result<Robots, String> {
+    let cause = match fetched {
+        Ok(None) => return Ok(robots::parse("")),
+        Ok(Some(page)) => match page.status.unwrap_or(0) {
+            200..=299 => return Ok(robots::parse(&page.html)),
+            300..=499 => return Ok(robots::parse("")),
+            status => format!("HTTP {status}"),
+        },
+        Err(e) => e,
+    };
+    Err(format!(
+        "robots.txt at {robots_url} is unreachable ({}); every URL on that origin was skipped; pass ignore_robots: true to crawl it anyway",
+        cut(&cause, 200)
+    ))
+}
+
+/// The longest prefix of at most `max_bytes` bytes that ends on a char
+/// boundary (spec rule 21).
+fn cut(text: &str, max_bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(max_bytes)]
+}
+
 pub struct CrawlOutcome {
     /// A bounded SAMPLE for the RPC response — never the full set. Use
     /// `item_count` for the real total; `items.len()` caps at `SAMPLE_MAX`.
@@ -400,22 +450,30 @@ pub struct CrawlOutcome {
     pub crawled: usize,
     pub errors: usize,
     pub stopped: &'static str,
+    /// URLs robots.txt kept out of the crawl, the first `ROBOTS_SKIPPED_MAX`.
+    pub robots_skipped: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-/// Walk the frontier. `fetch` does the I/O; `emit` receives every item (in
-/// completion order) for the crawl feed. Neither is allowed to abort the crawl:
-/// a failing page becomes an `{url, error}` item, exactly as in the reference
-/// where `visit()` never raises.
-pub async fn run<F, Fut, E>(
+/// Walk the frontier. `fetch` does the I/O; `robots` does the robots.txt I/O,
+/// called at most once per origin (`Ok(None)`: the egress policy refused the
+/// host); `emit` receives every item (in completion order) for the crawl feed.
+/// None is allowed to abort the crawl: a failing page becomes an
+/// `{url, error}` item, exactly as in the reference where `visit()` never
+/// raises.
+pub async fn run<F, Fut, R, RFut, E>(
     opts: &CrawlOpts,
     payload: &Value,
     body_budget: Option<usize>,
     fetch: F,
+    robots: R,
     mut emit: E,
 ) -> CrawlOutcome
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<PageData, String>>,
+    R: Fn(String) -> RFut,
+    RFut: std::future::Future<Output = Result<Option<PageData>, String>>,
     E: for<'a> FnMut(
         &'a Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>,
@@ -428,13 +486,76 @@ where
     let mut seen: HashSet<String> = opts.start_urls.iter().cloned().collect();
     let mut items = Vec::new();
     let (mut crawled, mut errors, mut started, mut item_count) = (0usize, 0usize, 0usize, 0usize);
+    // A robots.txt Crawl-delay raises these for the rest of the crawl (rule 18).
+    let (mut concurrency, mut delay) = (opts.concurrency, opts.download_delay);
+    let mut rules: HashMap<String, Result<Robots, String>> = HashMap::new();
+    let (mut robots_skipped, mut warnings) = (Vec::new(), Vec::new());
+    let (mut skipped, mut capped, mut slowed) = (0usize, false, false);
+    // A round ended, so the next page that starts waits `delay` first (rule 22).
+    let mut round_ended = false;
 
     let mut pending = FuturesUnordered::new();
     loop {
-        while pending.len() < opts.concurrency && (started as i64) < opts.max_pages {
+        while pending.len() < concurrency && (started as i64) < opts.max_pages {
             let Some((url, depth)) = frontier.pop_front() else {
                 break;
             };
+            if !opts.ignore_robots
+                && let Some((robots_url, path)) = robots_target(&url)
+            {
+                let read = rules.len();
+                let allowed = match rules.entry(robots_url.clone()) {
+                    Entry::Occupied(known) => known.get().as_ref().is_ok_and(|r| r.allowed(&path)),
+                    Entry::Vacant(_) if read >= MAX_ROBOTS_ORIGINS => {
+                        if !capped {
+                            capped = true;
+                            warnings.push(format!(
+                                "robots.txt was read for {MAX_ROBOTS_ORIGINS} origins; URLs on further origins were skipped"
+                            ));
+                        }
+                        false
+                    }
+                    // Read a new origin only with no page in flight: awaiting here
+                    // would stop the pages already started from being polled.
+                    Entry::Vacant(_) if !pending.is_empty() => {
+                        frontier.push_front((url, depth));
+                        break;
+                    }
+                    Entry::Vacant(slot) => {
+                        let origin = origin_rules(&robots_url, robots(robots_url.clone()).await);
+                        match &origin {
+                            Ok(r) => {
+                                if let Some(d) = r.crawl_delay() {
+                                    let d = d.min(Duration::from_secs_f64(MAX_DOWNLOAD_DELAY_SECS));
+                                    if !slowed {
+                                        slowed = true;
+                                        warnings.push(format!(
+                                            "robots.txt at {robots_url} asks for Crawl-delay {s} s; the crawl now starts one page at a time, at least {s} s apart",
+                                            s = d.as_secs_f64()
+                                        ));
+                                    }
+                                    delay = delay.max(d);
+                                    concurrency = 1;
+                                }
+                            }
+                            Err(warning) => warnings.push(warning.clone()),
+                        }
+                        slot.insert(origin).as_ref().is_ok_and(|r| r.allowed(&path))
+                    }
+                };
+                if !allowed {
+                    skipped += 1;
+                    if robots_skipped.len() < ROBOTS_SKIPPED_MAX {
+                        robots_skipped.push(cut(&url, 500).to_string());
+                    }
+                    // A page can queue many disallowed URLs; let other tasks run.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+            }
+            if std::mem::take(&mut round_ended) && !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             started += 1;
             let fut = fetch(url.clone());
             pending.push(async move { (url, depth, fut.await) });
@@ -487,9 +608,12 @@ where
                 items.push(item);
             }
         }
-        if !opts.download_delay.is_zero() {
-            tokio::time::sleep(opts.download_delay).await;
-        }
+        round_ended = true;
+    }
+    if skipped > ROBOTS_SKIPPED_MAX {
+        warnings.push(format!(
+            "robots.txt skipped {skipped} URLs; robots_skipped lists the first {ROBOTS_SKIPPED_MAX}"
+        ));
     }
 
     if let Some(body_budget) = body_budget {
@@ -513,6 +637,8 @@ where
         } else {
             "max_pages"
         },
+        robots_skipped,
+        warnings,
     }
 }
 
@@ -584,9 +710,390 @@ mod tests {
                     .map(|(u, h)| page(u, h));
                 async move { found.ok_or_else(|| "404 not found".to_string()) }
             },
+            no_robots,
             |_| Box::pin(async {}),
         )
         .await
+    }
+
+    fn no_robots(_: String) -> std::future::Ready<Result<Option<PageData>, String>> {
+        std::future::ready(Ok(None))
+    }
+
+    fn robots_txt(status: u16, body: &str) -> Result<Option<PageData>, String> {
+        Ok(Some(PageData {
+            status: Some(status),
+            html: body.to_string(),
+            ..Default::default()
+        }))
+    }
+
+    /// Like run_on, with canned robots answers by robots URL (absent: Ok(None)).
+    /// Returns the outcome and, in call order, the page URLs fetched, the robots
+    /// URLs requested and the `url` of each emitted item.
+    async fn run_robots(
+        o: &CrawlOpts,
+        site: &[(&str, &str)],
+        answers: &[(&str, Result<Option<PageData>, String>)],
+    ) -> (CrawlOutcome, Vec<String>, Vec<String>, Vec<String>) {
+        let fetched = RefCell::new(Vec::new());
+        let requested = RefCell::new(Vec::new());
+        let emitted = RefCell::new(Vec::new());
+        let out = run(
+            o,
+            &json!({}),
+            None,
+            |url| {
+                fetched.borrow_mut().push(url.clone());
+                let found = site
+                    .iter()
+                    .find(|(u, _)| *u == url)
+                    .map(|(u, h)| page(u, h));
+                async move { found.ok_or_else(|| "404 not found".to_string()) }
+            },
+            |url| {
+                requested.borrow_mut().push(url.clone());
+                let answer = answers
+                    .iter()
+                    .find(|(u, _)| *u == url)
+                    .map_or(Ok(None), |(_, answer)| answer.clone());
+                std::future::ready(answer)
+            },
+            |item| {
+                emitted
+                    .borrow_mut()
+                    .push(item["url"].as_str().unwrap().to_string());
+                Box::pin(async {})
+            },
+        )
+        .await;
+        (
+            out,
+            fetched.into_inner(),
+            requested.into_inner(),
+            emitted.into_inner(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_disallowed_url_is_skipped_listed_and_frees_its_page_slot() {
+        let o = opts(
+            json!({"url": "https://e.com/", "max_pages": 3, "max_depth": 1, "concurrency": 1}),
+        );
+        let site = [
+            (
+                "https://e.com/",
+                r#"<a href="/private">p</a><a href="/a">a</a><a href="/b">b</a>"#,
+            ),
+            ("https://e.com/private", ""),
+            ("https://e.com/a", ""),
+            ("https://e.com/b", ""),
+        ];
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /private\n"),
+        )];
+        let (out, fetched, requested, emitted) = run_robots(&o, &site, &answers).await;
+        let pages = ["https://e.com/", "https://e.com/a", "https://e.com/b"];
+        assert_eq!(fetched, pages);
+        assert_eq!(emitted, pages);
+        assert_eq!(requested, ["https://e.com/robots.txt"]);
+        assert_eq!((out.crawled, out.stopped), (3, "done"));
+        assert_eq!(out.robots_skipped, ["https://e.com/private"]);
+        assert!(out.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_disallowed_seed_crawls_nothing() {
+        let o = opts(json!({"url": "https://e.com/"}));
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /"),
+        )];
+        let (out, fetched, _, _) = run_robots(&o, &[("https://e.com/", "")], &answers).await;
+        assert!(fetched.is_empty());
+        assert_eq!(out.crawled, 0);
+        assert!(out.items.is_empty());
+        assert_eq!(out.robots_skipped, ["https://e.com/"]);
+        assert_eq!(out.stopped, "done");
+        assert!(out.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_origin_reads_robots_txt_once_with_no_page_in_flight() {
+        // Concurrency 3, so www.e.com/3 leaves the queue while /1 and /2 are in flight.
+        let o = opts(json!({
+            "start_urls": ["https://e.com/1", "https://e.com/2", "https://www.e.com/3"],
+            "concurrency": 3,
+            "max_depth": 0,
+        }));
+        let log = RefCell::new(Vec::new());
+        let out = run(
+            &o,
+            &json!({}),
+            None,
+            |url| {
+                log.borrow_mut().push(format!("start:{url}"));
+                async move { Ok(page(&url, "")) }
+            },
+            |url| {
+                log.borrow_mut().push(format!("robots:{url}"));
+                no_robots(url)
+            },
+            |item| {
+                log.borrow_mut()
+                    .push(format!("emit:{}", item["url"].as_str().unwrap()));
+                Box::pin(async {})
+            },
+        )
+        .await;
+        assert_eq!(out.crawled, 3);
+
+        let log = log.into_inner();
+        let at = |event: &str| {
+            log.iter()
+                .position(|e| e == event)
+                .unwrap_or_else(|| panic!("no {event} in {log:?}"))
+        };
+        assert_eq!(
+            log.iter().filter(|e| e.starts_with("robots:")).count(),
+            2,
+            "{log:?}"
+        );
+        assert!(at("robots:https://e.com/robots.txt") < at("start:https://e.com/1"));
+        let www = at("robots:https://www.e.com/robots.txt");
+        assert!(
+            at("emit:https://e.com/1") < www && at("emit:https://e.com/2") < www,
+            "{log:?}"
+        );
+        assert!(www < at("start:https://www.e.com/3"), "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn a_3xx_or_4xx_robots_txt_imposes_no_rules() {
+        let o = opts(json!({"url": "https://e.com/"}));
+        for status in [301, 401, 403, 404, 429] {
+            let answers = [(
+                "https://e.com/robots.txt",
+                robots_txt(status, "User-agent: *\nDisallow: /"),
+            )];
+            let (out, ..) = run_robots(&o, &[("https://e.com/", "")], &answers).await;
+            assert_eq!(out.crawled, 1, "{status}");
+            assert!(out.robots_skipped.is_empty(), "{status}");
+            assert!(out.warnings.is_empty(), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_robots_txt_skips_its_origin_with_a_warning() {
+        let o = opts(json!({
+            "start_urls": ["https://e.com/", "https://n.com/", "https://o.com/"],
+            "max_depth": 0,
+        }));
+        let site = [
+            ("https://e.com/", ""),
+            ("https://n.com/", ""),
+            ("https://o.com/", ""),
+        ];
+        let answers = [
+            ("https://e.com/robots.txt", robots_txt(503, "")),
+            ("https://n.com/robots.txt", robots_txt(600, "")),
+            (
+                "https://o.com/robots.txt",
+                Err("timeout after 10s fetching https://o.com/robots.txt".into()),
+            ),
+        ];
+        let (out, fetched, _, _) = run_robots(&o, &site, &answers).await;
+        let w = |o: &str, cause: &str| {
+            format!(
+                "robots.txt at {o}/robots.txt is unreachable ({cause}); every URL on that origin was skipped; pass ignore_robots: true to crawl it anyway"
+            )
+        };
+        assert!(fetched.is_empty());
+        assert_eq!(out.crawled, 0);
+        assert_eq!(out.errors, 0);
+        assert_eq!(out.stopped, "done");
+        assert_eq!(
+            out.robots_skipped,
+            ["https://e.com/", "https://n.com/", "https://o.com/"]
+        );
+        assert_eq!(
+            out.warnings,
+            [
+                w("https://e.com", "HTTP 503"),
+                w("https://n.com", "HTTP 600"),
+                w(
+                    "https://o.com",
+                    "timeout after 10s fetching https://o.com/robots.txt"
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_robots_txt_the_egress_policy_refused_imposes_no_rules() {
+        let o = opts(json!({"url": "https://e.com/"}));
+        let (out, _, requested, _) = run_robots(&o, &[], &[]).await;
+        assert_eq!(requested, ["https://e.com/robots.txt"]);
+        assert_eq!(out.crawled, 1);
+        assert_eq!(out.errors, 1);
+        assert_eq!(out.items[0]["error"], "404 not found");
+        assert!(out.robots_skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn robots_txt_url_is_the_origin_and_non_http_urls_are_not_checked() {
+        let o = opts(json!({
+            "start_urls": ["notaurl", "https://user:pw@e.com:8443/a?q=1"],
+            "max_depth": 0,
+        }));
+        let (out, _, requested, _) = run_robots(&o, &[], &[]).await;
+        assert_eq!(requested, ["https://e.com:8443/robots.txt"]);
+        assert_eq!(out.crawled, 2);
+        assert_eq!(out.errors, 2);
+    }
+
+    #[tokio::test]
+    async fn ignore_robots_never_requests_robots_txt() {
+        let o = opts(json!({"url": "https://e.com/", "ignore_robots": true}));
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /"),
+        )];
+        let (out, fetched, requested, _) =
+            run_robots(&o, &[("https://e.com/", "")], &answers).await;
+        assert!(requested.is_empty());
+        assert_eq!(fetched, ["https://e.com/"]);
+        assert_eq!(out.crawled, 1);
+    }
+
+    #[test]
+    fn ignore_robots_is_read_like_same_domain() {
+        assert!(!opts(json!({"url": "u"})).ignore_robots);
+        assert!(!opts(json!({"url": "u", "ignore_robots": ""})).ignore_robots);
+        assert!(opts(json!({"url": "u", "ignore_robots": true})).ignore_robots);
+        assert!(opts(json!({"url": "u", "ignore_robots": 1})).ignore_robots);
+    }
+
+    #[tokio::test]
+    async fn skipped_urls_are_capped_at_100_with_a_warning() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 1}));
+        let links: String = (1..=150)
+            .map(|i| format!(r#"<a href="/p{i}">p</a>"#))
+            .collect();
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /p\n"),
+        )];
+        let (out, fetched, _, _) = run_robots(&o, &[("https://e.com/", &links)], &answers).await;
+        assert_eq!(fetched, ["https://e.com/"]);
+        assert_eq!(out.robots_skipped.len(), 100);
+        assert_eq!(out.robots_skipped[0], "https://e.com/p1");
+        assert_eq!(out.robots_skipped[99], "https://e.com/p100");
+        assert_eq!(
+            out.warnings,
+            ["robots.txt skipped 150 URLs; robots_skipped lists the first 100"]
+        );
+        assert_eq!(out.stopped, "done");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn crawl_delay_sets_the_round_delay_floor_and_one_page_per_round() {
+        for (crawl_delay, download_delay, gap, shown) in [
+            ("2", 0.5, 2, "2"),
+            ("100000", 0.5, 300, "300"),
+            ("2", 5.0, 5, "2"),
+        ] {
+            let o = opts(json!({
+                "start_urls": ["https://e.com/1", "https://e.com/2", "https://e.com/3"],
+                "max_depth": 0,
+                "concurrency": 5,
+                "download_delay": download_delay,
+            }));
+            let body = format!("User-agent: *\nCrawl-delay: {crawl_delay}\n");
+            let starts = RefCell::new(Vec::new());
+            let out = run(
+                &o,
+                &json!({}),
+                None,
+                |url| {
+                    starts.borrow_mut().push(tokio::time::Instant::now());
+                    async move { Ok(page(&url, "")) }
+                },
+                |_| std::future::ready(robots_txt(200, &body)),
+                |_| Box::pin(async {}),
+            )
+            .await;
+            let starts = starts.into_inner();
+            assert_eq!(starts.len(), 3, "{crawl_delay}");
+            for pair in starts.windows(2) {
+                let apart = pair[1] - pair[0];
+                assert!(
+                    apart >= Duration::from_secs(gap)
+                        && apart < Duration::from_secs(gap) + Duration::from_millis(5),
+                    "{crawl_delay}, {download_delay}: {apart:?}"
+                );
+            }
+            assert_eq!(
+                out.warnings,
+                [format!(
+                    "robots.txt at https://e.com/robots.txt asks for Crawl-delay {shown} s; the crawl now starts one page at a time, at least {shown} s apart"
+                )]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_delay_after_the_last_page() {
+        let o = opts(json!({"url": "https://e.com/", "download_delay": 5}));
+        let began = tokio::time::Instant::now();
+        let (out, ..) = run_robots(&o, &[("https://e.com/", "")], &[]).await;
+        assert_eq!(out.crawled, 1);
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        // Nor when every URL left is disallowed.
+        let answer = robots_txt(200, "User-agent: *\nDisallow: /no\n");
+        let (out, ..) = run_robots(
+            &o,
+            &[("https://e.com/", r#"<a href="/no">x</a>"#)],
+            &[("https://e.com/robots.txt", answer)],
+        )
+        .await;
+        assert_eq!(out.robots_skipped, ["https://e.com/no"]);
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn origins_past_the_cap_are_skipped_with_one_warning() {
+        let start_urls: Vec<String> = (0..=50).map(|i| format!("https://h{i}.com/")).collect();
+        let o = opts(json!({"start_urls": start_urls, "max_pages": 100, "max_depth": 0}));
+        let (out, _, requested, _) = run_robots(&o, &[], &[]).await;
+        assert_eq!(requested.len(), 50);
+        assert_eq!(out.crawled, 50);
+        assert_eq!(out.robots_skipped, ["https://h50.com/"]);
+        assert_eq!(
+            out.warnings,
+            ["robots.txt was read for 50 origins; URLs on further origins were skipped"]
+        );
+    }
+
+    #[tokio::test]
+    async fn long_urls_and_causes_are_truncated() {
+        let long = format!("https://e.com/p{}", "a".repeat(10_000));
+        let o = opts(json!({"start_urls": [&long, "https://o.com/"], "max_depth": 0}));
+        let answers = [
+            (
+                "https://e.com/robots.txt",
+                robots_txt(200, "User-agent: *\nDisallow: /p\n"),
+            ),
+            ("https://o.com/robots.txt", Err("x".repeat(10_000))),
+        ];
+        let (out, ..) = run_robots(&o, &[], &answers).await;
+        assert_eq!(out.robots_skipped[0].len(), 500);
+        assert!(long.starts_with(&out.robots_skipped[0]));
+        assert_eq!(out.robots_skipped[1], "https://o.com/");
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].len() < 400, "{}", out.warnings[0]);
     }
 
     #[test]
@@ -920,6 +1427,7 @@ mod tests {
                 };
                 async move { found.ok_or_else(|| "404 not found".to_string()) }
             },
+            no_robots,
             |_| Box::pin(async {}),
         )
         .await;
@@ -959,6 +1467,7 @@ mod tests {
                     .map(|(u, h)| page(u, h));
                 async move { found.ok_or_else(|| "missing".to_string()) }
             },
+            no_robots,
             |_| {
                 *emitted.borrow_mut() += 1;
                 Box::pin(async {})
@@ -1019,6 +1528,7 @@ mod tests {
                     .map(|(u, h)| page(u, h));
                 async move { found.ok_or_else(|| "404 not found".to_string()) }
             },
+            no_robots,
             |item| feed.push(item),
         )
         .await;
@@ -1093,6 +1603,7 @@ mod tests {
                 *started.borrow_mut() += 1;
                 async move { Ok(page(&url, "")) }
             },
+            no_robots,
             |item| feed.push(item),
         );
         let consumer = async {
@@ -1209,6 +1720,7 @@ mod tests {
                     Ok(page(&url, &format!("<p>{}</p>", "x".repeat(30_000))))
                 }
             },
+            no_robots,
             |_| Box::pin(async {}),
         )
         .await;
@@ -1240,6 +1752,7 @@ mod tests {
                 events.borrow_mut().push(format!("start:{url}"));
                 async move { Ok(page(&url, "")) }
             },
+            no_robots,
             |item| {
                 events
                     .borrow_mut()

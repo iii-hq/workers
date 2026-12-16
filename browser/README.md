@@ -471,9 +471,19 @@ seed and of `allowed_domains` entries are followed too unless
 `include_paths` and `exclude_paths` are regexes searched in each link's
 percent-encoded path (no query); exclude wins, and start URLs and redirect
 targets are not filtered. `include_paths: ["^/docs(/|$)"]` keeps a crawl under
-`/docs`. The RPC response carries `stats` and only a ≤10-item sample; `crawl:
-{ id, items_function, function_id, retained, dropped_events }` says where the
-rest is:
+`/docs`. It reads each origin's `robots.txt` once (at most 50 origins per
+crawl) and obeys its `User-agent: *` rules: a disallowed URL is not fetched,
+does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
+The read follows redirects, and the last answer applies to the origin the crawl
+asked: 4xx imposes no rules, while 5xx, a failed DNS lookup or no answer skips
+the whole origin, with a `warnings` entry. A URL whose path and query pass
+8 KiB is skipped when its origin has a `Disallow` rule. Only the URL the crawl
+queued is checked: a page that redirects to a disallowed URL is still fetched.
+`Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
+per round, with a `warnings` entry. `ignore_robots: true` turns this off.
+The RPC response carries `stats`
+and only a ≤10-item sample; `crawl: { id, items_function, function_id,
+retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,
@@ -508,7 +518,9 @@ server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
 enabled only for trusted calls. All nine functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
-functions.
+functions. The crawl's `robots.txt` request always uses the checked HTTP
+engine, in compat mode too, and never a proxy. A host the policy refuses gets
+no robots rules, and its pages are fetched as before.
 
 The guarantee differs by tier, and the difference is worth knowing:
 
@@ -534,6 +546,9 @@ surface replaced. Every call is `browser::<leaf>`: the wrapper's
 `scrapling::screenshot` is `browser::screenshot-url` here, while
 `browser::screenshot` is the interactive session screenshot. The
 `stream_name` crawl input is accepted for compatibility but ignored.
+`ignore_robots` and `robots_skipped` are additions: unlike the Python
+wrapper, the crawl obeys `robots.txt` in both modes unless
+`ignore_robots: true`.
 
 `security_mode: safe` is the default. It keeps SSRF checks and resource
 ceilings, refuses network options the safe engine cannot enforce, rejects

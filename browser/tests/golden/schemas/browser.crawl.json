@@ -77,7 +77,7 @@
         "items": {
           "type": "string"
         },
-        "description": "regexes searched in each link's URL path (percent-encoded, no query); when set, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"
+        "description": "regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"
       },
       "exclude_paths": {
         "type": "array",
@@ -98,6 +98,10 @@
       "download_delay": {
         "type": "number",
         "description": "seconds to wait between crawl rounds"
+      },
+      "ignore_robots": {
+        "type": "boolean",
+        "description": "do not read robots.txt (default false: obey its User-agent * rules and Crawl-delay; skipped URLs come back in robots_skipped)"
       },
       "format": {
         "type": "string",
@@ -195,12 +199,19 @@
           }
         }
       },
+      "robots_skipped": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped"
+      },
       "warnings": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "present when the request used deprecated input such as stream_name"
+        "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists"
       }
     }
   }

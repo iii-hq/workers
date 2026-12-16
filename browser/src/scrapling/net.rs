@@ -20,7 +20,7 @@ use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
 use crate::scrapling::sessions::{Registry, parse_type, uses_compat_only_options};
 use crate::session::Sessions;
-use crate::ssrf::SsrfPolicy;
+use crate::ssrf::{SsrfPolicy, check_target, parse_target};
 
 pub struct Ctx {
     pub http: Registry,
@@ -358,6 +358,29 @@ pub async fn op_session_list(ctx: &Ctx, payload: &Value) -> Result<Value, String
     Ok(ctx.http.list(payload.get("type")))
 }
 
+/// Per-attempt timeout of a robots.txt read; the safe engine caps the call at 3x.
+const ROBOTS_TIMEOUT_SECS: u64 = 10;
+
+/// One origin's robots.txt for `crawl::run`. Always the safe engine, so the
+/// request is checked and pinned in both security modes. A host the egress
+/// policy refuses gets no rules (`Ok(None)`), so its pages keep their own
+/// error item.
+async fn fetch_robots(
+    url: String,
+    opts: &HttpOptions,
+    policy: &SsrfPolicy,
+) -> Result<Option<PageData>, String> {
+    let Ok(target) = parse_target(&url) else {
+        return Ok(None);
+    };
+    match check_target(&target, policy).await {
+        Ok(_) => {}
+        Err(reject) if reject.code == "dns_failed" => return Err(reject.message),
+        Err(_) => return Ok(None),
+    }
+    fetch::fetch_page(&url, opts, policy).await.map(Some)
+}
+
 pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let cfg = ctx.config.load_full();
     let opts = CrawlOpts::from_payload_for_mode(
@@ -372,6 +395,10 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let http = opts.fetcher == "http";
     let policy = ctx.policy();
     let mode = ctx.config.load().scrapling.security_mode;
+    let robots_opts = HttpOptions::from_payload_for_mode(
+        &json!({"timeout": ROBOTS_TIMEOUT_SECS}),
+        HttpMode::Safe,
+    )?;
     let outcome = crawl::run(
         &opts,
         payload,
@@ -400,6 +427,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                 }
             }
         },
+        |robots_url| fetch_robots(robots_url, &robots_opts, &policy),
         // The feed stores the item and hands back the call of
         // browser::on-crawl-item; the crawl awaits it before it goes on, so
         // a slow consumer slows the crawl.
@@ -424,14 +452,15 @@ fn crawl_stats(outcome: &CrawlOutcome) -> Value {
 
 /// The `browser::crawl` response. `stats`, the `items` sample and the
 /// deprecated `stream` echo keep their pre-migration shape and values;
-/// `crawl` says where the full set lives, `warnings` flags deprecated input.
+/// `crawl` says where the full set lives, `robots_skipped` lists what
+/// robots.txt kept out, `warnings` flags deprecated input, then the crawl's own.
 pub(crate) fn crawl_result(
     outcome: &CrawlOutcome,
     opts: &CrawlOpts,
     group_id: Value,
     crawl_id: &str,
     summary: FeedSummary,
-    warnings: Vec<String>,
+    mut warnings: Vec<String>,
 ) -> Value {
     let mut out = json!({
         "stats": crawl_stats(outcome),
@@ -445,6 +474,10 @@ pub(crate) fn crawl_result(
             "dropped_events": summary.dropped_events,
         },
     });
+    if !outcome.robots_skipped.is_empty() {
+        out["robots_skipped"] = json!(outcome.robots_skipped);
+    }
+    warnings.extend_from_slice(&outcome.warnings);
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -532,6 +565,8 @@ mod tests {
             crawled: 2,
             errors: 1,
             stopped: "done",
+            robots_skipped: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -615,6 +650,59 @@ mod tests {
         );
         assert_eq!(out["crawl"]["id"], "3");
         assert_eq!(out["warnings"], json!([crawl_feed::STREAM_NAME_WARNING]));
+    }
+
+    #[test]
+    fn crawl_result_lists_robots_skipped_and_appends_robots_warnings() {
+        let payload = json!({"url": "https://e.com/", "stream_name": "legacy"});
+        let opts = CrawlOpts::from_payload(&payload, 4).unwrap();
+        let outcome = CrawlOutcome {
+            robots_skipped: vec!["https://e.com/private".into()],
+            warnings: vec![
+                "robots.txt skipped 101 URLs; robots_skipped lists the first 100".into(),
+            ],
+            ..outcome()
+        };
+        let warnings = crawl_feed::deprecated_input_warnings(&payload, crawl::json_truthy);
+        let summary = FeedSummary {
+            retained: 2,
+            dropped_events: 0,
+        };
+        let out = crawl_result(&outcome, &opts, json!("g1"), "g1", summary, warnings);
+        let keys: Vec<&str> = out
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "stats",
+                "items",
+                "stream",
+                "crawl",
+                "robots_skipped",
+                "warnings"
+            ]
+        );
+        assert_eq!(out["robots_skipped"], json!(["https://e.com/private"]));
+        assert!(
+            out["warnings"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("stream_name is deprecated"),
+            "deprecated-input warning first: {}",
+            out["warnings"]
+        );
+        assert_eq!(
+            out["warnings"][1],
+            "robots.txt skipped 101 URLs; robots_skipped lists the first 100"
+        );
+        assert_eq!(
+            out["stats"],
+            pre_migration_result(&outcome, &opts, json!("g1"))["stats"]
+        );
     }
 
     #[test]
@@ -771,5 +859,43 @@ mod tests {
                 "{content}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_robots_gives_no_rules_for_a_refused_host_and_an_error_for_a_dead_one() {
+        let opts = HttpOptions::from_payload_for_mode(
+            &json!({"timeout": ROBOTS_TIMEOUT_SECS}),
+            HttpMode::Safe,
+        )
+        .unwrap();
+        let refused = SsrfPolicy {
+            allow_loopback: false,
+        };
+        for url in [
+            "http://127.0.0.1:9/robots.txt",
+            "http://169.254.169.254/robots.txt",
+            "http://10.0.0.1/robots.txt",
+        ] {
+            assert!(
+                matches!(fetch_robots(url.into(), &opts, &refused).await, Ok(None)),
+                "{url}"
+            );
+        }
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let allowed = SsrfPolicy {
+            allow_loopback: true,
+        };
+        let dead = format!("http://127.0.0.1:{port}/robots.txt");
+        assert!(fetch_robots(dead, &opts, &allowed).await.is_err());
+
+        // A label over 63 bytes fails the lookup without asking a DNS server.
+        let unresolved = format!("http://{}.invalid/robots.txt", "a".repeat(64));
+        let error = fetch_robots(unresolved, &opts, &refused).await.unwrap_err();
+        assert!(error.contains("dns lookup failed"), "{error}");
     }
 }

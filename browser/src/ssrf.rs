@@ -196,7 +196,8 @@ fn loopback_hint(policy: &SsrfPolicy) -> &'static str {
 /// Resolve the host (or accept a literal IP), validate EVERY resolved
 /// address against the blocklist, and return the address to dial (the
 /// first resolved address). If ANY address is blocked, the whole call is
-/// refused. Fail-closed: DNS failure / empty result map to `blocked_host`.
+/// refused as `blocked_host`. Fail-closed: a DNS failure or an empty result
+/// is refused too, as `dns_failed`.
 pub async fn check_target(
     target: &ParsedTarget,
     policy: &SsrfPolicy,
@@ -229,14 +230,14 @@ pub async fn check_target(
             Ok(it) => it.collect(),
             Err(e) => {
                 return Err(SsrfReject {
-                    code: "blocked_host",
+                    code: "dns_failed",
                     message: format!("dns lookup failed for {host}: {e}"),
                 });
             }
         };
     if resolved.is_empty() {
         return Err(SsrfReject {
-            code: "blocked_host",
+            code: "dns_failed",
             message: format!("dns returned no addresses for {host}"),
         });
     }

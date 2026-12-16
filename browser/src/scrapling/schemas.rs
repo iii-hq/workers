@@ -563,7 +563,7 @@ fn crawl_request() -> Value {
         ),
         (
             "include_paths",
-            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when set, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
         ),
         (
             "exclude_paths",
@@ -575,6 +575,10 @@ fn crawl_request() -> Value {
         (
             "download_delay",
             json!({"type": "number", "description": "seconds to wait between crawl rounds"}),
+        ),
+        (
+            "ignore_robots",
+            json!({"type": "boolean", "description": "do not read robots.txt (default false: obey its User-agent * rules and Crawl-delay; skipped URLs come back in robots_skipped)"}),
         ),
     ];
     props.extend(content_out_props());
@@ -622,7 +626,8 @@ fn crawl_response() -> Value {
                     "dropped_events": {"type": "integer", "description": "item events whose browser::on-crawl-item call failed; read those items back"},
                 },
             },
-            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name"},
+            "robots_skipped": {"type": "array", "items": {"type": "string"}, "description": "URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped"},
+            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists"},
         },
     })
 }
