@@ -92,8 +92,9 @@ fn nested_files_open_and_read_through_their_handles() {
     let y = lookup_path(&t, "0", "x/y");
     assert_eq!(open(&t, y.node, 0), Err(libc::EISDIR));
     assert_eq!(opendir(&t, f.node), Err(libc::ENOTDIR));
-    // Only the protocol's flags; never O_ACCMODE itself.
-    assert_eq!(open(&t, f.node, libc::O_CREAT as u32), Err(libc::EINVAL));
+    // Other bits are ignored; O_ACCMODE itself is no access mode.
+    let h = handle_of(open(&t, f.node, (libc::O_CREAT | libc::O_EXCL) as u32));
+    assert_eq!(data_of(read(&t, h, 0, 5)), b"hello");
     assert_eq!(open(&t, f.node, libc::O_ACCMODE as u32), Err(libc::EINVAL));
     // A read-only folder: every open for write or truncate is EROFS.
     for flags in [libc::O_WRONLY, libc::O_RDWR, libc::O_RDONLY | libc::O_TRUNC] {

@@ -92,21 +92,11 @@ fn open_file(t: &Tree, node: u64, flags: u32) -> Result<(Folder, File), Errno> {
     Ok((w.folder, File::from(fd)))
 }
 
-/// TODO(C): `super::write::opened_for_write` once D's write.rs lands: it
-/// refuses a shared file and does the `O_TRUNC`. Until then a writable
-/// folder opens nothing for write.
-fn opened_for_write(folder: Folder, _file: &File, _flags: u32) -> Result<(), Errno> {
-    if folder.read_only {
-        Err(errno::READ_ONLY)
-    } else {
-        Err(errno::SHARED_FILE)
-    }
-}
-
+/// Other bits than `OPEN_FLAGS` are ignored. A write or a truncate goes
+/// through the RW part after the checks: EROFS in a read-only folder, EPERM
+/// for a shared file, then the truncate.
 pub(super) fn open(t: &Tree, node: u64, flags: u32) -> Result<Reply, Errno> {
-    if flags & !OPEN_FLAGS != 0 {
-        return Err(libc::EINVAL);
-    }
+    let flags = flags & OPEN_FLAGS;
     let access = flags as i32 & libc::O_ACCMODE;
     if access == libc::O_ACCMODE {
         return Err(libc::EINVAL);
@@ -114,7 +104,7 @@ pub(super) fn open(t: &Tree, node: u64, flags: u32) -> Result<Reply, Errno> {
     let writes = access != libc::O_RDONLY || flags as i32 & libc::O_TRUNC != 0;
     let (folder, file) = open_file(t, node, flags)?;
     if writes {
-        opened_for_write(folder, &file, flags)?;
+        super::write::opened_for_write(folder, &file, flags)?;
     }
     Ok(Reply::Handle(t.open_handle(node, file, writes)?))
 }
