@@ -5,6 +5,11 @@ use super::unsupported;
 use libc::{sock_filter as Ins, sock_fprog};
 use std::io;
 
+/// Linux UAPI asm-generic/unistd.h: __NR_renameat. AArch64 keeps it (musl's
+/// rename() uses it); the locked libc release omits the symbol.
+#[cfg(target_arch = "aarch64")]
+const NR_RENAMEAT: libc::c_long = 38;
+
 fn service_identity(status: &str) -> io::Result<()> {
     let field = |key: &str| {
         status
@@ -130,6 +135,7 @@ fn policy() -> Vec<Ins> {
         SYS_fsync,
         SYS_fdatasync,
         SYS_ftruncate,
+        SYS_truncate,
         SYS_umask,
         SYS_dup,
         SYS_dup3,
@@ -236,6 +242,8 @@ fn policy() -> Vec<Ins> {
     ] {
         simple(nr);
     }
+    #[cfg(target_arch = "aarch64")]
+    simple(NR_RENAMEAT);
     p.extend([
         eq(SYS_clone3 as u32, 0, 1),
         ret(SECCOMP_RET_ERRNO | ENOSYS as u32),
@@ -400,6 +408,18 @@ mod tests {
             decision(arch, libc::SYS_read as u32, 0, 0),
             libc::SECCOMP_RET_ALLOW
         );
+        // A static musl peer: truncate() and rename() by path (R7 folder lanes).
+        #[cfg(target_arch = "x86_64")]
+        let renameat = libc::SYS_renameat as u32;
+        #[cfg(target_arch = "aarch64")]
+        let renameat = NR_RENAMEAT as u32;
+        for nr in [
+            libc::SYS_truncate as u32,
+            renameat,
+            libc::SYS_renameat2 as u32,
+        ] {
+            assert_eq!(decision(arch, nr, 0, 0), libc::SECCOMP_RET_ALLOW);
+        }
         assert_eq!(
             decision(0, libc::SYS_read as u32, 0, 0),
             libc::SECCOMP_RET_KILL_PROCESS

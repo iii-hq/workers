@@ -12,8 +12,8 @@ const RECORD_LIMIT: usize = 128;
 /// Every field of a record but its scopes, with room to spare (the v1 limit).
 const FIXED: usize = 128 * 1024;
 /// One witness at most: its keys, a label of `PATH_MAX` bytes at up to 6
-/// bytes per JSON escape, and `DEPTH` identities of three 20-digit numbers.
-pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::DEPTH * 96;
+/// bytes per JSON escape, and `LEVELS` identities of three 20-digit numbers.
+pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::LEVELS * 96;
 
 /// The largest record: `scope_limit()` witnesses plus the fixed part. It
 /// scales with the hard `RLIMIT_NOFILE`; no fixed count.
@@ -134,7 +134,7 @@ pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     let mut records = vec![];
     for item in std::fs::read_dir(dir).map_err(state_io)? {
         if records.len() >= RECORD_LIMIT {
-            return Err(refused("too many sealed generations"));
+            return Err(full("sealed generations with a write claim"));
         }
         records.push(read(base, &item.map_err(state_io)?.path())?);
     }
@@ -145,7 +145,11 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     let mut records = vec![];
     for (i, entry) in std::fs::read_dir(base).map_err(state_io)?.enumerate() {
         if i >= STATE_ENTRY_LIMIT {
-            return Err(refused("mount ledger inventory exceeds limit"));
+            return Err(state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                STATE_ENTRY_LIMIT,
+            ));
         }
         let entry = entry.map_err(state_io)?;
         if entry
@@ -154,7 +158,7 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
             .starts_with(WRITER.as_bytes())
         {
             if records.len() >= RECORD_LIMIT {
-                return Err(refused("too many writer generations"));
+                return Err(full("build writer generations"));
             }
             records.push(read(base, &entry.path())?);
         }
@@ -335,4 +339,9 @@ pub(in crate::worker_vm) fn launch_key(
 
 pub(super) fn has_room(records: &[Record]) -> bool {
     records.len() < RECORD_LIMIT
+}
+
+/// `RECORD_LIMIT` reached, for `what`.
+pub(super) fn full(what: &str) -> SandboxError {
+    state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }
