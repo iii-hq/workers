@@ -498,6 +498,15 @@ impl WorkerVms {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
+        // Rev 3.3: the run's descriptors, then R10 for every folder, before
+        // backend selection. The pins go to the proxy unchanged.
+        #[cfg(target_os = "linux")]
+        let admitted = if folders.is_empty() {
+            None
+        } else {
+            attempting!(FolderEnrollment);
+            Some(self.admit_run_folders(&folders, files.len())?)
+        };
         attempting!(SourceAdmission);
         let source = Source::of(&req.source);
         if source.executable.is_some() && req.build.is_none() {
@@ -515,6 +524,10 @@ impl WorkerVms {
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
         let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
+        // TODO(E): rev 3.4, before the proxy starts: a writable folder must
+        // not hold an exact file, on both routes. Call
+        // `admitted.check_exact_overlap(eligible.chains())` with the
+        // `EligibleFiles` of `Pins::Exact`, or an empty slice without files.
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
@@ -553,12 +566,12 @@ impl WorkerVms {
             process.check_start()?;
             // One proxy serves every folder, all or none (R9).
             #[cfg(target_os = "linux")]
-            if !folders.is_empty() {
+            if let Some(admitted) = admitted {
                 attempting!(FolderEnrollment);
-                let (proxy, tree) = self.start_folder_proxy(&run, &folders).await?;
-                let health = grants.folders.insert(proxy).watch()?;
+                let (proxy, tree) = self.start_folder_proxy(&run, admitted).await?;
+                let lease = grants.folders.insert(proxy).watch()?;
                 grants.tree = Some(tree);
-                process.watch_folders(&[health])?;
+                process.watch_folders(&[lease])?;
             }
             process.check_start()?;
             let image = req
