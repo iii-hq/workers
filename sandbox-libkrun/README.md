@@ -494,6 +494,10 @@ Sealed folder grants:
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an
   object out: its renames stay inside one folder.
+- The folder proxy stops when the manager's control channel closes. A proxy
+  thread blocked in a host call that never returns (for example on a hung
+  network file system) keeps the proxy and its folder descriptors until that
+  call returns.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.
