@@ -138,8 +138,8 @@ fn run(
         &plan.mediated_files,
         mounts,
     )?;
-    // The mediated lanes outlive the view: they close only after the drain
-    // proof below. The manager's owner reads any earlier close as a loss.
+    // The mediated lanes outlive the view: the drain ticket holds them until
+    // its witness. The manager's owner reads any earlier close as a loss.
     let lanes = match &served {
         Some(Served::Files(view)) => {
             Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?))
@@ -284,7 +284,7 @@ fn run(
     };
     let drain = served
         .as_ref()
-        .map(|_| super::drain::Pending::take(&scratch, &plan.run))
+        .map(|_| super::drain::Pending::take(&scratch, &plan.run).map(|d| d.hold(lanes)))
         .transpose()?;
     let child = match cmd.spawn() {
         Ok(child) => child,
@@ -352,7 +352,6 @@ fn run(
         (None, None) => (),
         _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
     }
-    drop(lanes);
     running.group.retire()?;
     let status = status?;
     if status.success() {

@@ -44,8 +44,13 @@ fn mnt(f: &File) -> io::Result<u64> {
 }
 // A proc magic link keeps the *old* vfsmount across unshare. Reopen only a
 // trusted staging directory in the cloned namespace; corroborate the held pin.
+// Path-only: a read open of a FUSE root is an OPENDIR, which the exact-file
+// export refuses.
 fn local_dir(fd: RawFd) -> io::Result<File> {
-    let old = File::open(descriptor(fd))?;
+    let old = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(descriptor(fd))?;
     let name = fs::read_link(descriptor(fd))?;
     let local: File = openat2(
         &File::open("/")?,
@@ -303,6 +308,23 @@ mod tests {
                 identity(&File::open(d.path()).unwrap()).unwrap()
             );
         }
+    }
+    /// A stage root is never opened for reading: here a directory nobody
+    /// may read (unless the tests run with CAP_DAC_OVERRIDE).
+    #[test]
+    fn a_stage_root_is_reopened_by_path_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("stage");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+        let original = pin(&root).unwrap();
+        let local = local_dir(original.as_raw_fd());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            identity(&original).unwrap(),
+            identity(&local.unwrap()).unwrap()
+        );
     }
     #[test]
     fn ordinary_directory_is_not_a_filtered_mount() {

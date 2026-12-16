@@ -27,7 +27,8 @@ pub(crate) struct BootPlan {
     /// When set, require a run-bound read socket instead of the pinned-files packet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) filtered_guest_path: Option<String>,
-    /// VM only. The corresponding handoff carries two connected sockets, never a host file.
+    /// VM, or jail when every slot is read-only. The corresponding handoff
+    /// carries two connected sockets, never a host file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mediated_files: Vec<ExactSlot>,
 }

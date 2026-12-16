@@ -734,6 +734,57 @@ fn one_thread_serves_every_device_until_each_ends() {
     }
 }
 
+/// A request its caller withdrew between the wait and the read: on a
+/// non-blocking device that read is EAGAIN (here the second request).
+struct Withdrawn(Ending, std::sync::atomic::AtomicUsize);
+impl Device for Withdrawn {
+    fn receive(&self, request: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.receive(request)?;
+        if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+        }
+        Ok(n)
+    }
+    fn reply(&self, reply: &[u8]) -> io::Result<usize> {
+        self.0.reply(reply)
+    }
+}
+impl AsRawFd for Withdrawn {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+#[test]
+fn a_withdrawn_request_stops_no_device() {
+    let (mut first, a) = device_pair();
+    let (mut second, b) = device_pair();
+    let ((fs_a, issuer_a), (fs_b, issuer_b)) = (live_view(), live_view());
+    let a = Withdrawn(Ending(a), Default::default());
+    let b = Withdrawn(Ending(b), 2.into()); // never withdraws
+    let server = thread::spawn(move || serve_all(vec![(a, fs_a), (b, fs_b)]));
+    first.init();
+    second.init();
+    first.send(Opcode::Lookup, 1, name(c"second")); // withdrawn: no reply
+    assert_eq!(
+        second
+            .ok::<EntryOut>(Opcode::Lookup, 1, name(c"second"))
+            .nodeid,
+        3
+    );
+    assert_eq!(
+        first
+            .ok::<EntryOut>(Opcode::Lookup, 1, name(c"second"))
+            .nodeid,
+        3
+    );
+    drop((first, second));
+    server.join().unwrap().unwrap();
+    for issuer in [issuer_a, issuer_b] {
+        issuer.join().unwrap().unwrap();
+    }
+}
+
 #[test]
 fn a_failed_device_stops_the_whole_loop() {
     let (mut first, a) = device_pair();

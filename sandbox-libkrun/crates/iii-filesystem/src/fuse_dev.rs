@@ -50,6 +50,8 @@ pub fn serve(device: &impl Device, fs: Arc<dyn DynFileSystem>) -> io::Result<()>
 
 /// Serve several devices on this one thread: wait until one has a request,
 /// answer it, repeat. `Ok` only when every device read failed with ENODEV.
+/// The devices must be non-blocking: a request its caller withdrew between
+/// the wait and the read is `EAGAIN`, not a read that blocks the others.
 pub fn serve_all<D: Device + AsRawFd>(devices: Vec<(D, Arc<dyn DynFileSystem>)>) -> io::Result<()> {
     let mut live: Vec<_> = devices
         .into_iter()
@@ -75,12 +77,26 @@ pub fn serve_all<D: Device + AsRawFd>(devices: Vec<(D, Arc<dyn DynFileSystem>)>)
         }
         // Back to front, so removing an ended device keeps the other indexes.
         for (i, p) in ready.iter().enumerate().rev() {
-            if p.revents != 0 && !live[i].1.turn(&live[i].0, &mut buffers)? {
+            if p.revents != 0 && !live[i].1.turn(&Ready(&live[i].0), &mut buffers)? {
                 live.remove(i);
             }
         }
     }
     Ok(())
+}
+
+/// A device the wait found ready: EAGAIN now is a withdrawn request.
+struct Ready<'a, D>(&'a D);
+impl<D: Device> Device for Ready<'_, D> {
+    fn receive(&self, request: &mut [u8]) -> io::Result<usize> {
+        self.0.receive(request).map_err(|e| match e.raw_os_error() {
+            Some(libc::EAGAIN) => io::Error::from_raw_os_error(libc::ENOENT),
+            _ => e,
+        })
+    }
+    fn reply(&self, reply: &[u8]) -> io::Result<usize> {
+        self.0.reply(reply)
+    }
 }
 
 struct Buffers {

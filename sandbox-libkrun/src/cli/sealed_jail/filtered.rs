@@ -147,8 +147,21 @@ pub(super) fn files<D: fuse_dev::Device + AsRawFd>(
         .map(|i| client.export(i).map(Arc::<dyn DynFileSystem>::from))
         .collect::<io::Result<Vec<_>>>()?;
     drop(client);
+    // Before the filter, which denies F_SETFL: see `serve_all`.
+    for device in &devices {
+        nonblocking(device.as_raw_fd())?;
+    }
     confine()?;
     fuse_dev::serve_all(devices.into_iter().zip(exports).collect())
+}
+
+fn nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: flag calls on a descriptor the caller holds.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The VM's admission and backend, served from a host FUSE device. The
@@ -288,6 +301,16 @@ impl Helper {
         // The devices to fds 3.. in slot order; nothing else above stdio.
         unsafe {
             cmd.pre_exec(move || {
+                // Checks first: once a device moves to 3.., it can have taken
+                // the number of std's exec error pipe.
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
                 // Copies above the range first, so no device is overwritten
                 // before it moves. They and the originals are close-on-exec.
                 let mut high: [RawFd; 64] = [-1; 64];
@@ -308,13 +331,8 @@ impl Helper {
                     u32::MAX,
                     libc::CLOSE_RANGE_CLOEXEC,
                 ) < 0
-                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
                 {
                     return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::ErrorKind::BrokenPipe.into());
                 }
                 Ok(())
             });

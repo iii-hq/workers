@@ -804,6 +804,8 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
         .collect();
     let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
     let ((mut a, device_a), (mut b, device_b)) = (seqpacket(), seqpacket());
+    // The same open file as the view's device: its status flags are shared.
+    let probe = device_a.try_clone().unwrap();
     let fds = vec![device_a.into(), device_b.into(), OwnedFd::from(data)];
     let view = spawn_with("files", Some(control), fds);
 
@@ -814,6 +816,13 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
     for kernel in [&mut a, &mut b] {
         kernel.ok(26, 0, &init); // INIT
     }
+    // Non-blocking: a withdrawn request never stalls the other device.
+    // SAFETY: a flag query on a descriptor this test holds.
+    assert_ne!(
+        unsafe { fcntl(std::os::fd::AsRawFd::as_raw_fd(&probe), F_GETFL) } & O_NONBLOCK,
+        0
+    );
+    drop(probe);
     for (kernel, file, original) in [
         (&mut a, &files[0], "first a"),
         (&mut b, &files[1], "first b"),
@@ -861,5 +870,94 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
         (&*file).read_to_string(&mut text).unwrap();
         assert_eq!(text, format!("second{}", &original[6..]));
     }
+    owner.drain().unwrap();
+}
+
+/// Two read-only exact files on real kernel FUSE mounts, served by the
+/// confined view: the path-only root reopen of PID 1 (a read open is an
+/// OPENDIR, which the export refuses), a held handle that reads the host's
+/// later write, and no write. Needs /dev/fuse and fusermount3: run with
+/// `--ignored`.
+#[test]
+#[ignore]
+fn the_confined_view_serves_exact_files_on_kernel_mounts() {
+    use crate::sealed::exact_file::Owner;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+    let files = [&b"first a"[..], b"first b"].map(|bytes| {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(bytes, 0).unwrap();
+        file
+    });
+    let slots = files
+        .iter()
+        .map(|f| (f.try_clone().unwrap(), iii_filesystem::GrantMode::ReadOnly))
+        .collect();
+    let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    // After `dirs`: a failed assertion stops the view and unmounts first.
+    let options = "ro,nosuid,nodev,noexec,default_permissions";
+    let (mut first, device_a) = crate::cli::test_support::FuseMount::new(dirs[0].path(), options);
+    let (mut second, device_b) = crate::cli::test_support::FuseMount::new(dirs[1].path(), options);
+    let fds = vec![device_a.into(), device_b.into(), OwnedFd::from(data)];
+    first.serve(spawn_with("files", Some(control), fds));
+
+    for (dir, file, original) in [
+        (dirs[0].path(), &files[0], "first a"),
+        (dirs[1].path(), &files[1], "first b"),
+    ] {
+        let opened = File::open(dir).err().and_then(|e| e.raw_os_error());
+        assert_eq!(opened, Some(EOPNOTSUPP));
+        let root = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_PATH | O_DIRECTORY)
+            .open(dir)
+            .unwrap();
+        assert_eq!(
+            root.metadata().unwrap().permissions().mode(),
+            S_IFDIR | 0o555
+        );
+        // The launcher's mount check: fstatfs on the path-only root.
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&root);
+        let (mut st, mut vfs) = (
+            std::mem::MaybeUninit::<statfs>::uninit(),
+            std::mem::MaybeUninit::<statvfs>::uninit(),
+        );
+        // SAFETY: a held descriptor and writable outputs, read only on success.
+        assert_eq!(unsafe { fstatfs(fd, st.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { fstatvfs(fd, vfs.as_mut_ptr()) }, 0);
+        // SAFETY: both calls succeeded.
+        let (st, vfs) = unsafe { (st.assume_init(), vfs.assume_init()) };
+        let flags = ST_RDONLY | ST_NOSUID | ST_NODEV | ST_NOEXEC;
+        assert_eq!((st.f_type, vfs.f_flag & flags), (0x65735546, flags));
+        let path = dir.join("file");
+        assert_eq!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .permissions()
+                .mode(),
+            S_IFREG | 0o444
+        );
+        let held = File::open(&path).unwrap();
+        let mut bytes = [0; 64];
+        let n = held.read_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes[..n], original.as_bytes());
+        file.write_all_at(b"second", 0).unwrap();
+        let n = held.read_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes[..n], format!("second{}", &original[6..]).as_bytes());
+        let write = std::fs::OpenOptions::new().write(true).open(&path);
+        assert_eq!(write.err().and_then(|e| e.raw_os_error()), Some(EROFS));
+    }
+
+    first.unmount();
+    second.unmount();
+    // Each unmount ends its connection with ENODEV; the view ends after both.
+    let eperm = EPERM;
+    assert_eq!(
+        finish(first.server()),
+        format!(
+            "served=Ok(()) open=Some({eperm}) socket=-1/Some({eperm}) \
+             exec-map=true/Some({eperm}) clone=-1/Some({eperm}) deadline=-1/Some({eperm})"
+        )
+    );
     owner.drain().unwrap();
 }
