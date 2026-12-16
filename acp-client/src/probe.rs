@@ -1,6 +1,7 @@
 //! The probe: start the agent once in an empty folder, learn what it
-//! advertises, and stop it. It leaves one empty session in the agent's
-//! history, which is why it is not on a timer for an agent that is ready:
+//! advertises, and stop it. It deletes its session when the agent can;
+//! otherwise it leaves one empty session in the agent's history, which is
+//! why it is not on a timer for an agent that is ready:
 //! the recheck probes again only an agent whose last probe did not end
 //! ready (a `failed` built-in only after its file changed), so a probe that
 //! ends ready leaves at most one empty session.
@@ -254,13 +255,24 @@ async fn talk(
         }
     }
 
-    // The cache is complete by now: a failed close does not unmake that.
+    // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {
         let params = json!({"sessionId": session_id});
-        match cache.caps.close {
-            true => Some(call(agent, "session/close", params, timings.close).await),
+        let closed = match cache.caps.close {
+            true => Some(call(agent, "session/close", params.clone(), timings.close).await),
             false => None,
+        };
+        // Only the probe's own session, so it stays out of the agent's history.
+        if cache.caps.delete
+            && let Err(failure) = call(agent, "session/delete", params, timings.close).await
+        {
+            let error = match failure {
+                Failure::SignIn => "session/delete asked for sign-in".to_string(),
+                Failure::Other(error) => error,
+            };
+            tracing::debug!(agent = %key, %error, "the probe could not delete its session");
         }
+        closed
     };
     tokio::pin!(close);
     // A request after the window, or during the close, is answered too.

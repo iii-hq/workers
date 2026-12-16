@@ -32,10 +32,11 @@ import {
   UNKNOWN_ACCOUNT_LINE,
   unknownAccountTitle,
   usable,
+  type WaitingBanner,
   waitingBanner,
 } from '@/lib/claude-accounts-words'
 import type { LimitCardModel } from '@/lib/limit-card'
-import { AccountDot } from './AccountCard'
+import { AccountDot, WaitingLines } from './AccountCard'
 
 export interface LimitCardProps {
   model: LimitCardModel
@@ -92,7 +93,7 @@ export function LimitCard({
   /** A global switch tmux answered `waiting` for, and its words. */
   const [waiting, setWaiting] = useState<{
     account: string
-    text: string
+    banner: WaitingBanner
   } | null>(null)
   const sawPending = useRef(false)
   const limited = data.account(model.account)
@@ -122,9 +123,9 @@ export function LimitCard({
     : model.kind === 'unknown'
       ? null
       : lockedLimitHint(locked, name)
-  const waitingText = pending
-    ? waitingBanner(data.nameOf(pending.account), pending.waitingFor.length)
-    : (waiting?.text ?? null)
+  const waitingWords = pending
+    ? waitingBanner(data.nameOf(pending.account), pending)
+    : (waiting?.banner ?? null)
 
   // The card's state changed (another failure, another reading, the reset):
   // the buttons are on again.
@@ -185,7 +186,7 @@ export function LimitCard({
         sawPending.current = false
         setWaiting({
           account,
-          text: waitingBanner(data.nameOf(account), result.waitingFor.length),
+          banner: waitingBanner(data.nameOf(account), result),
         })
         return 'done'
       }
@@ -288,14 +289,14 @@ export function LimitCard({
         </div>
       )}
 
-      {waitingText && !locked ? (
-        <p
+      {waitingWords && !locked ? (
+        <div
           role="status"
-          data-limit-waiting=""
-          className="pl-6.5 text-xs text-ink"
+          className="flex flex-col gap-1 pl-6.5 text-xs text-ink"
         >
-          {waitingText}
-        </p>
+          <p data-limit-waiting="">{waitingWords.text}</p>
+          <WaitingLines lines={waitingWords.lines} />
+        </div>
       ) : null}
       {error ? (
         <p role="alert" className="pl-6.5 text-xs text-alert">

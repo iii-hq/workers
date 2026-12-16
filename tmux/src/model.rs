@@ -621,6 +621,12 @@ pub struct AccountSwitch {
     /// switches back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_at_ms: Option<u64>,
+    /// The switch waited for Claude Code to list the sessions on `to`'s
+    /// folder outside tmux (background sessions, Claude Code in a terminal)
+    /// and went on after minutes of listings that failed: the last one's
+    /// error. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
 }
 
 /// One change of the global account, as `global_history` keeps it.
@@ -780,8 +786,51 @@ pub struct PendingGlobal {
     pub by: String,
     /// The Claude Code panes on its folder still working or waiting.
     pub waiting_for: Vec<String>,
+    /// The Claude Code sessions on its folder outside tmux (`claude --bg`:
+    /// the Chat's conversations, or one started by hand; Claude Code in a
+    /// terminal, `id` `pid-<pid>`) still working or waiting on the person
+    /// for a permission or a dialog, as last listed.
+    #[serde(default)]
+    pub waiting_for_sessions: Vec<WaitingSession>,
+    /// Why the background sessions on its folder could not be listed: the
+    /// switch waits until they can be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
     /// When it was asked for.
     pub at_ms: u64,
+}
+
+/// What a background session a switch waits for is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingSessionState {
+    /// In a turn (its sub-agents included).
+    Working,
+    /// Waiting on the person: a permission or a dialog.
+    Waiting,
+}
+
+/// A Claude Code session outside tmux (a background session, `claude --bg`:
+/// a Chat conversation or one started by hand; or Claude Code in a
+/// terminal) on the folder of the account a switch makes global, which the
+/// switch waits for (agent-accounts G4): its sign-in can't leave that
+/// folder while the session works there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingSession {
+    /// Claude Code's short id for a background session (`claude attach
+    /// <id>`); `pid-<pid>` for Claude Code in a terminal.
+    pub id: String,
+    /// Its name as Claude Code lists it (a Chat conversation's is its
+    /// first message, or the title Claude Code gave it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The folder it works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Its conversation's id (Claude Code's session UUID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub state: WaitingSessionState,
 }
 
 /// Codex's credits.

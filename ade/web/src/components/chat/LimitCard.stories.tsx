@@ -43,6 +43,8 @@ const switched: GlobalResult = {
   restarted: [],
   afterTurn: [],
   waitingFor: [],
+  waitingForSessions: [],
+  sessionsError: null,
 }
 
 function failure(extra: SystemMessage['failure']): SystemMessage {

@@ -18,11 +18,12 @@ import {
   signInFirstBody,
   signInFirstTitle,
   type TimeStyle,
+  type WaitingLine,
   waitingBanner,
   weekPercent,
 } from '@/lib/claude-accounts-words'
 import { cn } from '@/lib/utils'
-import { AccountCard, type AccountCardProps } from './AccountCard'
+import { AccountCard, type AccountCardProps, WaitingLines } from './AccountCard'
 import {
   AccountColorDialog,
   AddAccountDialog,
@@ -44,6 +45,8 @@ export function useUsageNow(intervalMs = 30_000): number {
 export interface AccountStatus {
   tone: 'info' | 'alert'
   text: string
+  /** Under the text: a waiting switch's conversations (`WaitingLines`). */
+  lines?: WaitingLine[]
 }
 
 export interface AccountActions {
@@ -122,10 +125,7 @@ export function useAccountActions(data: ClaudeAccounts): AccountActions {
     setGlobalAccount(id)
       .then((r) => {
         if (r.state === 'waiting') {
-          setStatus({
-            tone: 'info',
-            text: waitingBanner(name, r.waitingFor.length),
-          })
+          setStatus({ tone: 'info', ...waitingBanner(name, r) })
         } else {
           setStatus({
             tone: 'info',
@@ -266,34 +266,34 @@ export function AccountsStatus({
 }) {
   const pending = data.claude?.pendingGlobal ?? null
   const waiting = pending
-    ? waitingBanner(data.nameOf(pending.account), pending.waitingFor.length)
+    ? waitingBanner(data.nameOf(pending.account), pending)
     : null
   const status = actions.status
   if (!waiting && !status) return null
   return (
     <div className="flex flex-col gap-1.5">
       {waiting ? (
-        <p
+        <div
           role="status"
-          data-accounts-waiting=""
-          className="rounded-lg bg-muted px-3 py-2 text-xs text-ink"
+          className="flex flex-col gap-1 rounded-lg bg-muted px-3 py-2 text-xs text-ink"
         >
-          {waiting}
-        </p>
+          <p data-accounts-waiting="">{waiting.text}</p>
+          <WaitingLines lines={waiting.lines} />
+        </div>
       ) : null}
-      {status && status.text !== waiting ? (
-        <p
+      {status && status.text !== waiting?.text ? (
+        <div
           role={status.tone === 'alert' ? 'alert' : 'status'}
-          data-accounts-status={status.tone}
           className={cn(
-            'rounded-lg px-3 py-2 text-xs',
+            'flex flex-col gap-1 rounded-lg px-3 py-2 text-xs',
             status.tone === 'alert'
               ? 'bg-alert-muted text-alert'
               : 'bg-muted text-ink',
           )}
         >
-          {status.text}
-        </p>
+          <p data-accounts-status={status.tone}>{status.text}</p>
+          <WaitingLines lines={status.lines ?? []} />
+        </div>
       ) : null}
     </div>
   )

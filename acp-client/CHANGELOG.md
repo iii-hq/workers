@@ -34,6 +34,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   why, and continuing a session with its earlier messages replays them
   through `session/resume`. A Codex whose latest notice, after the probe
   asked, says it is signed out is shown as needing sign-in.
+- **`/compact` for agents that have it.** `describe` says `"compact": true`
+  when the agent lists a command named `compact`. The message goes to the
+  agent as it is, and the earlier messages a new agent session is owed wait
+  for the next message, as for any slash command.
+- **Compaction notices.** When the agent compacts the conversation, the
+  transcript gets one notice line as the compaction ends, saying it was
+  done or why it failed, also in a sub-agent's transcript. A `/compact`
+  that the agent runs without a word no longer gets the empty-turn line.
+- **Notices from version 1 agents.** Version 1 agents are told the worker
+  takes notices and compaction updates, so their notices now show as lines
+  in the transcript, cut to 300 characters. One sent while a session loads
+  or resumes on version 1 is not written, as it may be replayed history. A
+  turn in which the agent sent only a notice no longer also gets the
+  empty-turn line.
+- **Why a turn ended early.** A turn the agent ended because it refused the
+  request, hit the token limit or hit its limit of model requests ends with a
+  notice line that says which. Before, it looked like any other end.
+- **The probe deletes its session.** After it closes the empty session it
+  opened to learn the agent's options, the probe deletes it when the agent
+  can delete sessions, so it no longer stays in the agent's history. A
+  failed or slow delete does not change the probe's result.
 
 ### Removed
 
@@ -52,6 +73,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **Effort from a `thinking` option.** An agent with no option of category
+  `thought_level` gets its effort from a select of category `thinking`, as
+  Mistral Vibe sends it, when that select offers an effort level other than
+  `off`. A `thinking` switch (`on`/`off`, `auto`, `enabled`/`disabled`) is
+  not an effort, and a turn's effort is left alone for it.
 - **A permission option too long for its label is marked.** The label ends
   with "…" and the rest of its text shows under it, so an "always allow"
   rule no longer reads broader than it is. A long choice of a form the agent

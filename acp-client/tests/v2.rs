@@ -1082,7 +1082,7 @@ fn notice(title: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_hooks_notice_in_a_turn_shows_its_reason_next_to_the_empty_turn_line() {
+async fn a_hooks_notice_in_a_turn_shows_its_reason_and_is_no_empty_turn() {
     let mut blocked = notice("UserPromptSubmit hook blocked the prompt");
     blocked["description"] = json!("policy");
     let s = boot(
@@ -1098,7 +1098,7 @@ async fn a_hooks_notice_in_a_turn_shows_its_reason_next_to_the_empty_turn_line()
         line["custom"]["data"],
         json!({"reason": "agent_notice", "message": "UserPromptSubmit hook blocked the prompt: policy", "tone": "warn"})
     );
-    assert!(entry(&s, "e_t1_empty").is_some(), "{:?}", ids(&s));
+    assert!(entry(&s, "e_t1_empty").is_none(), "{:?}", ids(&s));
 }
 
 #[tokio::test]

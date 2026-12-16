@@ -76,7 +76,7 @@ const SHAPELESS: &str = "Invalid code. Please make sure the full code was copied
 /// Environment Claude Code must not inherit from the worker: tmux's, the
 /// engine's, a Claude Code the worker would run inside, and a refresh token
 /// that would make `claude auth login` sign in with no link at all.
-const STRIPPED_ENV: [&str; 9] = [
+pub(super) const STRIPPED_ENV: [&str; 9] = [
     "TMUX",
     "TMUX_PANE",
     "III_WORKER_NAME",
@@ -709,6 +709,15 @@ impl Logins {
     pub fn claude(&self) -> Option<PathBuf> {
         let runner = self.runner.lock().unwrap_or_else(|p| p.into_inner());
         runner.claude.clone().or_else(crate::binary::claude_path)
+    }
+
+    /// [`Logins::claude`] with what the runner adds to its environment: the
+    /// `claude` that lists an account folder's background sessions
+    /// (`background`).
+    pub fn claude_with_env(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
+        let runner = self.runner.lock().unwrap_or_else(|p| p.into_inner());
+        let claude = runner.claude.clone().or_else(crate::binary::claude_path)?;
+        Some((claude, runner.env.clone()))
     }
 
     fn get(&self, id: &str) -> Option<Arc<Login>> {

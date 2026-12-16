@@ -103,6 +103,24 @@
 
 ### Fixed
 
+- **A usage limit names the account the request went out as.** After the
+  person moved a conversation to another account (its project's pin, or the
+  global account), Claude Code kept running in the old account's folder
+  until a turn could restart it; when that account then hit its limit, the
+  turn failed naming the turn's account ("The Claude Code account personal
+  reached its usage limit") although the request went out as the folder's
+  (team), so the Chat's limit card offered to leave the one account that was
+  fine. The failure now names the pinned account the proxy signed the
+  request for, else the account the folder Claude Code ran in holds (the
+  global one for the slot, else the account whose own folder it is), read
+  from a `tmux::accounts::list` asked when the turn ends, never a kept one,
+  so a switch just before names the new global account; and no account when
+  that can't be told, or for a `harness.config_dir` of its own, which may
+  hold any sign-in. The move away from the exhausted account at the next
+  turn is covered by the busy rule below: Claude Code lists a session that
+  only shows its limit as an `idle`, `blocked` job waiting on nothing, which
+  is not busy (a regression test drives that move end to end).
+
 - **Removing a conversation rule that set a mode drops the mode too.**
   Removing "Always allow … all edits in this conversation" restarted Claude
   Code, but it came back in `acceptEdits`, approving edits and file
@@ -144,6 +162,23 @@
   with no `id`) are passed over, so one open in the same folder no longer
   makes the listing unreadable, which held every restart and every
   `claude rm`.
+
+- **"Not logged in" after a switch of the global account says where the
+  sign-in went.** When the conversation's account became the global one while
+  the conversation ran on that account's folder, tmux moved the sign-in to
+  `~/.claude` and Claude Code failed the turn with "Not logged in · Please run
+  /login". The turn still fails (`llm.generation_failed`, retryable, no
+  automatic retry), but it now says the account's sign-in moved to `~/.claude`
+  and that the next message continues the conversation there (the worker
+  already moves it at that message). Only Claude Code's "Not logged in" is
+  read so, and only when `tmux::accounts::list`, asked anew (never a cached
+  token), names that account global and signed in; a sign-in that is really
+  gone, "Invalid API key", a revoked token and any other sign-in error keep
+  Claude Code's words. tmux is asked where the turn ends on the error, for
+  at most 3 seconds, and only when that error is still the turn's failure (a
+  limit the proxy saw meanwhile wins).
+  tmux 0.4.0 also waits for a conversation at work on the new account's
+  folder before it switches.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

@@ -387,3 +387,32 @@ async fn owed_context_survives_a_worker_restart() {
     assert_eq!(renders(&s).len(), 1);
     assert_eq!(prompts(&s), [json!([ctx("EARLIER"), hi()])]);
 }
+
+async fn offers_compact(s: &Started) -> Value {
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    described.await.unwrap()["capabilities"]["compact"].clone()
+}
+
+// Prevents: refusing `/compact` for an agent that has it, or sending it the owed messages as its argument.
+#[tokio::test]
+async fn compact_is_offered_once_the_agent_lists_it_and_waits_like_any_slash_command() {
+    let compact = json!({"sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "compact", "description": "Compact the conversation"}]});
+    let script = json!({"prompts": [{"updates": [compact, msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(offers_compact(&s).await, false);
+    s.host.answer_with(RENDER, |_| Err(BOOM.into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(offers_compact(&s).await, true);
+    assert_eq!(owed(&s), true);
+
+    s.host.answer_with(RENDER, |_| Ok(earlier()));
+    s.turn("s1", "t2", says_text("/compact keep the API notes"))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(renders(&s).len(), 1, "a slash prompt asks no render");
+    assert_eq!(prompts(&s)[1], json!([ctx("/compact keep the API notes")]));
+    assert_eq!(owed(&s), true);
+}

@@ -266,7 +266,8 @@ impl Subagents {
                 | "tool_call"
                 | "tool_call_update"
                 | "plan"
-                | "notice",
+                | "notice"
+                | "compaction_update",
             ) => t.mapper.update(update),
             _ => vec![],
         };
