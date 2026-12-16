@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "base64 0.22.1",
  "clap",
