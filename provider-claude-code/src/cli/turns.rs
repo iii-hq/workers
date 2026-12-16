@@ -48,17 +48,32 @@ pub enum EnsureError {
     /// Claude Code cannot run without permission questions here (`skip.rs`):
     /// the turn fails with `harness.skip_permissions_refused`.
     Refused(String),
-    /// A turn that runs again after a sign-in error found Claude Code still
-    /// at work, or could not stop it: nothing is typed into the process
-    /// that refused the sign-in (`accounts.rs`).
-    SignInHeld,
-    /// The turn that asked for a restart on its sign-in was stopped or
-    /// replaced before it: nothing of the running session changed.
-    SignInStopped,
+    /// A turn that runs again after a sign-in error did not restart Claude
+    /// Code, for the reason it holds: nothing is typed into the process that
+    /// refused the sign-in (`accounts.rs`).
+    SignInHeld(Held),
+    /// The turn was stopped (or, for a restart on its sign-in, replaced)
+    /// before its launch changed anything: it ends cancelled, if it is
+    /// still the running one.
+    Stopped,
     /// The global account a turn runs again on after a sign-in error has no
     /// sign-in by the time Claude Code would restart on it (a switch
     /// meanwhile, say), or tmux could not say: the turn ends on this.
     SignInEnded(crate::cli::accounts::Failure),
+}
+
+/// Why a turn that runs again after a sign-in error did not restart Claude
+/// Code: what its end says (`Worker::end_held`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Claude Code's daemon lists it at work (a turn of its own, a
+    /// sub-agent, a permission prompt, any choice but its sign-in's).
+    AtWork,
+    /// Claude Code's daemon did not say in time what it does: it did not
+    /// answer, or did not list the session while its terminal stayed.
+    Unseen,
+    /// Stopping it to restart failed, and it may still run.
+    Unstopped,
 }
 
 /// The restart a turn that runs again after a sign-in error asks of its
@@ -194,6 +209,10 @@ impl Worker {
             .or_else(|| self.with(id, |s| s.turn_id()).flatten());
         let mut wanted = match self.account_folder(id).await {
             Ok(wanted) => wanted,
+            // Stopped while tmux was asked: it ends cancelled, on nothing.
+            Err(_) if asking.as_deref().is_some_and(|t| self.turn_stopping(id, t)) => {
+                return Err(EnsureError::Stopped);
+            }
             Err(failure) => {
                 let message = failure.reason();
                 self.keep_failure(id, asking.as_deref(), failure);
@@ -289,7 +308,7 @@ impl Worker {
                     Ok(row) => row.is_some(),
                     Err(error) => {
                         tracing::info!(session = %id, turn = %restart.turn_id, %error, "Claude Code's daemon could not say in time whether the session runs: nothing restarts");
-                        return Err(EnsureError::SignInHeld);
+                        return Err(EnsureError::SignInHeld(Held::Unseen));
                     }
                 },
                 None => bg::find(&config, bg_id)
@@ -349,6 +368,10 @@ impl Worker {
         // anything: it moves (`owner.rs`). Its background shells and
         // monitors may run for ever: they end with it.
         let mut ran_in = None;
+        // A restart on its sign-in held for want of a row that says what
+        // Claude Code does (no answer, not listed, or no look in time), not
+        // for one at work.
+        let mut unseen = true;
         let busy = match &bg_id {
             Some(bg_id) if running && !fits => loop {
                 // A restart on its sign-in decides within its wait: past it,
@@ -365,19 +388,25 @@ impl Worker {
                     tracing::info!(session = %id, subagents, "sub-agents of the session still run");
                 }
                 // A turn that failed on the sign-in restarts a Claude Code
-                // its daemon lists now (a row, not none) idle, or waiting
-                // only on a dialog Claude Code shows on a refused sign-in,
-                // as its terminal shows it (never a permission prompt, nor
-                // anything else a person decides). Busy otherwise, or not
-                // listed in a row that can be read: it waits as any
-                // restart does.
+                // its daemon lists now (a row, not none) idle (as Claude
+                // Code 2.1.348 lists one that refused its sign-in), or
+                // waiting only on its sign-in, as its terminal shows it
+                // (`pane::sign_in_wait`): never on a permission prompt (as
+                // its row or its terminal says), nor on anything else a
+                // person decides. Busy otherwise, or not listed in a row
+                // that can be read: it waits as any restart does.
+                // An answer says what the last one did; none leaves it.
+                if look.answered {
+                    unseen = !look.listed;
+                }
                 let quiet = match sign_in {
                     false => !look.busy,
                     true => {
                         look.listed
                             && (!look.busy
                                 || (look.only_waits
-                                    && self.waits_on_sign_in_dialog(id, bg_id).await))
+                                    && !look.on_permission
+                                    && self.waits_on_sign_in(id, bg_id).await))
                     }
                 };
                 if subagents == 0 && quiet {
@@ -416,8 +445,9 @@ impl Worker {
         // A run again after a sign-in error never types into the process
         // that refused the sign-in.
         if step == Start::Keep && sign_in {
-            tracing::info!(session = %id, "Claude Code is still at work: the turn that failed on its sign-in does not run again on it");
-            return Err(EnsureError::SignInHeld);
+            let held = if unseen { Held::Unseen } else { Held::AtWork };
+            tracing::info!(session = %id, ?held, "Claude Code is not seen idle: the turn that failed on its sign-in does not run again on it");
+            return Err(EnsureError::SignInHeld(held));
         }
         if step == Start::Keep {
             tracing::info!(
@@ -489,7 +519,7 @@ impl Worker {
                 if let Err(still) = self.ended_in(&config, bg_id).await {
                     if sign_in {
                         tracing::warn!(session = %id, %error, %still, "stopping the background session to restart it on its sign-in failed: the turn does not run again on it");
-                        return Err(EnsureError::SignInHeld);
+                        return Err(EnsureError::SignInHeld(Held::Unstopped));
                     }
                     tracing::warn!(
                         session = %id, %error, %still,
@@ -955,6 +985,15 @@ impl Worker {
         self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.id == turn_id)) == Some(true)
     }
 
+    /// Whether `turn_id` is the running turn, and the Chat stopped it.
+    fn turn_stopping(&self, id: &str, turn_id: &str) -> bool {
+        self.with(id, |s| {
+            s.turn
+                .as_ref()
+                .is_some_and(|t| t.id == turn_id && t.stopping)
+        }) == Some(true)
+    }
+
     /// Whether `turn_id` is the running turn, and the Chat has not stopped it.
     fn turn_runs(&self, id: &str, turn_id: &str) -> bool {
         self.with(id, |s| {
@@ -1003,11 +1042,11 @@ impl Worker {
                     .await;
                 return;
             }
-            Err(EnsureError::SignInHeld) => {
-                self.end_held(id, turn_id).await;
+            Err(EnsureError::SignInHeld(held)) => {
+                self.end_held(id, turn_id, held).await;
                 return;
             }
-            Err(EnsureError::SignInStopped) => {
+            Err(EnsureError::Stopped) => {
                 // Stopped: Claude Code already ended the turn, so no end of
                 // its own comes. Replaced: the new turn reported it.
                 if self.turn_is(id, turn_id) {
@@ -1218,7 +1257,8 @@ impl Worker {
             }
             // Only a run again after a sign-in error asks for a restart on
             // its sign-in, which this start is not.
-            Err(EnsureError::SignInHeld | EnsureError::SignInStopped) => None,
+            // (A Stop's grace ends a stopped one.)
+            Err(EnsureError::SignInHeld(_) | EnsureError::Stopped) => None,
             Err(EnsureError::SignInEnded(failure)) => {
                 if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
                     self.end_sign_in(id, &turn_id, failure).await;
@@ -1463,7 +1503,7 @@ impl Worker {
     /// Ends the turn `turn_id`, which runs again after a sign-in error, when
     /// Claude Code is still at work and is neither cut nor typed into
     /// (`EnsureError::SignInHeld`).
-    async fn end_held(self: &Arc<Self>, id: &str, turn_id: &str) {
+    async fn end_held(self: &Arc<Self>, id: &str, turn_id: &str, held: Held) {
         let label = self
             .with(id, |s| {
                 s.turn
@@ -1473,21 +1513,24 @@ impl Worker {
             })
             .flatten()
             .unwrap_or_else(|| "of this conversation".to_string());
-        let failure = crate::cli::accounts::Failure::Api {
-            message: crate::cli::accounts::restart_held(&label),
+        let message = match held {
+            Held::AtWork => crate::cli::accounts::restart_held(&label),
+            Held::Unseen => crate::cli::accounts::restart_unseen(&label),
+            Held::Unstopped => crate::cli::accounts::restart_unstopped(&label),
         };
+        let failure = crate::cli::accounts::Failure::Api { message };
         self.end_sign_in(id, turn_id, failure).await;
     }
 
     /// Whether the restart on its sign-in `restart` asked for still goes on,
     /// checked right before something of the session changes: not when its
-    /// turn was stopped or replaced (`SignInStopped`), nor when the proxy
+    /// turn was stopped or replaced (`Stopped`), nor when the proxy
     /// saw a limit or an account failure for it meanwhile, which the turn
     /// ends on (`SignInEnded`).
     fn restart_still_wanted(&self, id: &str, restart: &SignInRestart) -> Result<(), EnsureError> {
         if !self.turn_runs(id, &restart.turn_id) {
             tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
-            return Err(EnsureError::SignInStopped);
+            return Err(EnsureError::Stopped);
         }
         let seen = self
             .with(id, |s| {
@@ -1711,8 +1754,8 @@ impl Worker {
                 label,
             } = again;
             let until = now_ms() + SIGN_IN_IDLE_MS;
-            let idle = match self.restart_way(&id, &turn_id, until).await {
-                Some(idle) if self.turn_runs(&id, &turn_id) => idle,
+            let way = match self.restart_way(&id, &turn_id, until).await {
+                Some(way) if self.turn_runs(&id, &turn_id) => way,
                 _ => {
                     // Stopped meanwhile: Claude Code already ended the turn,
                     // so no end of its own comes. Replaced: reported.
@@ -1724,9 +1767,9 @@ impl Worker {
                     return;
                 }
             };
-            if !idle {
-                tracing::info!(session = %id, turn = %turn_id, "Claude Code is still at work: the turn that failed on its sign-in does not run again on it");
-                self.end_held(&id, &turn_id).await;
+            if let Err(held) = way {
+                tracing::info!(session = %id, turn = %turn_id, ?held, "Claude Code is not seen idle: the turn that failed on its sign-in does not run again on it");
+                self.end_held(&id, &turn_id, held).await;
                 return;
             }
             let restart = SignInRestart {
@@ -1740,38 +1783,42 @@ impl Worker {
     }
 
     /// Whether the turn `turn_id` may run again after a sign-in error: `None`
-    /// when it stopped or was replaced meanwhile; `Some(false)` when Claude
-    /// Code is still at work at `until` (ms), or its daemon could not say by
-    /// then (each listing is bounded by what is left of the wait); else
-    /// `Some(true)`: idle, gone, or only waiting on a dialog or a prompt.
-    async fn restart_way(&self, id: &str, turn_id: &str, until: u64) -> Option<bool> {
+    /// when it stopped or was replaced meanwhile; `Some(Err(held))` when, at
+    /// `until` (ms), Claude Code was last seen at work, or its daemon could
+    /// not say by then (each listing is bounded by what is left of the
+    /// wait); else `Some(Ok(()))`: idle, gone, or only waiting on a dialog
+    /// (never a permission prompt), which the launch reads on its terminal.
+    async fn restart_way(&self, id: &str, turn_id: &str, until: u64) -> Option<Result<(), Held>> {
         let Some(bg_id) = self.with(id, |s| s.bg.clone()).flatten() else {
-            return Some(true);
+            return Some(Ok(()));
         };
         let config = self.claude_config(id);
         let left = || Duration::from_millis(until.saturating_sub(now_ms()));
+        // What the last look saw: nothing yet, or no answer, says nothing.
+        let mut held = Held::Unseen;
         loop {
             if !self.turn_runs(id, turn_id) {
                 return None;
             }
             if left().is_zero() {
-                return Some(false);
+                return Some(Err(held));
             }
             let working = self.running_subagents(id) > 0;
             match bg::find_strict_within(&config, &bg_id, left()).await {
-                Ok(None) if !working => return Some(true),
-                Ok(Some(row)) if !working && !row.busy() => return Some(true),
-                Ok(Some(row)) if !working && row.only_waits() => {
-                    tracing::info!(session = %id, turn = %turn_id, waiting_for = ?row.waiting_for, status = ?row.status, "Claude Code only waits on a dialog or a prompt after its sign-in error: it restarts");
-                    return Some(true);
+                Ok(None) if !working => return Some(Ok(())),
+                Ok(Some(row)) if !working && !row.busy() => return Some(Ok(())),
+                Ok(Some(row)) if !working && row.only_waits() && !row.waits_on_permission() => {
+                    tracing::info!(session = %id, turn = %turn_id, waiting_for = ?row.waiting_for, status = ?row.status, "Claude Code only waits on a dialog after its sign-in error: the launch reads it");
+                    return Some(Ok(()));
                 }
-                Ok(_) => {}
+                Ok(_) => held = Held::AtWork,
+                // No answer leaves what the last one said.
                 Err(error) => {
                     tracing::debug!(session = %id, turn = %turn_id, %error, "Claude Code's daemon could not say whether the session is idle");
                 }
             }
             if left().is_zero() {
-                return Some(false);
+                return Some(Err(held));
             }
             tokio::time::sleep(left().min(Duration::from_millis(300))).await;
         }

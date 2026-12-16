@@ -77,6 +77,16 @@ impl AgentRow {
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
     }
 
+    /// What it waits on is a permission prompt: Claude Code 2.1.348 lists
+    /// one as `waitingFor: "permission prompt"` (a dialog such as its login
+    /// choice as `"dialog open"`; a process that refused its sign-in, idle
+    /// with none).
+    pub fn waits_on_permission(&self) -> bool {
+        self.waiting_for
+            .as_deref()
+            .is_some_and(|w| w.trim().eq_ignore_ascii_case("permission prompt"))
+    }
+
     /// [`Self::busy`] only because it waits on the person (a `waiting`
     /// status, or something in `waitingFor`: a dialog, a prompt), not
     /// working on a turn of its own.

@@ -707,13 +707,16 @@ signed-in Claude Code folder or remove it so conversations follow Claude
 Code accounts in the iii app or the ADE.
 Nothing is ever typed into the Claude Code that refused the sign-in: the
 worker waits up to 10 seconds for its daemon to list the session idle (each
-`claude agents` bounded by what is left of them; one that does not answer
-in time counts as still at work), and one that only waits on a dialog
-Claude Code shows on a refused sign-in (its "Select login method" choice,
-or the question about the account a session belongs to, read from its
-terminal) restarts all the same, as long as its daemon still lists it so
-when the restart is decided, under the launch's lock. One that waits on a
-permission prompt, or any other choice of the person's, is at work. The
+`claude agents` bounded by what is left of them), as Claude Code 2.1.348
+lists one that refused its sign-in, its prompt under its error line ("Once
+fixed, resend your message"); one gone (no terminal client, no session
+listed) starts again at once. One listed waiting restarts all the same
+when its terminal shows it waits only on its sign-in (its "Select login
+method" choice, the question about the account a session belongs to, or
+its prompt under its sign-in error line), as long as its daemon still
+lists it so when the restart is decided, under the launch's lock. One that
+waits on a permission prompt (its row says `"permission prompt"`, or its
+terminal shows one), or on any other choice of the person's, is at work. The
 launch looks again while those 10 seconds last (each listing, and the
 check that the session still runs, bounded by what is left of them), so a
 Claude Code still ending the refused turn as it looks is not taken for one
@@ -723,10 +726,15 @@ One still at work at the end (a running sub-agent, a turn of its own, back
 at work after its dialog, a permission prompt) is never cut: the turn
 fails, retryable, saying so
 ("…could not restart on the account's sign-in yet: retry this conversation
-once it finishes."). A Stop meanwhile, even one that comes just before the
-restart, while tmux is asked or while Claude Code stops for the restart,
-ends the turn cancelled and starts nothing (the next turn starts Claude
-Code as any); a new message
+once it finishes."); one its daemon did not answer about in time (with
+nothing seen at work before), or did not list, fails saying that ("…Claude Code's background service did not
+say in time what this conversation's session is doing (it did not answer,
+or did not list the session)…: retry this conversation."), and one that
+could not be stopped says so. A Stop meanwhile, even one that comes just
+before the restart, while tmux is asked (for the account, or for its
+folder at the start of any turn) or while Claude Code stops for the
+restart, ends the turn cancelled and starts nothing (the next turn starts
+Claude Code as any); a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
 meanwhile waits in the harness's queue. A usage limit or an account
@@ -760,7 +768,8 @@ type authentication_failed"). In a failed one (`is_error`, as Claude Code
 terminated early due to an API error: Failed to authenticate. API Error:
 401 …") each such line says its sign-in was refused, and what it did
 before stays; otherwise each such line is left out with a line that says
-so and claims nothing failed. A
+so and claims nothing failed. A run of such lines says it once, and every
+line keeps its ending. A
 line that only mentions "/login" (a page, a route, "Step 2 · Please run
 /login first") stays. Other text that names a sign-in ("gh: not logged in (HTTP
 500)" from a background task) stays as it is. An iii agent's sub-agent

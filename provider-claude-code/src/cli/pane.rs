@@ -331,19 +331,42 @@ pub fn account_question(screen: &str) -> Option<AccountQuestion> {
     None
 }
 
-/// Whether the dialog at the bottom of the terminal is one Claude Code
-/// shows on a refused sign-in: its choice of how to sign in ("Select login
-/// method:"), or the account question ([`account_question`]). A permission
-/// dialog never is, nor any other choice that waits on the person.
-pub fn sign_in_dialog(screen: &str) -> bool {
+/// Whether the terminal shows Claude Code waiting only on its sign-in: its
+/// choice of how to sign in at the bottom ("Select login method:", as its
+/// `/login` draws it), the account question ([`account_question`]), or, with
+/// no dialog open, its prompt right under one of its own sign-in error lines
+/// (as Claude Code 2.1.348 leaves a turn its sign-in refused: "⎿  Not logged
+/// in · Please run /login", "∷ Please run /login · API Error: 401 …", the
+/// prompt reading "Once fixed, resend your message"). A permission dialog
+/// never is, nor any other choice that waits on the person, nor an error
+/// line work came after.
+pub fn sign_in_wait(screen: &str) -> bool {
     static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?im)^\s*select\s+login\s+method\b").unwrap()
     });
     if permission_dialog(screen).is_some() {
         return false;
     }
-    account_question(screen).is_some()
-        || open_dialog(screen).is_some_and(|dialog| LOGIN.is_match(&dialog))
+    match open_dialog(screen) {
+        Some(dialog) => account_question(screen).is_some() || LOGIN.is_match(&dialog),
+        None => last_output(screen).is_some_and(crate::cli::accounts::is_claude_codes_sign_in_line),
+    }
+}
+
+/// The last line of output above the prompt's box at the bottom of the
+/// terminal (its frame, then its `❯` line), without the mark Claude Code
+/// draws before it (`⎿`, `∷`, `●`, `⏺`, `✻`).
+fn last_output(screen: &str) -> Option<&str> {
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let prompt = (1..lines.len()).rev().find(|i| {
+        lines[*i].trim_start().starts_with('❯') && DIALOG_FRAME.is_match(lines[*i - 1])
+    })?;
+    let line = lines[..prompt - 1].last()?;
+    Some(line.trim_start_matches(|c: char| c.is_whitespace() || "⎿∷●⏺✻".contains(c)))
 }
 
 /// The option the dialog's `❯` points at, as drawn after it, without its
@@ -540,7 +563,7 @@ pub fn screen_of(capture: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: an answer for an overwrite of `draft  final.txt` given to
@@ -615,42 +638,90 @@ mod tests {
     const BELONGS: &str = "⏺ Done.\n\n❯ Quero que recarregue a skill\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n This session belongs to another account\n\n Started as    another account\n Logged in as  sergio@filho.org\n\n ❯ Exit Claude Code\n   Change login\n   Copy to sergio@filho.org and continue\n\n enter to confirm · esc to exit\n";
     const COPY: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Copy this session to sergio@filho.org?\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n\n   Continue\n ❯ Go Back\n\n enter to confirm · esc to cancel\n";
 
-    // Prevents: the prompt's `❯` in the account question taken for the
-    // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
-    // Ponto conversation on the VPS, 2026-12-13).
-    /// Claude Code's choice of how to sign in, at the bottom of a session.
-    pub(crate) const LOGIN: &str = "⏺ Done.\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Select login method:\n\n ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise\n   2. Anthropic Console account · API usage billing\n\n enter to confirm · esc to exit\n";
+    /// A screen as Claude Code 2.1.348 drew it in a 160-column terminal:
+    /// `{frame}`, `{rule}` and `{dashes}` are its full-width lines.
+    pub(crate) fn drawn(screen: &str) -> String {
+        screen
+            .replace("{frame}", &"─".repeat(160))
+            .replace("{rule}", &"▔".repeat(160))
+            .replace("{dashes}", &"╌".repeat(160))
+    }
 
-    /// A permission dialog at the bottom of a session.
-    pub(crate) const PERMISSION: &str = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+    /// The bottom of a session whose turn Claude Code 2.1.348 refused for
+    /// want of a sign-in (its folder's credentials emptied), as captured
+    /// live (`claude attach`, 2026-12-16): its daemon listed it idle.
+    pub(crate) const REFUSED_NOT_LOGGED_IN: &str = "❯ Say ok once more\n  ⎿  Not logged in · Please run /login\n\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// The same for a turn the API refused with a 401 after a tool ran.
+    pub(crate) const REFUSED_401: &str = "❯ Read the notes again\n\n  Read 1 file\n\n∷ Please run /login · API Error: 401 Invalid bearer token\n\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348's `/login`, captured live: its daemon listed it
+    /// `waiting`, `waitingFor: "dialog open"`.
+    pub(crate) const LOGIN: &str = "● ok\n\n{rule}\n  Login\n\n  Claude Code can be used with your Claude subscription or billed based on API usage through your Console account.\n\n  Select login method:\n\n  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise\n    2. Anthropic Console account · API usage billing\n    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI\n\n  esc to cancel";
+
+    /// Claude Code 2.1.348 asking about a Bash command, captured live (its
+    /// folder written as /home/dev/app): its daemon listed it `waiting`,
+    /// `waitingFor: "permission prompt"`.
+    pub(crate) const PERMISSION: &str = "❯ Write the probe file\n\n● Running 1 shell command…\n  ⎿  $ echo probe > /home/dev/app/probe.txt\n\n{frame}\n Bash command\n Write the probe file\n\n{dashes}\n echo probe > /home/dev/app/probe.txt\n{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /home/dev/app from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel\n{frame} ok ─";
+
+    /// An older permission dialog at the bottom of a session.
+    const PERMISSION_OLD: &str = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
 
     // Prevents: a restart after a refused sign-in taking a Claude Code that
     // waits on a permission decision (or any other choice of the person's)
-    // for one that waits on its sign-in: only its login choice and the
-    // account question are.
+    // for one that waits on its sign-in, or missing one that does: its
+    // login choice, the account question, and the prompt Claude Code
+    // leaves under its sign-in error (all as captured live) are; a
+    // permission dialog, a picker, an error line work came after, are not.
     #[test]
-    fn only_the_sign_in_dialogs_read_as_one() {
-        for screen in [LOGIN, BELONGS, COPY] {
-            assert!(sign_in_dialog(screen), "{screen}");
+    fn only_a_sign_in_wait_reads_as_one() {
+        for screen in [
+            drawn(REFUSED_NOT_LOGGED_IN),
+            drawn(REFUSED_401),
+            drawn(LOGIN),
+            BELONGS.to_string(),
+            COPY.to_string(),
+        ] {
+            assert!(sign_in_wait(&screen), "{screen}");
         }
         // A permission dialog whose command's description reads like the
         // login choice is still a permission dialog.
-        let described = PERMISSION.replace(
+        let described = PERMISSION_OLD.replace(
             "   Run the tests",
             "   Select login method on the staging site",
         );
+        // Work that came after the error line, and a permission dialog
+        // under it.
+        let worked_on = REFUSED_401.replace(
+            "\n\n{frame}\n❯ Once fixed",
+            "\n● Running 1 shell command…\n\n{frame}\n❯ Once fixed",
+        );
+        let asked_after = format!(
+            "{}\n{}",
+            drawn("∷ Please run /login · API Error: 401 Invalid bearer token"),
+            drawn(PERMISSION)
+        );
         for screen in [
-            PERMISSION,
-            &described,
-            "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit",
-            "⏺ Run /login, then Select login method: Claude account.\n──\n❯ \n──\n? for shortcuts",
-            "❯ \n? for shortcuts",
-            "",
+            drawn(PERMISSION),
+            PERMISSION_OLD.to_string(),
+            described,
+            drawn(&worked_on),
+            asked_after,
+            "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit".to_string(),
+            "⏺ Run /login, then Select login method: Claude account.\n──\n❯ \n──\n? for shortcuts"
+                .to_string(),
+            "❯ \n? for shortcuts".to_string(),
+            String::new(),
         ] {
-            assert!(!sign_in_dialog(screen), "{screen}");
+            assert!(!sign_in_wait(&screen), "{screen}");
         }
+        // The live permission dialog reads as one.
+        assert!(permission_dialog(&drawn(PERMISSION)).is_some());
     }
 
+    // Prevents: the prompt's `❯` in the account question taken for the
+    // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
+    // Ponto conversation on the VPS, 2026-12-13).
     #[test]
     fn the_account_question_is_a_dialog_not_the_prompt() {
         assert!(shows_prompt(BELONGS));

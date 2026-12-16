@@ -245,13 +245,23 @@
   as it looks restarts once idle instead of failing the turn; with its
   terminal's client gone, the check that the session still runs is bounded
   the same way (it could take 20 seconds). A session the daemon does not
-  list is not taken for an idle one. "Only waits on a dialog" now means a
-  dialog Claude Code shows on a refused sign-in (its "Select login method"
-  choice, or the account question), read from its terminal: one waiting on
-  a permission prompt, or any other choice of the person's, is never
-  stopped. tmux not answering the restart's question in time is asked once
-  more. A Stop while the launch decides, tmux is asked or Claude Code stops
-  for the restart ends the turn cancelled, not failed, and starts nothing.
+  list is not taken for an idle one, and one gone (no terminal client, no
+  session listed) starts again at once. Claude Code 2.1.348 lists a process
+  that refused its sign-in idle (checked live: a folder with no
+  credentials, a 401 at the start of a turn or after a tool ran), so it
+  restarts; one listed waiting restarts only when its terminal shows it
+  waits on its sign-in (its "Select login method" choice, as `/login`
+  draws it, the account question, or its prompt under its sign-in error
+  line): one waiting on a permission prompt (listed `"permission prompt"`,
+  or shown), or on any other choice of the person's, is never stopped. A
+  turn held because the daemon did not answer in time (with nothing seen
+  at work before), or did not list the session, says that rather than that
+  Claude Code is at work, and so does
+  one whose session could not be stopped. tmux not answering the restart's
+  question in time is asked once more. A Stop while the launch decides,
+  tmux is asked (for the account at a restart, or for a pinned account's
+  folder at any turn's start) or Claude Code stops for the restart ends
+  the turn cancelled, not failed, and starts nothing.
   A usage limit or an account failure the proxy saw while the restart asked
   tmux ends the turn on it: never overwritten by the account's signed-out
   words, never followed by a restart. A pinned account is asked for again
@@ -263,8 +273,13 @@
   error opens, or follows a label that ends in ": " ("Step 2 · Please run
   /login first" is not one); in a failed `Agent` result each one, in Claude
   Code 2.1.348's words ("Agent terminated early due to an API error: Failed
-  to authenticate. API Error: 401 …"), says its sign-in was refused, and
-  the result's other lines (what the sub-agent did first) stay.
+  to authenticate. API Error: 401 …"), says its sign-in was refused (once
+  for a run of them, each line keeping its ending), and the result's other
+  lines (what the sub-agent did first) stay. A turn held by the account
+  question whose session could not be stopped no longer sends the person
+  into Claude Code's terminal (`claude attach` in its folder): it says to
+  retry the conversation, and that Claude Code accounts in the iii app or
+  the ADE show the account's state.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
