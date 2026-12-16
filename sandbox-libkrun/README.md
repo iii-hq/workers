@@ -110,8 +110,11 @@ process starts.
   id is EPERM, and the host owner never changes. A read-only folder shows
   the host modes, and every write in it is EROFS. The worker
   cannot create links, device files, FIFOs or `.iii` names; a new file or
-  folder never gets set-user-ID or set-group-ID bits, and a chmod that sets
-  one is EPERM. A writable folder grant lets the worker change the mode and
+  folder never gets set-user-ID or set-group-ID bits. Objects show the
+  host's set-ID bits; a chmod that adds one the object does not have now is
+  EPERM. In the VM a chmod may keep or clear an existing bit; in the jail a
+  chmod whose mode keeps or adds a set-ID bit is EPERM (guest filter). A
+  writable folder grant lets the worker change the mode and
   times of every object in it, its root included; set-ID additions and owner
   changes are refused. A file with more than one hard link reads,
   but an open for write or an attribute change of it is EPERM. Writes are

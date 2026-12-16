@@ -81,7 +81,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   chown to another id is EPERM. A read-only folder shows the host modes, and
   every write in it is EROFS. The worker cannot create links, device
   files, FIFOs or `.iii` names; a new file or folder never gets set-user-ID
-  or set-group-ID bits, and a chmod that sets one is EPERM; an open for write or an attribute change of a file with more than
+  or set-group-ID bits; a chmod that adds one the object does not have now
+  is EPERM (in the jail, the guest filter also refuses a chmod that keeps
+  one). An open for write or an attribute change of a file with more than
   one link is EPERM. Writes are write-through and `fsync` reaches the host.
   A file the worker unlinks or renames over stays usable through its open
   descriptors when it has no other link.
