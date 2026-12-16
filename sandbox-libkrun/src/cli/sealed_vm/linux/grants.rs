@@ -3,7 +3,7 @@
 use super::{MountSpec, ReceivedGrants, unsupported};
 use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
 use iii_filesystem::{DynFileSystem, TreeViewFs};
-use iii_supervisor::sealed_gate::FOLDERS_TAG;
+use iii_supervisor::sealed_gate::{FOLDERS_TAG, VM_WORKER_ID};
 use std::{
     io,
     os::{
@@ -89,7 +89,9 @@ pub(super) fn exact_lanes(
 pub(super) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
 /// Called after confinement. The view greets the proxy (`HELLO`) first: a
-/// closed or revoked proxy is no device.
+/// closed or revoked proxy is no device. virtiofs checks modes in the guest,
+/// so every object reports the guest worker as its owner.
 pub(super) fn folders_export(stream: UnixStream) -> io::Result<Export> {
-    Ok((FOLDERS_TAG.into(), Box::new(TreeViewFs::new(stream)?)))
+    let view = TreeViewFs::new(stream)?.owned_by(VM_WORKER_ID, VM_WORKER_ID);
+    Ok((FOLDERS_TAG.into(), Box::new(view)))
 }

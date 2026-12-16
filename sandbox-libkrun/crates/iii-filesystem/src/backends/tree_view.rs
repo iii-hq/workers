@@ -14,7 +14,10 @@
 //!
 //! Many requests are in flight. When the stream ends, every waiting and
 //! later request fails with EIO. Callers and the reader use the one stream
-//! descriptor (no clone): a confinement can name it.
+//! descriptor (no clone): a confinement can name it. On its own fault (a
+//! send error, an undecodable reply, a reply to no request) the view sends
+//! `ABORT` (best effort) before it closes, so the proxy never takes the end
+//! for an orderly close.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
@@ -61,12 +64,28 @@ struct Shared {
 }
 
 impl Shared {
-    /// Fail every waiting request and refuse new ones.
-    fn close(&self) {
+    /// Fail every waiting request and refuse new ones. `false` if already
+    /// closed.
+    fn fail_all(&self) -> bool {
         let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let open = !w.closed;
         w.closed = true;
         w.replies.clear();
-        drop(w);
+        open
+    }
+
+    /// The orderly close (the view goes away, or the proxy ended the stream).
+    fn close(&self) {
+        self.fail_all();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// The view's own fault: `ABORT` to the proxy (best effort; it may
+    /// follow a cut frame), then the close.
+    fn fault(&self) {
+        if self.fail_all() {
+            let _ = self.send(0, &Request::Abort);
+        }
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
@@ -87,12 +106,12 @@ impl Shared {
         }
         if let Err(e) = self.send(id, req) {
             // A partial frame leaves the stream unusable.
-            self.close();
+            self.fault();
             return Err(e);
         }
         match rx.recv() {
             Ok(Ok(body)) => Reply::decode(req.op(), &body).map_err(|_| {
-                self.close();
+                self.fault();
                 err(libc::EIO)
             }),
             Ok(Err(errno)) => Err(err(errno)),
@@ -101,7 +120,14 @@ impl Shared {
     }
 
     fn read_replies(&self) {
-        while let Ok(Some((id, raw))) = tree_proto::read_reply(&mut &self.stream) {
+        loop {
+            let (id, raw) = match tree_proto::read_reply(&mut &self.stream) {
+                Ok(Some(frame)) => frame,
+                // The proxy ended the stream, or this view closed it.
+                Ok(None) => return self.close(),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => return self.fault(),
+                Err(_) => return self.close(),
+            };
             let tx = self
                 .waiting
                 .lock()
@@ -113,10 +139,9 @@ impl Shared {
                     let _ = tx.send(raw);
                 }
                 // A reply to no request: the stream is not the proxy's.
-                None => break,
+                None => return self.fault(),
             }
         }
-        self.close();
     }
 }
 
@@ -124,6 +149,9 @@ pub struct TreeViewFs {
     shared: Arc<Shared>,
     reader: Option<JoinHandle<()>>,
     folders: u64,
+    /// The uid and gid every object reports: the boundary's worker, never
+    /// the host's owner.
+    owner: (u32, u32),
 }
 
 impl TreeViewFs {
@@ -145,6 +173,7 @@ impl TreeViewFs {
             shared,
             reader: Some(thread),
             folders: 0,
+            owner: (0, 0),
         };
         match view.shared.call(&Request::Hello { version: VERSION }) {
             Ok(Reply::Hello { folders }) => view.folders = folders,
@@ -157,6 +186,14 @@ impl TreeViewFs {
             }
         }
         Ok(view)
+    }
+
+    /// Every object reports `uid` and `gid` as its owner (default 0). A
+    /// guest kernel that checks modes (virtiofs forces `default_permissions`)
+    /// then applies the owner bits to the worker with these ids.
+    pub fn owned_by(mut self, uid: u32, gid: u32) -> Self {
+        self.owner = (uid, gid);
+        self
     }
 
     /// The folder count from `HELLO`.
@@ -192,10 +229,12 @@ fn name(name: &CStr) -> io::Result<Vec<u8>> {
     Ok(name.to_vec())
 }
 
-fn stat(a: &Attr) -> io::Result<stat64> {
-    // SAFETY: stat64 is plain integers; uid and gid stay 0.
+fn stat(a: &Attr, (uid, gid): (u32, u32)) -> io::Result<stat64> {
+    // SAFETY: stat64 is plain integers.
     let mut s: stat64 = unsafe { std::mem::zeroed() };
     s.st_ino = a.node;
+    s.st_uid = uid;
+    s.st_gid = gid;
     s.st_mode = a.mode;
     s.st_nlink = a.nlink as _;
     s.st_size = a.size.try_into().map_err(|_| err(libc::EOVERFLOW))?;
@@ -210,11 +249,11 @@ fn stat(a: &Attr) -> io::Result<stat64> {
     Ok(s)
 }
 
-fn entry(a: &Attr) -> io::Result<Entry> {
+fn entry(a: &Attr, owner: (u32, u32)) -> io::Result<Entry> {
     Ok(Entry {
         inode: a.node,
         generation: 0,
-        attr: stat(a)?,
+        attr: stat(a, owner)?,
         attr_flags: 0,
         attr_timeout: ZERO,
         entry_timeout: ZERO,
@@ -283,7 +322,7 @@ impl DynFileSystem for TreeViewFs {
             parent,
             name: name(n)?,
         })? {
-            Reply::Entry(a) => entry(&a),
+            Reply::Entry(a) => entry(&a, self.owner),
             _ => Err(wrong()),
         }
     }
@@ -298,27 +337,31 @@ impl DynFileSystem for TreeViewFs {
             .send(id, &Request::Forget { node, count })
             .is_err()
         {
-            self.shared.close();
+            self.shared.fault();
         }
     }
 
     fn getattr(&self, _: Context, node: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
         match self.call(Request::Getattr { node })? {
-            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            Reply::Attr(a) => Ok((stat(&a, self.owner)?, ZERO)),
             _ => Err(wrong()),
         }
     }
 
     fn setattr(
         &self,
-        _: Context,
+        ctx: Context,
         node: u64,
         attr: stat64,
         _: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
         use tree_proto::set;
-        if valid.intersects(SetattrValid::UID | SetattrValid::GID) {
+        // No owner change reaches the host: a chown to the reported owner
+        // changes nothing, any other is EPERM.
+        if valid.contains(SetattrValid::UID) && attr.st_uid != self.owner.0
+            || valid.contains(SetattrValid::GID) && attr.st_gid != self.owner.1
+        {
             return Err(err(libc::EPERM));
         }
         let mut bits = 0;
@@ -334,6 +377,9 @@ impl DynFileSystem for TreeViewFs {
                 bits |= ours;
             }
         }
+        if bits == 0 {
+            return self.getattr(ctx, node, None);
+        }
         let req = Request::Setattr {
             node,
             valid: bits,
@@ -347,7 +393,7 @@ impl DynFileSystem for TreeViewFs {
             mtime: time(attr.st_mtime, attr.st_mtime_nsec),
         };
         match self.call(req)? {
-            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            Reply::Attr(a) => Ok((stat(&a, self.owner)?, ZERO)),
             _ => Err(wrong()),
         }
     }
@@ -388,7 +434,7 @@ impl DynFileSystem for TreeViewFs {
             mode: mode & !umask & 0o7777,
             name: name(n)?,
         })? {
-            Reply::Entry(a) => entry(&a),
+            Reply::Entry(a) => entry(&a, self.owner),
             _ => Err(wrong()),
         }
     }
@@ -474,7 +520,7 @@ impl DynFileSystem for TreeViewFs {
             flags: flags & CREATE_FLAGS,
             name: name(n)?,
         })? {
-            Reply::Created(a, h) => Ok((entry(&a)?, Some(h), OpenOptions::empty())),
+            Reply::Created(a, h) => Ok((entry(&a, self.owner)?, Some(h), OpenOptions::empty())),
             _ => Err(wrong()),
         }
     }

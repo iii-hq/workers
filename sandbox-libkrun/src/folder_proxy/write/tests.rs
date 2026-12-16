@@ -141,6 +141,8 @@ fn create_clears_set_id_bits() {
     let e = env();
     created(create(&e.t, RW, b"suid", 0o6755, WR));
     assert_eq!(mode(&e.rw.join("suid")), 0o755);
+    created(create(&e.t, RW, b"setuid", 0o4755, WR));
+    assert_eq!(mode(&e.rw.join("setuid")), 0o755);
 }
 
 #[test]
@@ -343,9 +345,23 @@ fn setattr_sets_size_mode_and_times() {
     let node = lookup(&e.t, RW, b"f").unwrap();
     assert_eq!(attr(size(&e.t, node, 4)).size, 4);
     assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
-    let a = attr(chmod_node(&e.t, node, 0o6777));
+    // A set-ID bit is EPERM, and nothing changes (rev 3.5).
+    let before = mode(&e.rw.join("f"));
+    for set_id in [0o4755, 0o2755, 0o6777] {
+        assert_eq!(err(chmod_node(&e.t, node, set_id)), libc::EPERM);
+        let both = set::MODE | set::SIZE;
+        assert_eq!(
+            err(setattr(&e.t, node, both, set_id, 1, NOW, NOW)),
+            libc::EPERM
+        );
+        assert_eq!(mode(&e.rw.join("f")), before);
+        assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
+    }
+    let a = attr(chmod_node(&e.t, node, 0o777));
     assert_eq!(a.mode, libc::S_IFREG | 0o777);
     assert_eq!(mode(&e.rw.join("f")), 0o777);
+    attr(chmod_node(&e.t, node, 0o755));
+    assert_eq!(mode(&e.rw.join("f")), 0o755);
     // A mode with no owner bits, then back: chmod needs no open.
     attr(chmod_node(&e.t, node, 0));
     assert_eq!(mode(&e.rw.join("f")), 0);
@@ -373,7 +389,9 @@ fn setattr_sets_size_mode_and_times() {
     // Size, mode and times on a directory.
     let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
     assert_eq!(err(size(&e.t, d, 0)), libc::EISDIR);
-    attr(chmod_node(&e.t, d, 0o3700));
+    assert_eq!(err(chmod_node(&e.t, d, 0o3700)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("d")), 0o755);
+    attr(chmod_node(&e.t, d, 0o1700));
     assert_eq!(mode(&e.rw.join("d")), 0o1700);
     attr(setattr(&e.t, d, set::MTIME, 0, 0, NOW, mt));
     assert_eq!(fs::metadata(e.rw.join("d")).unwrap().mtime(), 2_000_000);
@@ -958,4 +976,37 @@ fn ops_during_the_workers_renames_never_see_stale() {
             });
         }
     });
+}
+
+/// A handle opened through one link of a file detaches when the last link
+/// goes, through any node: the match is on the object.
+#[test]
+fn a_handle_through_the_first_removed_link_detaches_at_the_last() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"one").unwrap();
+    fs::hard_link(e.rw.join("a"), e.rw.join("b")).unwrap();
+    let a = lookup(&e.t, RW, b"a").unwrap();
+    lookup(&e.t, RW, b"b").unwrap();
+    let ha = open(&e.t, a, RDONLY).unwrap();
+    unlink(&e.t, RW, b"a").unwrap();
+    // One link left: the handle still walks, and its name is gone.
+    assert_eq!(super::super::read::read(&e.t, ha, 0, 8), Err(errno::STALE));
+    unlink(&e.t, RW, b"b").unwrap();
+    assert_eq!(data(&e.t, ha), b"one");
+    assert_eq!(attr(super::super::read::getattr(&e.t, a)).size, 3);
+}
+
+/// `O_RDONLY | O_TRUNC` makes a read-only handle: a truncate of the
+/// detached node never uses it.
+#[test]
+fn a_read_only_trunc_handle_is_never_used_to_truncate() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"abc").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let h = open(&e.t, f, RDONLY | TRUNC).unwrap();
+    unlink(&e.t, RW, b"f").unwrap();
+    assert_eq!(err(size(&e.t, f, 0)), errno::STALE);
+    // The read side still works through it.
+    assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 3);
+    assert_eq!(data(&e.t, h), b"abc");
 }

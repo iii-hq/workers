@@ -57,16 +57,20 @@ class InertLeaf:
 
 
 class Flow(unittest.TestCase):
-    def flow(self, scenario, omit_write=False, fail=None, tamper=None):
+    def flow(self, scenario, omit_write=False, fail=None, tamper=None, build='done'):
         # fail: a peer.c frame code, sent where that step runs. tamper: a file
         # the guest changes ('guard': the reserved marker; 'after-stop': A,
         # once the stop request arrived), 'deny' for a connection to the deny
         # listener, or on the read-only lane a wrong B read ('first-b',
         # 'copy': the bytes of the first read, 'by-name': the replacement),
         # or 'mode' / 'mode-after-stop': a changed mode of the granted B.
+        # build (jail-build): 'done' a build leaf held processes and went
+        # away before placement, 'none' no build leaf, 'left' one stays,
+        # 'empty' a leaf that never held processes, 'misnamed' populated
+        # leaves of other names, 'refused' no placement after prepare.
         deadline = time.monotonic() + 5
-        read_only = scenario == 'exact-ro'
-        jail = scenario in ('exact-ro', 'exact-rw')
+        read_only = scenario in ('exact-ro', 'jail-build')
+        jail = scenario in ('exact-ro', 'exact-rw', 'jail-build')
         boundary, machine = ('jail', 'aarch64') if jail else ('vm', 'x86_64')
         failures = []
         self.phases, self.steps = [], []
@@ -82,7 +86,20 @@ class Flow(unittest.TestCase):
                         begin = w.receive(right, deadline)
                         vm = hashlib.sha256(begin['state_key'].encode()).hexdigest()[:32]
                         run = {'vm_id': vm, 'instance': 17, 'seal_id': begin['seal_id']}
-                        w.send(right, {'stage': 'placement'}, deadline)
+                        if scenario == 'jail-build' and build not in ('none', 'refused'):
+                            # Like the product's BuildLeaf: a populated leaf, then gone.
+                            names = ['iii-build-' + 'A' * 32, 'iii-build-' + 'a' * 31] if build == 'misnamed' \
+                                else ['iii-build-' + 'a' * 32]
+                            for name in names:
+                                (root / name).mkdir()
+                                (root / name / 'cgroup.events').write_text(
+                                    f'populated {0 if build == "empty" else 1}\nfrozen 0\n')
+                            time.sleep(0.1)
+                            if build != 'left':
+                                for name in names:
+                                    (root / name / 'cgroup.events').unlink()
+                                    (root / name).rmdir()
+                        w.send(right, {'stage': 'refused' if build == 'refused' else 'placement'}, deadline)
                         self.assertEqual(w.receive(right, deadline), {'stage': 'start'})
                         w.send(right, {'stage': 'started', 'boundary': boundary, 'run': run}, deadline)
                         stream = child.enter_context(socket.create_connection(('127.0.0.1', begin['allow_port']), 2))
@@ -307,15 +324,47 @@ class Flow(unittest.TestCase):
                                       'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
                                       'drain', 'unchanged-after-stop'])
 
+    def test_the_jail_build_lane_is_the_read_only_flow(self):
+        # The harness builds the image in a jail before placement; the
+        # verifier sees the exact-ro run.
+        self.flow('jail-build')
+        self.assertEqual(self.steps, ['build-leaf', 'unchanged-held-b', 'unchanged-replacement', 'unchanged-a',
+                                      'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
+                                      'drain', 'unchanged-after-stop'])
+
+    def test_the_jail_build_lane_needs_a_build_leaf_gone_before_placement(self):
+        for build, message in [('none', 'no jail build before placement'),
+                               ('empty', 'no jail build before placement'),
+                               ('misnamed', 'no jail build before placement'),
+                               ('left', 'jail build leaf left at placement')]:
+            with self.subTest(build=build):
+                with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                    self.flow('jail-build', build=build)
+                self.assertEqual(self.phases[-1], 71)
+                self.assertEqual(self.steps, ['build-leaf'])
+
+    def test_a_failure_before_placement_stops_the_build_watch(self):
+        watches = []
+        class Recorded(w.BuildWatch):
+            def __init__(self, parent):
+                super().__init__(parent)
+                watches.append(self)
+        with patch.object(w, 'BuildWatch', Recorded):
+            with self.assertRaisesRegex(obs.Check, '^unexpected placement$'):
+                self.flow('jail-build', build='refused')
+        self.assertEqual(len(watches), 1)
+        self.assertFalse(watches[0].thread.is_alive())
+
     def test_a_read_only_b_read_by_name_or_from_a_copy_is_not_evidence(self):
         for tamper, message in [('first-b', 'peer did not observe original RO file'),
                                 ('by-name', 'peer did not read the granted object again'),
                                 ('copy', 'peer did not read the granted object again')]:
-            with self.subTest(tamper=tamper):
-                with self.assertRaisesRegex(obs.Check, f'^{message}$'):
-                    self.flow('exact-ro', tamper=tamper)
-                self.assertEqual(self.phases[-1], 74)
-                self.assertEqual(self.steps, [])
+            for scenario in ('exact-ro', 'jail-build'):
+                with self.subTest(tamper=tamper, scenario=scenario):
+                    with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                        self.flow(scenario, tamper=tamper)
+                    self.assertEqual(self.phases[-1], 74)
+                    self.assertEqual(self.steps, ['build-leaf'] if scenario == 'jail-build' else [])
 
     def test_each_scenario_gets_its_placement_and_host_folders_before_the_harness(self):
         execute = load('execute')
@@ -342,6 +391,7 @@ class Flow(unittest.TestCase):
                                    'SEALED_TEST_PEER'), 'x')
         for scenario, placed, folders in [('exact-files', True, False), ('exact-ro', True, False),
                                           ('exact-rw', True, False), ('many-files', True, False),
+                                          ('jail-build', True, False),
                                           ('mixed', True, True), ('tree-ro', False, True), ('tree-rw', False, True),
                                           ('big-file', False, True), ('many-folders', False, True),
                                           ('live-folder', None, None), ('multi-folder', None, None),
@@ -382,6 +432,7 @@ class Flow(unittest.TestCase):
 
     def test_each_exact_scenario_runs_on_its_boundary_only(self):
         for scenario, machine, message, trees in [('exact-ro', 'x86_64', 'wrong architecture', None),
+                                                  ('jail-build', 'x86_64', 'wrong architecture', None),
                                                   ('exact-rw', 'x86_64', 'wrong architecture', None),
                                                   ('exact-files', 'aarch64', 'wrong architecture', None),
                                                   ('exact-wo', 'x86_64', 'wrong scenario', None),
@@ -1147,7 +1198,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual((w.BIG['x86_64'], w.BIG['aarch64'], w.BIG_MIB), (1 << 30, 256 << 20, 256))
         self.assertEqual((w.FILES, w.FOLDERS, len(range(0, w.FILES, w.RW_EVERY))), (5000, 40, 79))
         self.assertEqual([w.deadline(s) for s in sorted(w.SCENARIOS)],
-                         [300 if s in ('big-file', 'many-files') else 120 for s in sorted(w.SCENARIOS)])
+                         [300 if s in ('big-file', 'many-files', 'jail-build') else 120 for s in sorted(w.SCENARIOS)])
 
     def test_the_pattern_is_chunked_and_seeded(self):
         seed = bytes(range(16))
