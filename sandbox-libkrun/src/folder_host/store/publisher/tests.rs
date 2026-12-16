@@ -444,44 +444,24 @@ fn the_mode_refuses_a_device_that_is_not_fuse_before_ready() {
 #[test]
 #[ignore]
 fn kernel_fuse_mount_serves_the_python_witness_operations() {
-    use crate::sealed::handoff::packet;
-    use std::os::unix::process::CommandExt;
     let store = store();
     let dir = tempfile::tempdir().unwrap();
     let mnt = dir.path().join("notes");
     fs::create_dir(&mnt).unwrap();
-    let (local, comm) = UnixStream::pair().unwrap();
-    local.set_read_timeout(Some(LIMIT)).unwrap();
-    let mut mount = std::process::Command::new("/usr/bin/fusermount3");
-    mount
-        .env_clear()
-        .env("_FUSE_COMMFD", "1")
-        .args(["-o", "rw,nosuid,nodev,noexec,default_permissions", "--"])
-        .arg(&mnt)
-        .stdout(OwnedFd::from(comm));
-    // SAFETY: async-signal-safe syscall only.
-    unsafe {
-        mount.pre_exec(|| {
-            libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            );
-            Ok(())
-        });
-    }
-    let mut mount = mount.spawn().unwrap();
-    let (_, fds) = packet::receive(&local, &mut [0]).unwrap();
-    let [device]: [File; 1] = fds.try_into().unwrap();
-    assert!(mount.wait().unwrap().success());
+    // After `dir`: a failed assertion stops the publisher and unmounts first.
+    let (mut mounted, device) = crate::cli::test_support::FuseMount::new(
+        &mnt,
+        "rw,nosuid,nodev,noexec,default_permissions",
+    );
 
     // The process `Session::start` runs, here this test binary's own serving test.
     let (mut rpc, peer) = UnixStream::pair().unwrap();
     rpc.set_read_timeout(Some(LIMIT)).unwrap();
-    let mut child = super::super::session::publisher_process(peer, device)
-        .spawn()
-        .unwrap();
+    mounted.serve(
+        super::super::session::publisher_process(peer, device)
+            .spawn()
+            .unwrap(),
+    );
     let mut ready = [0];
     rpc.read_exact(&mut ready).unwrap();
     assert_eq!(&ready, b"P");
@@ -539,14 +519,8 @@ fn kernel_fuse_mount_serves_the_python_witness_operations() {
     assert!(fs::remove_file(&path).is_err());
     assert!(fs::rename(&path, mnt.join("renamed")).is_err());
 
-    let status = std::process::Command::new("/usr/bin/fusermount3")
-        .env_clear()
-        .args(["-u", "--"])
-        .arg(&mnt)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    mounted.unmount();
     // Unmount ends the connection with ENODEV: the only clean end.
-    assert!(child.wait().unwrap().success());
+    assert!(mounted.server().wait().unwrap().success());
     writer.join().unwrap().unwrap();
 }

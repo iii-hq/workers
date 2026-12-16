@@ -7,6 +7,8 @@ use std::{io, sync::Arc};
 #[cfg(target_os = "linux")]
 use crate::sealed::cgroup;
 #[cfg(target_os = "linux")]
+mod confine;
+#[cfg(target_os = "linux")]
 pub(crate) mod drain;
 #[cfg(target_os = "linux")]
 mod filtered;

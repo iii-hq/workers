@@ -53,6 +53,16 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`
   and `trio` are no longer host prerequisites; `fusermount3` still is. The
   read view now answers `statfs`, which the jail launcher checks.
+- **The jail view is confined.** After the issuer admits it and before the
+  first kernel request, `__jail-view` installs a deny-by-default syscall
+  filter (x86-64 and aarch64): IO on its device and issuer socket, futex
+  wait and wake, memory that is never executable, and exit. Any other call,
+  every path-based call included, fails with `EPERM`. Landlock with no rule
+  is a second layer: no reading, writing, creating, removing or executing
+  by path, no TCP bind or connect. Without Landlock (`ENOSYS`, `EOPNOTSUPP`,
+  or `EPERM` from an outer filter) the boot owner says so on stderr and the
+  view runs on the filter alone; any other Landlock query error stops the
+  start with a line that names it.
 
 ## 0.5.3
 

@@ -1,0 +1,654 @@
+use super::*;
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::{net::UnixStream, process::CommandExt},
+    process::{Command, Stdio},
+    thread,
+};
+
+/// Run the program as the kernel would, for the instructions `policy` emits.
+fn decide(endpoint: RawFd, arch: u32, nr: c_long, args: [u64; 6]) -> u32 {
+    let p = policy(endpoint);
+    let (mut pc, mut a) = (0, 0u32);
+    loop {
+        let i = p[pc];
+        pc += 1;
+        match i.code {
+            0x20 => {
+                a = match i.k {
+                    0 => nr as u32,
+                    4 => arch,
+                    k @ 16..=63 if k % 8 == 0 => args[(k as usize - 16) / 8] as u32,
+                    k @ 16..=63 if k % 8 == 4 => (args[(k as usize - 16) / 8] >> 32) as u32,
+                    k => panic!("load {k}"),
+                }
+            }
+            0x54 => a &= i.k,
+            0x15 | 0x45 => {
+                let hit = if i.code == 0x15 {
+                    a == i.k
+                } else {
+                    a & i.k != 0
+                };
+                pc += if hit { i.jt } else { i.jf } as usize;
+            }
+            6 => return i.k,
+            code => panic!("instruction {code:#x}"),
+        }
+    }
+}
+fn call(nr: c_long, args: [u64; 6]) -> u32 {
+    decide(0, ARCH, nr, args)
+}
+
+#[test]
+fn only_the_serving_calls_pass() {
+    for &nr in PLAIN {
+        assert_eq!(call(nr, [0; 6]), ALLOW, "{nr}");
+    }
+    for nr in [
+        SYS_openat,
+        SYS_openat2,
+        SYS_open_tree,
+        SYS_newfstatat,
+        SYS_statx,
+        SYS_mknodat,
+        SYS_unlinkat,
+        SYS_renameat2,
+        SYS_symlinkat,
+        SYS_ftruncate,
+        SYS_fchmod,
+        SYS_socket,
+        SYS_socketpair,
+        SYS_connect,
+        SYS_bind,
+        SYS_sendto,
+        SYS_sendmsg,
+        SYS_recvmsg,
+        SYS_execve,
+        SYS_execveat,
+        SYS_clone,
+        SYS_clone3,
+        SYS_ptrace,
+        SYS_mount,
+        SYS_unshare,
+        SYS_setns,
+        SYS_ioctl,
+        SYS_dup3,
+        SYS_prctl,
+        SYS_seccomp,
+        SYS_landlock_create_ruleset,
+        SYS_landlock_restrict_self,
+        SYS_kill,
+        SYS_tgkill,
+        SYS_io_uring_setup,
+        SYS_pidfd_open,
+        SYS_pidfd_getfd,
+        SYS_process_vm_writev,
+        SYS_userfaultfd,
+        SYS_bpf,
+        SYS_perf_event_open,
+        SYS_personality,
+        SYS_pkey_mprotect,
+        SYS_ppoll,
+        SYS_futex_waitv,
+        SYS_set_robust_list,
+    ] {
+        assert_eq!(call(nr, [0; 6]), DENY, "{nr}");
+    }
+    #[cfg(target_arch = "x86_64")]
+    for nr in [
+        SYS_open,
+        SYS_fork,
+        SYS_vfork,
+        SYS_poll,
+        SYS_read | 0x4000_0000,
+    ] {
+        assert_eq!(call(nr, [0; 6]), DENY, "{nr}");
+    }
+    // A foreign ABI never reaches the list.
+    assert_eq!(
+        decide(0, 0x4000_0003, SYS_read, [0; 6]),
+        SECCOMP_RET_KILL_PROCESS
+    );
+}
+
+#[test]
+fn socket_options_are_the_endpoint_deadlines_only() {
+    let len = size_of::<timeval>() as u64;
+    let opt = |fd: u64, level: c_int, name: c_int, len: u64| {
+        decide(
+            7,
+            ARCH,
+            SYS_setsockopt,
+            [fd, level as u64, name as u64, 0, len, 0],
+        )
+    };
+    for name in [SO_RCVTIMEO, SO_SNDTIMEO] {
+        assert_eq!(opt(7, SOL_SOCKET, name, len), ALLOW);
+        assert_eq!(opt(8, SOL_SOCKET, name, len), DENY);
+        assert_eq!(opt(7, SOL_SOCKET, name, len - 1), DENY);
+        assert_eq!(opt(7, IPPROTO_TCP, name, len), DENY);
+    }
+    for name in [SO_SNDBUF, SO_PASSCRED, SO_ATTACH_FILTER] {
+        assert_eq!(opt(7, SOL_SOCKET, name, len), DENY);
+    }
+    assert_eq!(decide(7, ARCH, SYS_shutdown, [7, 2, 0, 0, 0, 0]), ALLOW);
+    assert_eq!(decide(7, ARCH, SYS_shutdown, [1, 2, 0, 0, 0, 0]), DENY);
+    // Frames to and from the connected peer only: no other fd, flag or address.
+    let send = |args| decide(7, ARCH, SYS_sendto, args);
+    let nosig = MSG_NOSIGNAL as u64;
+    assert_eq!(send([7, 0, 9, nosig, 0, 0]), ALLOW);
+    assert_eq!(send([8, 0, 9, nosig, 0, 0]), DENY);
+    assert_eq!(send([7, 0, 9, 0, 0, 0]), DENY);
+    assert_eq!(send([7, 0, 9, nosig, 1 << 32, 0]), DENY);
+    assert_eq!(send([7, 0, 9, nosig, 0x1000, 16]), DENY);
+    let recv = |args| decide(7, ARCH, SYS_recvfrom, args);
+    assert_eq!(recv([7, 0, 9, 0, 0, 0]), ALLOW);
+    assert_eq!(recv([3, 0, 9, 0, 0, 0]), DENY);
+    assert_eq!(recv([7, 0, 9, MSG_PEEK as u64, 0, 0]), DENY);
+    assert_eq!(recv([7, 0, 9, 0, 0x1000, 0]), DENY);
+    assert_eq!(recv([7, 0, 9, 0, 0, 1 << 32]), DENY);
+    // The reply copy and std's debug fd check, nothing else of either call.
+    assert_eq!(
+        call(SYS_memfd_create, [0, MFD_CLOEXEC as u64, 0, 0, 0, 0]),
+        ALLOW
+    );
+    assert_eq!(
+        call(
+            SYS_memfd_create,
+            [0, (MFD_CLOEXEC | MFD_ALLOW_SEALING) as u64, 0, 0, 0, 0]
+        ),
+        DENY
+    );
+    assert_eq!(call(SYS_fcntl, [3, F_GETFD as u64, 0, 0, 0, 0]), ALLOW);
+    for cmd in [F_SETFD, F_DUPFD, F_SETFL, F_GETFL] {
+        assert_eq!(call(SYS_fcntl, [3, cmd as u64, 0, 0, 0, 0]), DENY);
+    }
+}
+
+#[test]
+fn futex_is_wait_and_wake_only() {
+    let futex = |op: c_int| call(SYS_futex, [0x1000, op as u32 as u64, 1, 0, 0, 0]);
+    let flags = [
+        0,
+        FUTEX_PRIVATE_FLAG,
+        FUTEX_CLOCK_REALTIME,
+        FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME,
+    ];
+    for op in [FUTEX_WAIT, FUTEX_WAKE, FUTEX_WAIT_BITSET, FUTEX_WAKE_BITSET] {
+        for flag in flags {
+            assert_eq!(futex(op | flag), ALLOW, "{op} {flag}");
+        }
+        // No other flag rides on an allowed operation.
+        for flag in [
+            FUTEX_ROBUST_UNLOCK,
+            FUTEX_ROBUST_LIST32,
+            1 << 12,
+            c_int::MIN,
+        ] {
+            assert_eq!(futex(op | flag), DENY, "{op} {flag}");
+        }
+    }
+    for op in [
+        FUTEX_FD,
+        FUTEX_REQUEUE,
+        FUTEX_CMP_REQUEUE,
+        FUTEX_WAKE_OP,
+        FUTEX_LOCK_PI,
+        FUTEX_UNLOCK_PI,
+        FUTEX_TRYLOCK_PI,
+        FUTEX_WAIT_REQUEUE_PI,
+        FUTEX_CMP_REQUEUE_PI,
+        FUTEX_LOCK_PI2,
+        14,
+        0x7f,
+    ] {
+        for flag in flags {
+            assert_eq!(futex(op | flag), DENY, "{op} {flag}");
+        }
+    }
+}
+
+#[test]
+fn memory_is_never_executable() {
+    for nr in [SYS_mmap, SYS_mprotect] {
+        let prot = |p: c_int| call(nr, [0, 4096, p as u64, 0, 0, 0]);
+        assert_eq!(prot(PROT_NONE), ALLOW);
+        assert_eq!(prot(PROT_READ | PROT_WRITE), ALLOW);
+        assert_eq!(prot(PROT_EXEC), DENY);
+        assert_eq!(prot(PROT_READ | PROT_EXEC), DENY);
+    }
+}
+
+#[test]
+fn landlock_handles_every_right_of_the_abi() {
+    let rights = |abi| {
+        let (a, size) = ruleset(abi);
+        (a.handled_access_fs, a.handled_access_net, a.scoped, size)
+    };
+    assert_eq!(rights(1), (0x1fff, 0, 0, 8));
+    assert_eq!(rights(2), (0x3fff, 0, 0, 8));
+    assert_eq!(rights(3), (0x7fff, 0, 0, 8));
+    assert_eq!(rights(4), (0x7fff, 3, 0, 16));
+    assert_eq!(rights(5), (0xffff, 3, 0, 16));
+    assert_eq!(rights(6), (0xffff, 3, 3, 24));
+    assert_eq!(rights(9), (0xffff, 3, 3, 24));
+}
+
+#[test]
+fn the_boot_owner_names_the_errno() {
+    assert_eq!(probe_for(Ok(8)), Ok(None));
+    assert_eq!(
+        probe_for(Err(ENOSYS)),
+        Ok(Some(
+            "iii jail view: Landlock unavailable (ENOSYS); the syscall filter alone refuses paths"
+                .to_owned()
+        ))
+    );
+    for (errno, name) in [(EOPNOTSUPP, "(EOPNOTSUPP)"), (EPERM, "(EPERM)")] {
+        assert!(probe_for(Err(errno)).unwrap().unwrap().contains(name));
+    }
+    // Any other failure stops the start, visibly.
+    let line = probe_for(Err(EINVAL)).unwrap_err();
+    assert!(
+        line.starts_with("iii jail view: Landlock query failed: "),
+        "{line}"
+    );
+    assert!(line.contains("(os error 22)"), "{line}");
+}
+
+const PROCESS: &str = "cli::sealed_jail::confine::tests::confined_process";
+const PROCESS_ENV: &str = "III_TEST_CONFINED_VIEW";
+
+/// The child side of the tests below: a fresh process confined as
+/// `__jail-view` confines itself. It writes its findings as the last line
+/// of stdout (past libtest's capture).
+#[test]
+fn confined_process() {
+    let Some(mode) = std::env::var_os(PROCESS_ENV) else {
+        return;
+    };
+    let errno = |r: io::Result<File>| r.err().and_then(|e| e.raw_os_error());
+    let mode = mode.to_str().unwrap_or_default();
+    // `<mode>:<errno>`: under an outer filter (a container runtime, a service
+    // manager) that fails the Landlock version query with that errno.
+    let mode = match mode.split_once(':') {
+        Some((mode, outer)) => {
+            outer_filter(outer.parse().unwrap());
+            mode
+        }
+        None => mode,
+    };
+    let code = match mode {
+        // Landlock alone: a held file stays readable, no new path opens.
+        "landlock" => {
+            let mut held = File::open("/proc/self/stat").unwrap();
+            // SAFETY: plain prctl.
+            assert_eq!(unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }, 0);
+            let abi = landlock().unwrap();
+            let mut text = String::new();
+            held.read_to_string(&mut text).unwrap();
+            report(&format!(
+                "abi={abi:?} open={:?}",
+                errno(File::open("/proc/self/status"))
+            ));
+            0
+        }
+        // What the boot owner probes, then what the view does about it.
+        "probe" => {
+            let probed = probe();
+            let confined = landlock().map_err(|e| e.raw_os_error());
+            report(&format!(
+                "probe={probed:?} landlock={confined:?} open={:?}",
+                errno(File::open("/proc/self/status"))
+            ));
+            0
+        }
+        // The view as `serve_view` runs it: fd 0 the issuer, fd 3 the device.
+        "view" => {
+            // SAFETY: the parent set fd 0 and fd 3 for this process only.
+            let (endpoint, device) = unsafe {
+                (
+                    UnixStream::from(OwnedFd::from_raw_fd(0)),
+                    File::from(OwnedFd::from_raw_fd(3)),
+                )
+            };
+            let served =
+                super::super::filtered::view(endpoint, &device, |fd| confine(fd).map(drop));
+            // Still confined: every authority beyond serving is refused.
+            let mut out = Vec::new();
+            out.push(format!("served={:?}", served.map_err(|e| e.kind())));
+            out.push(format!("open={:?}", errno(File::open("/proc/self/status"))));
+            let socket = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
+            out.push(format!(
+                "socket={socket}/{:?}",
+                io::Error::last_os_error().raw_os_error()
+            ));
+            let map = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    4096,
+                    PROT_READ | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            out.push(format!(
+                "exec-map={}/{:?}",
+                map == MAP_FAILED,
+                io::Error::last_os_error().raw_os_error()
+            ));
+            let pid = unsafe { syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0) };
+            out.push(format!(
+                "clone={pid}/{:?}",
+                io::Error::last_os_error().raw_os_error()
+            ));
+            // The endpoint is closed by now; its deadlines served every frame.
+            let timeout = timeval {
+                tv_sec: 1,
+                tv_usec: 0,
+            };
+            let set = unsafe {
+                setsockopt(
+                    1,
+                    SOL_SOCKET,
+                    SO_RCVTIMEO,
+                    (&raw const timeout).cast(),
+                    size_of::<timeval>() as u32,
+                )
+            };
+            out.push(format!(
+                "deadline={set}/{:?}",
+                io::Error::last_os_error().raw_os_error()
+            ));
+            report(&out.join(" "));
+            0
+        }
+        _ => 2,
+    };
+    std::process::exit(code);
+}
+
+/// Fail `landlock_create_ruleset` with `errno`, allow the rest.
+fn outer_filter(errno: i32) {
+    let mut code = [
+        load(0),
+        eq(SYS_landlock_create_ruleset as u32, 0, 1),
+        ret(SECCOMP_RET_ERRNO | errno as u32),
+        ret(ALLOW),
+    ];
+    let prog = sock_fprog {
+        len: code.len() as u16,
+        filter: code.as_mut_ptr(),
+    };
+    // SAFETY: plain prctl, then the kernel copies the program.
+    unsafe {
+        assert_eq!(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog), 0);
+    }
+}
+
+fn report(line: &str) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{line}").unwrap();
+    out.flush().unwrap();
+}
+
+/// This test binary in `mode`: fd 0 the endpoint, fd 3 the device.
+fn spawn(mode: &str, endpoint: Option<UnixStream>, device: Option<File>) -> std::process::Child {
+    let mut cmd = Command::new("/proc/self/exe");
+    cmd.args(["--exact", PROCESS, "--test-threads=1", "-q"])
+        .env_clear()
+        .env(PROCESS_ENV, mode)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd.stdin(endpoint.map_or_else(Stdio::null, |e| Stdio::from(OwnedFd::from(e))));
+    if let Some(device) = &device {
+        use std::os::fd::AsRawFd;
+        let fd = device.as_raw_fd();
+        // SAFETY: fd calls only, between fork and exec; `device` outlives spawn.
+        unsafe {
+            cmd.pre_exec(move || {
+                let rc = if fd == 3 {
+                    fcntl(3, F_SETFD, 0)
+                } else {
+                    dup2(fd, 3)
+                };
+                if rc < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn().unwrap()
+}
+/// The child's last line, after a successful exit.
+fn finish(child: std::process::Child) -> String {
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines().last().unwrap_or_default().to_owned()
+}
+fn child(mode: &str, endpoint: Option<UnixStream>, device: Option<File>) -> String {
+    finish(spawn(mode, endpoint, device))
+}
+
+#[test]
+fn an_outer_filter_skips_landlock_or_stops_the_start() {
+    for (errno, name) in [(ENOSYS, "ENOSYS"), (EPERM, "EPERM")] {
+        // Landlock is skipped with the notice; the path opens, as no
+        // syscall filter is installed in this mode.
+        assert_eq!(
+            child(&format!("probe:{errno}"), None, None),
+            format!(
+                "probe=Ok(Some({:?})) landlock=Ok(None) open=None",
+                skipped(name)
+            )
+        );
+    }
+    assert_eq!(
+        child(&format!("probe:{EINVAL}"), None, None),
+        format!(
+            "probe=Err({:?}) landlock=Err(Some({EINVAL})) open=None",
+            refused(EINVAL)
+        )
+    );
+}
+
+#[test]
+fn landlock_keeps_held_files_and_opens_no_path() {
+    let line = child("landlock", None, None);
+    // A kernel without Landlock reports no ABI and still opens the path.
+    let expected = if line.starts_with("abi=None") {
+        "open=None"
+    } else {
+        "open=Some(13)"
+    };
+    assert!(line.trim_end().ends_with(expected), "{line}");
+}
+
+/// The kernel side of a SOCK_SEQPACKET device: raw FUSE 7.27 frames.
+struct Kernel {
+    dev: File,
+    unique: u64,
+}
+impl Kernel {
+    fn call(&mut self, opcode: u32, node: u64, body: &[u8]) -> (i32, Vec<u8>) {
+        self.unique += 1;
+        let mut message = Vec::with_capacity(40 + body.len());
+        message.extend((40 + body.len() as u32).to_le_bytes());
+        message.extend(opcode.to_le_bytes());
+        message.extend(self.unique.to_le_bytes());
+        message.extend(node.to_le_bytes());
+        message.extend([1000u32, 1000, 1, 0].iter().flat_map(|v| v.to_le_bytes()));
+        message.extend(body);
+        assert_eq!((&self.dev).write(&message).unwrap(), message.len());
+        let mut reply = vec![0; 1 << 16];
+        let n = (&self.dev).read(&mut reply).unwrap();
+        let len = u32::from_le_bytes(reply[..4].try_into().unwrap()) as usize;
+        let error = i32::from_le_bytes(reply[4..8].try_into().unwrap());
+        let unique = u64::from_le_bytes(reply[8..16].try_into().unwrap());
+        assert_eq!((len, unique), (n, self.unique));
+        (error, reply[16..n].to_vec())
+    }
+    fn ok(&mut self, opcode: u32, node: u64, body: &[u8]) -> Vec<u8> {
+        let (error, payload) = self.call(opcode, node, body);
+        assert_eq!(error, 0, "opcode {opcode}");
+        payload
+    }
+}
+fn word(payload: &[u8]) -> u64 {
+    u64::from_le_bytes(payload[..8].try_into().unwrap())
+}
+fn read_in(fh: u64, size: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend(fh.to_le_bytes());
+    body.extend(0u64.to_le_bytes());
+    body.extend(size.to_le_bytes());
+    body.extend([0u8; 20]);
+    body
+}
+
+struct Note;
+impl iii_filesystem::FlatRead for Note {
+    fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
+        Ok(vec![(3, b"note".to_vec())])
+    }
+    fn lookup(&mut self, name: &[u8]) -> io::Result<(u64, u64)> {
+        match name {
+            b"note" => Ok((3, 5)),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+    fn size(&mut self, node: u64) -> io::Result<u64> {
+        Ok(if node == 1 { 0 } else { 5 })
+    }
+    fn bytes(&mut self, _: u64, offset: u64, count: u32) -> io::Result<Vec<u8>> {
+        let data = &b"hello"[(offset as usize).min(5)..];
+        Ok(data[..data.len().min(count as usize)].to_vec())
+    }
+}
+
+/// The view in `mode` serves a SOCK_SEQPACKET device; its last line.
+fn serve_seqpacket(mode: &str) -> String {
+    let mode = mode.to_owned();
+    let (host, endpoint) = UnixStream::pair().unwrap();
+    let issuer = thread::spawn(move || iii_filesystem::serve_flat_read(host, Note));
+    let mut fds = [0; 2];
+    // SAFETY: socketpair writes two fresh descriptors.
+    assert_eq!(
+        unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: socketpair transferred both descriptors to us.
+    let (kernel, device) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    let mut kernel = Kernel {
+        dev: kernel,
+        unique: 0,
+    };
+    let view = thread::spawn(move || child(&mode, Some(endpoint), Some(device)));
+
+    let init: Vec<u8> = [7u32, 27, 128 * 1024, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let out = kernel.ok(26, 0, &init); // INIT
+    assert_eq!(&out[..8], &[7, 0, 0, 0, 27, 0, 0, 0]);
+    let entry = kernel.ok(1, 1, b"note\0"); // LOOKUP
+    assert_eq!(word(&entry), 3);
+    assert_eq!(kernel.call(1, 1, b"absent\0").0, -ENOENT);
+    kernel.ok(3, 3, &[0; 16]); // GETATTR
+    let fh = word(&kernel.ok(14, 3, &[0; 8])); // OPEN, O_RDONLY
+    assert_eq!(kernel.ok(15, 3, &read_in(fh, 4096)), b"hello"); // READ
+    kernel.ok(18, 3, &[fh.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASE
+    let write = (O_WRONLY as u32).to_le_bytes();
+    assert_eq!(
+        kernel.call(14, 3, &[&write[..], &[0; 4]].concat()).0,
+        -EROFS
+    );
+    let dir = word(&kernel.ok(27, 1, &[0; 8])); // OPENDIR
+    let listing = kernel.ok(28, 1, &read_in(dir, 4096)); // READDIR
+    assert!(listing.windows(4).any(|w| w == b"note"));
+    kernel.ok(29, 1, &[dir.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASEDIR
+    kernel.ok(17, 1, &[]); // STATFS
+    drop(kernel); // The child's next read ends the loop.
+
+    let line = view.join().unwrap();
+    issuer.join().unwrap().unwrap();
+    line.trim_end().to_owned()
+}
+/// The last line of a view that served until the device closed.
+fn refused_all_else() -> String {
+    let eperm = EPERM;
+    format!(
+        "served=Err(InvalidData) open=Some({eperm}) socket=-1/Some({eperm}) \
+         exec-map=true/Some({eperm}) clone=-1/Some({eperm}) deadline=-1/Some({eperm})"
+    )
+}
+
+#[test]
+fn the_confined_view_serves_and_holds_no_other_authority() {
+    assert_eq!(serve_seqpacket("view"), refused_all_else());
+}
+
+/// Without Landlock the view still serves, and the filter alone refuses
+/// the path and everything else.
+#[test]
+fn the_view_without_landlock_serves_on_the_filter_alone() {
+    assert_eq!(
+        serve_seqpacket(&format!("view:{ENOSYS}")),
+        refused_all_else()
+    );
+}
+
+/// The kernel's own FUSE mount, served by the confined view. Needs /dev/fuse
+/// and fusermount3: run with `--ignored`.
+#[test]
+#[ignore]
+fn the_confined_view_serves_a_kernel_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    // After `dir`: a failed assertion stops the view and unmounts first.
+    let (mut mounted, device) = crate::cli::test_support::FuseMount::new(
+        dir.path(),
+        "ro,nosuid,nodev,noexec,default_permissions",
+    );
+    let (host, endpoint) = UnixStream::pair().unwrap();
+    let issuer = thread::spawn(move || iii_filesystem::serve_flat_read(host, Note));
+    mounted.serve(spawn("view", Some(endpoint), Some(device)));
+
+    let mnt = dir.path();
+    let listed: Vec<_> = std::fs::read_dir(mnt)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(listed, ["note"]);
+    let path = mnt.join("note");
+    assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 5);
+    assert!(std::fs::metadata(mnt.join("absent")).is_err());
+    let write = std::fs::OpenOptions::new().write(true).open(&path);
+    assert_eq!(write.err().and_then(|e| e.raw_os_error()), Some(EROFS));
+    let mut st = std::mem::MaybeUninit::<statfs>::uninit();
+    let c = std::ffi::CString::new(mnt.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: valid C path and writable output, read only on success.
+    assert_eq!(unsafe { statfs(c.as_ptr(), st.as_mut_ptr()) }, 0);
+    // SAFETY: statfs succeeded.
+    assert_eq!(unsafe { st.assume_init() }.f_type, 0x65735546);
+
+    mounted.unmount();
+    // Unmount ends the connection with ENODEV: the only clean end.
+    let line = finish(mounted.server());
+    issuer.join().unwrap().unwrap();
+    let eperm = EPERM;
+    assert_eq!(
+        line,
+        format!(
+            "served=Ok(()) open=Some({eperm}) socket=-1/Some({eperm}) \
+             exec-map=true/Some({eperm}) clone=-1/Some({eperm}) deadline=-1/Some({eperm})"
+        )
+    );
+}
