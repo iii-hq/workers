@@ -29,15 +29,28 @@ fn advertises_build() -> bool {
         info.seal_unavailable.is_none(),
         advertises(FEATURE_WORKER_SEAL)
     );
-    if !build {
-        assert_eq!(
-            info.seal_unavailable.as_deref(),
-            Some(&["worker.seal needs the overlay rootfs mode".to_string()][..])
-        );
-    } else if let Some(reasons) = &info.seal_unavailable {
+    // The start's own reasons: the mode lines first (separate for the mode
+    // switch and a missing iii-init), then the backends'.
+    if let Some(reasons) = &info.seal_unavailable {
         assert_eq!(Some(reasons), sealed_backend_unavailable().as_ref());
-        assert!(!reasons.is_empty());
-        for r in reasons {
+        let mode = reasons
+            .iter()
+            .take_while(|r| r.starts_with("worker.seal needs the overlay rootfs mode: "))
+            .count();
+        assert_eq!(mode > 0, !build, "{reasons:?}");
+        let off = std::env::var("III_ROOTFS_MODE").is_ok();
+        assert_eq!(
+            reasons
+                .iter()
+                .any(|r| r.ends_with("III_ROOTFS_MODE turns it off")),
+            off
+        );
+        assert_eq!(
+            reasons.iter().any(|r| r.ends_with("no embedded iii-init")),
+            !iii_filesystem::init::has_init()
+        );
+        assert!(reasons.len() > mode || !build);
+        for r in &reasons[mode..] {
             assert!(
                 ["vm: ", "jail: ", "cgroup: "]
                     .iter()
@@ -45,6 +58,11 @@ fn advertises_build() -> bool {
                 "{r}"
             );
         }
+        assert!(
+            reasons
+                .iter()
+                .all(|r| !r.contains("/sys/") && !r.contains("/proc/"))
+        );
     }
     // A binary package boots only a build, and only a start with build boots on
     // the data a destroy without prune kept. Mounts need the overlay mode too.
