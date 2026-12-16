@@ -5,3 +5,5 @@ pub(crate) mod folder_set;
 pub(crate) mod live_view;
 pub mod passthroughfs;
 pub mod shared;
+#[cfg(target_os = "linux")]
+pub(crate) mod tree_view;
