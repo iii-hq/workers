@@ -1,4 +1,4 @@
-//! The ten stateful `browser::*` functions: the fetch tiers,
+//! The eleven stateful `browser::*` functions: the fetch tiers,
 //! screenshot, persistent sessions, crawl and its retained-items read.
 //!
 //! Unlike the ten parse ops (sync, stateless, `fn(&Value) -> Result<Value>`),
@@ -16,6 +16,7 @@ use crate::scrapling::crawl::{self, CrawlOpts, CrawlOutcome};
 use crate::scrapling::crawl_feed::{self, CrawlFeedHub, FeedSummary, IiiFeedSink};
 use crate::scrapling::documents;
 use crate::scrapling::fetch::{self, HttpMode, HttpOptions};
+use crate::scrapling::map;
 use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
 use crate::scrapling::sessions::{Registry, parse_type, uses_compat_only_options};
@@ -162,7 +163,7 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
     Ok(page::bulk_results(output))
 }
 
-// ---- the nine handlers ---------------------------------------------------
+// ---- the ten handlers ----------------------------------------------------
 
 pub async fn op_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let config = ctx.config.load_full();
@@ -441,6 +442,42 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     ))
 }
 
+/// (start page, robots.txt and sitemap files): one attempt, 15 s each (spec rule 2).
+/// Files follow no redirect; `map::run` follows them by hand, on site only.
+fn map_options(cfg: &WorkerConfig, mode: HttpMode) -> Result<(HttpOptions, HttpOptions), String> {
+    let start = json!({"timeout": 15, "retries": 1});
+    let files = json!({"timeout": 15, "retries": 1, "follow_redirects": false});
+    Ok((
+        HttpOptions::from_payload_for_mode(&one_shot_payload(cfg, &start, false), mode)?,
+        HttpOptions::from_payload_for_mode(&one_shot_payload(cfg, &files, false), mode)?,
+    ))
+}
+
+fn map_budget(mode: SecurityMode) -> Option<usize> {
+    (mode == SecurityMode::Safe).then_some(page::SAFE_BODY_BUDGET)
+}
+
+fn map_result(out: &map::MapOutcome) -> Value {
+    json!({"urls": out.urls, "sitemaps": out.sitemaps, "stopped": out.stopped})
+}
+
+pub async fn op_map(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
+    let opts = map::MapOpts::from_payload(payload)?;
+    let cfg = ctx.config.load_full();
+    let (start, files) = map_options(&cfg, http_mode(ctx))?;
+    let policy = ctx.policy();
+    let out = map::run(
+        &opts,
+        map_budget(cfg.scrapling.security_mode),
+        |url, follow| {
+            let (options, policy) = (if follow { &start } else { &files }, &policy);
+            async move { fetch::fetch_page(&url, options, policy).await }
+        },
+    )
+    .await?;
+    Ok(map_result(&out))
+}
+
 fn crawl_stats(outcome: &CrawlOutcome) -> Value {
     json!({
         "crawled": outcome.crawled,
@@ -517,7 +554,7 @@ fn crawl_group_id(payload: &Value) -> (Value, String) {
     (json!(id), id)
 }
 
-/// Route one of the ten async function ids to its handler. The ten sync
+/// Route one of the eleven async function ids to its handler. The ten sync
 /// parse ops go through `super::op_for` instead; `super::register_all` picks
 /// the path per catalog entry.
 pub async fn dispatch(ctx: &Ctx, function_id: &str, payload: &Value) -> Result<Value, String> {
@@ -532,6 +569,7 @@ pub async fn dispatch(ctx: &Ctx, function_id: &str, payload: &Value) -> Result<V
         "browser::session-list" => op_session_list(ctx, payload).await,
         "browser::crawl" => op_crawl(ctx, payload).await,
         crawl_feed::ITEMS_FUNCTION => ctx.crawl_feed.items(payload),
+        "browser::map" => op_map(ctx, payload).await,
         other => Err(format!("not implemented: {other}")),
     }
 }
@@ -549,11 +587,36 @@ pub const NET_IDS: &[&str] = &[
     "browser::session-list",
     "browser::crawl",
     "browser::crawl::items",
+    "browser::map",
 ];
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn map_options_budget_and_result_order() {
+        let (start, files) = map_options(&WorkerConfig::default(), HttpMode::Safe).unwrap();
+        for (o, follow) in [(&start, true), (&files, false)] {
+            assert_eq!(
+                (o.retries, o.timeout, o.follow_redirects),
+                (1, Duration::from_secs(15), follow)
+            );
+        }
+        assert_eq!(map_budget(SecurityMode::Safe), Some(65_536));
+        assert_eq!(map_budget(SecurityMode::Compat), None);
+        let out = map::MapOutcome {
+            urls: vec!["https://e.com/".into()],
+            sitemaps: vec![],
+            stopped: "done",
+        };
+        assert_eq!(
+            map_result(&out).to_string(),
+            r#"{"urls":["https://e.com/"],"sitemaps":[],"stopped":"done"}"#
+        );
+    }
 
     fn outcome() -> CrawlOutcome {
         CrawlOutcome {

@@ -38,7 +38,9 @@ existing interactive session. Use `browser::session-fetch` only for an \
 already-open session whose cookies/state must be reused; \
 `browser::session-open`, `browser::session-close`, and `browser::session-list` \
 manage those scraping sessions, never interactive tabs. `browser::crawl` \
-walks same-domain links and streams results. For HTML already in hand, use \
+walks same-domain links and streams results. `browser::map` lists a site's \
+URLs from its sitemaps and start page without fetching them. \
+For HTML already in hand, use \
 `browser::extract`, `browser::css`, `browser::xpath`, `browser::regex`, \
 `browser::find`, `browser::find-by-text`, `browser::find-by-regex`, \
 `browser::find-similar`, `browser::describe`, or `browser::to-markdown`. \
@@ -161,6 +163,7 @@ mod tests {
             "find-similar",
             "describe",
             "to-markdown",
+            "map",
         ] {
             assert!(
                 GUIDANCE.contains(word),

@@ -370,7 +370,7 @@ available.
 ## Scraping and HTML parsing (`browser::*`)
 
 The worker also ships a native Rust port of the [Scrapling](https://github.com/D4Vinci/Scrapling)
-surface: 19 functions covering HTTP and browser fetching, screenshots,
+surface: 20 functions covering HTTP and browser fetching, screenshots,
 persistent sessions, crawling, and — the part that needs no browser at all —
 parsing HTML you already have.
 
@@ -413,7 +413,7 @@ worker's hardcoded cap.
 
 ### Fetching, sessions and crawl
 
-Nine more functions go out to the network (plus `browser::crawl::items`,
+Ten more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
 (from `selectors`), `content`+`format` (`markdown`/`text`) and `html` — so the
@@ -510,13 +510,29 @@ call succeeds, and the response gains a `warnings` entry.
 `stream: { name, group_id }` is still echoed for older callers; read
 `crawl.id` instead. The crawl works on an engine without any stream worker.
 
+`map` lists a site's URLs without fetching each page: the start page and its
+links, then the `Sitemap:` lines of `robots.txt` and `/sitemap.xml`, following
+index files and reading `.xml.gz`. Input `{url, search?, limit?,
+include_subdomains?}` (`limit` 1000, at most 5000; subdomains on by default),
+output `{urls, sitemaps, stopped}`. Only URLs on the start site are listed or
+requested; redirects of robots.txt and sitemap files are followed only on the
+start site. A `.xml.gz` sent without `Content-Encoding` is read in safe mode
+only. A call reads at most 20 sitemap files, starts no new file once it has
+read 50 MiB, and stops after 120 s, also when a request is still open. In safe
+mode a file over 32 MiB is skipped and `urls` stays within 64 KiB. `stopped` is
+`done`, `limit`, `budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the
+first 4 MiB of each file's text are read for entries; the rest of a larger file
+is ignored. The list is not filtered by robots.txt rules. To fetch the pages,
+pass `urls` to `crawl` as `start_urls` and set `max_pages` to their number (the
+default is 20).
+
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
 Safe mode rejects caller proxies and checks every connection against private,
 loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
 ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
-enabled only for trusted calls. All nine functions remain at the
+enabled only for trusted calls. All ten functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
 functions. The crawl's `robots.txt` request always uses the checked HTTP
 engine, in compat mode too, and never a proxy. A host the policy refuses gets
