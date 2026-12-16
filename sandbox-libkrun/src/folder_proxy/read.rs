@@ -59,8 +59,10 @@ pub(super) fn getattr(t: &Tree, node: u64) -> Result<Reply, Errno> {
 }
 
 /// The file of `node` by its name in its parent, checked against the walk:
-/// the same identity, a regular file. Never `O_TRUNC` on the host.
-fn open_file(t: &Tree, node: u64, flags: u32) -> Result<(Folder, File), Errno> {
+/// the same identity, a regular file. Never `O_TRUNC` on the host. For a
+/// write, a read-only folder (EROFS) and a shared file (EPERM) are refused on
+/// the `O_PATH` probe: the host file is never opened for write first.
+fn open_file(t: &Tree, node: u64, flags: u32, writes: bool) -> Result<(Folder, File), Errno> {
     if node == TOP {
         return Err(libc::EISDIR);
     }
@@ -71,6 +73,12 @@ fn open_file(t: &Tree, node: u64, flags: u32) -> Result<(Folder, File), Errno> {
     }
     if !st.is_file() {
         return Err(errno::STALE);
+    }
+    if writes && w.folder.read_only {
+        return Err(errno::READ_ONLY);
+    }
+    if writes && st.nlink > 1 {
+        return Err(errno::SHARED_FILE);
     }
     let parent = w.parent.as_ref().ok_or(libc::EISDIR)?;
     let host = (flags as i32 & (libc::O_ACCMODE | libc::O_APPEND))
@@ -102,7 +110,8 @@ pub(super) fn open(t: &Tree, node: u64, flags: u32) -> Result<Reply, Errno> {
         return Err(libc::EINVAL);
     }
     let writes = access != libc::O_RDONLY || flags as i32 & libc::O_TRUNC != 0;
-    let (folder, file) = open_file(t, node, flags)?;
+    let (folder, file) = open_file(t, node, flags, writes)?;
+    // Again after the open: the probe and the open are two calls.
     if writes {
         super::write::opened_for_write(folder, &file, flags)?;
     }

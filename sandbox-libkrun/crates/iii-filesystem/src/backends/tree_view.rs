@@ -3,23 +3,643 @@
 //! proxy node; inode 1 = `TOP`, entry `"{j}"` = root of folder `j`. Entry
 //! and attribute TTL 0; `AUTO_INVAL_DATA`; no `DIRECT_IO`, no writeback
 //! cache; at most `tree_proto::MAX_DATA` per READ or WRITE. SYMLINK, LINK
-//! and MKNOD give `EPERM`. The proxy enforces every rule; this view only
-//! translates.
-#![allow(dead_code)] // TODO(C): implement; the VMM and `__jail-view folders` export it.
+//! and MKNOD give `EPERM`; xattr ops `ENOTSUP`. The proxy enforces every
+//! rule; this view only translates.
+//!
+//! ```text
+//! FUSE thread --request id--> writer lock --> stream --> proxy
+//!      ^                                                  |
+//!      +---- channel of id <-- reader thread <-- reply ---+
+//! ```
+//!
+//! Many requests are in flight. When the stream ends, every waiting and
+//! later request fails with EIO.
+use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
+use crate::{
+    AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
+    ListxattrReply, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter, stat64, statvfs64,
+};
+use std::{
+    collections::HashMap,
+    ffi::CStr,
+    fs::File,
+    io,
+    net::Shutdown,
+    os::{fd::FromRawFd, unix::fs::FileExt, unix::net::UnixStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
 
-use crate::DynFileSystem;
-use std::os::unix::net::UnixStream;
+const ZERO: Duration = Duration::ZERO;
+const OPEN_FLAGS: u32 = (libc::O_ACCMODE | libc::O_APPEND | libc::O_TRUNC) as u32;
+const CREATE_FLAGS: u32 = OPEN_FLAGS | libc::O_EXCL as u32;
+/// The smallest page the proxy accepts: one entry with a 255-byte name.
+const MIN_PAGE: u32 = 18 + tree_proto::MAX_NAME as u32;
+
+fn err(code: i32) -> io::Error {
+    io::Error::from_raw_os_error(code)
+}
+
+#[derive(Default)]
+struct Waiting {
+    replies: HashMap<u64, SyncSender<RawReply>>,
+    closed: bool,
+}
+
+struct Shared {
+    writer: Mutex<UnixStream>,
+    waiting: Mutex<Waiting>,
+    next: AtomicU64,
+}
+
+impl Shared {
+    /// Fail every waiting request and refuse new ones.
+    fn close(&self) {
+        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        w.closed = true;
+        w.replies.clear();
+        drop(w);
+        let _ = self
+            .writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutdown(Shutdown::Both);
+    }
+
+    fn send(&self, id: u64, req: &Request) -> io::Result<()> {
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        tree_proto::write_request(&mut *w, id, req).map_err(|_| err(libc::EIO))
+    }
+
+    fn call(&self, req: &Request) -> io::Result<Reply> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = sync_channel(1);
+        {
+            let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if w.closed {
+                return Err(err(libc::EIO));
+            }
+            w.replies.insert(id, tx);
+        }
+        if let Err(e) = self.send(id, req) {
+            // A partial frame leaves the stream unusable.
+            self.close();
+            return Err(e);
+        }
+        match rx.recv() {
+            Ok(Ok(body)) => Reply::decode(req.op(), &body).map_err(|_| {
+                self.close();
+                err(libc::EIO)
+            }),
+            Ok(Err(errno)) => Err(err(errno)),
+            Err(_) => Err(err(libc::EIO)),
+        }
+    }
+
+    fn read_replies(&self, mut reader: UnixStream) {
+        while let Ok(Some((id, raw))) = tree_proto::read_reply(&mut reader) {
+            let tx = self
+                .waiting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replies
+                .remove(&id);
+            match tx {
+                Some(tx) => {
+                    let _ = tx.send(raw);
+                }
+                // A reply to no request: the stream is not the proxy's.
+                None => break,
+            }
+        }
+        self.close();
+    }
+}
 
 pub struct TreeViewFs {
-    stream: UnixStream,
+    shared: Arc<Shared>,
+    reader: Option<JoinHandle<()>>,
+    folders: u64,
 }
 
 impl TreeViewFs {
     /// Sends `HELLO` and checks the reply before it returns.
-    pub fn new(stream: UnixStream) -> std::io::Result<Self> {
-        let _ = &stream;
-        todo!("C: connect")
+    pub fn new(stream: UnixStream) -> io::Result<Self> {
+        let reader = stream.try_clone()?;
+        let shared = Arc::new(Shared {
+            writer: Mutex::new(stream),
+            waiting: Mutex::default(),
+            next: AtomicU64::new(1),
+        });
+        let thread = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("tree-view".into())
+                .spawn(move || shared.read_replies(reader))?
+        };
+        let mut view = TreeViewFs {
+            shared,
+            reader: Some(thread),
+            folders: 0,
+        };
+        match view.shared.call(&Request::Hello { version: VERSION }) {
+            Ok(Reply::Hello { folders }) => view.folders = folders,
+            Ok(_) => return Err(io::Error::other("folder proxy: wrong HELLO reply")),
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("folder proxy: HELLO failed: {e}"),
+                ));
+            }
+        }
+        Ok(view)
+    }
+
+    /// The folder count from `HELLO`.
+    pub fn folders(&self) -> u64 {
+        self.folders
+    }
+
+    fn call(&self, req: Request) -> io::Result<Reply> {
+        self.shared.call(&req)
     }
 }
 
-impl DynFileSystem for TreeViewFs {}
+impl Drop for TreeViewFs {
+    fn drop(&mut self) {
+        self.shared.close();
+        if let Some(thread) = self.reader.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn wrong() -> io::Error {
+    err(libc::EIO)
+}
+
+fn name(name: &CStr) -> Vec<u8> {
+    name.to_bytes().to_vec()
+}
+
+fn stat(a: &Attr) -> io::Result<stat64> {
+    // SAFETY: stat64 is plain integers; uid and gid stay 0.
+    let mut s: stat64 = unsafe { std::mem::zeroed() };
+    s.st_ino = a.node;
+    s.st_mode = a.mode;
+    s.st_nlink = a.nlink as _;
+    s.st_size = a.size.try_into().map_err(|_| err(libc::EOVERFLOW))?;
+    s.st_blocks = a.blocks.try_into().map_err(|_| err(libc::EOVERFLOW))?;
+    s.st_blksize = a.blksize as _;
+    s.st_atime = a.atime.sec as _;
+    s.st_atime_nsec = a.atime.nsec as _;
+    s.st_mtime = a.mtime.sec as _;
+    s.st_mtime_nsec = a.mtime.nsec as _;
+    s.st_ctime = a.ctime.sec as _;
+    s.st_ctime_nsec = a.ctime.nsec as _;
+    Ok(s)
+}
+
+fn entry(a: &Attr) -> io::Result<Entry> {
+    Ok(Entry {
+        inode: a.node,
+        generation: 0,
+        attr: stat(a)?,
+        attr_flags: 0,
+        attr_timeout: ZERO,
+        entry_timeout: ZERO,
+    })
+}
+
+fn time(sec: i64, nsec: i64) -> tree_proto::Time {
+    tree_proto::Time {
+        sec,
+        nsec: nsec.clamp(0, 999_999_999) as u32,
+    }
+}
+
+/// The `size` bytes of a WRITE request.
+fn take(r: &mut dyn ZeroCopyReader, size: usize) -> io::Result<Vec<u8>> {
+    let mut data = vec![0; size];
+    if let Some(r) = r.as_sequential_reader() {
+        r.read_exact(&mut data)?;
+        return Ok(data);
+    }
+    let file = memfd()?;
+    let mut done = 0;
+    while done < size {
+        match r.read_to(&file, size - done, done as u64)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => done += n,
+        }
+    }
+    file.read_exact_at(&mut data, 0)?;
+    Ok(data)
+}
+
+/// Put `data` in a READ reply.
+fn give(w: &mut dyn ZeroCopyWriter, data: &[u8]) -> io::Result<usize> {
+    if data.is_empty() {
+        return Ok(0);
+    }
+    if let Some(w) = w.as_sequential_writer() {
+        w.write_all(data)?;
+        return Ok(data.len());
+    }
+    let file = memfd()?;
+    file.write_all_at(data, 0)?;
+    w.write_from(&file, data.len(), 0)
+}
+
+fn memfd() -> io::Result<File> {
+    // SAFETY: static NUL-terminated name; the new fd is ours.
+    let fd = unsafe { libc::memfd_create(c"tree-view".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: memfd_create gave us this fresh descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+impl DynFileSystem for TreeViewFs {
+    fn init(&self, _: FsOptions) -> io::Result<FsOptions> {
+        Ok(FsOptions::AUTO_INVAL_DATA)
+    }
+
+    fn destroy(&self) {}
+
+    fn lookup(&self, _: Context, parent: u64, n: &CStr) -> io::Result<Entry> {
+        match self.call(Request::Lookup {
+            parent,
+            name: name(n),
+        })? {
+            Reply::Entry(a) => entry(&a),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn forget(&self, _: Context, node: u64, count: u64) {
+        if node == TOP {
+            return;
+        }
+        let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
+        if self
+            .shared
+            .send(id, &Request::Forget { node, count })
+            .is_err()
+        {
+            self.shared.close();
+        }
+    }
+
+    fn getattr(&self, _: Context, node: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
+        match self.call(Request::Getattr { node })? {
+            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn setattr(
+        &self,
+        _: Context,
+        node: u64,
+        attr: stat64,
+        _: Option<u64>,
+        valid: SetattrValid,
+    ) -> io::Result<(stat64, Duration)> {
+        use tree_proto::set;
+        if valid.intersects(SetattrValid::UID | SetattrValid::GID) {
+            return Err(err(libc::EPERM));
+        }
+        let mut bits = 0;
+        for (fuse, ours) in [
+            (SetattrValid::MODE, set::MODE),
+            (SetattrValid::SIZE, set::SIZE),
+            (SetattrValid::ATIME, set::ATIME),
+            (SetattrValid::MTIME, set::MTIME),
+            (SetattrValid::ATIME_NOW, set::ATIME_NOW),
+            (SetattrValid::MTIME_NOW, set::MTIME_NOW),
+        ] {
+            if valid.contains(fuse) {
+                bits |= ours;
+            }
+        }
+        let req = Request::Setattr {
+            node,
+            valid: bits,
+            mode: attr.st_mode & 0o7777,
+            size: if bits & set::SIZE != 0 {
+                attr.st_size.try_into().map_err(|_| err(libc::EINVAL))?
+            } else {
+                0
+            },
+            atime: time(attr.st_atime, attr.st_atime_nsec),
+            mtime: time(attr.st_mtime, attr.st_mtime_nsec),
+        };
+        match self.call(req)? {
+            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn readlink(&self, _: Context, _: u64) -> io::Result<Vec<u8>> {
+        // The proxy shows no symlink.
+        Err(err(libc::EINVAL))
+    }
+
+    fn symlink(&self, _: Context, _: &CStr, _: u64, _: &CStr, _: Extensions) -> io::Result<Entry> {
+        Err(err(libc::EPERM))
+    }
+
+    fn mknod(
+        &self,
+        _: Context,
+        _: u64,
+        _: &CStr,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        Err(err(libc::EPERM))
+    }
+
+    fn mkdir(
+        &self,
+        _: Context,
+        parent: u64,
+        n: &CStr,
+        mode: u32,
+        umask: u32,
+        _: Extensions,
+    ) -> io::Result<Entry> {
+        match self.call(Request::Mkdir {
+            parent,
+            mode: mode & !umask & 0o7777,
+            name: name(n),
+        })? {
+            Reply::Entry(a) => entry(&a),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn unlink(&self, _: Context, parent: u64, n: &CStr) -> io::Result<()> {
+        match self.call(Request::Unlink {
+            parent,
+            name: name(n),
+        })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn rmdir(&self, _: Context, parent: u64, n: &CStr) -> io::Result<()> {
+        match self.call(Request::Rmdir {
+            parent,
+            name: name(n),
+        })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn rename(
+        &self,
+        _: Context,
+        old_parent: u64,
+        old: &CStr,
+        new_parent: u64,
+        new: &CStr,
+        flags: u32,
+    ) -> io::Result<()> {
+        if flags & !(tree_proto::RENAME_NOREPLACE | tree_proto::RENAME_EXCHANGE) != 0 {
+            return Err(err(libc::EINVAL));
+        }
+        match self.call(Request::Rename {
+            old_parent,
+            new_parent,
+            flags,
+            old_name: name(old),
+            new_name: name(new),
+        })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn link(&self, _: Context, _: u64, _: u64, _: &CStr) -> io::Result<Entry> {
+        Err(err(libc::EPERM))
+    }
+
+    fn open(
+        &self,
+        _: Context,
+        node: u64,
+        _: bool,
+        flags: u32,
+    ) -> io::Result<(Option<u64>, OpenOptions)> {
+        match self.call(Request::Open {
+            node,
+            flags: flags & OPEN_FLAGS,
+        })? {
+            Reply::Handle(h) => Ok((Some(h), OpenOptions::empty())),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn create(
+        &self,
+        _: Context,
+        parent: u64,
+        n: &CStr,
+        mode: u32,
+        _: bool,
+        flags: u32,
+        umask: u32,
+        _: Extensions,
+    ) -> io::Result<(Entry, Option<u64>, OpenOptions)> {
+        match self.call(Request::Create {
+            parent,
+            mode: mode & !umask & 0o7777,
+            flags: flags & CREATE_FLAGS,
+            name: name(n),
+        })? {
+            Reply::Created(a, h) => Ok((entry(&a)?, Some(h), OpenOptions::empty())),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn read(
+        &self,
+        _: Context,
+        _: u64,
+        handle: u64,
+        w: &mut dyn ZeroCopyWriter,
+        size: u32,
+        offset: u64,
+        _: Option<u64>,
+        _: u32,
+    ) -> io::Result<usize> {
+        let size = size.min(tree_proto::MAX_DATA as u32);
+        match self.call(Request::Read {
+            handle,
+            offset,
+            size,
+        })? {
+            Reply::Data(data) if data.len() <= size as usize => give(w, &data),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn write(
+        &self,
+        _: Context,
+        _: u64,
+        handle: u64,
+        r: &mut dyn ZeroCopyReader,
+        size: u32,
+        offset: u64,
+        _: Option<u64>,
+        _: bool,
+        _: bool,
+        _: u32,
+    ) -> io::Result<usize> {
+        if size as usize > tree_proto::MAX_DATA {
+            return Err(err(libc::EINVAL));
+        }
+        let data = take(r, size as usize)?;
+        match self.call(Request::Write {
+            handle,
+            offset,
+            data,
+        })? {
+            Reply::Written(n) if n <= size => Ok(n as usize),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn flush(&self, _: Context, _: u64, _: u64, _: u64) -> io::Result<()> {
+        // Write-through: nothing waits here.
+        Ok(())
+    }
+
+    fn fsync(&self, _: Context, _: u64, datasync: bool, handle: u64) -> io::Result<()> {
+        match self.call(Request::Fsync { handle, datasync })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn fallocate(&self, _: Context, _: u64, _: u64, _: u32, _: u64, _: u64) -> io::Result<()> {
+        Err(err(libc::EOPNOTSUPP))
+    }
+
+    fn release(
+        &self,
+        _: Context,
+        _: u64,
+        _: u32,
+        handle: u64,
+        _: bool,
+        _: bool,
+        _: Option<u64>,
+    ) -> io::Result<()> {
+        match self.call(Request::Release { handle })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn statfs(&self, _: Context, node: u64) -> io::Result<statvfs64> {
+        let Reply::Statfs(s) = self.call(Request::Statfs { node })? else {
+            return Err(wrong());
+        };
+        // SAFETY: statvfs64 is plain integers.
+        let mut out: statvfs64 = unsafe { std::mem::zeroed() };
+        out.f_bsize = s.bsize as _;
+        out.f_frsize = s.frsize as _;
+        out.f_blocks = s.blocks as _;
+        out.f_bfree = s.bfree as _;
+        out.f_bavail = s.bavail as _;
+        out.f_files = s.files as _;
+        out.f_ffree = s.ffree as _;
+        out.f_favail = s.ffree as _;
+        out.f_namemax = s.namelen as _;
+        Ok(out)
+    }
+
+    fn setxattr(&self, _: Context, _: u64, _: &CStr, _: &[u8], _: u32) -> io::Result<()> {
+        Err(err(libc::ENOTSUP))
+    }
+
+    fn getxattr(&self, _: Context, _: u64, _: &CStr, _: u32) -> io::Result<GetxattrReply> {
+        Err(err(libc::ENOTSUP))
+    }
+
+    fn listxattr(&self, _: Context, _: u64, _: u32) -> io::Result<ListxattrReply> {
+        Err(err(libc::ENOTSUP))
+    }
+
+    fn removexattr(&self, _: Context, _: u64, _: &CStr) -> io::Result<()> {
+        Err(err(libc::ENOTSUP))
+    }
+
+    fn opendir(&self, _: Context, node: u64, _: u32) -> io::Result<(Option<u64>, OpenOptions)> {
+        match self.call(Request::Opendir { node })? {
+            Reply::Handle(h) => Ok((Some(h), OpenOptions::empty())),
+            _ => Err(wrong()),
+        }
+    }
+
+    fn readdir_for_each(
+        &self,
+        _: Context,
+        _: u64,
+        handle: u64,
+        size: u32,
+        offset: u64,
+        add: &mut AddDirEntry<'_>,
+    ) -> io::Result<()> {
+        let max = size.clamp(MIN_PAGE, tree_proto::MAX_DIR_PAGE as u32);
+        let Reply::Dir(entries) = self.call(Request::Readdir {
+            handle,
+            cookie: offset,
+            max,
+        })?
+        else {
+            return Err(wrong());
+        };
+        for e in &entries {
+            let added = add(DirEntry {
+                ino: e.ino,
+                offset: e.next,
+                type_: e.kind as u32,
+                name: &e.name,
+            })?;
+            // A full buffer: the next READDIR starts at the last added cookie.
+            if added == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn fsyncdir(&self, _: Context, _: u64, _: bool, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn releasedir(&self, _: Context, _: u64, _: u32, handle: u64) -> io::Result<()> {
+        match self.call(Request::Releasedir { handle })? {
+            Reply::Empty => Ok(()),
+            _ => Err(wrong()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

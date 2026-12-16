@@ -1,7 +1,7 @@
 use super::*;
 use crate::folder_proxy::MAX_NODES;
 use std::collections::BTreeSet;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 fn tree(folders: &[(&Path, bool)]) -> Tree {
@@ -199,4 +199,49 @@ fn a_host_rename_out_stales_the_node_and_its_handles() {
     assert_eq!(getattr(&t, f.node), Err(errno::STALE));
     assert_eq!(open(&t, f.node, 0), Err(errno::STALE));
     assert_eq!(lookup(&t, dir.node, b"f"), Err(errno::STALE));
+}
+
+/// Whether `act` closes a write open of `path` (IN_CLOSE_WRITE).
+fn closed_after_write(path: &Path, act: impl FnOnce()) -> bool {
+    // SAFETY: plain inotify calls on our own descriptor.
+    unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        assert!(fd >= 0);
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE) >= 0);
+        act();
+        let mut buf = [0u8; 256];
+        let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+        libc::close(fd);
+        n > 0
+    }
+}
+
+#[test]
+fn a_refused_write_open_never_opens_the_host_file_for_write() {
+    let d = tempfile::tempdir().unwrap();
+    let (ro, rw) = (d.path().join("ro"), d.path().join("rw"));
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::create_dir(&rw).unwrap();
+    std::fs::write(ro.join("locked"), b"x").unwrap();
+    std::fs::set_permissions(ro.join("locked"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::write(rw.join("a"), b"shared").unwrap();
+    std::fs::hard_link(rw.join("a"), d.path().join("outside")).unwrap();
+    let t = tree(&[(&ro, true), (&rw, false)]);
+    let locked = lookup_path(&t, "0", "locked");
+    let shared = lookup_path(&t, "1", "a");
+    let wr = libc::O_WRONLY as u32;
+    let trunc = (libc::O_RDONLY | libc::O_TRUNC) as u32;
+    // A 0444 file in a read-only folder: EROFS, not the host's EACCES.
+    assert_eq!(open(&t, locked.node, wr), Err(errno::READ_ONLY));
+    for flags in [wr, trunc, libc::O_RDWR as u32] {
+        let wrote = closed_after_write(&d.path().join("outside"), || {
+            assert_eq!(open(&t, shared.node, flags), Err(errno::SHARED_FILE));
+        });
+        assert!(
+            !wrote,
+            "flags {flags:#o}: the shared inode was opened for write"
+        );
+    }
+    assert_eq!(std::fs::read(d.path().join("outside")).unwrap(), b"shared");
 }
