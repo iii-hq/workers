@@ -212,6 +212,8 @@ export default function AcpSignInTerminal({
     }
 
     const entered = () => {
+      // xterm's own report came before the claim and was not sent.
+      if (!answers() && t.modes.sendFocusMode) typed += '\x1b[I'
       claim()
       if (!region) return
       region.textContent = ''

@@ -168,6 +168,10 @@ describe('the sign-in terminal with xterm', () => {
     textarea?.blur()
     await take(17, 'y', 'w2')
     expect(sent.inputs).toHaveLength(before)
+    // Coming back does, and the program hears of it.
+    textarea?.focus()
+    await take(18, 'z', 'w2')
+    expect(sent.inputs.slice(before)).toEqual([{ data: '\x1b[I', owner: 'w1' }])
   })
 
   it('answers nothing in the kept output a reset writes again', async () => {

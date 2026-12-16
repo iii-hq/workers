@@ -113,8 +113,8 @@ mod pty {
                         // SAFETY: one pollfd, on a descriptor this thread owns.
                         let found = unsafe { libc::poll(&mut ready, 1, 1000) };
                         let woken = || Error::last_os_error().kind() == ErrorKind::Interrupted;
-                        // Any other failure reads: a system whose poll takes no
-                        // terminal waits there, as long as it must.
+                        // Anything else reads, also where poll takes no terminal:
+                        // there the read waits as long as it must.
                         if found == 0 || (found < 0 && woken()) {
                             continue;
                         }
