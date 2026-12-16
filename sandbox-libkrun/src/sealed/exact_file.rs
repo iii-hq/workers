@@ -11,13 +11,83 @@ mod host;
 pub(crate) use client::Client;
 pub(crate) use host::Owner;
 
-/// Raise this process's soft `RLIMIT_NOFILE` for `files` exact files (a pin
-/// and an owner copy each). Refuses when the hard limit is below
-/// `2 * files + 256`.
-#[allow(dead_code)] // TODO(A)
-pub(crate) fn reserve_descriptors(_files: usize) -> std::io::Result<()> {
-    todo!("A: raise the soft limit or refuse")
+/// Raise this process's soft `RLIMIT_NOFILE` to its hard limit before the
+/// pins of `files` exact files. The manager holds a pin and an owner copy of
+/// each, so the run needs `2 * files + 256` descriptors: refuses, before any
+/// pin, when the hard limit is lower. The error text is the typed
+/// `BoundaryUnavailable` refusal.
+#[allow(dead_code)] // Integration: `pin_grants` calls it before the pins.
+pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let soft = raised(limit.rlim_cur, limit.rlim_max, files)?;
+    if soft != limit.rlim_cur {
+        limit.rlim_cur = soft;
+        // SAFETY: setrlimit reads one rlimit we own.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The new soft limit (the hard one), or the refusal.
+fn raised(soft: u64, hard: u64, files: usize) -> std::io::Result<u64> {
+    let need = (files as u64).saturating_mul(2).saturating_add(256);
+    if hard < need {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "sealed exact files need {need} open descriptors (2 per file + 256); \
+                 the host's hard RLIMIT_NOFILE is {hard}"
+            ),
+        ));
+    }
+    Ok(soft.max(hard))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    #[test]
+    fn the_soft_limit_rises_to_the_hard_one_or_the_run_is_refused() {
+        // The many-files lane: soft 1024, a hard limit well above the need.
+        assert_eq!(raised(1024, 524288, 1024).unwrap(), 524288);
+        assert_eq!(raised(1024, 2304, 1024).unwrap(), 2304);
+        assert_eq!(raised(4096, 4096, 1).unwrap(), 4096);
+        // A hard 1024 still serves 384 files, never 385.
+        assert_eq!(raised(1024, 1024, 384).unwrap(), 1024);
+        let refused = raised(1024, 1024, 385).unwrap_err();
+        assert!(refused.to_string().contains("RLIMIT_NOFILE"), "{refused}");
+        assert!(raised(1024, 2303, 1024).is_err());
+        // This process: the soft limit is the hard one afterwards.
+        let mut before = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit we own.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) },
+            0
+        );
+        if before.rlim_max >= 2 * 1024 + 256 {
+            reserve_descriptors(1024).unwrap();
+            let mut after = before;
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) },
+                0
+            );
+            assert_eq!(after.rlim_cur, before.rlim_max);
+        }
+    }
+}

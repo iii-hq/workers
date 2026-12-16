@@ -139,7 +139,11 @@ fn exercise(fail_at: Option<&'static str>, release: bool) -> Vec<&'static str> {
         install_and_wait(
             guest,
             ID,
-            |slot| enter(if slot.file { "file" } else { "directory" }),
+            |slots: &[MountSpec]| {
+                slots
+                    .iter()
+                    .try_for_each(|slot| enter(if slot.file { "file" } else { "directory" }))
+            },
             || {
                 enter("workspace")
                     .map_err(|e| (InstallRefusal::Workspace, InitError::Sealed(e)))?;
@@ -225,7 +229,7 @@ fn virtio_zero_is_transient_only_before_the_first_plan_byte() {
             Ok(())
         }
     }
-    let plan = format!(r#"["iii.seal/1","{ID}",[]]"#);
+    let plan = format!(r#"["iii.seal/3","{ID}",0]"#);
     let header = (plan.len() as u32).to_be_bytes();
     let stream = |chunks, duration| Deadline {
         file: Script(chunks),

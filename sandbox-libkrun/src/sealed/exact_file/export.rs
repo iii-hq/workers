@@ -10,9 +10,15 @@ use iii_filesystem::{
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 
 const ROOT: u64 = 1;
+/// The old one-file export's leaf, and entry 0 of the set.
 const LEAF: u64 = 2;
 
+fn errno(code: i32) -> io::Error {
+    io::Error::from_raw_os_error(code)
+}
+
 impl Client {
+    // Remove at integration with `Export`: `confined.rs` (B) still calls it.
     pub(crate) fn export(self: &Arc<Self>, index: usize) -> io::Result<Box<dyn DynFileSystem>> {
         let slot = self.slot(index)?;
         slot.size()?; // Round trip for this generation, slot and immutable mode.
@@ -21,12 +27,154 @@ impl Client {
     /// The one `files` device: root inode 1 (0555, lookup only), entry
     /// `"{i}"` is slot `i` at inode `i + 2`, in its own mode. Confirms every
     /// slot before it returns.
-    #[allow(dead_code)] // TODO(A): replaces `export`.
     pub(crate) fn export_set(self: &Arc<Self>) -> io::Result<Box<dyn DynFileSystem>> {
-        todo!("A: one DynFileSystem for every slot")
+        if self.len() == 0 {
+            return Err(errno(libc::EINVAL));
+        }
+        let slots = (0..self.len())
+            .map(|i| {
+                let slot = self.slot(i)?;
+                slot.size()?; // This generation, slot and immutable mode.
+                Ok(slot)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Box::new(ExportSet(slots)))
     }
 }
 
+/// Every slot of one generation under one root. No listing: a name is
+/// found only by lookup, as the canonical decimal of its index.
+struct ExportSet(Vec<Slot>);
+impl ExportSet {
+    fn entry(&self, ino: u64) -> Option<&Slot> {
+        let i = usize::try_from(ino.checked_sub(LEAF)?).ok()?;
+        self.0.get(i)
+    }
+    fn index(&self, name: &CStr) -> Option<usize> {
+        let name = name.to_str().ok()?;
+        let canonical = name == "0" || !name.starts_with('0');
+        let digits = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
+        let i: usize = (canonical && digits).then(|| name.parse().ok())??;
+        (i < self.0.len()).then_some(i)
+    }
+    fn attr(&self, ino: u64) -> io::Result<stat64> {
+        // SAFETY: stat64 is a plain C aggregate; no host metadata is forwarded.
+        let mut stat: stat64 = unsafe { std::mem::zeroed() };
+        if ino == ROOT {
+            self.0[0].size()?; // The lane is still live for this generation.
+            stat.st_mode = libc::S_IFDIR | 0o555;
+            stat.st_nlink = 2;
+        } else {
+            let slot = self.entry(ino).ok_or_else(|| errno(libc::ENOENT))?;
+            stat.st_size = slot
+                .size()?
+                .try_into()
+                .map_err(|_| errno(libc::EOVERFLOW))?;
+            stat.st_mode = libc::S_IFREG | if slot.read_only() { 0o444 } else { 0o666 };
+            stat.st_nlink = 1;
+        }
+        stat.st_ino = ino;
+        Ok(stat)
+    }
+}
+
+impl DynFileSystem for ExportSet {
+    fn getattr(&self, _: Context, ino: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
+        Ok((self.attr(ino)?, Duration::ZERO))
+    }
+    fn lookup(&self, _: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
+        let i = (parent == ROOT)
+            .then(|| self.index(name))
+            .flatten()
+            .ok_or_else(|| errno(libc::ENOENT))?;
+        let inode = LEAF + i as u64;
+        Ok(Entry {
+            inode,
+            generation: 0,
+            attr: self.attr(inode)?,
+            attr_flags: 0,
+            attr_timeout: Duration::ZERO,
+            entry_timeout: Duration::ZERO,
+        })
+    }
+    fn open(
+        &self,
+        _: Context,
+        ino: u64,
+        kill_priv: bool,
+        flags: u32,
+    ) -> io::Result<(Option<u64>, OpenOptions)> {
+        let slot = self.entry(ino).ok_or_else(|| errno(libc::ENOENT))?;
+        if kill_priv {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        Ok((Some(slot.open(flags)?), OpenOptions::DIRECT_IO))
+    }
+    fn read(
+        &self,
+        _: Context,
+        ino: u64,
+        handle: u64,
+        out: &mut dyn ZeroCopyWriter,
+        size: u32,
+        offset: u64,
+        _: Option<u64>,
+        _: u32,
+    ) -> io::Result<usize> {
+        let slot = self.entry(ino).ok_or_else(|| errno(libc::EBADF))?;
+        let sink = out
+            .as_sequential_writer()
+            .ok_or_else(|| errno(libc::EOPNOTSUPP))?;
+        // The slot validates the terminal count against the u32 request.
+        Ok(slot.read_into(handle, offset, size.into(), sink)? as usize)
+    }
+    fn write(
+        &self,
+        _: Context,
+        ino: u64,
+        handle: u64,
+        input: &mut dyn ZeroCopyReader,
+        size: u32,
+        offset: u64,
+        _: Option<u64>,
+        delayed: bool,
+        _kill_priv: bool,
+        _: u32,
+    ) -> io::Result<usize> {
+        let slot = self.entry(ino).ok_or_else(|| errno(libc::EBADF))?;
+        if slot.read_only() {
+            return Err(errno(libc::EROFS));
+        }
+        // Linux sets kill_priv on every direct write by a caller without
+        // CAP_FSETID, so it is the normal case. The host applies the rule.
+        if delayed {
+            return Err(errno(libc::EOPNOTSUPP));
+        }
+        let source = input
+            .as_sequential_reader()
+            .ok_or_else(|| errno(libc::EOPNOTSUPP))?;
+        Ok(slot.write_from(handle, offset, size.into(), source)? as usize)
+    }
+    fn release(
+        &self,
+        _: Context,
+        ino: u64,
+        _: u32,
+        handle: u64,
+        _: bool,
+        _: bool,
+        _: Option<u64>,
+    ) -> io::Result<()> {
+        self.entry(ino)
+            .ok_or_else(|| errno(libc::EBADF))?
+            .release(handle)
+    }
+    fn opendir(&self, _: Context, _: u64, _: u32) -> io::Result<(Option<u64>, OpenOptions)> {
+        Err(errno(libc::EOPNOTSUPP))
+    }
+}
+
+// Remove at integration with `Client::export`.
 struct Export(Slot);
 impl Export {
     fn attr(&self, ino: u64) -> io::Result<stat64> {
@@ -188,7 +336,7 @@ mod tests {
         let g = [42; 32];
         let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
         let client = Client::new(g, ends, vec![GrantMode::ReadWrite])?;
-        let fs = client.export(0)?;
+        let fs = client.export_set()?;
         let ctx = Context {
             uid: 1000,
             gid: 1000,
@@ -219,14 +367,143 @@ mod tests {
         fs.release(ctx, LEAF, 2, h, false, false, None)?;
         owner.revoke()?;
         owner.drain()?;
+        // The owner's hello states read-only: a read-write claim never
+        // becomes a client.
         let (owner, ends) = Owner::new(g, vec![(file, GrantMode::ReadOnly)])?;
-        assert!(
-            Client::new(g, ends, vec![GrantMode::ReadWrite])?
-                .export(0)
-                .is_err()
+        let claimed = Client::new(g, ends, vec![GrantMode::ReadWrite]);
+        assert_eq!(
+            claimed.err().and_then(|e| e.raw_os_error()),
+            Some(libc::EACCES)
         );
         owner.revoke()?;
         owner.drain()
+    }
+
+    fn ctx() -> Context {
+        Context {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        }
+    }
+    fn code<T>(r: io::Result<T>) -> Option<i32> {
+        r.err().and_then(|e| e.raw_os_error())
+    }
+
+    /// The many-files lane: 1024 slots, read-write iff `i % 64 == 0`. Each
+    /// entry is found by its decimal name only, at inode `i + 2`, in its
+    /// own mode, and reads its own file.
+    #[test]
+    fn one_export_serves_every_slot_by_its_decimal_name() -> io::Result<()> {
+        use iii_supervisor::sealed_gate::entry_name;
+        const MANY: usize = 1024;
+        crate::sealed::exact_file::reserve_descriptors(MANY)?;
+        let mode = |i: usize| {
+            if i.is_multiple_of(64) {
+                GrantMode::ReadWrite
+            } else {
+                GrantMode::ReadOnly
+            }
+        };
+        let files = (0..MANY)
+            .map(|i| {
+                let file = tempfile::tempfile()?;
+                file.write_all_at(format!("file {i}").as_bytes(), 0)?;
+                Ok((file, mode(i)))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let g = [3; 32];
+        let (owner, ends) = Owner::new(g, files)?;
+        let fs = Client::new(g, ends, (0..MANY).map(mode).collect())?.export_set()?;
+        let root = fs.getattr(ctx(), ROOT, None)?.0;
+        assert_eq!(root.st_mode, libc::S_IFDIR | 0o555);
+        assert_eq!(code(fs.opendir(ctx(), ROOT, 0)), Some(libc::EOPNOTSUPP));
+        for i in 0..MANY {
+            let name = std::ffi::CString::new(entry_name(i as u32)).unwrap();
+            let entry = fs.lookup(ctx(), ROOT, &name)?;
+            let ino = i as u64 + 2;
+            assert_eq!(entry.inode, ino);
+            let perm = if i % 64 == 0 { 0o666 } else { 0o444 };
+            assert_eq!(entry.attr.st_mode, libc::S_IFREG | perm, "{i}");
+            assert_eq!(entry.attr_timeout, Duration::ZERO);
+            assert_eq!(entry.entry_timeout, Duration::ZERO);
+            let h = fs.open(ctx(), ino, false, 0)?.0.unwrap();
+            let mut out = Out(Vec::new());
+            fs.read(ctx(), ino, h, &mut out, 64, 0, None, 0)?;
+            assert_eq!(out.0, format!("file {i}").as_bytes());
+            fs.release(ctx(), ino, 0, h, false, false, None)?;
+        }
+        // Only canonical names of existing slots, only under the root.
+        for name in [
+            c"1024",
+            c"01",
+            c"00",
+            c"+1",
+            c"-1",
+            c" 1",
+            c"1 ",
+            c"",
+            c"file",
+            c"0x1",
+            c"99999999999999999999",
+        ] {
+            assert_eq!(
+                code(fs.lookup(ctx(), ROOT, name)),
+                Some(libc::ENOENT),
+                "{name:?}"
+            );
+        }
+        assert_eq!(code(fs.lookup(ctx(), 2, c"0")), Some(libc::ENOENT));
+        for ino in [0, 1026, u64::MAX] {
+            assert_eq!(code(fs.getattr(ctx(), ino, None)), Some(libc::ENOENT));
+            assert_eq!(code(fs.open(ctx(), ino, false, 0)), Some(libc::ENOENT));
+        }
+        // A read-only entry refuses a write open and a write.
+        assert_eq!(code(fs.open(ctx(), 3, false, 2)), Some(libc::EROFS));
+        let h = fs.open(ctx(), 3, false, 0)?.0.unwrap();
+        let write = fs.write(ctx(), 3, h, &mut In(b"x"), 1, 0, None, false, true, 0);
+        assert_eq!(code(write), Some(libc::EROFS));
+        // A handle of one entry is no handle of another.
+        let mut out = Out(Vec::new());
+        assert!(fs.read(ctx(), 4, h, &mut out, 1, 0, None, 0).is_err());
+        fs.release(ctx(), 3, 0, h, false, false, None)?;
+        // A read-write entry writes its own file.
+        let h = fs.open(ctx(), 2 + 64, false, 2)?.0.unwrap();
+        assert_eq!(
+            fs.write(ctx(), 66, h, &mut In(b"F"), 1, 0, None, false, true, 2)?,
+            1
+        );
+        let mut out = Out(Vec::new());
+        fs.read(ctx(), 66, h, &mut out, 64, 0, None, 0)?;
+        assert_eq!(out.0, b"File 64");
+        fs.release(ctx(), 66, 2, h, false, false, None)?;
+        owner.revoke()?;
+        assert!(fs.getattr(ctx(), ROOT, None).is_err());
+        owner.drain()
+    }
+
+    /// The set confirms every slot: one wrong mode or a slot the owner does
+    /// not hold refuses the whole export.
+    #[test]
+    fn the_export_set_confirms_every_slot_before_it_serves() -> io::Result<()> {
+        use GrantMode::{ReadOnly, ReadWrite};
+        let g = [4; 32];
+        for (granted, claimed) in [
+            (vec![ReadOnly, ReadOnly], vec![ReadOnly, ReadWrite]),
+            (vec![ReadOnly], vec![ReadOnly, ReadOnly]),
+            (vec![], vec![]),
+        ] {
+            let files = granted
+                .iter()
+                .map(|&m| Ok((tempfile::tempfile()?, m)))
+                .collect::<io::Result<Vec<_>>>()?;
+            let (owner, ends) = Owner::new(g, files)?;
+            let served = Client::new(g, ends, claimed.clone()).and_then(|c| c.export_set());
+            assert!(served.is_err(), "{granted:?} {claimed:?}");
+            owner.revoke()?;
+            owner.drain()?;
+        }
+        Ok(())
     }
 
     /// The R7 exact-files order: the host renames `b` and creates a new `b`,
@@ -244,7 +521,7 @@ mod tests {
         let held = OpenOptions::new().read(true).write(true).open(&path)?;
         let g = [7; 32];
         let (owner, ends) = Owner::new(g, vec![(held.try_clone()?, GrantMode::ReadWrite)])?;
-        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export(0)?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
         let ctx = Context {
             uid: 1000,
             gid: 1000,
@@ -297,7 +574,7 @@ mod tests {
         file.set_permissions(std::fs::Permissions::from_mode(0o2660))?;
         let g = [8; 32];
         let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
-        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export(0)?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
         let ctx = Context {
             uid: 1000,
             gid: 1000,
