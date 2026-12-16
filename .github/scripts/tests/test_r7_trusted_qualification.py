@@ -33,10 +33,11 @@ CASES = {
     ('aarch64', 'many-folders'): ('40 folders (jail)', 'ubuntu-24.04-arm'),
     ('x86_64', 'mixed'): ('Mixed folders and files (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'mixed'): ('Mixed folders and files (jail)', 'ubuntu-24.04-arm'),
+    ('aarch64', 'jail-build'): ('Jail build (jail)', 'ubuntu-24.04-arm'),
 }
 # Host folders below /srv/r7-tree (accept.sh); the rest has only exact files.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
-EXACT_LANES = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
+EXACT_LANES = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 JAIL_TEXT = '''# Written by `iii-jail install`. Lets the iii sandbox launcher create a
 # user namespace and keep its capabilities there.
 abi <abi/4.0>,
@@ -101,7 +102,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(exact.returncode, 0, exact.stderr)
         common = exact.stdout.splitlines()
         self.assertEqual(len(common), len(set(common)))
-        for package in ('musl-tools', 'libnss-resolve', 'python3', 'build-essential'):
+        # busybox-static: the jail-build lane's offline base image.
+        for package in ('musl-tools', 'libnss-resolve', 'python3', 'build-essential', 'busybox-static'):
             self.assertIn(package, common)
         # The product serves FUSE itself: no lane installs fuse3 (fusermount3).
         self.assertFalse([p for p in common if 'fuse' in p])

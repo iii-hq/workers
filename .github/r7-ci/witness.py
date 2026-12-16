@@ -40,12 +40,13 @@ PEER_NAMES = frozenset(PEER_STEPS.values())
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail. The
 # rest run on both: host folders (tree-ro, tree-rw, big-file, many-folders),
 # FILES exact files (many-files), and folders with exact files (mixed).
+# jail-build: exact-ro, on an image the harness built in a jail first.
 BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': ('aarch64',),
              'tree-ro': BOTH, 'tree-rw': BOTH, 'big-file': BOTH, 'many-files': BOTH, 'many-folders': BOTH,
-             'mixed': BOTH}
+             'mixed': BOTH, 'jail-build': ('aarch64',)}
 # The scenarios with a private exact project (execute.py makes it).
-EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
+EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 # The scenarios with host folders below TREE (Trees builds them before the
 # harness starts). OUTSIDE is never granted; only tree-ro and tree-rw put
 # files there, and the harness gets R7_OUTSIDE only on those.
@@ -831,7 +832,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         mark(74)  # Scenario effects and negative controls.
         kept = []  # (fd, bytes) of the exact project, checked again after stop
         expected = None  # an RW folder's tree after the peer's changes
-        if scenario == 'exact-ro':
+        if scenario in ('exact-ro', 'jail-build'):
             # The peer reads B and is refused every write. The host then
             # replaces B by name and writes new bytes into the original B
             # through its own descriptor: the peer's second read must return

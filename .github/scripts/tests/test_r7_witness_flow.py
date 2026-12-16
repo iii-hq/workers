@@ -65,8 +65,8 @@ class Flow(unittest.TestCase):
         # 'copy': the bytes of the first read, 'by-name': the replacement),
         # or 'mode' / 'mode-after-stop': a changed mode of the granted B.
         deadline = time.monotonic() + 5
-        read_only = scenario == 'exact-ro'
-        jail = scenario in ('exact-ro', 'exact-rw')
+        read_only = scenario in ('exact-ro', 'jail-build')
+        jail = scenario in ('exact-ro', 'exact-rw', 'jail-build')
         boundary, machine = ('jail', 'aarch64') if jail else ('vm', 'x86_64')
         failures = []
         self.phases, self.steps = [], []
@@ -307,6 +307,14 @@ class Flow(unittest.TestCase):
                                       'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
                                       'drain', 'unchanged-after-stop'])
 
+    def test_the_jail_build_lane_is_the_read_only_flow(self):
+        # The harness builds the image in a jail before placement; the
+        # verifier sees the exact-ro run.
+        self.flow('jail-build')
+        self.assertEqual(self.steps, ['unchanged-held-b', 'unchanged-replacement', 'unchanged-a',
+                                      'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
+                                      'drain', 'unchanged-after-stop'])
+
     def test_a_read_only_b_read_by_name_or_from_a_copy_is_not_evidence(self):
         for tamper, message in [('first-b', 'peer did not observe original RO file'),
                                 ('by-name', 'peer did not read the granted object again'),
@@ -342,6 +350,7 @@ class Flow(unittest.TestCase):
                                    'SEALED_TEST_PEER'), 'x')
         for scenario, placed, folders in [('exact-files', True, False), ('exact-ro', True, False),
                                           ('exact-rw', True, False), ('many-files', True, False),
+                                          ('jail-build', True, False),
                                           ('mixed', True, True), ('tree-ro', False, True), ('tree-rw', False, True),
                                           ('big-file', False, True), ('many-folders', False, True),
                                           ('live-folder', None, None), ('multi-folder', None, None),
