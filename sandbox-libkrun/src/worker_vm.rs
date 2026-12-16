@@ -156,6 +156,10 @@ pub struct WorkerVmState {
     claims: Mutex<()>,
     #[cfg(target_os = "linux")]
     project_placement: Option<File>,
+    /// The exact files' project when it is not `roots[0]` (a mixed run).
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code)] // TODO(B): pin_grants reads it.
+    exact_root: Option<PathBuf>,
     #[cfg(target_os = "linux")]
     folder_provider: Option<crate::folder_host::client::Enrollment>,
     seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
@@ -233,6 +237,8 @@ impl WorkerVms {
                 claims: Mutex::default(),
                 #[cfg(target_os = "linux")]
                 project_placement: None,
+                #[cfg(target_os = "linux")]
+                exact_root: None,
                 #[cfg(target_os = "linux")]
                 folder_provider: None,
                 seal_notices: tokio::sync::broadcast::channel(64).0,

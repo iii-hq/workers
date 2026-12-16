@@ -107,6 +107,15 @@ impl VerifiedFolder {
         let (lease, _) = self.grant.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         handoff::filtered::send(&socket, run, &[(&self.guest_path, lease)])
     }
+    /// F6: every folder's endpoint in one `FRV2` datagram, in plan order.
+    #[allow(dead_code)] // TODO(C): replaces `send`.
+    pub(super) fn send_all(
+        _folders: &[VerifiedFolder],
+        _socket: &std::os::unix::net::UnixDatagram,
+        _run: &SealRun,
+    ) -> io::Result<()> {
+        todo!("C: FRV2 for every folder")
+    }
     pub(super) fn invalidate(&self) -> io::Result<()> {
         self.grant
             .as_ref()
@@ -156,6 +165,26 @@ impl WorkerVms {
         }
         self.project_placement = Some(project);
         Ok(self)
+    }
+
+    /// F10b: the exact project `root`, held as `project`, apart from the
+    /// source root. Requires the identity of `project` to equal that of `root`.
+    #[allow(dead_code)] // TODO(C)
+    pub(crate) fn with_exact_placement(self, _project: File, _root: PathBuf) -> io::Result<Self> {
+        todo!("C: set project_placement and exact_root")
+    }
+
+    /// F12: one run with the publisher folders `labels`, in order, and any
+    /// exact files of the mediated lane.
+    #[allow(dead_code)] // TODO(C)
+    pub(crate) async fn private_grants_session(
+        &self,
+        _req: WorkerStartSealedRequest,
+        _labels: &[PathBuf],
+        _parent: tokio::net::UnixStream,
+        _output: tokio::net::UnixStream,
+    ) -> io::Result<()> {
+        todo!("C: authorize, check the folder mounts, then private_folder_exchange")
     }
 
     pub(crate) async fn private_exact_session(

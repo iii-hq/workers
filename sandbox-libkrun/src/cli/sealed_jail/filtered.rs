@@ -196,6 +196,30 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
         _ => Err(unsupported("missing private filtered jail descriptor")),
     }
 }
+/// F5: `__jail-view folders <K>`: fd 1 = the folders device, fds 3..3+K =
+/// the issuer endpoints in folder order. Returns the command and K watch
+/// clones (a hang-up on any one stops the run).
+#[allow(dead_code)] // TODO(C)
+pub(super) fn folders_command(
+    _device: File,
+    _endpoints: Vec<UnixStream>,
+) -> io::Result<(Command, Vec<UnixStream>)> {
+    todo!("C: the folders helper command")
+}
+/// F5: `__jail-view files <gen> <modes>`: fd 0 control, fd 1 bytes, fd 3 =
+/// the one files device. Returns the command and its watch clones.
+#[allow(dead_code)] // TODO(A)
+pub(super) fn files_command(
+    _device: File,
+    _view: exact::View,
+) -> io::Result<(Command, Vec<UnixStream>)> {
+    todo!("A: the files helper command")
+}
+/// F5: the folders helper's entry (`lib.rs`). fd 0 is unused.
+#[allow(dead_code)] // TODO(C)
+pub(crate) fn serve_folders(_zero: OwnedFd, _device: OwnedFd, _args: &[OsString]) -> i32 {
+    todo!("C: serve the folders device")
+}
 fn monitor(child: &Child, peer: UnixStream, stop: Stop) -> io::Result<JoinHandle<()>> {
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
     if raw < 0 {

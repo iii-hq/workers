@@ -51,6 +51,10 @@ pub fn try_fuse_server_early() -> Option<i32> {
     // this mode and nothing else in this process owns them.
     let (zero, one) = unsafe { (OwnedFd::from_raw_fd(0), OwnedFd::from_raw_fd(1)) };
     Some(match (mode, rest.is_empty()) {
+        (cli::sealed_jail::VIEW_MODE, false) if rest.first().is_some_and(|w| w == "folders") => {
+            cli::sealed_jail::serve_folders(zero, one, &rest)
+        }
+        // TODO(C): remove with the one-folder view.
         (cli::sealed_jail::VIEW_MODE, true) => cli::sealed_jail::serve_view(zero, one),
         (cli::sealed_jail::VIEW_MODE, false) => cli::sealed_jail::serve_files(zero, one, &rest),
         (_, true) => folder_host::serve_publisher(zero, one),
