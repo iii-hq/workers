@@ -462,16 +462,22 @@ pub(super) fn rename(
         Err(e) => return Err(e),
     }
     let (a, b) = (cname(old.1)?, cname(new.1)?);
+    // The raw syscall: glibc's `renameat2` calls `renameat` for flags 0,
+    // which the proxy's seccomp filter does not allow.
     // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
-    check(unsafe {
-        libc::renameat2(
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
             old_dir.as_raw_fd(),
             a.as_ptr(),
             new_dir.as_raw_fd(),
             b.as_ptr(),
             flags,
         )
-    })?;
+    };
+    if r != 0 {
+        return Err(sys::errno());
+    }
     t.renamed(old, new, exchange);
     Ok(Reply::Empty)
 }

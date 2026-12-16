@@ -285,3 +285,151 @@ fn the_confined_proxy_reaches_only_beneath_its_roots() {
     }
     assert!(rw.join("new").exists() || !line.contains("create_rw=0"));
 }
+
+fn try_call(s: &mut UnixStream, id: u64, req: &Request) -> Result<Reply, i32> {
+    tree_proto::write_request(s, id, req).unwrap();
+    let (got, raw) = tree_proto::read_reply(s).unwrap().unwrap();
+    assert_eq!(got, id);
+    raw.map(|body| Reply::decode(req.op(), &body).unwrap())
+}
+
+/// A confined proxy on `dirs` (all writable): `(manager, view, child)`.
+fn confined_rw(dirs: &[&Path]) -> (UnixStream, UnixStream, Child) {
+    let (mut manager, control) = UnixStream::pair().unwrap();
+    let (mut view, stream) = UnixStream::pair().unwrap();
+    let child = spawn("run", vec![control.into(), stream.into()]);
+    manager.write_all(&start_frame(dirs, |_| false)).unwrap();
+    send_roots(&manager, dirs);
+    let mut ready = [0];
+    manager.read_exact(&mut ready).unwrap();
+    assert_eq!(ready, [READY]);
+    let hello = Request::Hello { version: VERSION };
+    assert!(matches!(call(&mut view, 0, &hello), Reply::Hello { .. }));
+    (manager, view, child)
+}
+
+/// Every RW op under the real seccomp filter and Landlock domain: a host
+/// call outside the allowlist (glibc picks its own syscall) shows as EPERM.
+#[test]
+fn the_confined_proxy_serves_every_rw_op() {
+    use iii_filesystem::tree_proto::{Time, set};
+    let d = tempfile::tempdir().unwrap();
+    let rw = d.path().join("rw");
+    std::fs::create_dir(&rw).unwrap();
+    let (mut manager, mut view, mut child) = confined_rw(&[&rw]);
+    let v = &mut view;
+    let root = 2;
+    let entry = |r: Result<Reply, i32>, what: &str| match r {
+        Ok(Reply::Entry(a)) => a.node,
+        other => panic!("{what}: {other:?}"),
+    };
+    let ok = |r: Result<Reply, i32>, what: &str| match r {
+        Ok(reply) => reply,
+        Err(e) => panic!("{what}: {}", io::Error::from_raw_os_error(e)),
+    };
+    let created = ok(
+        try_call(
+            v,
+            1,
+            &Request::Create {
+                parent: root,
+                mode: 0o644,
+                flags: libc::O_RDWR as u32,
+                name: b"f".to_vec(),
+            },
+        ),
+        "create",
+    );
+    let Reply::Created(f, h) = created else {
+        panic!("{created:?}")
+    };
+    let write = Request::Write {
+        handle: h,
+        offset: 0,
+        data: b"0123456789".to_vec(),
+    };
+    assert_eq!(ok(try_call(v, 2, &write), "write"), Reply::Written(10));
+    for datasync in [false, true] {
+        let fsync = Request::Fsync {
+            handle: h,
+            datasync,
+        };
+        assert_eq!(ok(try_call(v, 3, &fsync), "fsync"), Reply::Empty);
+    }
+    let t = Time {
+        sec: 1_000_000,
+        nsec: 0,
+    };
+    for (valid, what) in [
+        (set::MODE, "chmod"),
+        (set::SIZE, "truncate"),
+        (set::ATIME | set::MTIME, "utimes"),
+        (set::MTIME_NOW, "touch"),
+    ] {
+        let req = Request::Setattr {
+            node: f.node,
+            valid,
+            mode: 0o600,
+            size: 4,
+            atime: t,
+            mtime: t,
+        };
+        ok(try_call(v, 4, &req), what);
+    }
+    let mkdir = |name: &[u8], parent| Request::Mkdir {
+        parent,
+        mode: 0o755,
+        name: name.to_vec(),
+    };
+    let dir = entry(try_call(v, 5, &mkdir(b"d", root)), "mkdir d");
+    entry(try_call(v, 6, &mkdir(b"e", root)), "mkdir e");
+    let rename = |old_parent, old: &[u8], new_parent, new: &[u8], flags| Request::Rename {
+        old_parent,
+        new_parent,
+        flags,
+        old_name: old.to_vec(),
+        new_name: new.to_vec(),
+    };
+    // Flags 0 (glibc may use `renameat` for them), then NOREPLACE.
+    ok(
+        try_call(v, 7, &rename(root, b"f", dir, b"g", 0)),
+        "rename file",
+    );
+    ok(
+        try_call(v, 8, &rename(root, b"e", dir, b"e2", 0)),
+        "rename dir",
+    );
+    let noreplace = tree_proto::RENAME_NOREPLACE;
+    ok(
+        try_call(v, 9, &rename(dir, b"g", dir, b"g2", noreplace)),
+        "rename noreplace",
+    );
+    let Reply::Handle(dh) = ok(try_call(v, 10, &Request::Opendir { node: dir }), "opendir") else {
+        panic!()
+    };
+    let readdir = Request::Readdir {
+        handle: dh,
+        cookie: 0,
+        max: tree_proto::MAX_DIR_PAGE as u32,
+    };
+    let Reply::Dir(listed) = ok(try_call(v, 11, &readdir), "readdir") else {
+        panic!()
+    };
+    let mut names: Vec<_> = listed.into_iter().map(|e| e.name).collect();
+    names.sort();
+    assert_eq!(names, [b"e2".to_vec(), b"g2".to_vec()]);
+    let unlink = Request::Unlink {
+        parent: dir,
+        name: b"g2".to_vec(),
+    };
+    ok(try_call(v, 12, &unlink), "unlink");
+    let rmdir = |parent, name: &[u8]| Request::Rmdir {
+        parent,
+        name: name.to_vec(),
+    };
+    ok(try_call(v, 13, &rmdir(dir, b"e2")), "rmdir e2");
+    ok(try_call(v, 14, &rmdir(root, b"d")), "rmdir d");
+    assert_eq!(std::fs::read_dir(&rw).unwrap().count(), 0);
+    manager.write_all(&[REVOKE]).unwrap();
+    assert!(child.wait().unwrap().success(), "drained: exit 0");
+}
