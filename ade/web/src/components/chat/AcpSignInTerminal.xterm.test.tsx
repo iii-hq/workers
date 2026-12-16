@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/* With xterm's own parser: what it answers, and its live region. */
+const sent = vi.hoisted(() => ({
+  inputs: [] as { data?: string; cols?: number; rows?: number }[],
+}))
+vi.mock('@/lib/backend/acp-sign-in', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/backend/acp-sign-in')>()),
+  sendAcpSignInInput: async (
+    _id: string,
+    input: { data?: string; cols?: number; rows?: number },
+  ) => {
+    sent.inputs.push(input)
+  },
+}))
+
+import AcpSignInTerminal, { type TerminalReader } from './AcpSignInTerminal'
+
+// jsdom has no canvas: xterm measures its letters another way.
+HTMLCanvasElement.prototype.getContext = () => null
+
+let root: Root | null = null
+let reader: TerminalReader | null = null
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: true,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  sent.inputs = []
+  reader = null
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+async function render(first: boolean) {
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root?.render(
+      <AcpSignInTerminal
+        id="s1"
+        name="OpenCode"
+        cols={80}
+        rows={24}
+        live
+        first={first}
+        onReader={(r) => {
+          reader = r
+        }}
+        onLeave={() => {}}
+      />,
+    ),
+  )
+}
+
+/** Writes and waits for xterm to parse it. */
+async function take(start: number, text: string) {
+  const bytes = new TextEncoder().encode(text)
+  await act(async () => {
+    reader?.take({ start, bytes }, 80, 24)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+}
+
+const QUERIES = '\x1b[c\x1b[6n\x1b]11;?\x07Paste the code: '
+const typed = () => sent.inputs.flatMap((i) => (i.data ? [i.data] : []))
+
+describe('the sign-in terminal with xterm', () => {
+  it('a first window answers the queries in what it gets first', async () => {
+    await render(true)
+    await take(0, QUERIES)
+    expect(typed().join('')).toContain('\x1b[1;1R')
+  })
+
+  it('a window that does not set the size answers nothing, and keeps it so', async () => {
+    await render(false)
+    await take(0, QUERIES)
+    await take(QUERIES.length, '\x1b[6n')
+    expect(sent.inputs).toEqual([])
+  })
+
+  it('answers nothing in the kept output a reset writes again', async () => {
+    await render(true)
+    await take(0, 'a')
+    await take(10, QUERIES)
+    expect(typed()).toEqual([])
+    await take(10 + QUERIES.length, '\x1b[6n')
+    expect(typed()).toHaveLength(1)
+  })
+
+  it('speaks only while the focus is in the terminal, and not its backlog', async () => {
+    await render(true)
+    const box = document.querySelector('[role="group"]') as HTMLElement
+    const region = box.querySelector('.live-region') as HTMLElement
+    expect(region.getAttribute('aria-live')).toBe('off')
+    region.textContent = 'old spinner frames'
+    box.querySelector('textarea')?.focus()
+    expect(region.getAttribute('aria-live')).toBe('assertive')
+    expect(region.textContent).toBe('')
+    box.querySelector('textarea')?.blur()
+    expect(region.getAttribute('aria-live')).toBe('off')
+  })
+})

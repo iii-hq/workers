@@ -27,9 +27,10 @@ const xterm = vi.hoisted(() => {
       addon.activate?.(this)
     }
     open() {}
-    write(bytes: Uint8Array) {
+    write(bytes: Uint8Array, done?: () => void) {
       this.log.push('write')
       this.written.push([...bytes])
+      done?.()
     }
     paste(text: string) {
       this.pasted.push(text)
@@ -290,6 +291,36 @@ describe('the sign-in terminal', () => {
       { cols: 100, rows: 30 },
       { cols: 110, rows: 30 },
       { cols: 120, rows: 30 },
+    ])
+  })
+
+  it('sends the way back when its box changes and changes back before the worker answers', async () => {
+    const update = await render({ first: true })
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    await act(async () => resized?.())
+    xterm.fit.proposal = { cols: 80, rows: 24 }
+    await act(async () => resized?.())
+    await answerInput()
+    expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+    await update({ cols: 100, rows: 30 })
+    expect(inputs().at(-1)).toEqual({ cols: 80, rows: 24 })
+  })
+
+  it('an answer that skips an older size of its own makes that one stale too', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    const update = await render({ first: true })
+    await answerInput()
+    xterm.fit.proposal = { cols: 110, rows: 30 }
+    await act(async () => resized?.())
+    await answerInput()
+    await update({ cols: 110, rows: 30 })
+    // Another device sets the size this window sent first.
+    await update({ cols: 100, rows: 30 })
+    xterm.fit.proposal = { cols: 120, rows: 30 }
+    await act(async () => resized?.())
+    expect(inputs()).toEqual([
+      { cols: 100, rows: 30 },
+      { cols: 110, rows: 30 },
     ])
   })
 

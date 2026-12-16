@@ -40,6 +40,15 @@ const same = (a: Size | null | undefined, b: Size) =>
   a?.cols === b.cols && a?.rows === b.rows
 
 /**
+ * The form of what xterm answers to a query in what it writes: CSI ending in
+ * c, n, R or $y (DA, status, cursor position, DECRQM), DCS (DECRQSS) and OSC
+ * (colours). Modified F3 has the form of a cursor position report.
+ */
+const ANSWER =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences
+  /^(?:\x1b\[[?>]?[\d;]*(?:[cnR]|\$y)|\x1bP[\s\S]*?\x1b\\|\x1b\][\s\S]*?(?:\x07|\x1b\\))+$/
+
+/**
  * The terminal of a sign-in's command, in the sign-in window. It draws at
  * the worker's size and sends its own only when its device should set it;
  * it types through one `input` call at a time and never opens a link
@@ -101,6 +110,18 @@ export default function AcpSignInTerminal({
     t.loadAddon(new WebLinksAddon(showLink))
     t.open(el)
     term.current = t
+    // xterm's live region is assertive and speaks wherever the focus is: a
+    // spinner redrawn with \r would talk over the window without end.
+    const region = el.querySelector('.live-region')
+    region?.setAttribute('aria-live', 'off')
+    const speak = () => {
+      if (!region) return
+      region.textContent = ''
+      region.setAttribute('aria-live', 'assertive')
+    }
+    const hush = () => region?.setAttribute('aria-live', 'off')
+    el.addEventListener('focusin', speak)
+    el.addEventListener('focusout', hush)
 
     let offset = 0
     let sending = false
@@ -108,6 +129,8 @@ export default function AcpSignInTerminal({
     let size: Size | null = null
     /** This window sets the size: it saw the start, or it was typed in last. */
     let owner = first
+    /** xterm parses the kept output a reset writes again. */
+    let quiet = false
     /** The sizes this window sent that the worker has not shown yet, oldest first. */
     const sent: Size[] = []
 
@@ -165,6 +188,8 @@ export default function AcpSignInTerminal({
       const i = sent.findIndex((m) => same(m, s))
       if (i >= 0) {
         sent.splice(0, i + 1)
+        // The box may have changed back meanwhile, to the size xterm had.
+        boxChanged()
         return
       }
       owner = false
@@ -183,7 +208,12 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    const data = t.onData((d) => type.current(d))
+    // Only the window that sets the size answers queries, and none for old
+    // output: else every window types its answers. A modified F3 in another
+    // window is lost with them.
+    const data = t.onData((d) => {
+      if (!ANSWER.test(d) || (owner && !quiet)) type.current(d)
+    })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)
     boxChanged()
@@ -198,7 +228,10 @@ export default function AcpSignInTerminal({
         if (output.start > offset) {
           // Output was dropped: start clean and ask the program to repaint.
           t.reset()
-          t.write(output.bytes)
+          quiet = true
+          t.write(output.bytes, () => {
+            quiet = false
+          })
           size ??= { cols: c, rows: r }
           pump()
         } else {
@@ -210,6 +243,8 @@ export default function AcpSignInTerminal({
     return () => {
       now.current.onReader(null)
       observer.disconnect()
+      el.removeEventListener('focusin', speak)
+      el.removeEventListener('focusout', hush)
       data.dispose()
       t.dispose()
       term.current = null
@@ -245,7 +280,9 @@ export default function AcpSignInTerminal({
         ref={box}
         role="group"
         aria-label={W.terminalLabel(name)}
-        className="min-h-24 flex-1 overflow-auto rounded-md contain-size"
+        // tracking-normal: xterm measures its letters with the body's negative
+        // letter-spacing and cuts the last column of a full row.
+        className="min-h-24 flex-1 overflow-auto rounded-md tracking-normal contain-size"
       />
       {link ? (
         <div className="flex flex-col gap-2 rounded-md border border-edge bg-panel-raised p-3">
