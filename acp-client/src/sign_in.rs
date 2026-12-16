@@ -437,7 +437,8 @@ impl Manager {
         if data.as_ref().is_some_and(|d| d.len() > MAX_INPUT_BYTES) {
             return Err(TOO_MUCH.into());
         }
-        let _ = record.input.send((data, size));
+        // Closed once the command stopped.
+        record.input.send((data, size)).map_err(|_| NO_TERMINAL)?;
         Ok(state)
     }
 
@@ -531,6 +532,8 @@ async fn run(
     if held.unanswered {
         manager.sign_ins.raise(&entry.key);
     }
+    // What comes now would never be typed: refuse it.
+    pty.typed.close();
     #[cfg(unix)]
     if let Some((terminal, mut printer)) = held.terminal.take() {
         terminal.stop(grace).await;
@@ -828,6 +831,7 @@ async fn by_command(
             }
         }
     };
+    pty.typed.close();
     // `wait` killed what was left of its group: the rest of its output is on its way.
     if let Some((_, printer)) = &mut held.terminal {
         drain(printer).await;

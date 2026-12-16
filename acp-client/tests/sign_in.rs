@@ -966,6 +966,29 @@ async fn a_process_left_on_the_terminal_does_not_hold_the_end() {
     assert!(at.elapsed() < Duration::from_secs(4), "{:?}", at.elapsed());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn input_after_the_command_exited_is_refused() {
+    // As above: a process of its own session holds the terminal, so the drain lasts.
+    let command = r#"setsid sh -c ': > "$ACCOUNT.away"; exec sleep 5' & while [ ! -e "$ACCOUNT.away" ]; do sleep 0.01; done; echo bye"#;
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("bye")).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let refused = loop {
+        assert!(Instant::now() < deadline, "input was still taken");
+        let typed = s.manager.sign_in_input(id, Some("x".into()), None).await;
+        if let Err(refused) = typed {
+            break refused;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(refused, "This sign-in has no terminal open.");
+    let state = s.manager.sign_in_status(id, 0, None).await.unwrap();
+    assert_eq!(state.state, Phase::Terminal, "{state:?}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_time_limit_ends_a_terminal() {
