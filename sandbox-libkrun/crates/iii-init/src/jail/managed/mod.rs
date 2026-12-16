@@ -219,10 +219,13 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
         // private mount pins, completion channel and PID 1's parent lifeline.
         let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         if raw < 0 {
-            return Err(io::Error::last_os_error());
+            return view::at("PID 1 pidfd", Err(io::Error::last_os_error()));
         }
         let pidfd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
-        sys::send_fd(args.ctl, frame::INIT_PID, pidfd.as_raw_fd())?;
+        view::at(
+            "send PID 1",
+            sys::send_fd(args.ctl, frame::INIT_PID, pidfd.as_raw_fd()),
+        )?;
         drop(pidfd);
         let mut keep = vec![0, 1, 2, args.ctl, write.as_raw_fd()];
         keep.extend(stage.keep());
@@ -238,8 +241,8 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
             }
         }
         let code = sys::exit_code(status);
-        stage.remove()?;
-        sys::send_msg(args.ctl, frame::UNMOUNTED)?;
+        view::at("remove stages", stage.remove())?;
+        view::at("unmount receipt", sys::send_msg(args.ctl, frame::UNMOUNTED))?;
         return Ok(code);
     }
     // Parent holds no grant or channel while waiting on PID 1.

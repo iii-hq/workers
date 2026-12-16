@@ -77,7 +77,7 @@ fn unmount(p: &Path) -> io::Result<()> {
     Ok(())
 }
 /// The failing step's name in the launcher's one error line.
-fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
+pub(super) fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
 }
 /// A FUSE mount with every `FLAGS` restriction.
@@ -124,9 +124,9 @@ impl Stage {
             libc::MS_PRIVATE | libc::MS_REC,
             None,
         )?;
-        let scratch = local_dir(scratch)?;
+        let scratch = at("stage scratch", local_dir(scratch))?;
         let dir = Path::new(&descriptor(scratch.as_raw_fd())).join(name);
-        fs::create_dir(&dir)?;
+        at("stage directory", fs::create_dir(&dir))?;
         // This directory's contents are visible only inside A's mount namespace.
         mount(
             "tmpfs",
@@ -142,7 +142,7 @@ impl Stage {
                 _ => i.to_string(),
             });
             at(format_args!("stage {i} directory"), fs::create_dir(&path))?;
-            let under = pin(&path)?;
+            let under = at(format_args!("stage {i} underlay"), pin(&path))?;
             let device = at(
                 "open /dev/fuse",
                 OpenOptions::new()
@@ -151,7 +151,7 @@ impl Stage {
                     .custom_flags(libc::O_NOFOLLOW)
                     .open("/dev/fuse"),
             )?;
-            let m = device.metadata()?;
+            let m = at("/dev/fuse attributes", device.metadata())?;
             if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
                 return Err(unsupported("expected kernel /dev/fuse"));
             }
@@ -178,9 +178,9 @@ impl Stage {
             .into_iter()
             .enumerate()
             .map(|(i, (path, under))| {
-                let root = pin(&path)?;
+                let root = at(format_args!("stage {i} root open"), pin(&path))?;
                 at(format_args!("stage {i} root"), verify_root(&root))?;
-                if mnt(&root)? == mnt(&under)? {
+                if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
                 }
                 Ok(Slot { under, root, path })
