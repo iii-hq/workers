@@ -4,12 +4,13 @@
 //! Bootstrap metadata only. All file contents use the separate SDK byte lane.
 //! A digest correlates the ordered slots to a run; authority is the live host
 //! owner and the two private endpoints, never knowledge of this digest.
-use super::{MAX_MOUNTS, invalid, packet};
+use super::{invalid, packet};
 use crate::{
     folder_host::service::check_view_socket,
     sealed::boot_plan::ExactSlot,
     wire::{SealRun, WorkerMount, validate_mounts},
 };
+use iii_supervisor::sealed_gate::MAX_EXACT_FILES;
 use sha2::{Digest, Sha256};
 use std::{
     io,
@@ -28,7 +29,7 @@ pub(crate) struct View {
 }
 
 pub(crate) fn generation(run: &SealRun, slots: &[ExactSlot]) -> io::Result<[u8; 32]> {
-    if !(1..=MAX_MOUNTS).contains(&slots.len())
+    if !(1..=MAX_EXACT_FILES).contains(&slots.len())
         || slots.iter().any(|s| {
             s.guest_path.contains('\0')
                 || s.guest_path == "/mnt"
@@ -169,6 +170,28 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+    #[test]
+    fn one_handoff_carries_one_to_1024_exact_files() -> io::Result<()> {
+        let many = |n: usize| -> Vec<ExactSlot> {
+            (0..n)
+                .map(|i| ExactSlot {
+                    guest_path: format!("/data/f{i}"),
+                    read_only: i % 64 != 0,
+                })
+                .collect()
+        };
+        let (host, ctrl) = UnixStream::pair()?;
+        let (source, data) = UnixStream::pair()?;
+        let (p, c) = UnixDatagram::pair()?;
+        send(&p, &run(1), &many(MAX_EXACT_FILES), &(ctrl, data))?;
+        let view = receive(&c, &run(1), many(MAX_EXACT_FILES))?;
+        assert_eq!(view.slots.len(), 1024);
+        drop((host, source));
+        for n in [0, MAX_EXACT_FILES + 1] {
+            assert!(generation(&run(1), &many(n)).is_err(), "{n}");
+        }
         Ok(())
     }
     #[test]

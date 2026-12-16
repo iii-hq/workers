@@ -4,6 +4,7 @@
 //! Client for the mediated byte lane, NOT a DynFileSystem implementation. The
 //! pinned VMM's positional-file callbacks cannot be treated as sequential I/O.
 use iii_filesystem::GrantMode;
+use iii_supervisor::sealed_gate::MAX_EXACT_FILES;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -145,7 +146,7 @@ impl Client {
         (control, data): (UnixStream, UnixStream),
         modes: Vec<GrantMode>,
     ) -> io::Result<Arc<Self>> {
-        if modes.len() > 64 {
+        if modes.len() > MAX_EXACT_FILES {
             return Err(errno(libc::E2BIG));
         }
         Ok(Arc::new(Self {
@@ -158,6 +159,10 @@ impl Client {
                 seq: 0,
             })),
         }))
+    }
+    /// The number of slots, from the trusted manifest.
+    pub(super) fn len(&self) -> usize {
+        self.modes.len()
     }
     pub(crate) fn slot(self: &Arc<Self>, index: usize) -> io::Result<Slot> {
         let mode = *self.modes.get(index).ok_or_else(|| errno(libc::EINVAL))?;

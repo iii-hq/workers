@@ -4,6 +4,7 @@
 use futures::StreamExt;
 use iii_filesystem::GrantMode;
 use iii_sdk::{InputStream, OutputStream};
+use iii_supervisor::sealed_gate::MAX_EXACT_FILES;
 use std::{
     collections::HashMap,
     fs::File,
@@ -116,7 +117,7 @@ pub(crate) struct Owner {
 }
 impl Owner {
     pub(crate) fn new(g: [u8; 32], files: Slots) -> io::Result<(Self, (UnixStream, UnixStream))> {
-        if files.len() > 64 {
+        if files.len() > MAX_EXACT_FILES {
             return Err(ERR(libc::E2BIG));
         }
         for (file, mode) in &files {
