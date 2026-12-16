@@ -67,8 +67,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **Folder admission.** A writable folder that is, or holds, another folder
   or an exact file of the run is refused (a read-only folder may hold
   others), and so is a writable folder that holds iii state outside a `.iii`
-  folder. Folders on vfat, msdos or exFAT are refused. A `.iii` name matches
-  in any ASCII case and with trailing dots or spaces.
+  folder. Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any
+  FUSE file system are refused, with an error that names the file system
+  type. A `.iii` name matches in any ASCII case and with trailing dots or
+  spaces. A name longer than 255 bytes is `ENAMETOOLONG` and a host name
+  that long is hidden.
 - **Two grant devices.** The VM gets one virtio-fs device for every exact
   file (`files`) and one for every folder (`folders`); the jail gets one FUSE
   stage of each kind, and PID 1 binds each entry onto its target (`ro` for a
