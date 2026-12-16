@@ -307,7 +307,11 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
         let (mut data, d) = UnixStream::pair()?;
         ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
         c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        data.set_read_timeout(Some(Duration::from_secs(5)))?;
         ctrl.write_all(&hello(G, &[0, 0]))?;
+        // Another copy of the client's lanes (the boot owner's) never hides
+        // a broken client from the owner.
+        let _held = (c.try_clone()?, d.try_clone()?);
         let client = Client::new(G, (c, d), vec![GrantMode::ReadOnly; 2])?;
         let peer = std::thread::spawn(move || -> io::Result<()> {
             let mut req = [0; 88];
@@ -334,6 +338,7 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
                 record(&mut ctrl, 2, 0, 6)?;
             } else {
                 assert_eq!(ctrl.read(&mut req)?, 0);
+                assert_eq!(data.read(&mut req)?, 0);
             }
             Ok(())
         });

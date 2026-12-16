@@ -5,7 +5,8 @@
 //! guest memory mapping. File descriptors for grants stay on the host.
 use super::{Client, client::Slot};
 use iii_filesystem::{
-    Context, DynFileSystem, Entry, OpenOptions, ZeroCopyReader, ZeroCopyWriter, stat64,
+    Context, DynFileSystem, Entry, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
+    stat64,
 };
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 
@@ -90,6 +91,22 @@ impl DynFileSystem for ExportSet {
             attr_timeout: Duration::ZERO,
             entry_timeout: Duration::ZERO,
         })
+    }
+    /// No attribute changes. Rev 3.5: a set-user-ID or set-group-ID mode is
+    /// EPERM, on the VM and the jail alike; the host mode never changes.
+    fn setattr(
+        &self,
+        _: Context,
+        _: u64,
+        attr: stat64,
+        _: Option<u64>,
+        valid: SetattrValid,
+    ) -> io::Result<(stat64, Duration)> {
+        if valid.contains(SetattrValid::MODE) && attr.st_mode & (libc::S_ISUID | libc::S_ISGID) != 0
+        {
+            return Err(errno(libc::EPERM));
+        }
+        Err(errno(libc::ENOSYS))
     }
     fn open(
         &self,
@@ -253,6 +270,28 @@ mod tests {
     }
     fn code<T>(r: io::Result<T>) -> Option<i32> {
         r.err().and_then(|e| e.raw_os_error())
+    }
+
+    /// Rev 3.5: chmod 04755 (or any set-ID mode) of a read-write exact file
+    /// is EPERM, and the host mode stays.
+    #[test]
+    fn a_set_id_chmod_is_eperm_and_the_host_mode_stays() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let file = tempfile::tempfile()?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        let g = [5; 32];
+        let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
+        // SAFETY: stat64 is a plain C aggregate.
+        let mut attr: stat64 = unsafe { std::mem::zeroed() };
+        for mode in [0o4755, 0o2755, 0o6755] {
+            attr.st_mode = libc::S_IFREG | mode;
+            let changed = fs.setattr(ctx(), LEAF, attr, None, SetattrValid::MODE);
+            assert_eq!(code(changed), Some(libc::EPERM), "{mode:o}");
+        }
+        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o644);
+        owner.revoke()?;
+        owner.drain()
     }
 
     /// The many-files lane: 1024 slots, read-write iff `i % 64 == 0`. Each

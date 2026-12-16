@@ -61,7 +61,7 @@ async fn trusted_child() {
         )
         .unwrap();
         let by_itself = tokio::select! {
-            () = inert_boot(plan, ends, peer.into()) => true,
+            () = inert_boot(plan, ends, peer.into(), None) => true,
             () = stopped => false,
         };
         leaf.finish(Ok(())).unwrap();
@@ -70,14 +70,33 @@ async fn trusted_child() {
         }
         return exit(by_itself);
     }
+    // A VM's exact files: like the real boot owner (`sealed_vm::install`),
+    // the end proof before this copy of the lanes (the view) closes.
+    let proof = (plan.selected == SealBoundary::Vm && !plan.mediated_files.is_empty()).then(|| {
+        Box::new(
+            crate::cli::sealed_jail::drain::inert_completion(&plan.workload.scratch, &plan.run)
+                .unwrap(),
+        ) as Proof
+    });
     let by_itself = tokio::select! {
-        () = inert_boot(plan, ends, peer.into()) => true,
+        () = inert_boot(plan, ends, peer.into(), proof) => true,
         () = stopped => false,
     };
     exit(by_itself);
 }
 
-async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
+/// The boot owner's end proof for a VM's exact files.
+type Proof = Box<dyn FnOnce() -> io::Result<()> + Send>;
+/// In the request's env: the inert boot refuses as `GuestCommandLine` does,
+/// after the lanes reached it and before any VMM.
+const REFUSAL: &str = "INERT_GUEST_COMMAND_LINE";
+
+async fn inert_boot(
+    plan: BootPlan,
+    ends: handoff::Endpoints,
+    peer: PathBuf,
+    mut proof: Option<Proof>,
+) {
     assert!(
         !String::from_utf8(serde_json::to_vec(&plan).unwrap())
             .unwrap()
@@ -105,10 +124,21 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
         assert_eq!(pin.slot().kind, SealMountKind::File);
         assert!(pin.file().metadata().unwrap().is_file());
     }
+    // A refusal: the proof, then the lanes close, then the typed failure.
+    let refused = plan.workload.env.contains_key(REFUSAL);
+    if refused {
+        if let Some(proof) = proof.take() {
+            proof().unwrap();
+        }
+        drop(view.take());
+    }
     ends.control.set_nonblocking(true).unwrap();
     let io = UnixStream::from_std(ends.control).unwrap();
     let run = (&plan.run).try_into().unwrap();
     let result = control::install_and_release(io, run, |journal| async move {
+        if refused {
+            return Err(control::StartupFailure::GuestCommandLine.into());
+        }
         let installed = control::Installed {
             network_installed: true,
             mounts_installed: true,
@@ -135,8 +165,19 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
                 // 'V': the view ends (the VMM, or the jail's view helper), while
                 // the boot owner still runs, as it does before it retires its leaf.
                 Some(b'V') => drop(view.take()),
+                // 'P': the VMM exits 0, so the boot owner writes its proof,
+                // then closes its copy of the lanes, and still runs.
+                Some(b'P') => {
+                    proof.take().expect("an exact files proof")().unwrap();
+                    drop(view.take());
+                }
                 // 'E': the workload ends by itself; control closes as the boot owner exits.
-                Some(b'E') => return,
+                Some(b'E') => {
+                    if let Some(proof) = proof.take() {
+                        proof().unwrap();
+                    }
+                    return;
+                }
                 _ => break,
             }
         }
@@ -833,6 +874,151 @@ async fn a_run_with_folders_keeps_its_final_page() {
                 assert!(process.wait().await.is_ok(), "{key}: a provider loss");
             }
         }
+    })
+    .await
+    .unwrap();
+}
+
+/// A service thread of an exact-file owner in this process.
+fn exact_owner_running() -> bool {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .flatten()
+        .any(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end() == "sealed-exact-fi")
+        })
+}
+
+/// A VM run with a read-only and a writable exact file.
+fn exact_req(f: &Fixture, key: &str) -> WorkerStartSealedRequest {
+    let mut req = f.req(key, None, false);
+    req.seal.mounts = [("a", true), ("b", false)]
+        .into_iter()
+        .map(|(name, read_only)| SealMount {
+            host_path: f.root.join(name).to_str().unwrap().into(),
+            guest_path: format!("/data/{name}"),
+            kind: SealMountKind::File,
+            read_only,
+        })
+        .collect();
+    req
+}
+
+/// A VM run with exact files ends in order, by itself or by a stop. The
+/// boot owner writes its end proof before its copy of the lanes closes, so
+/// the lanes' end is no provider loss: the run keeps its final page.
+#[tokio::test]
+async fn a_vm_run_with_exact_files_keeps_its_final_page() {
+    if !isolated("a_vm_run_with_exact_files_keeps_its_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for by_itself in [false, true] {
+            let key = format!("files-{by_itself}");
+            let req = exact_req(&f, &key);
+            let mut start = launch_on(&vms, &req, &listener, SealBoundary::Vm);
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = start.await.unwrap().unwrap().run;
+            let vm = booted(&key, vms.slot(&run.vm_id).unwrap()).unwrap();
+            let process = vm.sealed.as_ref().unwrap();
+            received(&mut notices, &run).await;
+            assert!(process.live().is_ok(), "{key}");
+            if by_itself {
+                // As on the VM: the lanes end first, then the boot owner.
+                peer.write_u8(b'P').await.unwrap();
+                while exact_owner_running() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(process.live().is_ok(), "{key}: the lanes' end was a loss");
+                peer.write_u8(b'E').await.unwrap();
+                while process.live().is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            } else {
+                stop(&vms, &run).await;
+            }
+            let page = vms
+                .seal_events(query(&req, &run))
+                .await
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!((page.events.len(), page.next), (1, 1), "{key}");
+            assert!(vm.ended.borrow().is_some(), "{key}");
+            assert!(process.wait().await.is_ok(), "{key}: a provider loss");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A refusal before the VMM (the guest command line) with exact files keeps
+/// its typed reason: the boot owner's proof comes before the lanes close, so
+/// the start never reads as a lifeline loss.
+#[tokio::test]
+async fn a_guest_command_line_refusal_with_exact_files_keeps_its_reason() {
+    if !isolated("a_guest_command_line_refusal_with_exact_files_keeps_its_reason") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        for round in 0..4 {
+            let mut req = exact_req(&f, &format!("refused{round}"));
+            req.env.insert(REFUSAL.into(), "1".into());
+            let mut start = launch_on(&vms, &req, &listener, SealBoundary::Vm);
+            let mut peer = tokio::select! {
+                result = &mut start => panic!("start ended before the boot: {:?}", result.map(|r| r.map(|_| ()))),
+                peer = listener.accept() => peer.unwrap().0,
+            };
+            // Mediated: no raw pins reach the boot.
+            assert_eq!(peer.read_u8().await.unwrap(), 0);
+            let error = start.await.unwrap().unwrap_err();
+            assert!(
+                matches!(&error, SandboxError::BoundaryUnavailable(r)
+                    if r == crate::sealed::control::GUEST_COMMAND_LINE),
+                "round {round}: {error}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A crash of the VM's exact-file peer before the proof (the lanes end while
+/// the boot owner still runs) is still a provider loss: no final page.
+#[tokio::test]
+async fn a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss() {
+    if !isolated("a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        let req = exact_req(&f, "lost");
+        let mut start = launch_on(&vms, &req, &listener, SealBoundary::Vm);
+        let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+        peer.write_u8(b'R').await.unwrap();
+        let run = start.await.unwrap().unwrap().run;
+        let vm = booted("lost", vms.slot(&run.vm_id).unwrap()).unwrap();
+        let process = vm.sealed.as_ref().unwrap();
+        received(&mut notices, &run).await;
+        assert!(process.live().is_ok());
+        peer.write_u8(b'V').await.unwrap();
+        process.provider_lost().await;
+        assert!(vms.seal_events(query(&req, &run)).await.is_err());
+        assert_eq!(
+            process.wait().await.unwrap_err().to_string(),
+            boot_error("sealed-stop/provider-lost").to_string()
+        );
+        assert!(vm.ended.borrow().is_some());
     })
     .await
     .unwrap();
