@@ -14,6 +14,11 @@
 //!   REVOKE or EOF ─ fd 0 ──────>  finish ops in flight, close every handle
 //!   drain: exit 0 within 5 s      else SIGKILL the group: "not drained"
 //! ```
+//!
+//! Exit 0 is also the proxy's end proof (rev 3.3): it exits 0 only after
+//! the view closed the stream or after a revoke. The view holds the stream
+//! for the whole run (the VMM, or the jail's view helper), so a run that
+//! ends by itself ends its proxy with 0: no provider loss. Any other exit is.
 
 use super::folder::{AdmittedFolder, Health};
 use super::*;
@@ -43,24 +48,133 @@ pub(super) struct FolderProxy {
     child: Option<Child>,
     /// Readable when the child exits; valid while `child` is unreaped.
     pidfd: OwnedFd,
-    health: Option<Arc<Health>>,
+    lease: Option<Arc<Lease>>,
+}
+
+/// The run's folder lease: lost when the proxy exits without its end proof
+/// (exit 0). Not ownership or authority.
+pub(super) struct Lease {
+    /// Readable once the proxy exited. Only the pidfd: the control end
+    /// hangs up before the exit status can be read.
+    exited: Health,
+    pidfd: OwnedFd,
+    /// The end proof, read once from the exit status.
+    in_order: std::sync::OnceLock<bool>,
+}
+impl Lease {
+    /// The proxy runs, or it ended with its proof.
+    pub(super) fn live(&self) -> bool {
+        self.exited.live() || self.ended_in_order()
+    }
+    /// The proxy exited without its proof. Never ready after an orderly end.
+    pub(super) async fn lost(&self) {
+        self.exited.lost().await;
+        if self.ended_in_order() {
+            std::future::pending::<()>().await;
+        }
+    }
+    /// Reads the exit status, without a reap, once the proxy exited. A reaped
+    /// or unknown status is no proof.
+    fn ended_in_order(&self) -> bool {
+        if let Some(proof) = self.in_order.get() {
+            return *proof;
+        }
+        // SAFETY: an all-zero siginfo_t is a valid output buffer.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live pidfd of our own child and a live output buffer.
+        // WNOWAIT leaves the child for its owner to reap.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PIDFD,
+                self.pidfd.as_raw_fd() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: waitid filled `info` for a child state change (si_pid != 0).
+        if waited != 0 || unsafe { info.si_pid() } == 0 {
+            return false;
+        }
+        // SAFETY: as above; si_status is valid for CLD_* codes.
+        let proof = info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0;
+        *self.in_order.get_or_init(|| proof)
+    }
+}
+
+/// The run's folders after R10 admission, pinned in mount order, and the
+/// reserved identities the proxy hides. Taken before backend selection.
+pub(super) struct AdmittedFolders {
+    folders: Vec<AdmittedFolder>,
+    reserved: Vec<ObjectIdentity>,
 }
 
 impl WorkerVms {
-    /// Pins each folder's host directory (in mount order), spawns
-    /// `__folder-proxy`, sends `ProxyStart` and the roots, and waits for its
-    /// ready byte. Returns the TreeFs stream end for `FRV3`. All or none.
+    /// Rev 3.3: first the run's descriptors (`files` exact files with the
+    /// folders), then R10 for each folder's host directory, all or none.
+    pub(super) fn admit_run_folders(
+        &self,
+        folders: &[&SealMount],
+        files: usize,
+    ) -> Result<AdmittedFolders, SandboxError> {
+        reserve_descriptors(folders.len(), files)?;
+        let (folders, reserved) = self.admit_folders(folders)?;
+        Ok(AdmittedFolders { folders, reserved })
+    }
+
+    /// Spawns `__folder-proxy` with the admitted pins, sends `ProxyStart`
+    /// and the roots, and waits for its ready byte. Returns the TreeFs
+    /// stream end for `FRV3`. All or none.
     pub(super) async fn start_folder_proxy(
         &self,
         run: &SealRun,
-        folders: &[&SealMount],
+        admitted: AdmittedFolders,
     ) -> Result<(FolderProxy, UnixStream), SandboxError> {
+        let AdmittedFolders { folders, reserved } = admitted;
         if folders.is_empty() {
             return Err(boot_error("a folder proxy needs at least one folder"));
         }
-        let (admitted, reserved) = self.admit_folders(folders)?;
-        spawn_proxy(proxy_command(), run, admitted, reserved, PROXY_LIMIT).await
+        spawn_proxy(proxy_command(), run, folders, reserved, PROXY_LIMIT).await
     }
+}
+
+/// Rev 3.3: the manager holds a pin of each folder until the proxy has it,
+/// and a pin and an owner copy of each exact file. Before any folder pin:
+/// raise the soft `RLIMIT_NOFILE` to the hard one, or refuse (the typed
+/// host limit) when the hard one is below `folders + 2 * files + 256`.
+fn reserve_descriptors(folders: usize, files: usize) -> Result<(), SandboxError> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(boot_error(io::Error::last_os_error()));
+    }
+    let soft = raised(limit.rlim_cur, limit.rlim_max, folders, files)
+        .map_err(SandboxError::BoundaryUnavailable)?;
+    if soft != limit.rlim_cur {
+        limit.rlim_cur = soft;
+        // SAFETY: setrlimit reads one rlimit we own.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+            return Err(boot_error(io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
+/// The new soft limit (the hard one), or the refusal text.
+fn raised(soft: u64, hard: u64, folders: usize, files: usize) -> Result<u64, String> {
+    let need = (files as u64)
+        .saturating_mul(2)
+        .saturating_add(folders as u64)
+        .saturating_add(256);
+    if hard < need {
+        return Err(format!(
+            "sealed mounts need {need} open descriptors (1 per folder + 2 per file + 256); \
+             the host's hard RLIMIT_NOFILE is {hard}"
+        ));
+    }
+    Ok(soft.max(hard))
 }
 
 /// This exact build in `__folder-proxy` mode, even if the file on disk was
@@ -173,7 +287,7 @@ impl FolderProxy {
             control,
             child: Some(child),
             pidfd,
-            health: None,
+            lease: None,
         };
         match proxy.hand_over(start, roots, end) {
             Ok(()) => Ok((proxy, tree)),
@@ -229,20 +343,25 @@ impl FolderProxy {
         ready
     }
 
-    /// Lost when the proxy exits or closes its control end.
-    pub(super) fn watch(&mut self) -> Result<Arc<Health>, SandboxError> {
-        if let Some(health) = &self.health {
-            return Ok(health.clone());
+    /// The run's lease: lost when the proxy exits without its end proof.
+    pub(super) fn watch(&mut self) -> Result<Arc<Lease>, SandboxError> {
+        if let Some(lease) = &self.lease {
+            return Ok(lease.clone());
         }
-        let health = Arc::new(
-            Health::watching(&[
-                (self.control.as_fd(), libc::EPOLLIN | libc::EPOLLRDHUP),
-                (self.pidfd.as_fd(), libc::EPOLLIN),
-            ])
-            .map_err(boot_error)?,
-        );
-        self.health = Some(health.clone());
-        Ok(health)
+        let lease = Arc::new(Lease {
+            exited: Health::watching(&[(self.pidfd.as_fd(), libc::EPOLLIN)]).map_err(boot_error)?,
+            pidfd: self.pidfd.try_clone().map_err(boot_error)?,
+            in_order: Default::default(),
+        });
+        self.lease = Some(lease.clone());
+        Ok(lease)
+    }
+
+    /// Reads the end proof before a reap: after it, waitid has no status.
+    fn settle(&self) {
+        if let Some(lease) = &self.lease {
+            lease.ended_in_order();
+        }
     }
 
     /// Sends the revoke byte: no new operation starts.
@@ -280,7 +399,10 @@ impl FolderProxy {
                 .await
                 .map(|_| ())
         };
-        let status = match tokio::time::timeout(limit, exited).await {
+        let exited = tokio::time::timeout(limit, exited).await;
+        // The end proof first: the reap below takes the exit status.
+        self.settle();
+        let status = match exited {
             Ok(Ok(())) => self
                 .child
                 .as_mut()
@@ -311,6 +433,7 @@ impl FolderProxy {
 
     /// Kills the proxy's process group and reaps it off this thread.
     fn kill(&mut self) {
+        self.settle();
         if let Some(mut child) = self.child.take() {
             // SAFETY: the group leader is our unreaped child: its pid is not reused.
             unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
@@ -324,6 +447,7 @@ impl FolderProxy {
 impl Drop for FolderProxy {
     /// Not a drain: revoke at once, give the proxy its bound, then kill it.
     fn drop(&mut self) {
+        self.settle();
         let Some(mut child) = self.child.take() else {
             return;
         };

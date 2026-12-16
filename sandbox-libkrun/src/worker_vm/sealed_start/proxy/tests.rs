@@ -138,14 +138,110 @@ async fn no_ready_byte_in_time_refuses_the_start() {
     );
 }
 
+/// A run that ends by itself (rev 3.3): the view (the VMM, or the jail's
+/// view helper) closes the stream, the proxy exits 0, and the boot child
+/// ends after it. The proxy's end is no provider loss.
 #[tokio::test]
-async fn health_is_lost_when_the_proxy_exits() {
-    let (mut proxy, _tree, _dir) = started("exits", 1).await;
-    let health = proxy.watch().unwrap();
-    assert!(Arc::ptr_eq(&health, &proxy.watch().unwrap()));
-    tokio::time::timeout(LONG, health.lost()).await.unwrap();
-    assert!(!health.live());
-    assert!(proxy.drain().await.is_ok());
+async fn a_run_that_ends_by_itself_is_no_provider_loss() {
+    let (mut proxy, tree, _dir) = started("served", 2).await;
+    let lease = proxy.watch().unwrap();
+    assert!(Arc::ptr_eq(&lease, &proxy.watch().unwrap()));
+    let (process, _waiter) = Process::new();
+    process.watch_folders(std::slice::from_ref(&lease)).unwrap();
+    // The boot child holds the view's end (fd 0), closes it, and ends only
+    // when the test lets it (EOF on fd 1).
+    let (release, held) = UnixStream::pair().unwrap();
+    let mut boot = tokio::process::Command::new("/usr/bin/python3")
+        .env_clear()
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            "import os; os.close(0); assert os.read(1, 1) == b''",
+        ])
+        .stdin(Stdio::from(OwnedFd::from(tree)))
+        .stdout(Stdio::from(OwnedFd::from(held)))
+        .spawn()
+        .unwrap();
+    // The proxy ends first, with its proof.
+    tokio::time::timeout(LONG, lease.exited.lost())
+        .await
+        .unwrap();
+    assert!(lease.live() && process.provider_live() && process.check_start().is_ok());
+    drop(release);
+    // As the run's waiter: a provider loss would win this biased select.
+    let ended = tokio::select! {
+        biased;
+        () = process.provider_lost() => None,
+        status = boot.wait() => Some(status.unwrap()),
+    };
+    assert!(ended.is_some_and(|s| s.success()), "a provider loss");
+    assert!(process.provider_live());
+    proxy.drain().await.unwrap();
+}
+
+/// Any other end of the proxy is the run's provider loss.
+#[tokio::test]
+async fn a_proxy_that_ends_without_its_proof_is_a_provider_loss() {
+    let (mut proxy, mut tree, _dir) = started("crashes", 1).await;
+    let lease = proxy.watch().unwrap();
+    let (process, _waiter) = Process::new();
+    process.watch_folders(std::slice::from_ref(&lease)).unwrap();
+    tree.write_all(&[0]).unwrap();
+    tokio::time::timeout(LONG, process.provider_lost())
+        .await
+        .unwrap();
+    assert!(!lease.live() && !process.provider_live() && process.check_start().is_err());
+    // The reap keeps the answer.
+    let error = proxy.drain().await.unwrap_err().to_string();
+    assert!(error.contains("not drained"), "{error}");
+    assert!(!lease.live());
+}
+
+#[test]
+fn the_descriptors_count_every_folder_and_two_per_file() {
+    // (soft, hard, folders, files) -> the new soft limit
+    for (soft, hard, k, n) in [
+        (1024, 4096, 1000, 0),
+        (1024, 4096, 40, 1500),
+        (8192, 4096, 0, 0),
+    ] {
+        assert_eq!(raised(soft, hard, k, n), Ok(soft.max(hard)));
+    }
+    let refusal = raised(1024, 1279, 1000, 12).unwrap_err();
+    assert_eq!(
+        refusal,
+        "sealed mounts need 1280 open descriptors (1 per folder + 2 per file + 256); \
+         the host's hard RLIMIT_NOFILE is 1279"
+    );
+    assert!(raised(1024, 1280, 1000, 12).is_ok());
+    assert!(raised(0, u64::MAX - 1, usize::MAX, 0).is_err());
+}
+
+#[test]
+fn a_run_with_folders_raises_the_soft_descriptor_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let hard = limit.rlim_max;
+    reserve_descriptors(1, 1).unwrap();
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    assert_eq!(limit.rlim_cur, hard);
+    let error = reserve_descriptors(usize::try_from(hard).unwrap_or(usize::MAX), 0).unwrap_err();
+    assert!(
+        matches!(&error, SandboxError::BoundaryUnavailable(m) if m.contains("RLIMIT_NOFILE")),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -162,10 +258,11 @@ async fn admission_refuses_before_any_spawn() {
     };
     for host in [root.join(".iii"), root.join("base"), root.join("absent")] {
         let m = mount(host);
-        let error = vms.start_folder_proxy(&run(), &[&m]).await.err().unwrap();
+        let error = vms.admit_run_folders(&[&m], 0).err().unwrap();
         assert!(matches!(error, SandboxError::SourceRejected(_)), "{error}");
     }
-    assert!(vms.start_folder_proxy(&run(), &[]).await.is_err());
+    let none = vms.admit_run_folders(&[], 0).unwrap();
+    assert!(vms.start_folder_proxy(&run(), none).await.is_err());
 }
 
 /// One SCM_RIGHTS message on a stream: its data byte and its fds.
@@ -208,8 +305,9 @@ fn receive_fds(s: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
 }
 
 /// In the fake child: reads the start, checks the roots against it, reports
-/// on fd 1, writes `READY` unless `silent`, then waits for a revoke.
-fn fake_proxy(silent: bool) -> Option<UnixStream> {
+/// on fd 1, and writes `READY` unless `silent`. Returns the control and the
+/// TreeFs ends.
+fn fake_proxy(silent: bool) -> Option<(UnixStream, UnixStream)> {
     if std::env::vars_os().next().is_some() {
         return None;
     }
@@ -263,7 +361,7 @@ fn fake_proxy(silent: bool) -> Option<UnixStream> {
         }
     }
     control.write_all(&[READY]).unwrap();
-    Some(control)
+    Some((control, tree))
 }
 
 /// Blocks until `REVOKE` or EOF on the control end.
@@ -277,14 +375,14 @@ fn revoked(mut control: UnixStream) {
 
 #[test]
 fn fake_proxy_ready() {
-    if let Some(control) = fake_proxy(false) {
+    if let Some((control, _)) = fake_proxy(false) {
         revoked(control);
     }
 }
 
 #[test]
 fn fake_proxy_hung() {
-    if let Some(control) = fake_proxy(false) {
+    if let Some((control, _)) = fake_proxy(false) {
         revoked(control);
         loop {
             std::thread::sleep(LONG);
@@ -294,7 +392,7 @@ fn fake_proxy_hung() {
 
 #[test]
 fn fake_proxy_fails() {
-    if let Some(control) = fake_proxy(false) {
+    if let Some((control, _)) = fake_proxy(false) {
         revoked(control);
         panic!("the fake proxy fails its drain");
     }
@@ -305,7 +403,22 @@ fn fake_proxy_silent() {
     fake_proxy(true);
 }
 
+/// Serves until the view closes the stream, then exits 0 at once (no
+/// libtest lines on the closed stream).
 #[test]
-fn fake_proxy_exits() {
-    fake_proxy(false);
+fn fake_proxy_served() {
+    if let Some((_control, mut tree)) = fake_proxy(false) {
+        let _ = std::io::copy(&mut tree, &mut std::io::sink());
+        std::process::exit(0);
+    }
+}
+
+/// Ends with no end proof at the first byte on the stream, while the view
+/// still holds it.
+#[test]
+fn fake_proxy_crashes() {
+    if let Some((_control, mut tree)) = fake_proxy(false) {
+        let _ = tree.read(&mut [0]);
+        std::process::exit(3);
+    }
 }

@@ -447,6 +447,15 @@ impl WorkerVms {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
+        // Rev 3.3: the run's descriptors, then R10 for every folder, before
+        // backend selection. The pins go to the proxy unchanged.
+        #[cfg(target_os = "linux")]
+        let admitted = if folders.is_empty() {
+            None
+        } else {
+            attempting!(FolderEnrollment);
+            Some(self.admit_run_folders(&folders, files.len())?)
+        };
         attempting!(SourceAdmission);
         let source = Source::of(&req.source);
         if source.executable.is_some() && req.build.is_none() {
@@ -502,12 +511,12 @@ impl WorkerVms {
             process.check_start()?;
             // One proxy serves every folder, all or none (R9).
             #[cfg(target_os = "linux")]
-            if !folders.is_empty() {
+            if let Some(admitted) = admitted {
                 attempting!(FolderEnrollment);
-                let (proxy, tree) = self.start_folder_proxy(&run, &folders).await?;
-                let health = grants.folders.insert(proxy).watch()?;
+                let (proxy, tree) = self.start_folder_proxy(&run, admitted).await?;
+                let lease = grants.folders.insert(proxy).watch()?;
                 grants.tree = Some(tree);
-                process.watch_folders(&[health])?;
+                process.watch_folders(&[lease])?;
             }
             process.check_start()?;
             let image = req

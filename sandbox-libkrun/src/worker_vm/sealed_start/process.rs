@@ -42,12 +42,12 @@ trait Liveness: Send + Sync {
     fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 #[cfg(target_os = "linux")]
-impl Liveness for folder::Health {
+impl Liveness for proxy::Lease {
     fn live(&self) -> bool {
-        folder::Health::live(self)
+        proxy::Lease::live(self)
     }
     fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(folder::Health::lost(self))
+        Box::pin(proxy::Lease::lost(self))
     }
 }
 
@@ -158,12 +158,10 @@ impl Process {
         )
     }
 
-    /// Every folder of the run: live while all are live; lost at the first loss.
+    /// Every folder lease of the run: live while all are live (an orderly
+    /// end included); lost at the first loss.
     #[cfg(target_os = "linux")]
-    pub(super) fn watch_folders(
-        &self,
-        healths: &[Arc<folder::Health>],
-    ) -> Result<(), SandboxError> {
+    pub(super) fn watch_folders(&self, healths: &[Arc<proxy::Lease>]) -> Result<(), SandboxError> {
         let healths: Vec<Arc<dyn Liveness>> = healths
             .iter()
             .map(|h| h.clone() as Arc<dyn Liveness>)
@@ -228,7 +226,7 @@ impl Process {
         true
     }
     /// The first loss of any provider: the exact owner or one folder lease.
-    async fn provider_lost(&self) {
+    pub(super) async fn provider_lost(&self) {
         #[cfg(target_os = "linux")]
         {
             let exact = async {
