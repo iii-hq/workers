@@ -12,6 +12,7 @@ import {
   cancelAcpSignIn,
   chooseAcpSignIn,
   listAcpAgents,
+  probeAcpAgent,
   sendAcpSignInInput,
   signOutAcpAgent,
   startAcpSignIn,
@@ -259,5 +260,15 @@ describe('the agent rows', () => {
     expect(call).toHaveBeenCalledWith('acp-client::sign_out', {
       agent: 'codex',
     })
+  })
+
+  it('probe an agent, with time for a probe that runs and its own', async () => {
+    call.mockResolvedValue({ agent: 'codex', state: 'ready' })
+    expect((await probeAcpAgent('codex')).state).toBe('ready')
+    expect(call).toHaveBeenCalledWith(
+      'acp-client::agents::probe',
+      { agent: 'codex' },
+      { timeoutMs: 150_000 },
+    )
   })
 })

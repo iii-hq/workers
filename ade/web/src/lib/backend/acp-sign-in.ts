@@ -249,6 +249,23 @@ export async function signOutAcpAgent(agent: string): Promise<AcpAgentRow> {
   return parseRow(await call('acp-client::sign_out', { agent }))
 }
 
+/**
+ * Waits behind a probe that runs, then probes again: up to an agent start,
+ * `initialize` and `session/new` each.
+ */
+const PROBE_TIMEOUT_MS = 150_000
+
+/** Starts the agent once and answers its row; waits for a probe that runs. */
+export async function probeAcpAgent(agent: string): Promise<AcpAgentRow> {
+  return parseRow(
+    await (await getIiiClient()).call(
+      'acp-client::agents::probe',
+      { agent },
+      { timeoutMs: PROBE_TIMEOUT_MS },
+    ),
+  )
+}
+
 /** A call named a sign-in that is gone (ended more than 60 s ago, or a worker restart). */
 export function acpSignInIsOver(error: unknown): boolean {
   return errText(error).includes('This sign-in is over.')

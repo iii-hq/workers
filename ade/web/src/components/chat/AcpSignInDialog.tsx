@@ -71,7 +71,8 @@ const RETRY_MS = 1_000
 
 /**
  * An ACP agent's own sign-in, run by acp-client: a choice of methods, then
- * a link with its code or the agent's own browser page, then the check.
+ * a link with its code, the agent's own browser page or the agent's own
+ * command in a terminal, then the check.
  * Closing only hides it: the sign-in goes on, and the state is read until
  * it ends, so its row turns ready also with the window closed. Opening
  * again (here or on another device) shows it. Cancel ends it, up to the
@@ -88,7 +89,7 @@ export function AcpSignInDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The sign-in ended, however: the agent's row needs reading again. */
-  onEnded: () => void
+  onEnded: (done: boolean) => void
 }) {
   const [view, setView] = useState<View>({ kind: 'starting' })
   const [chosen, setChosen] = useState<string | null>(null)
@@ -129,7 +130,7 @@ export function AcpSignInDialog({
     if (next.state !== 'terminal') setBegun(next.id)
     if (ENDED.has(next.state) && toldRef.current !== next.id) {
       toldRef.current = next.id
-      onEndedRef.current()
+      onEndedRef.current(next.state === 'done')
     }
     wakeRef.current?.()
   }
@@ -147,6 +148,7 @@ export function AcpSignInDialog({
     currentRef.current = null
     setView({ kind: 'starting' })
     setChosen(null)
+    setBegun(null)
     setChooseError(null)
     setCopied(null)
     setBusy(false)
@@ -198,7 +200,7 @@ export function AcpSignInDialog({
             if (!live()) return
             setView({ kind: 'over', ready })
             toldRef.current = current.id
-            onEndedRef.current()
+            onEndedRef.current(ready)
             return
           }
           await wait(new Promise((resolve) => setTimeout(resolve, RETRY_MS)))

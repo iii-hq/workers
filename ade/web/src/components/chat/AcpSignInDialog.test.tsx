@@ -370,6 +370,7 @@ describe('signing in to an ACP agent', () => {
     expect(text()).toContain('Codex is signed in')
     expect(announced()).toContain('Codex is signed in')
     expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledWith(true)
     expect(statuses).toHaveLength(1)
     act(() => button('Done')?.click())
     expect(onOpenChange).toHaveBeenCalledWith(false)
@@ -401,6 +402,7 @@ describe('signing in to an ACP agent', () => {
     )
     // The check that failed changed the agent's row too.
     expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledWith(false)
     calls.startAcpSignIn.mockResolvedValue(state({ id: 's2' }))
     await act(async () => button('Try again')?.click())
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
@@ -464,6 +466,7 @@ describe('signing in to an ACP agent', () => {
     )
     expect(text()).toContain('Codex is signed in')
     expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledWith(true)
   })
 
   it('reads the row of a sign-in that is over: not signed in', async () => {
@@ -476,6 +479,7 @@ describe('signing in to an ACP agent', () => {
     )
     expect(text()).toContain('This sign-in is over.')
     expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledWith(false)
     expect(text()).not.toContain('Start a new one')
     expect(button('Try again')).toBeDefined()
   })
@@ -746,6 +750,14 @@ describe('signing in to an ACP agent', () => {
     await render()
     await answer({ ...term, version: 3 })
     expect(terminal()?.dataset.first).toBe('true')
+  })
+
+  it('opened again on Sign in, the same window no longer counts as the first', async () => {
+    const { reopen } = await render()
+    await answer({ ...term, version: 3 })
+    calls.startAcpSignIn.mockResolvedValue({ ...term, version: 3 })
+    await reopen()
+    expect(terminal()?.dataset.first).toBe('false')
   })
 
   it('F6 moves the focus to Cancel, to Close in the check, and to Try again after the end', async () => {
