@@ -391,10 +391,11 @@ fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>) -> AdapterInfo
         adapter_version: env!("CARGO_PKG_VERSION").to_string(),
         contract: ContractVersion::CURRENT,
         features: features.into_iter().map(String::from).collect(),
+        // The folder proxy and the exact-file owner are Linux only; a host
+        // with no sealed boundary grants nothing.
+        seal_limits: (cfg!(target_os = "linux") && !boundaries.is_empty())
+            .then_some(crate::sealed::caps::LIMITS),
         boundaries: Some(boundaries.into_iter().map(String::from).collect()),
-        // TODO(B): `sealed::caps::LIMITS`, only once the multiplexed devices
-        // boot (P0): never advertise more than this adapter can boot.
-        seal_limits: None,
     }
 }
 
@@ -883,6 +884,23 @@ mod registration_tests {
         };
         assert_eq!(wire(vec!["vm", "jail"]), serde_json::json!(["vm", "jail"]));
         assert_eq!(wire(vec![]), serde_json::json!([]));
+    }
+
+    /// R7 rev 3: no fixed cap, mixed and writable folders, only where a
+    /// sealed boundary exists.
+    #[test]
+    fn adapter_info_states_the_seal_limits_with_a_boundary() {
+        let limits = |b: Vec<&'static str>| {
+            serde_json::to_value(adapter_info_for(true, b)).unwrap()["seal_limits"].clone()
+        };
+        let expected = if cfg!(target_os = "linux") {
+            serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true})
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(limits(vec!["vm", "jail"]), expected);
+        assert_eq!(limits(vec!["jail"]), expected);
+        assert_eq!(limits(vec![]), serde_json::Value::Null);
     }
 
     /// Only the overlay mode boots a build, a binary package's included, and

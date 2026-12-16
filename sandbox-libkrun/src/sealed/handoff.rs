@@ -27,7 +27,6 @@ use nix::fcntl::{FcntlArg, fcntl};
 pub(crate) mod exact;
 mod exec;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // TODO(C): FRV2 and `ReadView` go; FRV3 replaces them.
 pub(crate) mod filtered;
 #[cfg(target_os = "linux")]
 pub(crate) mod packet;

@@ -158,7 +158,6 @@ pub struct WorkerVmState {
     project_placement: Option<File>,
     /// The exact files' project when it is not `roots[0]` (a mixed run).
     #[cfg(target_os = "linux")]
-    #[allow(dead_code)] // TODO(B): pin_grants reads it.
     exact_root: Option<PathBuf>,
     seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
     /// How long a VM a scoped `start` booted may go without a log follower before

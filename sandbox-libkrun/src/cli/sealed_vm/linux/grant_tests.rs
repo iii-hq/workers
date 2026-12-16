@@ -125,10 +125,8 @@ fn missing_stale_or_unexpected_folder_grant_fails_closed() {
     assert!(GrantPlan::prepare(&[], &[], empty).is_err());
 }
 
-/// Needs C's `TreeViewFs`: the export greets the proxy, and a closed or
-/// silent proxy is no device. Un-ignore at integration.
+/// The export greets the proxy: a closed or silent proxy is no device.
 #[test]
-#[ignore = "integration: TreeViewFs (C)"]
 fn the_folders_export_needs_a_live_proxy() {
     let (proxy, stream) = UnixStream::pair().unwrap();
     drop(proxy);

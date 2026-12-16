@@ -5,13 +5,9 @@
 //! limit: a run the host cannot serve is refused with a typed error (for
 //! example `exact_file::reserve_descriptors`).
 use crate::wire::SealLimits;
-// TODO(C): FRV2's last user goes with it; this is not a cap any more.
-#[allow(unused_imports)]
-pub(crate) use iii_supervisor::sealed_gate::MAX_FOLDERS;
 
 /// `adapter::info.seal_limits`, exactly
 /// `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`.
-/// TODO(B): emit it only once every grant kind boots.
 pub(crate) const LIMITS: SealLimits = SealLimits {
     files: None,
     folders: None,

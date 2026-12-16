@@ -120,14 +120,11 @@ impl Config {
     fn fds(&self) -> Vec<RawFd> {
         let mut v = vec![self.net, self.gate, self.env, self.lower];
         v.extend(self.workspace);
-        v.extend(self.views());
+        v.extend(self.folders);
         v.extend(self.exact.iter().flat_map(|e| e.channels));
         v
     }
     /// The folder proxy's stream: the only view the filter knows.
-    fn views(&self) -> impl Iterator<Item = RawFd> + '_ {
-        self.folders.iter().copied()
-    }
     fn files(&self) -> io::Result<u32> {
         let n = self.exact.as_ref().map_or(0, |e| e.read_only.len());
         u32::try_from(n).map_err(|_| unsupported("too many sealed exact files"))

@@ -39,9 +39,6 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     Ok(argv)
 }
 const VERSION: &str = "iii.seal/3";
-/// Not a cap any more: `caps.rs` and the folder handoff still read it.
-/// Remove with its last user.
-pub const MAX_FOLDERS: usize = 32;
 /// The one device (VM) or stage (jail) that serves every folder of a run.
 pub const FOLDERS_TAG: &str = "folders";
 /// The one device (VM) or stage (jail) that serves every exact file of a run.

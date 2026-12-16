@@ -259,7 +259,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
     let mut ports = std::collections::HashSet::new();
     for fd in [cfg.net, cfg.env, cfg.gate]
         .into_iter()
-        .chain(cfg.views())
+        .chain(cfg.folders)
         .chain(cfg.exact.iter().flat_map(|e| e.channels))
     {
         // Duplicate with fcntl: even a bad input is rejected without taking ownership.
@@ -429,7 +429,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     for fd in cfg.fds() {
         if ![cfg.net, cfg.env, cfg.gate].contains(&fd)
             && cfg.exact.as_ref().is_none_or(|e| !e.channels.contains(&fd))
-            && !cfg.views().any(|view| view == fd)
+            && cfg.folders != Some(fd)
         {
             check(unsafe { libc::close(fd) })?;
         }
@@ -453,8 +453,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         ));
     }
     progress(b'S')?;
-    let views: Vec<RawFd> = cfg.views().collect();
-    filter::install(&views)?;
+    filter::install()?;
     progress(b'F')?;
     if let Some(fd) = cfg.folders {
         // SAFETY: this exec owns the unique, checked, retained stream.

@@ -78,33 +78,13 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
     );
     assert!(std::env::var_os("III_SANDBOX_WORKER_TOKEN").is_none());
     let mut peer = UnixStream::connect(peer).await.unwrap();
-    let _view = if let [folder] = &plan.folders[..] {
-        let path = &folder.guest_path;
-        assert_eq!(path, "/notas");
-        let (target, view) =
-            handoff::filtered::receive(&ends.mounts, &plan.run, std::slice::from_ref(path))
-                .unwrap()
-                .remove(0)
-                .into_parts();
-        assert_eq!(&target, path);
-        view.set_nonblocking(true).unwrap();
-        let mut view = UnixStream::from_std(view).unwrap();
-        view.write_u8(b'?').await.unwrap();
-        let mut note = [0; 4];
-        view.read_exact(&mut note).await.unwrap();
-        assert_eq!(&note, b"note");
-        peer.write_all(&[1, 2]).await.unwrap();
-        Some(view)
-    } else {
-        let pins = handoff::receive_mounts(ends.mounts).unwrap();
-        peer.write_u8(pins.len() as u8).await.unwrap();
-        for pin in &pins {
-            peer.write_u8(u8::from(pin.slot().read_only)).await.unwrap();
-            assert_eq!(pin.slot().kind, SealMountKind::File);
-            assert!(pin.file().metadata().unwrap().is_file());
-        }
-        None
-    };
+    let pins = handoff::receive_mounts(ends.mounts).unwrap();
+    peer.write_u8(pins.len() as u8).await.unwrap();
+    for pin in &pins {
+        peer.write_u8(u8::from(pin.slot().read_only)).await.unwrap();
+        assert_eq!(pin.slot().kind, SealMountKind::File);
+        assert!(pin.file().metadata().unwrap().is_file());
+    }
     ends.control.set_nonblocking(true).unwrap();
     let io = UnixStream::from_std(ends.control).unwrap();
     let run = (&plan.run).try_into().unwrap();
