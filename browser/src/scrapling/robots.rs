@@ -6,6 +6,10 @@ use std::time::Duration;
 /// Spec rule 2: lines that end past this byte are ignored (RFC 9309 section 2.5).
 const MAX_PARSE_BYTES: usize = 512_000;
 
+/// Only this much of a path is compared, so a hostile file and a huge link cost
+/// milliseconds per URL.
+const MAX_PATH_BYTES: usize = 8_192;
+
 /// The merged `*` group rules, the Crawl-delay and the Sitemap lines of one
 /// robots.txt.
 #[derive(Debug)]
@@ -70,11 +74,12 @@ pub fn parse(text: &str) -> Robots {
 impl Robots {
     /// Spec rule 7. `path_and_query` is percent-encoded as `url::Url` writes it.
     pub fn allowed(&self, path_and_query: &str) -> bool {
-        path_and_query == "/robots.txt"
+        let path = &path_and_query[..path_and_query.floor_char_boundary(MAX_PATH_BYTES)];
+        path == "/robots.txt"
             || self
                 .rules
                 .iter()
-                .filter(|(_, pattern)| matches(pattern, path_and_query))
+                .filter(|(_, pattern)| matches(pattern, path))
                 .map(|(allow, pattern)| (pattern.len(), *allow))
                 .max()
                 .is_none_or(|(_, allow)| allow)
@@ -106,32 +111,32 @@ fn encode(pattern: &str) -> String {
         .collect()
 }
 
-/// Spec rule 6. Iterative with one backtrack point, so it costs at most
-/// pattern length times path length.
+/// Spec rule 6. Each literal between stars is taken at its first place after
+/// the previous one, so a pattern costs one pass over the path.
 fn matches(pattern: &str, path: &str) -> bool {
-    let (p, anchored) = match pattern.strip_suffix('$') {
-        Some(p) => (p.as_bytes(), true),
-        None => (pattern.as_bytes(), false),
+    let (pattern, anchored) = match pattern.strip_suffix('$') {
+        Some(p) => (p, true),
+        None => (pattern, false),
     };
-    let s = path.as_bytes();
-    let (mut i, mut j, mut star) = (0, 0, None::<(usize, usize)>);
-    loop {
-        if i == p.len() && (!anchored || j == s.len()) {
-            return true;
-        }
-        if i < p.len() && p[i] == b'*' {
-            star = Some((i, j));
-            i += 1;
-        } else if i < p.len() && j < s.len() && p[i] == s[j] {
-            i += 1;
-            j += 1;
-        } else if let Some((si, sj)) = star.filter(|&(_, sj)| sj < s.len()) {
-            star = Some((si, sj + 1));
-            i = si + 1;
-            j = sj + 1;
-        } else {
+    let Some((head, tail)) = pattern.rsplit_once('*') else {
+        return path
+            .strip_prefix(pattern)
+            .is_some_and(|rest| !anchored || rest.is_empty());
+    };
+    let mut parts = head.split('*');
+    let Some(mut rest) = path.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    for part in parts {
+        let Some((_, after)) = rest.split_once(part) else {
             return false;
-        }
+        };
+        rest = after;
+    }
+    if anchored {
+        rest.ends_with(tail)
+    } else {
+        rest.contains(tail)
     }
 }
 
@@ -260,6 +265,22 @@ mod tests {
             "a line ending at byte 512,000 is read"
         );
         assert!(edge.allowed("/late"));
+    }
+
+    #[test]
+    fn a_long_literal_costs_one_pass() {
+        // Comparing byte by byte from every start took minutes on input like this.
+        let start = std::time::Instant::now();
+        let pattern = format!("*{}b", "a".repeat(100_000));
+        assert!(!matches(&pattern, &"a".repeat(200_000)));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_the_first_8_kib_of_a_path_are_compared() {
+        let r = parse("User-agent: *\nDisallow: /*b\n");
+        assert!(!r.allowed(&format!("/{}b", "a".repeat(8_190))));
+        assert!(r.allowed(&format!("/{}b", "a".repeat(8_191))));
     }
 
     #[test]
