@@ -117,6 +117,12 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     assert!(admit(&manager).is_err());
     drop(grants);
     drop(reservation);
+    // The placement lock is a flock on its own open description. A child
+    // that a parallel test forks holds a copy of it until its exec.
+    let end = std::time::Instant::now() + LIMIT;
+    while admit(&manager).is_err() && std::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(admit(&manager).is_ok());
 }
 
