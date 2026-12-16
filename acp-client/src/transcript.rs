@@ -313,10 +313,17 @@ impl Mapper {
     }
 
     /// How many notice lines the agent's own notices and compactions wrote
-    /// so far.
+    /// so far, the compactions taken over included: only a growth says that
+    /// the agent said something.
     pub fn said(&self) -> usize {
         let compactions = self.compactions.values().filter(|(_, written)| *written);
         self.notices as usize + compactions.count()
+    }
+
+    /// A compaction is the session's, not the turn's: the mapper that takes
+    /// over from `other` goes on with what it knew.
+    pub(crate) fn take_compactions(&mut self, other: &mut Mapper) {
+        self.compactions.extend(other.compactions.drain());
     }
 
     /// A `compaction_update`. A notice cannot change once written, so a

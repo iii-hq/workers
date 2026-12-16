@@ -95,6 +95,48 @@ async fn a_compaction_that_fails_between_turns_says_the_error_it_gave_earlier() 
     );
 }
 
+// Prevents: a compaction that begins in a turn and ends after it, or the other way round, losing
+// its error or getting a second line.
+#[tokio::test]
+async fn a_compaction_goes_on_across_the_ends_of_turns() {
+    let script = json!({"prompts": [
+        {
+            "updates": [compaction("c1", "in_progress", Some("context too large")), msg("one")],
+            "later_delay_ms": 50,
+            "later": [
+                compaction("c1", "failed", None),
+                compaction("c2", "in_progress", Some("no summary")),
+                msg("later"),
+            ],
+        },
+        {"updates": [compaction("c1", "failed", None), compaction("c2", "failed", None), msg("two")]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    eventually("what the agent says between turns", || async {
+        ids(&s).iter().any(|id| id == "e_t1_after_1_assistant")
+    })
+    .await;
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    let entries = s.host.transcript("s1").into_iter();
+    let notices: Vec<(String, String)> = entries
+        .filter(|e| e["custom"]["data"]["reason"] == "compaction")
+        .map(|e| (e["id"].clone(), e["custom"]["data"]["message"].clone()))
+        .map(|(id, text)| (id.as_str().unwrap().into(), text.as_str().unwrap().into()))
+        .collect();
+    let failed = |why: &str| format!("The agent could not compact the conversation: {why}.");
+    assert_eq!(
+        notices,
+        [
+            (
+                "e_t1_after_compaction_c1".into(),
+                failed("context too large")
+            ),
+            ("e_t2_compaction_c2".into(), failed("no summary")),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_v2_compaction_is_a_notice_too() {
     let updates = [compaction("c1", "failed", None), msg("ok")];

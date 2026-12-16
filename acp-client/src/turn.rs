@@ -273,7 +273,7 @@ pub(crate) async fn run(
     turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
     if live.is_some() {
-        between::park(&turn.manager, &conv, &mut live, &turn.req.turn_id).await;
+        between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
         // Checked after the process is back: `stop_agent` runs once the
         // entry is gone, and may have looked before.
         if !turn.manager.is_enabled(&turn.entry.key) {
@@ -865,6 +865,7 @@ impl Turn {
             between::handle(&self.manager, &self.entry.key, live, message).await;
         }
         live.between.close().await;
+        self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
         let pending =
             raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
