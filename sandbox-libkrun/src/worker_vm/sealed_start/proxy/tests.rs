@@ -403,11 +403,15 @@ fn fake_proxy_silent() {
     fake_proxy(true);
 }
 
-/// Serves until the view closes the stream, then exits 0 at once (no
-/// libtest lines on the closed stream).
+/// Ends like the real proxy: exit 0 when the view closes the stream or at
+/// the revoke, at once (no libtest lines on a closed stream).
 #[test]
 fn fake_proxy_served() {
-    if let Some((_control, mut tree)) = fake_proxy(false) {
+    if let Some((control, mut tree)) = fake_proxy(false) {
+        std::thread::spawn(move || {
+            revoked(control);
+            std::process::exit(0);
+        });
         let _ = std::io::copy(&mut tree, &mut std::io::sink());
         std::process::exit(0);
     }

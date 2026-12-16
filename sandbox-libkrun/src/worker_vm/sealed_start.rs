@@ -493,6 +493,10 @@ impl WorkerVms {
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
         let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
+        // TODO(E): rev 3.4, before the proxy starts: a writable folder must
+        // not hold an exact file, on both routes. Call
+        // `admitted.check_exact_overlap(eligible.chains())` with the
+        // `EligibleFiles` of `Pins::Exact`, or an empty slice without files.
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),

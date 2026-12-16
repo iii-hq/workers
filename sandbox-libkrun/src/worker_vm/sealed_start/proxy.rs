@@ -178,7 +178,7 @@ fn raised(soft: u64, hard: u64, folders: usize, files: usize) -> Result<u64, Str
 }
 
 /// This exact build in `__folder-proxy` mode, even if the file on disk was
-/// replaced (K6). The unit tests start the fake proxy instead.
+/// replaced (K6). The unit tests start a fake proxy that ends like it.
 fn proxy_command() -> std::process::Command {
     #[cfg(not(test))]
     {
@@ -187,7 +187,7 @@ fn proxy_command() -> std::process::Command {
         cmd
     }
     #[cfg(test)]
-    tests::fake("ready")
+    tests::fake("served")
 }
 
 /// Spawns `cmd` as the folder proxy and hands it the run's roots. The child
