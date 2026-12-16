@@ -66,6 +66,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   (`null` = no fixed cap). A run the host cannot serve (too few descriptors)
   is a typed refusal before any process starts. A writable grant needs the
   project token (S505 for a scoped one).
+- **`adapter::info.seal_unavailable`.** Present exactly when `worker.seal` is
+  not advertised: one line per failed check, prefixed `vm:`, `jail:` or
+  `cgroup:` (for example `"vm: missing KVM device"`). The legacy mode says
+  `"worker.seal needs the overlay rootfs mode"`. Optional and additive on
+  the wire.
 - **One folder proxy per run** (`__folder-proxy`) serves every folder over
   one private stream. It keeps nothing of the folders in memory: each
   operation opens the real path again from the pinned root, beneath it, with

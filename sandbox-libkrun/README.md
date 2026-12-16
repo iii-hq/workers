@@ -57,8 +57,10 @@ Every id is prefixed with `sandbox-libkrun::`.
 
 `adapter::info` reports wire contract 1.8. The overlay mode advertises
 `worker.seal` only when a sealed backend works on this host (the sealed VM's
-prerequisites, else the jail's); the legacy mode never does. The feature
-comes with two routes:
+prerequisites, else the jail's); the legacy mode never does. Without it,
+`adapter::info.seal_unavailable` lists why, one line per failed check,
+prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
+the overlay rootfs mode`). The feature comes with two routes:
 
 | Route | What it does |
 |-------|--------------|
