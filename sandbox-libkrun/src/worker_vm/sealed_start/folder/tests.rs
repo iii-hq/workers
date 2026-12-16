@@ -3,6 +3,11 @@
 
 use super::*;
 
+fn id(path: &Path) -> ObjectIdentity {
+    let meta = std::fs::metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
 struct Host {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -19,6 +24,127 @@ fn host() -> Host {
     std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
     Host { _dir: dir, root }
 }
+fn admit(path: &Path, policy: &FolderPolicy) -> Result<ObjectIdentity, Refusal> {
+    admit_folder(path.to_str().unwrap(), policy).map(|(_, id)| id)
+}
+
+#[test]
+fn an_existing_directory_under_a_root_is_pinned() {
+    let h = host();
+    let policy = FolderPolicy {
+        roots: vec![id(&h.root)],
+        reserved: vec![id(&h.root.join("state"))],
+    };
+    for path in [h.root.join("a/b"), h.root.join("a"), h.root.clone()] {
+        let (pin, got) = admit_folder(path.to_str().unwrap(), &policy).unwrap();
+        assert_eq!(got, id(&path));
+        assert_eq!(identity(&pin).unwrap(), got);
+    }
+    // A root that holds a reserved object is admitted: the proxy hides it.
+    assert!(admit(&h.root, &policy).is_ok());
+    // Overlapping roots are both admitted.
+    assert!(
+        admit(&h.root.join("a"), &policy).is_ok() && admit(&h.root.join("a/b"), &policy).is_ok()
+    );
+}
+
+#[test]
+fn every_refusal_has_its_reason() {
+    let h = host();
+    let other = tempfile::tempdir().unwrap();
+    let policy = FolderPolicy {
+        roots: vec![id(&h.root)],
+        reserved: vec![id(&h.root.join("state"))],
+    };
+    let r = |p: PathBuf| admit(&p, &policy).unwrap_err();
+    assert_eq!(r(PathBuf::from("/")), Refusal::Root);
+    assert_eq!(r(h.root.join(".iii")), Refusal::ComposeName);
+    assert_eq!(r(h.root.join(".iii/x")), Refusal::ComposeName);
+    assert_eq!(r(h.root.join(".III")), Refusal::ComposeName);
+    assert_eq!(r(h.root.join("state")), Refusal::Reserved);
+    assert_eq!(r(h.root.join("state/inner")), Refusal::Reserved);
+    assert_eq!(r(h.root.join("link")), Refusal::Symlink);
+    assert_eq!(r(h.root.join("link/b")), Refusal::Symlink);
+    assert_eq!(r(h.root.join("absent")), Refusal::Missing);
+    assert_eq!(r(h.root.join("file")), Refusal::NotADirectory);
+    assert_eq!(
+        r(other.path().canonicalize().unwrap()),
+        Refusal::OutsideRoots
+    );
+    assert_eq!(r(PathBuf::from("a/b")), Refusal::NotPlain);
+    assert_eq!(r(h.root.join("a/../a")), Refusal::NotPlain);
+    let text = Refusal::OutsideRoots.error("/x").to_string();
+    assert!(
+        text.contains("/x") && text.contains("III_SANDBOX_HOST_ROOTS"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_host_root_is_matched_by_identity_not_spelling() {
+    let h = host();
+    // The configured root is a symlink: the real path is still under it.
+    let alias = h.root.parent().unwrap().join("alias");
+    std::os::unix::fs::symlink(&h.root, &alias).unwrap();
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![alias.clone()]);
+    let policy = vms.folder_policy().unwrap();
+    assert!(admit(&h.root.join("a"), &policy).is_ok());
+    // The path itself must not use the symlink.
+    assert_eq!(admit(&alias.join("a"), &policy), Err(Refusal::Symlink));
+}
+
+#[test]
+fn the_policy_reserves_the_adapter_base_and_the_exact_project() {
+    let h = host();
+    let exact = h.root.join("exact");
+    std::fs::create_dir(&exact).unwrap();
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let reserved = vms.folder_policy().unwrap().reserved;
+    assert!(reserved.contains(&id(&h.root.join("base"))));
+    assert!(!reserved.contains(&id(&exact)));
+    let vms = vms
+        .with_exact_placement(File::open(&exact).unwrap(), exact.clone())
+        .unwrap();
+    let policy = vms.folder_policy().unwrap();
+    assert!(policy.reserved.contains(&id(&exact)));
+    assert_eq!(admit(&exact, &policy), Err(Refusal::Reserved));
+    assert_eq!(admit(&h.root.join("base"), &policy), Err(Refusal::Reserved));
+}
+
+#[test]
+fn folders_are_admitted_in_order_with_their_modes_all_or_none() {
+    let h = host();
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let mount = |p: &str, read_only| SealMount {
+        host_path: h.root.join(p).to_string_lossy().into_owned(),
+        guest_path: format!("/in/{p}"),
+        kind: SealMountKind::Directory,
+        read_only,
+    };
+    let (a, b) = (mount("a/b", false), mount("a", true));
+    let (folders, reserved) = vms.admit_folders(&[&a, &b]).unwrap();
+    let got: Vec<_> = folders.iter().map(|f| (f.identity, f.read_only)).collect();
+    assert_eq!(
+        got,
+        [
+            (id(&h.root.join("a/b")), false),
+            (id(&h.root.join("a")), true)
+        ]
+    );
+    assert!(reserved.contains(&id(&h.root.join("base"))));
+    let bad = mount("absent", true);
+    let error = vms.admit_folders(&[&a, &bad]).err().unwrap();
+    assert!(matches!(error, SandboxError::SourceRejected(m) if m.contains("does not exist")));
+    let file = SealMount {
+        kind: SealMountKind::File,
+        ..mount("file", true)
+    };
+    assert!(matches!(
+        vms.admit_folders(&[&file]),
+        Err(SandboxError::InvalidRequest(_))
+    ));
+}
+
 #[test]
 fn the_exact_placement_is_its_own_root_only() {
     let h = host();

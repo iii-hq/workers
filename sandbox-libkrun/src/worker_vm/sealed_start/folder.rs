@@ -1,14 +1,16 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Manager-only authority: the folder proxy's loss signal, the exact
-//! project's placement and the private manager sessions. No pin enters the
-//! boot descriptor manifest.
+//! Manager-only authority: the admission of host folders (R10), the folder
+//! proxy's loss signal, the exact project's placement and the private manager
+//! sessions. No pin enters the boot descriptor manifest.
 
 use super::*;
 use crate::sealed::mounts::ObjectIdentity;
+use crate::wire::{SealMount, SealMountKind};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use tokio::io::unix::AsyncFd;
 
@@ -65,6 +67,126 @@ fn project_id(file: &File) -> io::Result<(ObjectIdentity, u64)> {
     ))
 }
 
+fn identity(file: &File) -> io::Result<ObjectIdentity> {
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Why a host folder is not admitted (R10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    NotPlain,
+    Root,
+    ComposeName,
+    Reserved,
+    Symlink,
+    Missing,
+    NotADirectory,
+    OutsideRoots,
+    Unavailable,
+}
+impl Refusal {
+    fn text(self) -> &'static str {
+        match self {
+            Self::NotPlain => "is not an absolute path of plain names",
+            Self::Root => "is `/`, the whole host",
+            Self::ComposeName => "has a `.iii` part (iii state)",
+            Self::Reserved => {
+                "is or is inside iii state (the adapter's or Compose's state, or the exact files' project)"
+            }
+            Self::Symlink => "has a symlink part: name the real directory",
+            Self::Missing => "does not exist",
+            Self::NotADirectory => "is not a directory",
+            Self::OutsideRoots => "is outside the host roots (III_SANDBOX_HOST_ROOTS)",
+            Self::Unavailable => "cannot be opened",
+        }
+    }
+    fn of(errno: nix::errno::Errno) -> Self {
+        use nix::errno::Errno;
+        match errno {
+            Errno::ENOENT => Self::Missing,
+            Errno::ENOTDIR => Self::NotADirectory,
+            Errno::ELOOP => Self::Symlink,
+            _ => Self::Unavailable,
+        }
+    }
+    pub(super) fn error(self, path: &str) -> SandboxError {
+        SandboxError::SourceRejected(format!("folder {path} {}", self.text()))
+    }
+}
+
+/// What folder admission checks against: the host roots, and the objects
+/// that no folder may be or be inside. The proxy hides the same `reserved`
+/// objects at any depth.
+pub(super) struct FolderPolicy {
+    pub(super) roots: Vec<ObjectIdentity>,
+    pub(super) reserved: Vec<ObjectIdentity>,
+}
+
+/// One admitted host folder: its pin (`O_PATH | O_DIRECTORY`) and identity.
+pub(super) struct AdmittedFolder {
+    pub(super) pin: File,
+    pub(super) identity: ObjectIdentity,
+    pub(super) read_only: bool,
+}
+
+/// R10: `path` names an existing host directory at or under a host root,
+/// with no symlink, `.iii` or `..` part, that is not `/` and is not inside a
+/// reserved object. One walk from `/`, each part opened from the last with
+/// `openat2` (`RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`), is both the
+/// check and the pin. Inner mounts may be crossed on the way.
+pub(super) fn admit_folder(
+    path: &str,
+    policy: &FolderPolicy,
+) -> Result<(File, ObjectIdentity), Refusal> {
+    let mut parts = Path::new(path).components();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(Refusal::NotPlain);
+    }
+    let names = parts
+        .map(|c| match c {
+            Component::Normal(name) => Ok(name),
+            _ => Err(Refusal::NotPlain),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if names.is_empty() {
+        return Err(Refusal::Root);
+    }
+    if names.iter().any(|n| is_compose_state(n.as_encoded_bytes())) {
+        return Err(Refusal::ComposeName);
+    }
+    // No O_NOFOLLOW: with O_PATH it would open a final symlink itself;
+    // RESOLVE_NO_SYMLINKS refuses it (ELOOP) instead.
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    let mut dir: File = nix::fcntl::open(
+        "/",
+        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::empty(),
+    )
+    .map_err(Refusal::of)?
+    .into();
+    let mut id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
+    let mut under = policy.roots.contains(&id);
+    for name in names {
+        dir = openat2(&dir, name, how).map_err(Refusal::of)?.into();
+        id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
+        if policy.reserved.contains(&id) {
+            return Err(Refusal::Reserved);
+        }
+        under |= policy.roots.contains(&id);
+    }
+    if !under {
+        return Err(Refusal::OutsideRoots);
+    }
+    Ok((dir, id))
+}
+
 /// Non-consuming liveness evidence, not ownership or authority: an epoll set
 /// that becomes readable on input or a hang-up of what it watches (the
 /// proxy's control end and its pidfd), never on TreeFs traffic.
@@ -72,7 +194,6 @@ pub(super) struct Health(AsyncFd<File>);
 impl Health {
     /// Watches each `(fd, epoll events)`; HUP and ERR are always reported.
     /// Call in a Tokio runtime. A closed fd leaves the set.
-    #[allow(dead_code)] // The folder proxy uses it (next commit).
     pub(super) fn watching(fds: &[(BorrowedFd<'_>, i32)]) -> io::Result<Self> {
         // SAFETY: no pointer arguments; a fresh fd on success.
         let raw = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
@@ -142,6 +263,56 @@ impl WorkerVms {
 
     pub(crate) fn has_exact_project(&self) -> bool {
         self.project_placement.is_some()
+    }
+
+    /// The folder policy now. The adapter base holds every run's scratch
+    /// (`.sealed-stage-*`), so its identity hides the scratch too.
+    pub(super) fn folder_policy(&self) -> Result<FolderPolicy, SandboxError> {
+        let dir = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_dir())
+                .map(|m| (m.dev(), m.ino()))
+        };
+        std::fs::create_dir_all(&self.base).map_err(boot_error)?;
+        let mut reserved = vec![dir(&self.base).ok_or_else(|| boot_error("no adapter state"))?];
+        reserved.extend(dirs::home_dir().and_then(|home| dir(&home.join(".iii"))));
+        reserved.extend(self.compose_states().into_iter().map(|(_, id)| id));
+        if let Some(project) = &self.project_placement {
+            reserved.push(identity(project).map_err(boot_error)?);
+        }
+        Ok(FolderPolicy {
+            roots: self.roots.iter().filter_map(|root| dir(root)).collect(),
+            reserved,
+        })
+    }
+
+    /// R10 for every folder of a run, in order, all or none; and the
+    /// reserved identities the proxy hides.
+    pub(super) fn admit_folders(
+        &self,
+        mounts: &[&SealMount],
+    ) -> Result<(Vec<AdmittedFolder>, Vec<ObjectIdentity>), SandboxError> {
+        let policy = self.folder_policy()?;
+        let folders = mounts
+            .iter()
+            .map(|m| {
+                if m.kind != SealMountKind::Directory {
+                    return Err(SandboxError::InvalidRequest(format!(
+                        "{} is not a folder grant",
+                        m.host_path
+                    )));
+                }
+                let (pin, identity) =
+                    admit_folder(&m.host_path, &policy).map_err(|r| r.error(&m.host_path))?;
+                Ok(AdmittedFolder {
+                    pin,
+                    identity,
+                    read_only: m.read_only,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((folders, policy.reserved))
     }
 
     /// F12 v2: one run with host folders (any mode, plain host paths) and
