@@ -91,6 +91,8 @@ class Flow(unittest.TestCase):
                         w.send(right, {'stage': 'started', 'boundary': boundary, 'run': run}, deadline)
                         stream = child.enter_context(socket.create_connection(('127.0.0.1', begin['allow_port']), 2))
                         challenge = w.read_bytes(stream, 16, deadline)
+                        if not exact:  # The verifier's canary label follows the challenge.
+                            self.assertEqual(w.read_bytes(stream, 38, deadline), begin['label'].encode())
                         guard = root / begin['label'] / '.iii' / 'protected-marker'
                         def change(name):
                             (guard if name == 'guard' else root / name).write_bytes(b'x' * 16)
@@ -393,9 +395,9 @@ class Flow(unittest.TestCase):
                     right.recv(1)  # Nothing was sent.
 
 
-MIXED_CODES = [b'17', b'18', b'19', b'01', b'02', b'03', b'04', b'20', b'21', b'22', b'05', b'06']
-MULTI_CODES = [b'17', b'18', b'19', b'20', b'21', b'22']
-MANY_CODES = [b'23', b'24', b'04', b'25', b'26']
+MIXED_CODES = [b'17', b'18', b'19', b'01', b'02', b'03', b'04', b'20', b'28', b'21', b'22', b'29', b'05', b'06']
+MULTI_CODES = [b'17', b'18', b'19', b'20', b'28', b'21', b'22', b'29']
+MANY_CODES = [b'23', b'24', b'04', b'25', b'26', b'27']
 
 
 class NMounts(unittest.TestCase):
@@ -443,6 +445,8 @@ class NMounts(unittest.TestCase):
                         w.send(right, {'stage': 'started', 'boundary': 'jail' if jail else 'vm', 'run': run}, deadline)
                         stream = child.enter_context(socket.create_connection(('127.0.0.1', begin['allow_port']), 2))
                         w.send_bytes(stream, w.read_bytes(stream, 16, deadline), deadline)
+                        if n:  # The verifier's canary label follows the challenge.
+                            self.assertEqual(w.read_bytes(stream, 38, deadline), begin['label'].encode())
 
                         def at(code):
                             # Like need() in peer.c: the frame, then read until the verifier closes.
@@ -456,7 +460,7 @@ class NMounts(unittest.TestCase):
                         def reply(path):
                             w.send_bytes(stream, path.read_bytes(), deadline)
 
-                        def folder(i):  # The guest's /notas or /notas-<i>: placement i.
+                        def folder(i):  # The guest's /notas or /notas/<i>: placement i.
                             return live / names[i]
 
                         def before():
@@ -469,14 +473,13 @@ class NMounts(unittest.TestCase):
                             at(b'20')
                             self.assertEqual(w.read_bytes(stream, 1, deadline), b'N')
                             for i in range(n):
-                                at(b'17'); at(b'21' if w.gets_february(n, i) else b'18'); at(b'21')
+                                at(b'28'); at(b'21')
                             at(b'22')
                             if tamper == 'leak':  # Another folder's note shows up in this publisher.
-                                (folder(n - 1) / w.note_name(max(n, 2), 0, 'fevereiro')).write_bytes(b'x' * 16)
+                                (folder(n - 1) / w.note_name(n, 0, 'fevereiro')).write_bytes(b'x' * 16)
                             for i in range(n):
-                                if w.gets_february(n, i):
-                                    at(b'19')
-                                    reply(folder(i) / w.note_name(n, i, 'fevereiro'))
+                                at(b'29')
+                                reply(folder(i) / w.note_name(n, i, 'fevereiro'))
 
                         def write_b(original):
                             at(b'05')
@@ -504,36 +507,44 @@ class NMounts(unittest.TestCase):
                             before()
                             after()
                         else:
-                            paths = [files / f'r{i:04d}' for i in range(w.RO_FILES)] + \
-                                    [files / f'w{i}' for i in range(w.RW_FILES)]
-                            held = [child.enter_context(p.open('r+b', buffering=0)) for p in paths[w.RO_FILES:]]
+                            paths = [files / f'f{i}' for i in range(w.FILES)]
+                            writable = range(0, w.FILES, w.RW_EVERY)
+                            held = [child.enter_context(paths[i].open('r+b', buffering=0)) for i in writable]
+                            granted = {i: child.enter_context(paths[i].open('rb', buffering=0)) for i in w.REREAD}
                             for i, path in enumerate(paths):
                                 at(b'23')
                                 reply(paths[1] if tamper == 'swap' and i == 0 else path)
                             at(b'24'); at(b'04'); at(b'25')
                             self.assertEqual(w.read_bytes(stream, 1, deadline), b'M')
-                            fresh = w.read_bytes(stream, 16 * w.RW_FILES, deadline)
-                            for i, original in enumerate(held):
+                            fresh = w.read_bytes(stream, 16 * len(writable), deadline)
+                            for k, (i, original) in enumerate(zip(writable, held)):
                                 at(b'26')
-                                target = (files / f'w{i}').open('r+b', buffering=0) if tamper == 'by-name' \
+                                target = paths[i].open('r+b', buffering=0) if tamper == 'by-name' and k == 3 \
                                     else original
-                                target.seek(0); target.write(fresh[16 * i:16 * i + 16])
+                                target.seek(0); target.write(fresh[16 * k:16 * k + 16])
                                 target.seek(0); back = target.read(16)
                                 if target is not original:
                                     target.close()
                                 w.send_bytes(stream, back, deadline)
+                            for i in w.REREAD:
+                                at(b'27')
+                                if tamper == 'reread-by-name' and i == w.REREAD[-1]:
+                                    reply(paths[i])  # The name, not the granted object.
+                                else:
+                                    granted[i].seek(0)
+                                    w.send_bytes(stream, granted[i].read(), deadline)
                             if tamper == 'ro':
                                 paths[5].write_bytes(b'x' * 16)
                             elif tamper == 'mode':
                                 os.chmod(paths[5], 0o644)
                             elif tamper == 'replacement':
-                                (files / 'w1').write_bytes(b'x' * 16)
+                                paths[w.RW_EVERY * 2].write_bytes(b'x' * 16)
                         if tamper == 'deny':
                             socket.create_connection(('127.0.0.1', begin['deny_port']), 2).close()
                         self.assertEqual(w.receive(right, deadline), dict(stage='stop', vm_id=vm, instance=17))
                         stream.close()
                         if tamper == 'after-stop':
-                            (files / ('a' if scenario == 'mixed' else 'r0003')).write_bytes(b'x' * 16)
+                            (files / ('a' if scenario == 'mixed' else 'f3')).write_bytes(b'x' * 16)
                         for name in names:
                             for note in (live / name).iterdir():
                                 note.unlink()
@@ -565,7 +576,7 @@ class NMounts(unittest.TestCase):
 
     def test_each_lane_runs_on_both_boundaries(self):
         expected = {
-            'mixed': ['folder-notes', 'held-inode-bytes', 'unchanged-mode-b', 'unchanged-replacement', 'unchanged-a',
+            'mixed': ['folder-notes', 'held-write', 'held-inode-bytes', 'unchanged-mode-b', 'unchanged-replacement', 'unchanged-a',
                       'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop'],
             'multi-folder': ['folder-notes', 'unchanged-guard', 'deny-listener', 'leaf-alive'],
             'many-files': ['held-inode-bytes', 'unchanged-granted', 'unchanged-replacement', 'unchanged-sibling',
@@ -589,7 +600,7 @@ class NMounts(unittest.TestCase):
                         self.flow(scenario, machine, fail=code)
                     # In the mixed lane the folder's new note comes before the write.
                     late = scenario == 'mixed' and key in ('write-request', 'held-inode-pwrite')
-                    self.assertEqual(self.steps, ['folder-notes', key] if late else [key])
+                    self.assertEqual(self.steps, ['folder-notes', 'held-write', key] if late else [key])
                     first = key in ('list-folder', 'hide-note', 'read-note', 'read-file')
                     self.assertEqual(self.phases[-1], 73 if first else 74)
 
@@ -603,6 +614,7 @@ class NMounts(unittest.TestCase):
             ('mixed', 'x86_64', 'deny', 'unlisted listener received traffic', 'deny-listener', 74),
             ('many-files', 'x86_64', 'swap', 'peer did not observe the authorized original bytes', None, 73),
             ('many-files', 'aarch64', 'by-name', 'witness bytes changed', 'held-inode-bytes', 74),
+            ('many-files', 'x86_64', 'reread-by-name', 'peer did not read the granted object again', None, 74),
             ('many-files', 'x86_64', 'ro', 'witness bytes changed', 'unchanged-granted', 74),
             ('many-files', 'aarch64', 'mode', 'granted file mode or owner changed', 'unchanged-granted', 74),
             ('many-files', 'x86_64', 'replacement', 'witness bytes changed', 'unchanged-replacement', 74),
@@ -627,10 +639,10 @@ class NMounts(unittest.TestCase):
                     self.flow('multi-folder', 'x86_64', placement=change)
                 self.assertEqual(self.phases, [71])
         with self.assertRaisesRegex(obs.Check, '^unrecognized live placement$'):
-            self.flow('mixed', 'aarch64', placement=lambda m: {'stage': 'placement', 'names': [m['name']]})
+            self.flow('mixed', 'aarch64', placement=lambda m: {'stage': 'placement', 'name': m['names'][0]})
 
     def test_the_verifier_raises_only_its_own_open_file_limit(self):
-        need = w.RO_FILES + w.RW_FILES + 256
+        need = w.FILES + 1024
         for limits, expected, message in [((1024, 524288), (need, 524288), None),
                                           ((4096, 524288), None, None),
                                           ((1024, 1100), None, 'open file limit below the file cap')]:
@@ -650,6 +662,50 @@ class NMounts(unittest.TestCase):
         self.assertLess(execute.index('subprocess.Popen('), execute.index('verify(scenario, observer'))
 
 
+class LeafWitnessDescriptors(unittest.TestCase):
+    """The real LeafWitness while the verifier holds every many-files grant open."""
+
+    def test_the_leaf_witness_works_above_fd_setsize(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        need = w.FILES + 1024
+        if hard != resource.RLIM_INFINITY and hard < need:
+            self.skipTest('hard open file limit below the lane')
+        held, proc = [], None
+        try:
+            w.room_for(need)
+            held = [os.open(os.devnull, os.O_RDONLY) for _ in range(w.FILES + 16)]
+            proc = subprocess.Popen(['sleep', '30'])
+            with tempfile.TemporaryDirectory() as tmp:
+                parent = Path(tmp)
+                leaf = obs.LeafWitness(parent)
+                cell = parent / ('iii-sealed-' + 'a' * 32)
+                cell.mkdir()
+                (cell / 'cgroup.procs').write_text(f'{proc.pid}\n')
+                (cell / 'cgroup.events').write_text('populated 1\n')
+                try:
+                    leaf.capture()
+                    self.assertGreater(min(leaf.pids), 1023)  # Above select()'s FD_SETSIZE.
+                    leaf.assert_live()
+                    proc.kill()
+                    proc.wait(5)
+                    for f in cell.iterdir():
+                        f.unlink()
+                    cell.rmdir()
+                    leaf.confirm_removed(time.monotonic() + 5)
+                finally:
+                    leaf.close()
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(5)
+            for fd in held:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        # No select() on a pidfd is left in the verifier.
+        self.assertNotIn('select.select(', (INFRA / 'observations.py').read_text())
+
+
 class PeerFrame(unittest.TestCase):
     """The reviewed peer.c failure path, built with the host compiler: no VM."""
 
@@ -663,86 +719,100 @@ class PeerFrame(unittest.TestCase):
         contract = steps('static void contract_b(', 'static void read_ab(')
         read_ab = steps('static void read_ab(', 'static void write_b(')
         write_b = steps('static void write_b(', 'static void exact(')
-        ro = steps('static void exact_ro(', 'static void file_path(')
+        ro = steps('static void exact_ro(', 'static int rw_file(')
         before = steps('static void folders_before(', 'static void folders_after(')
         after = steps('static void folders_after(', 'static void live(')
-        many = steps('static void many(', 'int main(')
+        label = steps('static void marker_path(', 'static void folders_before(')
+        many = steps('static void many(', 'static int count_is(')
         self.assertEqual(contract, names[9:16])
         self.assertEqual(read_ab, names[:4])
         self.assertEqual(write_b, ['WRITE_REQUEST', 'HELD_INODE_PWRITE', 'NO_STEP'])
         self.assertEqual(ro, ['READ_A', 'READ_B', 'REFUSE_WRITE_A', 'REFUSE_WRITE_B', 'HIDE_SIBLING',
                               'REREAD_REQUEST', 'REREAD_B', 'NO_STEP'])
         self.assertEqual(before, ['LIST_FOLDER', 'HIDE_NOTE', 'READ_NOTE', 'NO_STEP'])
-        self.assertEqual(after, ['NOTE_REQUEST', 'LIST_FOLDER', 'REFUSE_NOTE_WRITE', 'HIDE_NOTE', 'REFUSE_NOTE_WRITE',
-                                 'HIDE_PROTECTED', 'READ_NOTE', 'NO_STEP'])
+        self.assertEqual(after, ['NOTE_REQUEST', 'LIST_FOLDER_AGAIN', 'REFUSE_NOTE_WRITE', 'HIDE_PROTECTED',
+                                 'READ_NEW_NOTE', 'NO_STEP'])
+        self.assertEqual(label, ['HIDE_PROTECTED', 'NO_STEP'])
         self.assertEqual(many, ['READ_FILE', 'REFUSE_WRITE_FILE', 'HIDE_SIBLING', 'FILES_REQUEST', 'WRITE_FILE',
-                                'NO_STEP'])
-        named = set(contract + read_ab + write_b + ro + before + after + many) - {'NO_STEP'}
+                                'REREAD_FILE', 'NO_STEP'])
+        named = set(contract + read_ab + write_b + ro + before + after + label + many) - {'NO_STEP'}
         self.assertEqual(named, set(names))
         # Every step is set in one of these functions (after the declaration).
         self.assertEqual(len(re.findall(r'step = ([A-Z_]+);', source)),
-                         1 + len(contract + read_ab + write_b + ro + before + after + many))
+                         1 + len(contract + read_ab + write_b + ro + before + after + label + many))
         # The jail's RW checks and its 'w' request; the composed lanes.
         self.assertIn('if (jail) contract_b();', source)
         self.assertIn("need(event==(jail ? 'w' : 'W'));", source)
         self.assertIn('static void exact(int sock, int jail) { read_ab(sock, jail); write_b(sock, jail); }', source)
-        self.assertIn('folders_before(sock, 1); read_ab(sock, jail); folders_after(sock, 1, marker); '
-                      'write_b(sock, jail);', source)
+        self.assertIn('folders_before(sock, MIXED_FOLDERS); read_ab(sock, jail);\n'
+                      '    folders_after(sock, MIXED_FOLDERS, marker); write_b(sock, jail);', source)
         self.assertIn('folders_before(sock, n); folders_after(sock, n, marker);', source)
 
     def test_the_peer_selects_each_lane_from_the_harness_env(self):
         source = (INFRA / 'peer.c').read_text()
         main = source[source.index('int main('):]
-        for line in ['if(label && !files && !folders) live(sock, label, 1);',
-                     'else if(label && !files && folders) {',
-                     'need(*folders && !*end && n == FOLDERS);',
-                     'live(sock, label, FOLDERS);',
-                     'else if(label && files && !folders && !strcmp(files,"1")) mixed(sock, label, 0);',
-                     'else if(label && files && !folders && !strcmp(files,"rw")) mixed(sock, label, 1);',
-                     'else if(!label && !folders && files && !strcmp(files,"ro")) exact_ro(sock);',
-                     'else if(!label && !folders && files && !strcmp(files,"rw")) exact(sock, 1);',
-                     'else if(!label && !folders && files && !strcmp(files,"many")) many(sock);',
-                     'else {need(!label && !folders && files && !strcmp(files,"1")); exact(sock, 0);}']:
+        for line in ['if(label && !folders && !files && !many_files) live(sock, label, 1);',
+                     'else if(label && folders && !files && !many_files) {need(count_is(folders, FOLDERS)); '
+                     'live(sock, label, FOLDERS);}',
+                     'else if(label && folders && files && !many_files) {',
+                     'need(count_is(folders, MIXED_FOLDERS) && (!strcmp(files,"1") || !strcmp(files,"rw")));',
+                     'mixed(sock, label, !strcmp(files,"rw"));',
+                     'else if(!label && !folders && !files && many_files) {need(count_is(many_files, FILES)); '
+                     'many(sock);}',
+                     'else if(!label && !folders && !many_files && files && !strcmp(files,"ro")) exact_ro(sock);',
+                     'else if(!label && !folders && !many_files && files && !strcmp(files,"rw")) exact(sock, 1);',
+                     'else {need(!label && !folders && !many_files && files && !strcmp(files,"1")); exact(sock, 0);}']:
             self.assertIn(line, main)
+        count = source[source.index('static int count_is('):source.index('int main(')]
+        self.assertIn('return *s && !*end && errno == 0 && n == want;', count)
 
     def test_the_peer_and_the_verifier_share_the_caps_and_names(self):
         source = (INFRA / 'peer.c').read_text()
-        caps = re.search(r'enum \{ FOLDERS = (\d+), RO_FILES = (\d+), RW_FILES = (\d+), PATH_SIZE = 64 \};', source)
-        self.assertEqual(tuple(map(int, caps.groups())), (w.FOLDERS, w.RO_FILES, w.RW_FILES))
-        # The owner's caps: 32 folders and 1024 exact files per run.
-        self.assertEqual((w.FOLDERS, w.RO_FILES + w.RW_FILES), (32, 1024))
-        self.assertEqual(w.LIVE, {'live-folder': 1, 'mixed': 1, 'multi-folder': 32})
+        caps = re.search(r'enum \{ FOLDERS = (\d+), FILES = (\d+), RW_EVERY = (\d+), MIXED_FOLDERS = (\d+), '
+                         r'PATH_SIZE = 64 \};', source)
+        self.assertEqual(tuple(map(int, caps.groups())), (w.FOLDERS, w.FILES, w.RW_EVERY, w.MIXED_FOLDERS))
+        # The owner's caps: 32 folders and 1024 exact files per run; 16 of the files RW.
+        self.assertEqual((w.FOLDERS, w.FILES, len(range(0, w.FILES, w.RW_EVERY))), (32, 1024, 16))
+        self.assertEqual(w.LIVE, {'live-folder': 1, 'mixed': 2, 'multi-folder': 32})
         # peer.c's names, as the verifier writes them.
-        for line in ['snprintf(out, PATH_SIZE, "/notas") : snprintf(out, PATH_SIZE, "/notas-%02d", i)',
+        for line in ['snprintf(out, PATH_SIZE, "/notas") : snprintf(out, PATH_SIZE, "/notas/%d", i)',
                      'snprintf(out, PATH_SIZE, "%s.csv", month) : snprintf(out, PATH_SIZE, "%s-%02d.csv", month, i)',
-                     'static int february(int n, int i) { return n == 1 || i % 2 == 0; }',
-                     'rw ? snprintf(out, PATH_SIZE, "/data/w%d", i) : snprintf(out, PATH_SIZE, "/data/r%04d", i)']:
+                     ': snprintf(out, PATH_SIZE, "/notas/%d/%s-%02d.csv", i, month, i);',
+                     'static int rw_file(int i) { return i % RW_EVERY == 0; }',
+                     'int k = snprintf(out, PATH_SIZE, "/data/f%d", i);']:
             self.assertIn(line, source)
         self.assertEqual([w.note_name(1, 0, 'janeiro'), w.note_name(32, 7, 'fevereiro')],
                          ['janeiro.csv', 'fevereiro-07.csv'])
-        self.assertEqual([i for i in range(32) if w.gets_february(32, i)], list(range(0, 32, 2)))
-        self.assertTrue(w.gets_february(1, 0))
+        # The RO files the many-files peer reads again.
+        self.assertIn('static const int reread[] = {%s};' % ', '.join(map(str, w.REREAD)), source)
+        self.assertTrue(all(i % w.RW_EVERY and 0 <= i < w.FILES for i in w.REREAD))
         # A name plus the folder number fits peer.c's PATH_SIZE.
-        self.assertLess(len('/notas-31/fevereiro-31.csv'), 64)
+        self.assertLess(len('/notas/31/fevereiro-31.csv'), 64)
 
     def test_the_many_files_peer_checks_each_file(self):
         source = (INFRA / 'peer.c').read_text()
-        body = source[source.index('static void many('):source.index('int main(')]
+        body = source[source.index('static void many('):source.index('static int count_is(')]
         self.assertEqual(re.findall(r'need\((.*?)\);(?:\s|$)', body), [
             "event=='M'",
             'fd >= 0',
-            'pwrite(fd, fresh[i], sizeof(back), 0) == (ssize_t)sizeof(back)',
+            'pwrite(fd, fresh[i / RW_EVERY], sizeof(back), 0) == (ssize_t)sizeof(back)',
             'pread(fd, back, sizeof(back), 0) == (ssize_t)sizeof(back)',
             'close(fd) == 0',
         ])
-        self.assertIn('for (int i = 0; i < RO_FILES; i++) { step = REFUSE_WRITE_FILE; file_path(path, 0, i); '
-                      'refused(path, O_WRONLY); }', body)
+        self.assertIn('if (rw_file(i)) continue;\n        step = REFUSE_WRITE_FILE; file_path(path, i); '
+                      'refused(path, O_WRONLY);', body)
+        self.assertIn('for (int i = 0; i < FILES; i += RW_EVERY) {', body)
+        self.assertIn('step = REREAD_FILE; file_path(path, reread[k]); file_reply(sock, path);', body)
         self.assertIn('step = HIDE_SIBLING; hidden("/data/sibling");', body)
         after = source[source.index('static void folders_after('):source.index('static void live(')]
         self.assertIn('refused(made, O_CREAT | O_EXCL | O_WRONLY);', after)
-        self.assertIn('if (february(n, i)) { step = REFUSE_NOTE_WRITE; refused(path, O_WRONLY); }', after)
-        self.assertIn('else { step = HIDE_NOTE; hidden(path); }', after)
+        self.assertIn('note_path(path, n, i, "janeiro"); refused(path, O_WRONLY);', after)
+        self.assertIn('note_path(path, n, i, "fevereiro"); refused(path, O_WRONLY);', after)
         self.assertIn('step = HIDE_PROTECTED; hidden(marker);', after)
+        # The marker's label comes from the verifier; the harness's env must match it.
+        label = source[source.index('static void marker_path('):source.index('static void folders_before(')]
+        self.assertIn('getbytes(sock, label, sizeof(label) - 1);', label)
+        self.assertIn('need(!strncmp(label, prefix, sizeof(prefix)-1) && !strcmp(env, label));', label)
 
     def test_the_jail_rw_peer_checks_each_refusal(self):
         # No runtime test: it needs a user namespace or a FUSE mount. Pin the

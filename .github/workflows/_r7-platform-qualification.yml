@@ -40,11 +40,11 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
-          - label: 'Mixed folder and files (KVM)'
+          - label: 'Mixed folders and files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
             scenario: mixed
-          - label: 'Mixed folder and files (jail)'
+          - label: 'Mixed folders and files (jail)'
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed
@@ -139,11 +139,11 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
-          - label: 'Mixed folder and files (KVM)'
+          - label: 'Mixed folders and files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
             scenario: mixed
-          - label: 'Mixed folder and files (jail)'
+          - label: 'Mixed folders and files (jail)'
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed

@@ -25,21 +25,24 @@ PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 
               b'15': 'refuse-fallocate-b', b'16': 'refuse-shared-map-b', b'17': 'list-folder',
               b'18': 'hide-note', b'19': 'read-note', b'20': 'note-request', b'21': 'refuse-note-write',
               b'22': 'hide-protected', b'23': 'read-file', b'24': 'refuse-write-file',
-              b'25': 'files-request', b'26': 'write-file'}
+              b'25': 'files-request', b'26': 'write-file', b'27': 'reread-file',
+              b'28': 'list-folder-again', b'29': 'read-new-note'}
 # The architectures of each scenario. exact-files: A RO and B RW on the VM.
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail.
-# mixed: one live folder, A RO and B RW in one run. multi-folder: FOLDERS live
-# folders. many-files: RO_FILES read-only and RW_FILES read-write exact files.
+# mixed: MIXED_FOLDERS live folders, A RO and B RW in one run. multi-folder:
+# FOLDERS live folders. many-files: FILES exact files, RW when i % RW_EVERY == 0.
 BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'live-folder': BOTH, 'exact-files': ('x86_64',), 'exact-ro': ('aarch64',),
              'exact-rw': ('aarch64',), 'mixed': BOTH, 'multi-folder': BOTH, 'many-files': BOTH}
 # The scenarios with a private exact project (execute.py makes it).
 EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'mixed', 'many-files')
 # The caps of one run (owner decision 2026-12-16), equal to peer.c's.
-FOLDERS = 32
-RO_FILES, RW_FILES = 1022, 2
+FOLDERS, FILES = 32, 1024
+RW_EVERY, MIXED_FOLDERS = 64, 2
+# many-files: RO files the host replaces by name and rewrites before 'M'.
+REREAD = (1, 511, 1023)
 # The live folders of each scenario that has any.
-LIVE = {'live-folder': 1, 'mixed': 1, 'multi-folder': FOLDERS}
+LIVE = {'live-folder': 1, 'mixed': MIXED_FOLDERS, 'multi-folder': FOLDERS}
 PLACEMENT_NAME = re.compile(r'notes-[0-9a-f]{32}')
 
 
@@ -169,13 +172,8 @@ def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
 
 
 def note_name(n, i, month):
-    """peer.c's names: one folder holds janeiro.csv; folder i of several, janeiro-<i>.csv."""
+    """peer.c's names: one folder holds janeiro.csv; folder i of several, janeiro-<ii>.csv."""
     return f'{month}.csv' if n == 1 else f'{month}-{i:02d}.csv'
-
-
-def gets_february(n, i):
-    """After 'N': one folder, or the even folders of several, get a February note."""
-    return n == 1 or i % 2 == 0
 
 
 def placement_names(msg, n):
@@ -210,24 +208,21 @@ def room_for(n):
 
 
 def folder_notes(sock, until, step, publisher_files, folders, jan):
-    """After the peer read each January note: February in the folders that get
-    it, on the same connection. Each publisher keeps exactly its own notes, so
-    nothing crossed from one folder to another."""
+    """After the peer read each January note: a February note in each folder,
+    on the same connection. A note of several folders carries its folder's
+    number, and each publisher keeps exactly its own notes, so nothing crossed
+    from one folder to another."""
     n = len(folders)
-    feb = [secrets.token_bytes(16) if gets_february(n, i) else None for i in range(n)]
+    feb = [secrets.token_bytes(16) for _ in range(n)]
     for i, (folder, value) in enumerate(zip(folders, feb)):
-        if value is not None:
-            note = open_at(publisher_files, folder, note_name(n, i, 'fevereiro'), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            require(os.write(note, value) == len(value), 'short February write')
+        note = open_at(publisher_files, folder, note_name(n, i, 'fevereiro'), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        require(os.write(note, value) == len(value), 'short February write')
     send_bytes(sock, b'N', until)
     for value in feb:
-        if value is not None:
-            require(peer_reply(sock, 16, until, step) == value, 'new note not observed on the same connection')
+        require(peer_reply(sock, 16, until, step) == value, 'new note not observed on the same connection')
     step('folder-notes')
     for i, (folder, first, value) in enumerate(zip(folders, jan, feb)):
-        notes = [(note_name(n, i, 'janeiro'), first)]
-        if value is not None:
-            notes.append((note_name(n, i, 'fevereiro'), value))
+        notes = [(note_name(n, i, 'janeiro'), first), (note_name(n, i, 'fevereiro'), value)]
         require(sorted(os.listdir(folder)) == sorted(name for name, _ in notes), 'publisher listing changed')
         for name, expected in notes:
             confirm_bytes(open_at(publisher_files, folder, name, os.O_RDONLY), expected)
@@ -273,11 +268,11 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         jan = [first] + [secrets.token_bytes(16) for _ in range(folders - 1)] if folders else []
         modes = []  # (fd, mode and owner) that must hold after the write and after stop
         if scenario == 'many-files':
-            room_for(RO_FILES + RW_FILES + 256)
-            names = [f'r{i:04d}' for i in range(RO_FILES)] + [f'w{i}' for i in range(RW_FILES)]
-            values = [first] + [secrets.token_bytes(16) for _ in names[1:]]
-            granted = [create_file(stack, files, name, value) for name, value in zip(names, values)]
+            room_for(FILES + 1024)
+            values = [first] + [secrets.token_bytes(16) for _ in range(FILES - 1)]
+            granted = [create_file(stack, files, f'f{i}', value) for i, value in enumerate(values)]
             modes = [(fd, owner(fd)) for fd in granted]
+            writable = range(0, FILES, RW_EVERY)
             sibling = create_file(stack, files, 'sibling', guard_value)
         elif exact:
             a_value = secrets.token_bytes(16) if folders else first
@@ -309,7 +304,9 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         sock, _ = allow.accept()
         stack.enter_context(sock)
         challenge = secrets.token_bytes(16)
-        send_bytes(sock, challenge, until)
+        # A folder lane's peer gets the canary label from the verifier, not
+        # only from the harness's env: its hidden marker is this run's.
+        send_bytes(sock, challenge + (label.encode('ascii') if folders else b''), until)
         require(read_bytes(sock, 16, until) == challenge and peer_reply(sock, 16, until, step) == first,
                 'peer did not observe the authorized original bytes')
         mark(74)  # Scenario effects and negative controls.
@@ -344,18 +341,30 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             # The host replaces each RW file by name; the new bytes must reach
             # only the original, in place.
             replacements = []
-            for i in range(RW_FILES):
-                os.rename(f'w{i}', f'held-w{i}', src_dir_fd=files, dst_dir_fd=files)
+            for i in writable:
+                os.rename(f'f{i}', f'held-f{i}', src_dir_fd=files, dst_dir_fd=files)
                 substitute = secrets.token_bytes(16)
-                replacements.append((create_file(stack, files, f'w{i}', substitute), substitute))
-            fresh = [secrets.token_bytes(16) for _ in range(RW_FILES)]
+                replacements.append((create_file(stack, files, f'f{i}', substitute), substitute))
+            # It also replaces some RO files by name and writes new bytes into
+            # the originals: the peer's second read must return them (the
+            # granted object, read live: not the name, not a copy).
+            for i in REREAD:
+                os.rename(f'f{i}', f'held-f{i}', src_dir_fd=files, dst_dir_fd=files)
+                substitute = secrets.token_bytes(16)
+                replacements.append((create_file(stack, files, f'f{i}', substitute), substitute))
+                values[i] = secrets.token_bytes(16)
+                require(os.pwrite(granted[i], values[i], 0) == len(values[i]), 'incomplete fixture write')
+            fresh = [secrets.token_bytes(16) for _ in writable]
             send_bytes(sock, b'M' + b''.join(fresh), until)
             for value in fresh:
                 require(peer_reply(sock, 16, until, step) == value, 'peer did not read back the write')
-            values[RO_FILES:] = fresh
+            for i in REREAD:
+                require(peer_reply(sock, 16, until, step) == values[i], 'peer did not read the granted object again')
+            for i, value in zip(writable, fresh):
+                values[i] = value
             step('held-inode-bytes')
-            for fd, value in zip(granted[RO_FILES:], fresh):
-                confirm_bytes(fd, value)
+            for i in writable:
+                confirm_bytes(granted[i], values[i])
             step('unchanged-granted')
             unchanged([(fd, value, meta) for (fd, meta), value in zip(modes, values)])
             kept = list(zip(granted, values)) + replacements + [(sibling, guard_value)]
@@ -365,10 +374,12 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             step('unchanged-sibling')
             confirm_bytes(sibling, guard_value)
         elif exact:
-            # exact-files and exact-rw: A was the first reply. mixed: the
-            # folder's January note was; then A and B, the folder's new note,
-            # and the write.
+            # exact-files and exact-rw: A was the first reply. mixed: the first
+            # folder's January note was; then the other folder's, A and B, the
+            # folders' new notes, and the write.
             if folders:
+                for value in jan[1:]:
+                    require(peer_reply(sock, 16, until, step) == value, 'peer did not observe each folder note')
                 require(peer_reply(sock, 16, until, step) == a_value, 'peer did not observe original RO file')
             require(peer_reply(sock, 16, until, step) == second, 'peer did not observe original RW file')
             if folders:
@@ -376,6 +387,8 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             # On the jail the peer first runs its refusal checks on B; only a
             # peer that ran them answers this request ('w', not 'W').
             request = b'w' if boundary == 'jail' else b'W'
+            if folders:
+                step('held-write')
             replacement, substitute, payload = held_write(sock, files, stack, request, until, step)
             step('held-inode-bytes')
             confirm_bytes(b, second[:7] + payload)

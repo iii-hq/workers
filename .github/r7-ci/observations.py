@@ -66,6 +66,14 @@ def field_at(directory, name):
     return text.splitlines()
 
 
+def exited(pidfd):
+    """A pidfd polls readable once its process has exited. poll(), not
+    select(): the verifier may hold more than FD_SETSIZE descriptors."""
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    return bool(poller.poll(0))
+
+
 class LeafWitness:
     def __init__(self, parent):
         self.parent = parent
@@ -94,7 +102,7 @@ class LeafWitness:
         a, b = os.fstat(self.directory), os.stat(self.parent / self.name, follow_symlinks=False)
         require((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) and
                 'populated 1' in field_at(self.directory, 'cgroup.events'), 'sealed leaf is not live')
-        require(any(not select.select([pid], [], [], 0)[0] for pid in self.pids),
+        require(any(not exited(pid) for pid in self.pids),
                 'all captured processes exited before stop')
 
     def confirm_removed(self, deadline):
@@ -102,7 +110,7 @@ class LeafWitness:
         while time.monotonic() < deadline:
             names = leaves(self.parent)
             require(not (names - {self.name}), 'unexpected replacement leaf')
-            if not names and all(select.select([pid], [], [], 0)[0] for pid in self.pids):
+            if not names and all(exited(pid) for pid in self.pids):
                 return
             time.sleep(0.025)
         raise Check('original processes or sealed leaf survived stop')

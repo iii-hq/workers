@@ -12,8 +12,8 @@ plan() {
     # Exact files on the jail: A and B read-only, or A read-only and B read-write.
     aarch64:exact-ro) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_ro;;
     aarch64:exact-rw) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_rw;;
-    # N mounts in one run, on both boundaries (witness.py): a live folder with
-    # an RO and an RW exact file; 32 live folders; 1024 exact files (the caps).
+    # N mounts in one run, on both boundaries (witness.py): two live folders
+    # with an RO and an RW exact file; 32 live folders; 1024 exact files (the caps).
     x86_64:mixed|aarch64:mixed) echo worker_vm::sealed_start::platform_tests::selected_managed_mixed;;
     x86_64:multi-folder|aarch64:multi-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_multi_folder;;
     x86_64:many-files|aarch64:many-files) echo worker_vm::sealed_start::platform_tests::selected_managed_many_files;;
