@@ -381,14 +381,8 @@ fn confined_process() {
         // one device, fd 4 the byte lane (fd 1 is the report). `files-rw`:
         // slot 1 is read-write; `files-1024`: every 64th slot is.
         "files" | "files-rw" | "files-1024" => {
-            use iii_filesystem::GrantMode::{ReadOnly, ReadWrite};
-            let modes = match mode {
-                "files" => vec![ReadOnly; 2],
-                "files-rw" => vec![ReadOnly, ReadWrite],
-                _ => (0..1024)
-                    .map(|i| if i % 64 == 0 { ReadWrite } else { ReadOnly })
-                    .collect(),
-            };
+            // The owner's hello states each slot's mode.
+            let count = if mode == "files-1024" { 1024 } else { 2 };
             // SAFETY: the parent set these descriptors for this process only.
             let (control, device, data) = unsafe {
                 (
@@ -401,7 +395,7 @@ fn confined_process() {
                 (control, data),
                 FILES_GENERATION,
                 &device,
-                modes,
+                count,
                 || confine(Serves::Files).map(drop),
             );
             report(&refusals(served));
