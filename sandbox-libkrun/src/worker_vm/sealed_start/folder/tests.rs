@@ -34,6 +34,7 @@ fn an_existing_directory_under_a_root_is_pinned() {
     let policy = FolderPolicy {
         roots: vec![id(&h.root)],
         reserved: vec![id(&h.root.join("state"))],
+        reserved_paths: vec![h.root.join("state")],
     };
     for path in [h.root.join("a/b"), h.root.join("a"), h.root.clone()] {
         let (pin, got) = admit_folder(path.to_str().unwrap(), &policy).unwrap();
@@ -55,6 +56,7 @@ fn every_refusal_has_its_reason() {
     let policy = FolderPolicy {
         roots: vec![id(&h.root)],
         reserved: vec![id(&h.root.join("state"))],
+        reserved_paths: vec![h.root.join("state")],
     };
     let r = |p: PathBuf| admit(&p, &policy).unwrap_err();
     assert_eq!(r(PathBuf::from("/")), Refusal::Root);
@@ -143,6 +145,55 @@ fn folders_are_admitted_in_order_with_their_modes_all_or_none() {
         vms.admit_folders(&[&file]),
         Err(SandboxError::InvalidRequest(_))
     ));
+}
+
+/// Rev 3.1: a writable root must not hold iii state outside a `.iii` folder.
+#[test]
+fn a_writable_folder_must_not_hold_iii_state_outside_iii() {
+    let h = host();
+    let mount = |read_only| SealMount {
+        host_path: h.root.to_string_lossy().into_owned(),
+        guest_path: "/in".into(),
+        kind: SealMountKind::Directory,
+        read_only,
+    };
+    let (rw, ro) = (mount(false), mount(true));
+    // The adapter state at `root/base`: no `.iii` part on the way.
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let refused = vms.admit_folders(&[&rw]).err().unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BoundaryUnavailable(m) if m.contains("must not contain iii state")),
+        "{refused}"
+    );
+    assert!(vms.admit_folders(&[&ro]).is_ok());
+    // Only under `x/.iii/`: the name rule protects it.
+    let vms = WorkerVms::new(h.root.join("x/.iii/state"), None, vec![h.root.clone()]);
+    assert!(vms.admit_folders(&[&rw]).is_ok());
+    assert!(vms.admit_folders(&[&ro]).is_ok());
+}
+
+#[test]
+fn an_open_reserved_object_is_found_by_the_identity_of_its_ancestors() {
+    let h = host();
+    let root = id(&h.root);
+    let state = h.root.join("a/b");
+    assert!(holds_open_reserved(root, std::slice::from_ref(&state)));
+    assert!(holds_open_reserved(
+        id(&h.root.join("a")),
+        std::slice::from_ref(&state)
+    ));
+    // The object itself is not inside itself; a sibling does not hold it.
+    assert!(!holds_open_reserved(
+        id(&state),
+        std::slice::from_ref(&state)
+    ));
+    assert!(!holds_open_reserved(
+        id(&h.root.join("state")),
+        std::slice::from_ref(&state)
+    ));
+    // A `.iii` part, the object's own name included, protects it.
+    assert!(!holds_open_reserved(root, &[h.root.join(".iii/x")]));
+    assert!(!holds_open_reserved(root, &[h.root.join(".iii")]));
 }
 
 #[test]

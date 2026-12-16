@@ -117,10 +117,30 @@ impl Refusal {
 
 /// What folder admission checks against: the host roots, and the objects
 /// that no folder may be or be inside. The proxy hides the same `reserved`
-/// objects at any depth.
+/// objects at any depth. `reserved_paths` are their canonical paths.
 pub(super) struct FolderPolicy {
     pub(super) roots: Vec<ObjectIdentity>,
     pub(super) reserved: Vec<ObjectIdentity>,
+    pub(super) reserved_paths: Vec<PathBuf>,
+}
+
+/// R10 rev 3.1: whether the folder root `root` holds a reserved object with
+/// no `.iii` part from `root` to the object, the object's own name included.
+/// In a writable folder the worker could rename such an ancestor away (an
+/// rmdir fails, a rename does not) and fill its old path. Under `.iii` the
+/// name rule protects the object. Each ancestor is matched by identity, so
+/// a bind-mount alias of `root` is caught too.
+pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBuf]) -> bool {
+    reserved_paths.iter().any(|object| {
+        object.ancestors().skip(1).any(|dir| {
+            std::fs::metadata(dir).is_ok_and(|m| (m.dev(), m.ino()) == root)
+                && object.strip_prefix(dir).is_ok_and(|rest| {
+                    !rest
+                        .components()
+                        .any(|part| is_compose_state(part.as_os_str().as_encoded_bytes()))
+                })
+        })
+    })
 }
 
 /// One admitted host folder: its pin (`O_PATH | O_DIRECTORY`) and identity.
@@ -275,15 +295,32 @@ impl WorkerVms {
                 .map(|m| (m.dev(), m.ino()))
         };
         std::fs::create_dir_all(&self.base).map_err(boot_error)?;
-        let mut reserved = vec![dir(&self.base).ok_or_else(|| boot_error("no adapter state"))?];
-        reserved.extend(dirs::home_dir().and_then(|home| dir(&home.join(".iii"))));
-        reserved.extend(self.compose_states().into_iter().map(|(_, id)| id));
+        let base = self.base.canonicalize().map_err(boot_error)?;
+        let mut reserved = vec![(
+            dir(&base).ok_or_else(|| boot_error("no adapter state"))?,
+            base,
+        )];
+        let home = dirs::home_dir().map(|home| home.join(".iii"));
+        reserved.extend(
+            home.and_then(|iii| iii.canonicalize().ok())
+                .and_then(|iii| Some((dir(&iii)?, iii))),
+        );
+        // Canonical, so a `.iii` that is a symlink is matched where it lands.
+        reserved.extend(
+            self.compose_states()
+                .into_iter()
+                .map(|(path, id)| (id, path.canonicalize().unwrap_or(path))),
+        );
         if let Some(project) = &self.project_placement {
-            reserved.push(identity(project).map_err(boot_error)?);
+            let path = std::fs::read_link(format!("/proc/self/fd/{}", project.as_raw_fd()))
+                .map_err(boot_error)?;
+            reserved.push((identity(project).map_err(boot_error)?, path));
         }
+        let (reserved, reserved_paths) = reserved.into_iter().unzip();
         Ok(FolderPolicy {
             roots: self.roots.iter().filter_map(|root| dir(root)).collect(),
             reserved,
+            reserved_paths,
         })
     }
 
@@ -305,6 +342,14 @@ impl WorkerVms {
                 }
                 let (pin, identity) =
                     admit_folder(&m.host_path, &policy).map_err(|r| r.error(&m.host_path))?;
+                if !m.read_only && holds_open_reserved(identity, &policy.reserved_paths) {
+                    return Err(SandboxError::BoundaryUnavailable(format!(
+                        "folder {}: a writable folder must not contain iii state \
+                         (the adapter's or Compose's state, or the exact files' project) \
+                         outside a `.iii` folder",
+                        m.host_path
+                    )));
+                }
                 Ok(AdmittedFolder {
                     pin,
                     identity,
