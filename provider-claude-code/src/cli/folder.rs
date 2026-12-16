@@ -91,6 +91,11 @@ pub struct RestartLook {
     /// The daemon listed it, running: a row says what it does. Not listed
     /// (or no answer), nothing does.
     pub listed: bool,
+    /// What it waits on is a permission prompt, as its row says
+    /// ([`bg::AgentRow::waits_on_permission`]).
+    pub on_permission: bool,
+    /// The daemon answered (a row or none), in time.
+    pub answered: bool,
 }
 
 /// The start for a session that `running` or not, `fits` the turn (its
@@ -623,10 +628,15 @@ impl Worker {
             Ok(Some(row)) => RestartLook {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
+                on_permission: row.waits_on_permission(),
                 cwd: row.cwd,
                 listed: true,
+                answered: true,
             },
-            Ok(None) => RestartLook::default(),
+            Ok(None) => RestartLook {
+                answered: true,
+                ..RestartLook::default()
+            },
             Err(error) => {
                 tracing::warn!(%error, bg, "the daemon could not say whether Claude Code is busy: the restart waits");
                 RestartLook {
@@ -1208,6 +1218,8 @@ mod tests {
                 only_waits: false,
                 cwd: None,
                 listed: true,
+                on_permission: false,
+                answered: true,
             }
         );
         let root = tempfile::tempdir().unwrap();

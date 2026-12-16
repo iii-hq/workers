@@ -223,11 +223,11 @@ impl Worker {
             }
         };
         let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+        // Never into the session: no command, no folder to sign in from.
         let then = if stopped {
-            "Claude Code stopped without running the message; send it again.".to_string()
+            "Claude Code stopped without running the message; send it again."
         } else {
-            let attach = crate::cli::folder::attach_command(config.config_dir_env.as_deref(), bg);
-            format!("Answer it in its terminal ({attach}).")
+            "Claude Code still waits on that question and could not be stopped: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
         };
         self.end_turn_of(
             id,
@@ -279,14 +279,14 @@ impl Worker {
     }
 
     /// Whether the background session `bg` of the conversation shows, now,
-    /// a dialog Claude Code shows on a refused sign-in
-    /// ([`pane::sign_in_dialog`]): its login choice or the account
-    /// question, never a permission prompt or another choice of the
-    /// person's. A terminal that shows nothing yet (a client attached
-    /// anew) is not. Attaches to look.
-    pub async fn waits_on_sign_in_dialog(self: &Arc<Self>, id: &str, bg: &str) -> bool {
+    /// Claude Code waiting only on its sign-in ([`pane::sign_in_wait`]):
+    /// its login choice, the account question, or its prompt under its
+    /// sign-in error; never a permission prompt or another choice of the
+    /// person's. A terminal that shows nothing yet (a client attached anew)
+    /// is not. Attaches to look.
+    pub async fn waits_on_sign_in(self: &Arc<Self>, id: &str, bg: &str) -> bool {
         match self.attach(id, bg).await {
-            Ok(pane) => pane::sign_in_dialog(&pane.screen()),
+            Ok(pane) => pane::sign_in_wait(&pane.screen()),
             Err(_) => false,
         }
     }
@@ -733,6 +733,49 @@ esac
         assert!(!pane.alive());
         assert!(w.pane("c1").is_none());
         w.stop();
+    }
+
+    // Prevents: a turn the account question held, whose session could not
+    // be stopped, sending the person into Claude Code's terminal ("claude
+    // attach", its folder's CLAUDE_CONFIG_DIR): it says to retry, and where
+    // the account's state shows.
+    #[tokio::test]
+    async fn an_account_question_that_cannot_be_stopped_sends_no_one_into_a_session() {
+        for (stop, says) in [
+            ("exit 0", "send it again"),
+            ("exit 1", "could not be stopped: retry this conversation"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = fake_worker_with(
+                root,
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in agents) echo '[{{\"id\":\"ab12cd34\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"u1\",\"status\":\"idle\"}}]' ;; stop) {stop} ;; esac\n"
+                ),
+            );
+            w.with("c1", |s| {
+                s.config_dir = Some(root.join("accounts/work"));
+                s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms() - 10_000));
+            });
+            w.fail_on_account_question("c1", "t1", "ab12cd34", None)
+                .await;
+            let reason = crate::cli::worker::tests_support::calls(&w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::turn::report")
+                .map(|(_, p)| p["reason"].as_str().unwrap_or_default().to_string())
+                .unwrap();
+            assert!(reason.contains(says), "{reason}");
+            for never in ["/login", "claude attach", "CLAUDE_CONFIG_DIR"] {
+                assert!(!reason.contains(never), "{reason}");
+            }
+            if stop == "exit 1" {
+                assert!(
+                    reason.contains("Claude Code accounts in the iii app or the ADE"),
+                    "{reason}"
+                );
+            }
+            w.stop();
+        }
     }
 
     // Prevents: a turn left running for good on a question the worker does
