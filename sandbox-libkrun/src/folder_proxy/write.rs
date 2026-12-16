@@ -454,31 +454,34 @@ pub(super) fn rename(
     let source = t.admit(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
     not_root(t, &stat(&source)?)?;
     let exchange = flags & RENAME_EXCHANGE != 0;
-    match t.admit(&new_dir, new.1) {
+    let replaced = match t.admit(&new_dir, new.1) {
         Ok(None) if exchange => return Err(libc::ENOENT),
-        Ok(None) => (),
-        Ok(Some(target)) => not_root(t, &stat(&target)?)?,
+        Ok(None) => None,
+        Ok(Some(target)) => {
+            let target = stat(&target)?;
+            not_root(t, &target)?;
+            Some(target.id)
+        }
         Err(errno::HIDDEN) => return Err(errno::RESERVED),
         Err(e) => return Err(e),
-    }
-    let (a, b) = (cname(old.1)?, cname(new.1)?);
-    // The raw syscall: glibc's `renameat2` calls `renameat` for flags 0,
-    // which the proxy's seccomp filter does not allow.
-    // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
-    let r = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            old_dir.as_raw_fd(),
-            a.as_ptr(),
-            new_dir.as_raw_fd(),
-            b.as_ptr(),
-            flags,
-        )
     };
-    if r != 0 {
-        return Err(sys::errno());
-    }
-    t.renamed(old, new, exchange);
+    let (a, b) = (cname(old.1)?, cname(new.1)?);
+    t.rename(old, new, exchange, replaced, || {
+        // The raw syscall: glibc's `renameat2` calls `renameat` for flags
+        // 0, which the proxy's seccomp filter does not allow.
+        // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                old_dir.as_raw_fd(),
+                a.as_ptr(),
+                new_dir.as_raw_fd(),
+                b.as_ptr(),
+                flags,
+            )
+        };
+        if r == 0 { Ok(()) } else { Err(sys::errno()) }
+    })?;
     Ok(Reply::Empty)
 }
 
@@ -508,9 +511,10 @@ fn remove(t: &Tree, parent: u64, name: &[u8], dir: bool) -> Result<Reply, Errno>
         (false, true) => return Err(libc::ENOTDIR),
     };
     let c = cname(name)?;
-    // SAFETY: a live directory fd and a C string.
-    check(unsafe { libc::unlinkat(at.as_raw_fd(), c.as_ptr(), how) })?;
-    t.removed(parent, name);
+    t.remove(parent, name, object.id, || {
+        // SAFETY: a live directory fd and a C string.
+        check(unsafe { libc::unlinkat(at.as_raw_fd(), c.as_ptr(), how) })
+    })?;
     Ok(Reply::Empty)
 }
 

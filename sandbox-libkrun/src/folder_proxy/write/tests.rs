@@ -811,3 +811,103 @@ fn iii_with_trailing_dots_or_spaces_is_eacces_as_a_new_name() {
     }
     assert_eq!(fs::read_dir(&e.rw).unwrap().count(), 2, "f and state only");
 }
+
+// ---- detached handles (rev 3.3) ----
+
+fn data(t: &Tree, h: u64) -> Vec<u8> {
+    match super::super::read::read(t, h, 0, 64) {
+        Ok(Reply::Data(d)) => d,
+        other => panic!("not data: {other:?}"),
+    }
+}
+
+#[test]
+fn a_handle_keeps_its_file_after_the_workers_own_unlink() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"abc").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let (w, r) = (open(&e.t, f, RDWR).unwrap(), open(&e.t, f, RDONLY).unwrap());
+    unlink(&e.t, RW, b"f").unwrap();
+    assert!(!e.rw.join("f").exists());
+    assert_eq!(written(write(&e.t, w, 3, b"def")), 3);
+    assert_eq!(data(&e.t, r), b"abcdef");
+    fsync(&e.t, w, false).unwrap();
+    // The node itself is gone: a walk of it is stale.
+    assert_eq!(err(size(&e.t, f, 0)), errno::STALE);
+    // A new file of the same name is not the detached one.
+    fs::write(e.rw.join("f"), b"new").unwrap();
+    assert_eq!(data(&e.t, r), b"abcdef");
+}
+
+#[test]
+fn a_handle_keeps_its_file_after_a_rename_over_it() {
+    let e = env();
+    fs::write(e.rw.join("old"), b"old").unwrap();
+    fs::write(e.rw.join("src"), b"src").unwrap();
+    let old = lookup(&e.t, RW, b"old").unwrap();
+    let h = open(&e.t, old, RDWR).unwrap();
+    let src = lookup(&e.t, RW, b"src").unwrap();
+    let s = open(&e.t, src, RDONLY).unwrap();
+    rename(&e.t, (RW, b"src"), (RW, b"old"), 0).unwrap();
+    assert_eq!(fs::read(e.rw.join("old")).unwrap(), b"src");
+    assert_eq!(data(&e.t, h), b"old");
+    assert_eq!(written(write(&e.t, h, 3, b"!")), 1);
+    assert_eq!(data(&e.t, h), b"old!");
+    assert_eq!(fs::read(e.rw.join("old")).unwrap(), b"src");
+    // The moved source still walks, under its new name.
+    assert_eq!(data(&e.t, s), b"src");
+    // A rmdir'd directory's listing handle reaches its fd too: Linux's own
+    // answer for a removed directory (ENOENT), not ESTALE.
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    let Ok(Reply::Handle(dh)) = super::super::read::opendir(&e.t, d) else {
+        panic!()
+    };
+    rmdir(&e.t, RW, b"d").unwrap();
+    let max = tree_proto::MAX_DIR_PAGE as u32;
+    assert_eq!(
+        super::super::read::readdir(&e.t, dh, 0, max),
+        Err(libc::ENOENT)
+    );
+}
+
+#[test]
+fn a_host_move_still_makes_a_handle_stale() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"f").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let h = open(&e.t, f, RDWR).unwrap();
+    fs::rename(e.rw.join("f"), e.rw.join("g")).unwrap();
+    assert_eq!(err(write(&e.t, h, 0, b"x")), errno::STALE);
+    fs::remove_file(e.rw.join("g")).unwrap();
+    assert_eq!(err(write(&e.t, h, 0, b"x")), errno::STALE);
+}
+
+/// The worker's rename and the walks of other ops never interleave: no op
+/// sees the host renamed while the record is not (or the reverse).
+#[test]
+fn ops_during_the_workers_renames_never_see_stale() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"data").unwrap();
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    let a = lookup(&e.t, RW, b"a").unwrap();
+    let h = open(&e.t, a, RDWR).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..500 {
+                rename(&e.t, (RW, b"a"), (d, b"b"), 0).unwrap();
+                rename(&e.t, (d, b"b"), (RW, b"a"), 0).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+        for _ in 0..2 {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    assert_eq!(data(&e.t, h), b"data");
+                    assert_eq!(written(write(&e.t, h, 0, b"d")), 1);
+                    assert_eq!(attr(super::super::read::getattr(&e.t, a)).size, 4);
+                }
+            });
+        }
+    });
+}
