@@ -144,8 +144,9 @@ fn advertised(v: Option<&Value>) -> bool {
     v.is_some_and(|v| v != &Value::Bool(false))
 }
 
-/// What to do for a terminal sign-in method: on unix sign in from Settings,
-/// where the app runs it, or run its command; elsewhere only the command.
+/// What to do for a terminal sign-in method: sign in from Settings, where
+/// the app runs it, or run its command; only the command where the app
+/// cannot run it (on Windows, or a method the sign-in cannot read).
 /// The command stays named: a chat can be read outside the ADE. None when it
 /// is not one or its command cannot be shown on one line. Neither the
 /// method's `env` nor the entry's is shown: they may hold keys.
@@ -173,7 +174,8 @@ fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<St
     if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
         return None;
     }
-    let mut text = if cfg!(unix) {
+    let runs = !crate::sign_in::usable(std::slice::from_ref(method), &[]).is_empty();
+    let mut text = if runs {
         format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
     } else {
         format!("Run `{line}` in a terminal")
@@ -1165,6 +1167,21 @@ mod tests {
         let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
         let shown = run(&format!("fake {}", "x".repeat(295)));
         assert_eq!(cache.sign_in_detail("fake", &[]), shown);
+    }
+
+    #[test]
+    fn a_terminal_method_the_app_cannot_run_names_only_its_command() {
+        for method in [
+            json!({"id": "t", "type": "terminal", "env": "A=1"}),
+            json!({"type": "terminal"}),
+        ] {
+            let cache = with_methods(json!([method]));
+            assert_eq!(
+                cache.sign_in_detail("fake", &[]),
+                "Run `fake` in a terminal",
+                "{method}"
+            );
+        }
     }
 
     #[test]

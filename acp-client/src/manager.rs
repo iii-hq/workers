@@ -938,12 +938,13 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         (text("state").unwrap_or_default(), text("detail"))
     };
     let info = cache.and_then(|c| c.agent_info.as_ref());
-    // A terminal runs on unix only.
+    // Only a terminal method is checked as the sign-in would: the stored methods come from a process not told that links can be shown, so the sign-in may offer more.
     let can_sign_in = state == "sign_in"
         && cache.is_some_and(|c| {
-            c.auth_methods
-                .iter()
-                .any(|m| cfg!(unix) || m["type"] != "terminal")
+            c.auth_methods.iter().any(|m| {
+                m["type"] != "terminal"
+                    || !crate::sign_in::usable(std::slice::from_ref(m), &[]).is_empty()
+            })
         });
     let can_sign_out = state == "ready" && cache.is_some_and(crate::sign_in::signs_out);
     AgentRow {
@@ -1048,6 +1049,8 @@ mod tests {
         let entry = crate::config::check_agent("x", &serde_json::json!({"command": "x"})).unwrap();
         let login = serde_json::json!({"id": "login"});
         let terminal = serde_json::json!({"id": "t", "type": "terminal"});
+        let broken = serde_json::json!({"id": "t", "type": "terminal", "env": "A=1"});
+        let no_id = serde_json::json!({"type": "terminal"});
         // (status, protocol, methods, logout) -> (can_sign_in, can_sign_out)
         let table = [
             (SignIn, 1, vec![login.clone()], false, (true, false)),
@@ -1063,6 +1066,16 @@ mod tests {
                 SignIn,
                 1,
                 vec![terminal.clone(), login.clone()],
+                false,
+                (true, false),
+            ),
+            // One the sign-in could not run.
+            (SignIn, 1, vec![broken.clone()], false, (false, false)),
+            (SignIn, 1, vec![no_id], false, (false, false)),
+            (
+                SignIn,
+                1,
+                vec![broken.clone(), login.clone()],
                 false,
                 (true, false),
             ),
