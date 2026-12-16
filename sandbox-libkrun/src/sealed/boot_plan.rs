@@ -38,6 +38,8 @@ pub(crate) struct BootPlan {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FolderSlot {
     pub(crate) guest_path: String,
+    /// R7 rev 3: a folder grant is read-only or writable.
+    pub(crate) read_only: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

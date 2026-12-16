@@ -11,6 +11,7 @@
 //! The set does not know its folders' backend: any inner filesystem whose
 //! root is inode 1 (the FUSE root) serves one folder. Today that is
 //! [`LiveViewFs`], the client of the issuer's read protocol.
+#![allow(dead_code)] // R7 rev 3: replaced by `TreeViewFs`; removed at integration.
 
 use super::live_view::{LiveViewFs, synthetic_statfs};
 use crate::{

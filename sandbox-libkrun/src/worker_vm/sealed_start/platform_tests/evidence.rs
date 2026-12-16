@@ -32,6 +32,9 @@ pub(super) enum Scenario {
     ExactFiles,
     ExactRo,
     ExactRw,
+    Mixed,
+    MultiFolder,
+    ManyFiles,
 }
 impl Scenario {
     fn name(self) -> &'static str {
@@ -40,7 +43,23 @@ impl Scenario {
             Self::ExactFiles => "exact-files",
             Self::ExactRo => "exact-ro",
             Self::ExactRw => "exact-rw",
+            Self::Mixed => "mixed",
+            Self::MultiFolder => "multi-folder",
+            Self::ManyFiles => "many-files",
         }
+    }
+    /// Live folders in the run, each a publisher in `/iii-note-project`.
+    pub(super) fn folders(self) -> usize {
+        match self {
+            Self::LiveFolder => 1,
+            Self::Mixed => 2,
+            Self::MultiFolder => 32,
+            _ => 0,
+        }
+    }
+    /// Whether the base hands over an exact project.
+    pub(super) fn exact(self) -> bool {
+        !matches!(self, Self::LiveFolder | Self::MultiFolder)
     }
 }
 impl Prepare {
@@ -73,10 +92,11 @@ pub(super) fn asynchronous(s: UnixStream) -> Result<AsyncStream> {
     s.set_nonblocking(true)?;
     Ok(AsyncStream::from_std(s)?)
 }
-pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<File>)> {
+/// The evidence lane and, on an exact lane, the exact project (root, held fd).
+pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, File)>)> {
     let n = number("R7_EVIDENCE_FD")?;
     let ctrl = UnixStream::from(adopt(n)?);
-    let (root, pin) = if exact {
+    let pin = if exact {
         let p = number("R7_EXACT_PROJECT_FD")?;
         ensure!(p != n);
         let file = File::from(adopt(p)?);
@@ -91,13 +111,13 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<Fil
                 && (a.dev(), a.ino()) == (b.dev(), b.ino())
                 && a.dev() != fs::metadata("/iii-note-state")?.dev()
         );
-        (root, Some(file))
+        Some((root, file))
     } else {
         ensure!(
             std::env::var_os("R7_EXACT_PROJECT_ROOT").is_none()
                 && std::env::var_os("R7_EXACT_PROJECT_FD").is_none()
         );
-        (PathBuf::from("/iii-note-project"), None)
+        None
     };
     ensure!(ctrl.local_addr()?.is_unnamed() && ctrl.peer_addr()?.is_unnamed());
     let mut kind = 0i32;
@@ -114,7 +134,7 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<Fil
         } == 0
             && kind == libc::SOCK_STREAM
     );
-    Ok((asynchronous(ctrl)?, root, pin))
+    Ok((asynchronous(ctrl)?, pin))
 }
 pub(super) async fn receive<T: serde::de::DeserializeOwned>(s: &mut AsyncStream) -> Result<T> {
     let n = s.read_u32().await? as usize;

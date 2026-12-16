@@ -27,6 +27,7 @@ fn receive_view(endpoint: &UnixStream) -> ReceivedGrants {
 fn folder(path: &str) -> [FolderSlot; 1] {
     [FolderSlot {
         guest_path: path.into(),
+        read_only: true,
     }]
 }
 

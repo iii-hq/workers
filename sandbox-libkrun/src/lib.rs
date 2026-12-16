@@ -14,6 +14,8 @@ pub(crate) mod core;
 pub mod daemon_exit;
 #[cfg(target_os = "linux")]
 pub(crate) mod folder_host;
+#[cfg(target_os = "linux")]
+pub(crate) mod folder_proxy;
 pub mod sandbox_daemon;
 pub(crate) mod sealed;
 pub mod wire;
@@ -61,6 +63,13 @@ pub fn try_fuse_server_early() -> Option<i32> {
         (_, true) => folder_host::serve_publisher(zero, one),
         (_, false) => 2,
     })
+}
+
+/// Entry point of the per-run folder proxy exec (`__folder-proxy`) only.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn run_inherited_folder_proxy() -> std::io::Result<()> {
+    folder_proxy::run_inherited()
 }
 
 /// Entry point for the dedicated, explicitly provisioned folder-host exec only.

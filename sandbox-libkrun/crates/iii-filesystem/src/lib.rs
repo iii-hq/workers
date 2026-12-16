@@ -8,6 +8,7 @@ pub mod init;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)] // No production namespace authority or transport yet.
 pub(crate) mod live_read;
+pub mod tree_proto;
 #[cfg(target_os = "linux")]
 pub use live_read::{FlatRead, serve_flat_read};
 #[cfg(target_os = "linux")]
@@ -38,3 +39,5 @@ pub use backends::exact_file::ExactFileFs;
 pub use backends::folder_set::FolderSetFs;
 #[cfg(target_os = "linux")]
 pub use backends::live_view::{LiveViewFs, require_idle, synthetic_statfs};
+#[cfg(target_os = "linux")]
+pub use backends::tree_view::TreeViewFs;
