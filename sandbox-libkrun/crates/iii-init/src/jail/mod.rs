@@ -14,6 +14,7 @@
 //! One id is mapped: the host user is uid 0 inside, a label only. There is no
 //! cgroup limit (`memory_mb` caps only the tmpfs mounts).
 
+pub mod build;
 pub mod install;
 mod managed;
 pub mod net;
@@ -84,6 +85,9 @@ impl RunArgs {
 
 const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --state DIR \
                      [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
+                     iii-jail build --ctl-fd N --rootfs DIR --state DIR --exec PATH \
+                     [--arg A]... [--bind-ro|--bind-rw HOST:GUEST]... [--workdir DIR] \
+                     [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
                      iii-jail probe --dir DIR\n       \
                      sudo iii-jail install | uninstall";
 
@@ -115,6 +119,10 @@ pub fn main(args: Vec<String>) -> i32 {
         },
         Some("run") => match RunArgs::parse(rest) {
             Ok(run_args) => run(&run_args),
+            Err(e) => usage_error(&e),
+        },
+        Some("build") => match build::BuildArgs::parse(rest) {
+            Ok(build_args) => build::run(&build_args),
             Err(e) => usage_error(&e),
         },
         Some("probe") => match rest {
@@ -525,6 +533,7 @@ mod tests {
             None,
             Some("run"),
             Some("probe"),
+            Some("build"),
             Some("install"),
             Some("__managed-v1"),
         ] {

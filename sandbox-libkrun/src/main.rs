@@ -121,6 +121,16 @@ async fn async_main() -> anyhow::Result<()> {
             eprintln!("error: jail-boot returned without std::process::exit");
             std::process::exit(1);
         }
+        #[cfg(target_os = "linux")]
+        Some(Commands::JailBuild(args)) => {
+            let handle = std::thread::Builder::new()
+                .name("sandbox-libkrun-jail-build".to_string())
+                .spawn(move || sandbox_libkrun::cli::jail_build::run(&args))
+                .expect("failed to spawn jail-build thread");
+            let _ = handle.join();
+            eprintln!("error: jail-build returned without std::process::exit");
+            std::process::exit(1);
+        }
         Some(Commands::VmBoot(args)) => {
             // Run the VM on a dedicated OS thread: `msb_krun`'s virtio-blk
             // Drop impls call `tokio::Runtime::block_on` for async shutdown,

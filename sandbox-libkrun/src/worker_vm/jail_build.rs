@@ -1,0 +1,285 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0;
+// you may not use this file except in compliance with the Elastic License 2.0.
+// This software is patent protected. We welcome discussions - reach out at team@iii.dev
+// See LICENSE and PATENTS files for details.
+
+//! Where a `worker::build` runs: a build VM when the host has KVM, else a
+//! jail when the jail works, and its resource cgroup.
+//!
+//! ```text
+//! KVM + init ─────────────────────────> VM
+//! else: jail usable, delegated cgroup,
+//!       not root ─────────────────────> jail (leaf iii-build-<uuid>)
+//! else ───────────────────────────────> VM (fails as before)
+//! ```
+
+use std::path::PathBuf;
+
+/// The boundary of one build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BuildBoundary {
+    Vm,
+    /// The `iii-jail` launcher to run.
+    Jail(PathBuf),
+}
+
+/// The choice, given what the host has.
+pub(super) fn choose(
+    vm: bool,
+    init: bool,
+    jail: impl FnOnce() -> Result<PathBuf, String>,
+) -> BuildBoundary {
+    if vm && init {
+        return BuildBoundary::Vm;
+    }
+    match jail() {
+        Ok(launcher) => BuildBoundary::Jail(launcher),
+        Err(reason) => {
+            tracing::debug!(%reason, "no jail build on this host");
+            BuildBoundary::Vm
+        }
+    }
+}
+
+/// [`choose`] for this host now. It can run the jail probe: call it off the
+/// async runtime.
+pub(super) fn this_host() -> BuildBoundary {
+    choose(
+        crate::sandbox_daemon::boundary::vm_usable(),
+        iii_filesystem::init::has_init(),
+        jail_ready,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn jail_ready() -> Result<PathBuf, String> {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return Err("the adapter runs as root".into());
+    }
+    let parent =
+        crate::sealed::cgroup::delegated().map_err(|e| format!("no delegated cgroup: {e}"))?;
+    if !parent.join("cgroup.kill").exists() {
+        return Err("the kernel has no cgroup.kill".into());
+    }
+    crate::sandbox_daemon::jail::usable()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn jail_ready() -> Result<PathBuf, String> {
+    Err("no jail on this OS".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) use leaf::BuildLeaf;
+
+#[cfg(all(test, target_os = "linux", feature = "integration-jail"))]
+pub(super) mod platform;
+
+#[cfg(target_os = "linux")]
+mod leaf {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// The processes a build may have at once.
+    const PIDS_MAX: u32 = 4096;
+    const RETIRE_WAIT: Duration = Duration::from_secs(10);
+
+    /// The cgroup of one jail build, `iii-build-<uuid>` under the delegated
+    /// parent: the build VM's RAM and vCPUs as limits. Dropped, it kills
+    /// what is in it, then removes itself (off the caller's thread).
+    pub(in crate::worker_vm) struct BuildLeaf {
+        path: PathBuf,
+        procs: File,
+    }
+
+    impl BuildLeaf {
+        pub fn create(ram_mib: u32, vcpus: u32) -> io::Result<Self> {
+            let parent = crate::sealed::cgroup::delegated()?;
+            Self::create_in(&parent, ram_mib, vcpus)
+        }
+
+        pub(super) fn create_in(parent: &Path, ram_mib: u32, vcpus: u32) -> io::Result<Self> {
+            let path = parent.join(format!("iii-build-{}", uuid::Uuid::new_v4().simple()));
+            fs::create_dir(&path)?;
+            // From here the folder is removed on any error.
+            let procs = OpenOptions::new()
+                .write(true)
+                .open(path.join("cgroup.procs"));
+            let leaf = match procs {
+                Ok(procs) => BuildLeaf { path, procs },
+                Err(e) => {
+                    let _ = fs::remove_dir(&path);
+                    return Err(e);
+                }
+            };
+            for (file, value) in limits(ram_mib, vcpus) {
+                match fs::write(leaf.path.join(file), &value) {
+                    Ok(()) => {}
+                    // No swap accounting on this kernel: nothing to cap.
+                    Err(e) if file == "memory.swap.max" && e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(io::Error::new(e.kind(), format!("{file}: {e}"))),
+                }
+            }
+            Ok(leaf)
+        }
+
+        /// Make the command enter this cgroup before its exec. A failed
+        /// write fails the spawn, so a running command is in the cgroup.
+        pub fn enroll(&self, cmd: &mut tokio::process::Command) {
+            let fd = self.procs.as_raw_fd();
+            // SAFETY: one write(2), async-signal-safe, between fork and exec;
+            // `fd` is open for as long as `self`, which outlives the spawn.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::write(fd, b"0".as_ptr().cast(), 1) != 1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+
+        #[cfg(test)]
+        pub(in crate::worker_vm) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// The delegated cgroup the leaf is in.
+        #[cfg(test)]
+        pub(in crate::worker_vm) fn parent(&self) -> &Path {
+            self.path.parent().unwrap_or(&self.path)
+        }
+    }
+
+    /// The limit files of a leaf and their values.
+    pub(super) fn limits(ram_mib: u32, vcpus: u32) -> [(&'static str, String); 4] {
+        [
+            ("memory.max", (u64::from(ram_mib) << 20).to_string()),
+            ("memory.swap.max", "0".to_string()),
+            (
+                "cpu.max",
+                format!("{} 100000", u64::from(vcpus.max(1)) * 100_000),
+            ),
+            ("pids.max", PIDS_MAX.to_string()),
+        ]
+    }
+
+    impl Drop for BuildLeaf {
+        fn drop(&mut self) {
+            let path = self.path.clone();
+            let kill = OpenOptions::new()
+                .write(true)
+                .open(path.join("cgroup.kill"))
+                .and_then(|mut f| f.write_all(b"1"));
+            if let Err(e) = kill {
+                tracing::warn!(cgroup = %path.display(), error = %e, "cannot kill the build's cgroup");
+            }
+            std::thread::spawn(move || {
+                let until = Instant::now() + RETIRE_WAIT;
+                let removed = wait_empty(&path, until).and_then(|()| fs::remove_dir(&path));
+                if let Err(e) = removed {
+                    tracing::warn!(cgroup = %path.display(), error = %e, "cannot remove the build's cgroup");
+                }
+            });
+        }
+    }
+
+    /// Wait until `populated 0` in the leaf's `cgroup.events`.
+    fn wait_empty(path: &Path, until: Instant) -> io::Result<()> {
+        let mut events = File::open(path.join("cgroup.events"))?;
+        let mut text = String::new();
+        loop {
+            text.clear();
+            events.seek(SeekFrom::Start(0))?;
+            events.read_to_string(&mut text)?;
+            if text.lines().any(|l| l == "populated 0") {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kvm_with_init_builds_in_a_vm_and_never_probes_the_jail() {
+        let jail = || -> Result<PathBuf, String> { panic!("probed") };
+        assert_eq!(choose(true, true, jail), BuildBoundary::Vm);
+    }
+
+    #[test]
+    fn without_a_usable_vm_a_usable_jail_builds() {
+        let launcher = PathBuf::from("/l/iii-jail");
+        for (vm, init) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                choose(vm, init, || Ok(launcher.clone())),
+                BuildBoundary::Jail(launcher.clone()),
+                "kvm {vm} init {init}"
+            );
+            // No jail either: the VM path, which fails as it did.
+            assert_eq!(choose(vm, init, || Err("no".into())), BuildBoundary::Vm);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_leaf_has_the_build_vms_limits() {
+        let l = leaf::limits(2048, 2);
+        assert_eq!(l[0], ("memory.max", (2048u64 << 20).to_string()));
+        assert_eq!(l[1], ("memory.swap.max", "0".to_string()));
+        assert_eq!(l[2], ("cpu.max", "200000 100000".to_string()));
+        assert_eq!(l[3], ("pids.max", "4096".to_string()));
+        // A zero vCPU count still gets one CPU, not an invalid quota.
+        assert_eq!(leaf::limits(256, 0)[2].1, "100000 100000");
+    }
+
+    /// The real kernel files, where this host delegates a cgroup (CI's
+    /// acceptance unit does); skipped elsewhere.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_leaf_holds_its_command_and_kills_it_when_dropped() {
+        let Ok(parent) = crate::sealed::cgroup::delegated() else {
+            eprintln!("skip: no delegated cgroup here");
+            return;
+        };
+        let leaf = BuildLeaf::create_in(&parent, 64, 1).unwrap();
+        let path = leaf.path().to_path_buf();
+        assert_eq!(
+            std::fs::read_to_string(path.join("pids.max"))
+                .unwrap()
+                .trim(),
+            "4096"
+        );
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        leaf.enroll(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap().to_string();
+        let procs = std::fs::read_to_string(path.join("cgroup.procs")).unwrap();
+        assert!(procs.lines().any(|l| l == pid), "{procs}");
+        drop(leaf);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!status.success());
+        for _ in 0..250 {
+            if !path.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the leaf {} is still there", path.display());
+    }
+}
