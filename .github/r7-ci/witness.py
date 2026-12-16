@@ -8,6 +8,7 @@ import secrets
 import socket
 import stat
 import struct
+import threading
 import time
 from contextlib import ExitStack
 
@@ -53,8 +54,11 @@ EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-bui
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 OUTSIDE_LANES = ('tree-ro', 'tree-rw')
 TREE, OUTSIDE = '/srv/r7-tree', '/srv/r7-outside'  # accept.sh makes both, on one filesystem
-# Seconds from the harness's start to the verdict.
-LONG = ('big-file', 'many-files')
+# Seconds from the harness's start to the verdict. jail-build's harness
+# builds its image first.
+LONG = ('big-file', 'many-files', 'jail-build')
+# The cgroup leaf of a worker::build in a jail (the product's BuildLeaf).
+BUILD_LEAF = re.compile(r'iii-build-[0-9a-f]{32}\Z')
 # The fixed sizes of one run, equal to peer.c's. many-files: FILES exact
 # files, RW when i % RW_EVERY == 0; the host rewrites the RO files in
 # REREAD. many-folders: FOLDERS folders, RW when j % RW_FOLDER_EVERY == 0.
@@ -769,6 +773,40 @@ def trees_after(scenario, trees, label, seed, expected, step):
         require(view(host) == expected, 'host tree differs from the peer view')
 
 
+class BuildWatch:
+    """jail-build: between prepare and placement, a build leaf of the
+    delegated parent held processes, and none is left at placement. Kernel
+    evidence that the harness built its image in a jail."""
+
+    def __init__(self, parent):
+        self.parent, self.seen, self.done = parent, False, threading.Event()
+        self.thread = threading.Thread(target=self.poll, daemon=True)
+        self.thread.start()
+
+    def builds(self):
+        return [name for name in os.listdir(self.parent) if BUILD_LEAF.fullmatch(name)]
+
+    def poll(self):
+        while not self.done.is_set():
+            for name in self.builds():
+                try:
+                    events = (self.parent / name / 'cgroup.events').read_text()
+                except OSError:
+                    continue  # Removed since the listing.
+                if 'populated 1' in events.splitlines():
+                    self.seen = True
+            self.done.wait(0.01)
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+
+    def confirm(self):
+        self.stop()
+        require(self.seen, 'no jail build before placement')
+        require(not self.builds(), 'jail build leaf left at placement')
+
+
 def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step=lambda _: None):
     # step() names the check in progress (a fixed key), for the failure summary only.
     exact = scenario in EXACT
@@ -811,9 +849,15 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             if not folders:
                 sibling = create_file(stack, files, 'sibling', guard_value)
         mark(71)  # Placement exchange.
+        build = None
+        if scenario == 'jail-build':
+            build = BuildWatch(leaf_parent)
+            stack.callback(build.stop)
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         require(receive(ctrl, until) == {'stage': 'placement'}, 'unexpected placement')
+        if build is not None:
+            build.confirm()
         identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))

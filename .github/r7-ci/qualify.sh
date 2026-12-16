@@ -172,7 +172,7 @@ install -m 0555 "$base/deps/peer" "$r/infra/peer"
 install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
 install -m 0555 "$base/deps/ns-reference" "$r$neutral"
 stage=device-setup
-# The verifier's deadline is 120 s, or 300 s for big-file and many-files,
+# The verifier's deadline is 120 s, or 300 s for big-file, many-files and jail-build,
 # after the host folders exist. The manager raises its own soft file limit
 # for the exact files (two descriptors each).
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=420s -p LimitNOFILE=1024:524288)

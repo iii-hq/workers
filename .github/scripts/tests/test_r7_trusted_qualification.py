@@ -207,7 +207,8 @@ class PlanTests(unittest.TestCase):
                      ('x86_64', 'live-folder'), ('aarch64', 'live-folder'), ('x86_64', 'multi-folder'),
                      ('amd64', 'tree-ro'), ('amd64', 'mixed'), ('x86_64', 'many_folders'), ('x86_64', 'tree'),
                      ('aarch64', 'many'), ('x86_64', 'mixed-files'), ('aarch64', 'big_file'),
-                     ('x86_64', 'all'), ('x86_64', 'tree-rw', 'extra')]:
+                     ('x86_64', 'all'), ('x86_64', 'tree-rw', 'extra'), ('x86_64', 'jail-build'),
+                     ('aarch64', 'jail_build')]:
             with self.subTest(args=args):
                 self.assertNotEqual(self.plan(*args).returncode, 0)
 

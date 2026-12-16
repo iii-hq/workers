@@ -48,6 +48,7 @@ r7_accept_checks=(
   a-process-works-in-a-host-folder-after-stop
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
+  jail-build-leaf-left-at-placement no-jail-build-before-placement
   host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
   ineligible-disposable-exact-project ineligible-host-tree invalid-evidence-metadata invalid-evidence-metadata-length
   invalid-peer-result invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
