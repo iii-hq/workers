@@ -163,20 +163,36 @@
   makes the listing unreadable, which held every restart and every
   `claude rm`.
 
-- **"Not logged in" after a switch of the global account says where the
-  sign-in went.** When the conversation's account became the global one while
-  the conversation ran on that account's folder, tmux moved the sign-in to
-  `~/.claude` and Claude Code failed the turn with "Not logged in · Please run
-  /login". The turn still fails (`llm.generation_failed`, retryable, no
-  automatic retry), but it now says the account's sign-in moved to `~/.claude`
-  and that the next message continues the conversation there (the worker
-  already moves it at that message). Only Claude Code's "Not logged in" is
-  read so, and only when `tmux::accounts::list`, asked anew (never a cached
-  token), names that account global and signed in; a sign-in that is really
-  gone, "Invalid API key", a revoked token and any other sign-in error keep
-  Claude Code's words. tmux is asked where the turn ends on the error, for
-  at most 3 seconds, and only when that error is still the turn's failure (a
-  limit the proxy saw meanwhile wins).
+- **No Claude Code conversation asks for `/login`: the worker recovers from a
+  sign-in error by itself.** The sign-ins are tmux's Claude Code accounts,
+  signed in from the iii app or the ADE, but Claude Code's own sign-in errors
+  ("Not logged in · Please run /login", "Invalid API key", a revoked OAuth
+  token, any `authentication_failed` or `authentication_error`, a 401
+  "Invalid bearer token", any "Please run /login") failed the turn with its
+  words, and an iii agent whose sub-agent failed so told the person to run
+  `claude` with `CLAUDE_CONFIG_DIR` and `/login`. Now a turn that ends on one,
+  and was not stopped, asks `tmux::accounts::list` anew (never a cached
+  token, for at most 3 seconds) where the conversation's account keeps its
+  sign-in: the pinned account's folder, or `~/.claude` when it is the global
+  one; the global account's `~/.claude` for a conversation that follows it.
+  When the account is signed in there, Claude Code restarts there (moved
+  first when that is another folder, with the rules of any move: an idle
+  session waited for up to 10 seconds, a busy one never stopped, the copy
+  when unsure) and the same turn runs again as `harness::retry` runs one: no
+  new message, Claude Code goes on from its transcript (or gets the message
+  it never got), and the turn ends once. The Chat shows one notice ("The Claude
+  Code account Work's sign-in is in another folder now: Claude Code restarts
+  there, and the turn goes on."), and an agent's sub-agent gets the same. Once per turn: a second sign-in error, or an account
+  with no sign-in, fails the turn (`llm.generation_failed`, retryable) with
+  words that say where to sign it in ("The Claude Code account Work is
+  signed out. Sign it in from Claude Code accounts in the iii app or the
+  ADE, then retry this conversation.", the global account's own words, or,
+  with tmux not answering, that the accounts couldn't be checked). A slash
+  command's turn and a cancelled one are never run again. Claude Code's
+  sign-in words reach no one: not the turn's report (so the session's
+  status line), its error row and detail, a notice, a command's output, a
+  wake, or a Claude Code `Agent` sub-agent's result; the account errors'
+  own messages point at the accounts in the apps instead of the tmux worker.
   tmux 0.4.0 also waits for a conversation at work on the new account's
   folder before it switches.
 

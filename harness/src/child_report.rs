@@ -251,13 +251,27 @@ impl Ending {
     }
 
     /// A turn another harness ran (chat-harnesses H32), with the final reply
-    /// its worker wrote.
+    /// its worker wrote. A Claude Code sub-agent's error and reply never
+    /// carry Claude Code's own sign-in words ("Not logged in · Please run
+    /// /login"): its sign-ins are managed outside any session, and an agent
+    /// that read them would send the person into one.
     pub(crate) fn foreign(record: &ExtTurnRecord, reply: Option<String>) -> Self {
+        let claude_code = record.worker == CLAUDE_CODE_WORKER || record.harness == CLAUDE_CODE;
         let error = record
             .result_error
             .as_deref()
             .or(record.reason.as_deref())
-            .filter(|_| record.status == TurnStatus::Failed);
+            .filter(|_| record.status == TurnStatus::Failed)
+            .map(
+                |error| match claude_code && says_sign_in(error, SIGN_IN_ERRORS) {
+                    true => CLAUDE_CODE_SIGN_IN,
+                    false => error,
+                },
+            );
+        let reply = reply.map(|reply| match claude_code {
+            true => without_sign_in_lines(&reply),
+            false => reply,
+        });
         Self::from_parts(&record.turn_id, record.status, None, error, reply, true)
     }
 
@@ -293,6 +307,62 @@ impl Ending {
     pub fn failure(&self) -> bool {
         self.status == "failed" || self.stop_reason.as_deref() == Some("max_turns")
     }
+}
+
+/// The harness, and the worker, that run Claude Code sub-agents.
+const CLAUDE_CODE: &str = "claude-code";
+const CLAUDE_CODE_WORKER: &str = "provider-claude-code";
+
+/// What a Claude Code sub-agent's report says in place of Claude Code's own
+/// sign-in words, which tell the person to sign in inside a Claude Code
+/// session. Its sign-ins are tmux's Claude Code accounts.
+pub(crate) const CLAUDE_CODE_SIGN_IN: &str = "Claude Code's sign-in was refused. Claude Code \
+     accounts are signed in from Claude Code accounts in the iii app or the ADE, not inside a \
+     Claude Code session: once its account is signed in there, a harness::spawn into the same \
+     session_id runs this sub-agent again.";
+
+/// Claude Code's sign-in errors, lowercase: "Not logged in", "Invalid API
+/// key", a revoked OAuth token, an `authentication_failed` or
+/// `authentication_error`, a 401 "Invalid bearer token", "Please run /login".
+const SIGN_IN_ERRORS: &[&str] = &[
+    "not logged in",
+    "invalid api key",
+    "oauth token revoked",
+    "oauth token has been revoked",
+    "authentication_failed",
+    "authentication_error",
+    "invalid bearer token",
+    "run /login",
+];
+
+/// The same in a reply, where only Claude Code's own phrasing counts (a
+/// reply about a page for users who are not logged in stays as it is).
+const SIGN_IN_IN_A_REPLY: &[&str] = &[
+    "not logged in ·",
+    "please run /login",
+    "oauth token revoked",
+    "authentication_failed",
+    "invalid bearer token",
+];
+
+fn says_sign_in(text: &str, words: &[&str]) -> bool {
+    let text = text.to_lowercase();
+    words.iter().any(|w| text.contains(w))
+}
+
+/// `reply` with each line that quotes Claude Code's sign-in error replaced.
+fn without_sign_in_lines(reply: &str) -> String {
+    if !says_sign_in(reply, SIGN_IN_IN_A_REPLY) {
+        return reply.to_string();
+    }
+    reply
+        .lines()
+        .map(|line| match says_sign_in(line, SIGN_IN_IN_A_REPLY) {
+            true => CLAUDE_CODE_SIGN_IN,
+            false => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What the parent reads when `child`'s turn ends; capped like any wake text.

@@ -82,6 +82,12 @@ pub struct Turn {
     /// ([`Steer`]) was on its way: Claude Code runs it next, and this turn
     /// goes on until that ends.
     pub held: bool,
+    /// What the turn wants `claude` to run with, for a turn that types its
+    /// message: a run again after a sign-in error starts it the same way.
+    pub want: Option<Want>,
+    /// The turn already ran again after a Claude Code sign-in error
+    /// (`accounts.rs`): it does once, and a second one ends it.
+    pub sign_in_retried: bool,
 }
 
 impl Turn {
@@ -97,6 +103,8 @@ impl Turn {
             stopping: false,
             untyped: false,
             held: false,
+            want: None,
+            sign_in_retried: false,
         }
     }
 }
@@ -352,6 +360,10 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// A turn failed on Claude Code's sign-in and runs again (`accounts.rs`):
+    /// the next start restarts Claude Code even where it runs as the turn
+    /// wants, so it reads the sign-in anew. Cleared once it started.
+    pub sign_in_restart: bool,
 }
 
 impl Sess {
@@ -416,6 +428,7 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             restart_held_told: false,
+            sign_in_restart: false,
             term_card: None,
             term_missed: 0,
             dialog_since: None,

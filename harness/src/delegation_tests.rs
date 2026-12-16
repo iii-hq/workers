@@ -616,6 +616,71 @@ async fn a_failed_child_reports_its_error() {
     );
 }
 
+// Prevents: an agent reading Claude Code's "Please run /login" in its
+// sub-agent's report (from a worker that still reports it, or quoted in
+// its reply) and sending the person into a Claude Code session to sign in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
+    let stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    write_reply(
+        &stack,
+        &child.session_id,
+        "Checking the page.\nClaude Code said: Not logged in · Please run /login\nStopped.",
+    );
+    end(
+        &stack,
+        &child,
+        ReportStatus::Failed,
+        Some("Not logged in · Please run /login"),
+    )
+    .await;
+    let record = stack.record(&child.session_id).await;
+    let event = crate::child_report::foreign_ended(&record, true).unwrap();
+    let report = binding(&stack).await;
+    let text = crate::child_report::gate(&stack.deps, &report, json!(event))
+        .await
+        .expect("a failure reports");
+    let text = text.as_str().unwrap();
+    assert!(!text.contains("/login"), "{text}");
+    assert!(!text.to_lowercase().contains("not logged in"), "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "[notification] child ended: session s-new (turn {}) status=failed error={}",
+            child.turn_id,
+            &crate::child_report::CLAUDE_CODE_SIGN_IN[..100]
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "<sub_agent_reply>\nChecking the page.\n{}\nStopped.\n</sub_agent_reply>",
+            crate::child_report::CLAUDE_CODE_SIGN_IN
+        )),
+        "{text}"
+    );
+    let origin = crate::child_report::read_origin_report(&stack.deps, &report)
+        .await
+        .unwrap();
+    assert!(!origin.to_string().contains("/login"), "{origin}");
+
+    // A reply about a page for users who are not logged in stays as it is,
+    // and another harness's words are its own.
+    let page = "DONE: users who are not logged in are sent to /login now.";
+    let ending = crate::child_report::Ending::foreign(&record, Some(page.into()));
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(text.contains(page), "{text}");
+    let mut other = record.clone();
+    other.harness = "codex".into();
+    other.worker = "codex".into();
+    let ending = crate::child_report::Ending::foreign(&other, None);
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(
+        text.contains("error=Not logged in · Please run /login"),
+        "{text}"
+    );
+}
+
 // Prevents: a stopped or deleted child speaking to its parent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_child_never_speaks() {

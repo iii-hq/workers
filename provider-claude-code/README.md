@@ -675,15 +675,31 @@ one signed out, fails the turn before Claude Code starts.
 tmux (0.4.0 and later) does not switch the global account to an account
 while one of its conversations works on that account's folder: the switch
 waits for it. One that is idle stays there, and moves to `~/.claude` at its
-next message. Should Claude Code still say "Not logged in" on that folder
-(its sign-in moved to `~/.claude` while it ran: an older tmux, or a session
-that went on by itself), and tmux, asked anew, says that account is global
-and signed in on `~/.claude`, the turn fails saying so and that the next
-message continues the conversation there, instead of asking for `/login`.
-tmux is asked where the turn ends on that error (Claude Code ends it right
-after), not while the entry is read, and for at most 3 seconds; when it does
-not answer by then, Claude Code's words stand. Other sign-in errors
-("Invalid API key", a revoked token) keep Claude Code's words.
+next message.
+
+No conversation asks for `/login`. When a turn ends on one of Claude Code's
+sign-in errors ("Not logged in", "Invalid API key", a revoked OAuth token,
+any `authentication_failed`, a 401 "Invalid bearer token", "Please run
+/login") and was not stopped, the worker asks `tmux::accounts::list` anew
+(never a cached token, for at most 3 seconds) where the conversation's
+account keeps its sign-in now: a pinned account's folder, or `~/.claude`
+when it is the global one; the global account's `~/.claude` for a
+conversation that follows it. Signed in there, Claude Code restarts there
+(moved first, as any move, when that is another folder; a session still at
+work is waited for up to 10 seconds, never stopped) and the same turn runs
+again, as `harness::retry` runs one, behind one notice in the Chat. This
+covers a sign-in that moved with a switch of the global account and a token
+swapped under a running Claude Code. Once per turn: a second sign-in error,
+or an account with no sign-in there, fails the turn (`llm.generation_failed`,
+retryable) saying where to sign the account in: "The Claude Code account
+Work is signed out. Sign it in from Claude Code accounts in the iii app or
+the ADE, then retry this conversation." (the global account's words say it
+is the global one; with tmux not answering, that the accounts couldn't be
+checked). Claude Code's own words never reach the Chat, the harness or an
+agent: not the turn's report or row, a notice, a command's output, or an
+`Agent` sub-agent's result. An iii agent's sub-agent gets the same; the
+agent retries it, once its account is signed in, with a `harness::spawn`
+into the same `session_id`.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
@@ -778,7 +794,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | local fallback is used on each request | `auth-credentials` vault not running | start the vault for shared/refreshing credentials, or keep relying on the local `claude` credential fallback |
 | `requires a Claude Pro/Max OAuth login … API keys belong on provider-anthropic` | credential is an API key | this provider is OAuth-only; use `provider-anthropic` for keys |
 | `Your Claude Code sign-in has expired …` | the local `claude` token expired and no refresh worker is registered | run `claude` once to refresh it, or register the `oauth-claude-code` refresh flow |
-| `The Claude Code account "…" is not signed in …` / `… has expired and could not be renewed …` | the tmux worker holds the accounts and that one has no usable sign-in | sign in to that account again through the tmux worker |
+| `The Claude Code account "…" is not signed in …` / `… has expired and could not be renewed …` | the tmux worker holds the accounts and that one has no usable sign-in | sign in to that account again from Claude Code accounts in the iii app or the ADE |
 | `The Claude Code account "…" is busy renewing its sign-in …` | tmux was renewing that account's token | nothing: the router retries; send again if it gave up |
 | `This Claude Code account has reached its usage limit.` | the account's five-hour or weekly subscription limit (`error_details.usage_limit`) | wait for `resets_at_ms`, or switch the turn to another account |
 | `The Claude Code accounts could not be read (the tmux worker that holds the account "…" is not running) …` | a turn pinned to an account, with the tmux worker stopped (or its function list unreadable) | start the tmux worker; the router retries meanwhile |
@@ -797,7 +813,8 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
-| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again through the tmux worker, then try again |
+| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |
+| a turn fails with `The Claude Code account … is signed out …` or `Claude Code refused the sign-in of the Claude Code account … again …` | Claude Code refused its sign-in, and the account has none where it runs (or refused it again after a restart on it) | sign the account in from Claude Code accounts in the iii app or the ADE, then retry the conversation |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
 | a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
 | a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |

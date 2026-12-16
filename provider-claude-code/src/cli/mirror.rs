@@ -241,9 +241,10 @@ impl Worker {
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
             };
-            // Noted as Claude Code said it: a "Not logged in" that a switch
-            // of the global account caused gets its words where the turn
-            // ends on it (`Worker::turn_failure`), not while it is read.
+            // Noted as Claude Code said it: a sign-in error ("Not logged
+            // in", a refused token) has the turn run again, or gets words
+            // that say where to sign the account in, where the turn ends on
+            // it (`Worker::run_again_after_sign_in`), not while it is read.
             self.with(id, |s| {
                 if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
                 {
@@ -356,6 +357,18 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
+            let mut content = map_result_content(&b["content"]);
+            // A sub-agent of Claude Code's that failed on its sign-in: its
+            // error is Claude Code's words, which reach no one (`accounts.rs`).
+            if b["is_error"] == true
+                && SUBAGENT_TOOLS.contains(&function.as_str())
+                && content[0]["text"]
+                    .as_str()
+                    .is_some_and(|t| crate::cli::accounts::sign_in_error(t).is_some())
+            {
+                content =
+                    json!([{ "type": "text", "text": crate::cli::accounts::SIGN_IN_REFUSED }]);
+            }
             self.append(
                 id,
                 format!("cc_r_{call}"),
@@ -363,7 +376,7 @@ impl Worker {
                     "role": "function_result",
                     "function_call_id": call,
                     "function_id": function,
-                    "content": map_result_content(&b["content"]),
+                    "content": content,
                     "is_error": b["is_error"] == true,
                     "timestamp": now_ms(),
                 }),
@@ -678,6 +691,9 @@ impl Worker {
         false
     }
 }
+
+/// The tools that run Claude Code's own sub-agents, as the Chat names them.
+const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
 
 /// The newest `"timestamp":"…"` in a stretch of a transcript.
 pub fn newest_timestamp(text: &str) -> Option<String> {

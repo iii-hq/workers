@@ -119,8 +119,12 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
-        // A notice may quote a tool's input or the terminal: no hidden text.
-        let message = crate::cli::labels::sanitize(message, true);
+        // A notice may quote a tool's input or the terminal: no hidden text,
+        // and none of Claude Code's sign-in words (`accounts.rs`).
+        let message = crate::cli::labels::sanitize(
+            &crate::cli::accounts::without_sign_in_words(message),
+            true,
+        );
         let mut data = json!({ "reason": "info", "message": message });
         if let Some(question) = question {
             data["question_id"] = json!(question);
@@ -140,7 +144,8 @@ impl Worker {
     /// What a slash command printed: one short line as a notice, more as a
     /// block in an assistant entry.
     pub async fn command_output(&self, id: &str, text: &str, block: bool) {
-        let body = command_text(text);
+        // Claude Code's sign-in words reach no one (`accounts.rs`).
+        let body = crate::cli::accounts::without_sign_in_words(&command_text(text)).into_owned();
         if body.is_empty() {
             return;
         }

@@ -93,6 +93,19 @@
 
 ### Fixed
 
+- A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
+  are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
+  "Not logged in · Please run /login" in its child's failure and told the person to run
+  `claude` with `CLAUDE_CONFIG_DIR` and `/login`. The parent's `[notification] child ended`
+  (and the wake's `child_report`) for a child of the `claude-code` harness now says, in place
+  of an error with Claude Code's sign-in words ("Not logged in", "Invalid API key", a revoked
+  OAuth token, `authentication_failed` or `authentication_error`, "Invalid bearer token", "run
+  /login"), that its sign-in was refused, that the accounts are signed in from the apps, not in
+  a Claude Code session, and that a `harness::spawn` into the same `session_id` runs it again
+  once that is done; each line of its quoted reply that repeats Claude Code's phrasing is
+  replaced the same way. provider-claude-code already words these failures so and runs the
+  turn again once by itself; this covers an older worker's records and a reply that quotes
+  them. Other harnesses' words are untouched.
 - A conversation of an external harness (`claude-code`, an ACP agent) that `harness::send`
   created, or sent to, never joined the project of its working folder: the external path left
   before membership on send, so its project's account pin and `skip_permissions` were ignored
