@@ -32,6 +32,10 @@ jobs:
             runner: ubuntu-24.04
             arch: x86_64
             scenario: exact-files
+          - label: 'Exact files RO (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-ro
     defaults:
       run:
         shell: bash
@@ -99,6 +103,10 @@ jobs:
             runner: ubuntu-24.04
             arch: x86_64
             scenario: exact-files
+          - label: 'Exact files RO (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-ro
     defaults:
       run:
         shell: bash

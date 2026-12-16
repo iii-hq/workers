@@ -48,8 +48,9 @@ r7_accept_checks=(
   invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
   new-note-not-observed-on-the-same-connection no-definite-child-exit
   no-live-observation-before-stop no-unique-mount-id original-processes-or-sealed-leaf-survived-stop
-  peer-did-not-observe-original-rw-file peer-did-not-observe-the-authorized-original-bytes
-  peer-did-not-read-back-the-write peer-reported-a-failed-step peer-survived-stop
+  peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
+  peer-did-not-observe-the-authorized-original-bytes peer-did-not-read-back-the-write
+  peer-did-not-read-the-granted-object-again peer-reported-a-failed-step peer-survived-stop
   publisher-is-not-a-distinct-fuse-mount publisher-listing-changed publisher-was-not-empty
   publisher-was-not-removed
   qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes
@@ -70,8 +71,9 @@ r7_accept_checks=(
 # (witness.PEER_STEPS) and other for an unknown code. Kept equal by the same test.
 r7_accept_steps=(
   none other read-a read-b refuse-write-a hide-sibling write-request held-inode-pwrite
-  held-inode-bytes unchanged-replacement unchanged-a unchanged-sibling unchanged-guard
-  deny-listener leaf-alive
+  refuse-write-b reread-request reread-b
+  held-inode-bytes unchanged-held-b unchanged-replacement unchanged-a unchanged-sibling
+  unchanged-guard deny-listener leaf-alive unchanged-after-stop
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on

@@ -18,7 +18,10 @@ LARGE = 2 * 1024 * 1024 + 37  # deterministic size of disposable test data only
 # the key is a diagnostic, never evidence.
 PEER_FAILED = b'r7-peer-failed'
 PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 'hide-sibling',
-              b'05': 'write-request', b'06': 'held-inode-pwrite'}
+              b'05': 'write-request', b'06': 'held-inode-pwrite', b'07': 'refuse-write-b',
+              b'08': 'reread-request', b'09': 'reread-b'}
+# exact-files: A RO and B RW on the VM. exact-ro: A and B RO on the jail.
+EXACT = {'exact-files': 'x86_64', 'exact-ro': 'aarch64'}
 
 
 def remaining(until):
@@ -143,10 +146,10 @@ def start_and_witness(ctrl, leaf, key, seal, boundary, until, mark):
 
 def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda _: None):
     # step() names the check in progress (a fixed key), for the failure summary only.
-    exact = scenario == 'exact-files'
-    require(scenario in ('exact-files', 'live-folder') and exact == (placement is not None), 'wrong scenario')
+    exact = scenario in EXACT
+    require((exact or scenario == 'live-folder') and exact == (placement is not None), 'wrong scenario')
     arch = os.uname().machine
-    require(arch in ('x86_64', 'aarch64') and (not exact or arch == 'x86_64'), 'wrong architecture')
+    require(arch in ('x86_64', 'aarch64') and (not exact or arch == EXACT[scenario]), 'wrong architecture')
     boundary = 'vm' if arch == 'x86_64' else 'jail'
     key, seal = 'r7-' + secrets.token_hex(16), secrets.token_hex(16)
     label = 'sealed-canary-' + secrets.token_hex(12)
@@ -192,7 +195,30 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         require(read_bytes(sock, 16, until) == challenge and peer_reply(sock, 16, until, step) == first,
                 'peer did not observe the authorized original bytes')
         mark(74)  # Scenario effects and negative controls.
-        if exact:
+        if scenario == 'exact-ro':
+            # The peer reads B and is refused every write. The host then
+            # replaces B by name and writes new bytes into the original B
+            # through its own descriptor: the peer's second read must return
+            # those bytes, so it reads the granted object live (no copy taken
+            # at start, no cache, not the name).
+            require(peer_reply(sock, 16, until, step) == second, 'peer did not observe original RO file')
+            os.rename('b', 'held-b', src_dir_fd=project, dst_dir_fd=project)
+            substitute = secrets.token_bytes(16)
+            replacement = create_file(stack, project, 'b', substitute)
+            fresh = secrets.token_bytes(16)
+            require(os.pwrite(b, fresh, 0) == len(fresh), 'incomplete fixture write')
+            send_bytes(sock, b'R', until)
+            require(peer_reply(sock, 16, until, step) == fresh, 'peer did not read the granted object again')
+            step('unchanged-held-b')
+            confirm_bytes(b, fresh)
+            kept = [(b, fresh), (replacement, substitute), (a, first), (sibling, guard_value)]
+            step('unchanged-replacement')
+            confirm_bytes(replacement, substitute)
+            step('unchanged-a')
+            confirm_bytes(a, first)
+            step('unchanged-sibling')
+            confirm_bytes(sibling, guard_value)
+        elif exact:
             require(peer_reply(sock, 16, until, step) == second, 'peer did not observe original RW file')
             os.rename('b', 'held-b', src_dir_fd=project, dst_dir_fd=project)
             substitute = secrets.token_bytes(16)
@@ -202,6 +228,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             require(peer_reply(sock, len(payload), until, step) == payload, 'peer did not read back the write')
             step('held-inode-bytes')
             confirm_bytes(b, second[:7] + payload)
+            kept = [(b, second[:7] + payload), (replacement, substitute), (a, first), (sibling, guard_value)]
             step('unchanged-replacement')
             confirm_bytes(replacement, substitute)
             step('unchanged-a')
@@ -240,7 +267,12 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         except ConnectionResetError:
             pass
         leaf.confirm_removed(until)
-        if not exact:
+        if exact:
+            # Nothing the run left behind may change the host files after stop.
+            step('unchanged-after-stop')
+            for fd, value in kept + [(guard, guard_value)]:
+                confirm_bytes(fd, value)
+        else:
             try:
                 uncovered = open_at(stack, project, name, os.O_DIRECTORY)
             except FileNotFoundError:
