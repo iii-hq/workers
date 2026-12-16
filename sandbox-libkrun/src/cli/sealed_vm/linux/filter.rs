@@ -65,7 +65,7 @@ const IOCTLS: &[u32] = &[
 /// One policy for every sealed VMM. The folders stream (`TreeViewFs`) needs
 /// only `sendto`/`recvfrom`/`shutdown`, a thread and futexes: no socket
 /// option, deadline or anonymous file of its own.
-fn policy(pid: u32) -> Vec<Ins> {
+fn policy(pid: u32, folders: bool) -> Vec<Ins> {
     let mut p = vec![
         load(4),
         eq(ARCH, 1, 0),
@@ -195,6 +195,14 @@ fn policy(pid: u32) -> Vec<Ins> {
             ],
         ),
         (SYS_ioctl, 24, IOCTLS),
+        // TreeViewFs copies a READ reply or WRITE payload through an
+        // anonymous file when the virtio-fs queue is not sequential. Only
+        // with the folders stream; no huge pages, seals or other flags.
+        (
+            SYS_memfd_create,
+            24,
+            if folders { &[MFD_CLOEXEC][..] } else { &[][..] },
+        ),
     ] {
         p.push(eq(nr as u32, 0, (allowed.len() * 2 + 5) as u8));
         // seccomp_data args are u64. Do not grant future high clone flags
@@ -220,8 +228,8 @@ fn policy(pid: u32) -> Vec<Ins> {
     p.push(ret(DENY));
     p
 }
-pub(super) fn install() -> io::Result<()> {
-    let mut code = policy(std::process::id());
+pub(super) fn install(folders: bool) -> io::Result<()> {
+    let mut code = policy(std::process::id(), folders);
     let prog = sock_fprog {
         len: code.len().try_into().map_err(io::Error::other)?,
         filter: code.as_mut_ptr(),
@@ -251,7 +259,10 @@ mod tests {
         decide_profile(arch, n, args, 0)
     }
     fn decide_profile(arch: u32, n: i64, args: [u32; 3], len: u32) -> u32 {
-        let p = policy(42);
+        decide_with(false, arch, n, args, len)
+    }
+    fn decide_with(folders: bool, arch: u32, n: i64, args: [u32; 3], len: u32) -> u32 {
+        let p = policy(42, folders);
         let mut pc = 0;
         let mut a = 0;
         loop {
@@ -304,15 +315,25 @@ mod tests {
         assert_eq!(decide(ARCH, SYS_tgkill, [41, 1, 9]), DENY);
         assert_eq!(decide(ARCH, SYS_tgkill, [42, 1, 9]), ALLOW);
     }
-    /// The folders stream takes no deadline, socket option or anonymous file.
+    /// The folders stream takes no deadline or socket option. TreeViewFs
+    /// gets a plain anonymous file only with the stream.
     #[test]
-    fn the_folders_stream_needs_no_socket_option_or_memfd() {
+    fn the_folders_stream_needs_no_socket_option_and_one_memfd_form() {
         let len = size_of::<timeval>() as u32;
         for opt in [SO_RCVTIMEO as u32, SO_SNDTIMEO as u32, SO_RCVBUF as u32] {
             let set = [12, SOL_SOCKET as u32, opt];
             assert_eq!(decide_profile(ARCH, SYS_setsockopt, set, len), DENY);
         }
         assert_eq!(decide(ARCH, SYS_memfd_create, [0, MFD_CLOEXEC, 0]), DENY);
+        let buf = |flags| decide_with(true, ARCH, SYS_memfd_create, [0, flags, 0], 0);
+        assert_eq!(buf(MFD_CLOEXEC), ALLOW);
+        for flags in [
+            0,
+            MFD_CLOEXEC | MFD_HUGETLB,
+            MFD_CLOEXEC | MFD_ALLOW_SEALING,
+        ] {
+            assert_eq!(buf(flags), DENY);
+        }
         for nr in [SYS_sendto, SYS_recvfrom, SYS_shutdown, SYS_futex] {
             assert_eq!(decide(ARCH, nr, [0; 3]), ALLOW);
         }
