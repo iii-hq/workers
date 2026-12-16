@@ -2632,7 +2632,11 @@ fn recorded_build_dirs(
         .enumerate()
     {
         if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
-            return Err(unavailable());
+            return Err(mount_claims::state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                mount_claims::STATE_ENTRY_LIMIT,
+            ));
         }
         let entry = entry.map_err(|_| unavailable())?;
         let name = entry.file_name();

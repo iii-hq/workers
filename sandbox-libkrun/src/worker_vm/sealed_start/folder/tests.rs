@@ -543,3 +543,44 @@ fn the_exact_placement_is_its_own_root_only() {
             .is_err()
     );
 }
+
+/// R7 rev 3, no caps: a file and a folder 70 folders deep, and a writable
+/// folder with 20,000 entries and a nested `.iii`, are admitted. The proxy
+/// hides the nested `.iii` (`folder_proxy::view_tests`).
+#[test]
+fn deep_and_big_grants_are_admitted() {
+    let h = host();
+    let parts: Vec<String> = (0..70).map(|i| format!("d{i}")).collect();
+    let deep = h.root.join("a").join(parts.join("/"));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("f"), b"x").unwrap();
+    let big = h.root.join("big");
+    std::fs::create_dir_all(big.join("x/.iii")).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(big.join(format!("f{i}")), b"").unwrap();
+    }
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let file = SealMount {
+        host_path: deep.join("f").to_string_lossy().into_owned(),
+        guest_path: "/data/f".into(),
+        kind: SealMountKind::File,
+        read_only: false,
+    };
+    let start = std::time::Instant::now();
+    assert!(
+        vms.admit_host_files(&[file], MountAuthority::Project)
+            .is_ok()
+    );
+    let folder = |path: &Path, guest: &str| SealMount {
+        host_path: path.to_string_lossy().into_owned(),
+        guest_path: guest.into(),
+        kind: SealMountKind::Directory,
+        read_only: false,
+    };
+    let (folders, _) = vms
+        .admit_folders(&[&folder(&deep, "/deep"), &folder(&big, "/big")])
+        .unwrap();
+    assert_eq!(folders.len(), 2);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}

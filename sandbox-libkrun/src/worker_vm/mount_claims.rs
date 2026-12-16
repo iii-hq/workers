@@ -9,7 +9,6 @@
 use super::*;
 use crate::sealed::mounts::{PinnedMount, PinnedMountSet};
 use iii_filesystem::GrantMode;
-use std::cell::Cell;
 use std::os::fd::AsFd;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -53,6 +52,13 @@ fn scope_limit() -> usize {
         _ => 0,
     }
 }
+/// An adapter-state limit (not a grant limit) was reached: the typed
+/// `ResourceLimit` with the limit's name and value.
+pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError {
+    SandboxError::ResourceLimit(format!(
+        "{what}: at most {value} ({name}, an adapter state limit)"
+    ))
+}
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
@@ -63,28 +69,22 @@ fn state_io(e: io::Error) -> SandboxError {
 pub(super) struct Exclusions {
     held: Vec<Witness>,
     index: index::Held,
-    remaining: Cell<usize>,
 }
 
 impl Exclusions {
-    /// The audit budget: `NODE_LIMIT` for directory trees, plus one node per
-    /// leaf scope, at most `scope_limit()` of them.
     fn new() -> Self {
         Self {
             held: vec![],
             index: index::Held::default(),
-            remaining: Cell::new(index::NODE_LIMIT.saturating_add(scope_limit())),
         }
     }
     fn hold(&mut self, w: Witness) {
         self.index.insert(&w);
         self.held.push(w);
     }
+    /// No count bound on what one audit walks (R7 rev 3).
     fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
-        let mut n = self.remaining.get();
-        w.validate(vms, &mut n)?;
-        self.remaining.set(n);
-        Ok(())
+        w.validate(vms)
     }
     /// The index proves most candidates clear in O(depth); only a possible
     /// conflict scans every held scope, for the exact first refusal.
@@ -248,8 +248,8 @@ impl WorkerVms {
         let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
         let seals = self.build_exclusions(lock.as_ref(), key)?;
         if !seals.held.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
-            return Err(refused(
-                "too many concurrent writer generations for sealed coexistence",
+            return Err(ledger::full(
+                "build writer generations next to a sealed write",
             ));
         }
         let writes = || {
@@ -346,7 +346,7 @@ impl WorkerVms {
         let start = self.starts.fetch_add(1, Ordering::SeqCst);
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
-            return Err(refused("too many active sealed generations"));
+            return Err(ledger::full("sealed generations with a write claim"));
         }
         let mut batch = Exclusions::new();
         let mut pins = Vec::new();

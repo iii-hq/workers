@@ -10,8 +10,9 @@ use super::*;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 
-pub(super) const DEPTH: usize = 64;
-pub(super) const NODE_LIMIT: usize = 8192;
+/// The most identities in a chain: a path below `PATH_MAX` bytes has at most
+/// `PATH_MAX / 2` parts, plus `/`. The only depth bound (R7 rev 3).
+pub(super) const LEVELS: usize = libc::PATH_MAX as usize / 2 + 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Id {
@@ -176,7 +177,7 @@ impl Witness {
             let std::path::Component::Normal(name) = c else {
                 return Err(unknown());
             };
-            if chain.len() >= DEPTH {
+            if chain.len() >= LEVELS {
                 return Err(unknown());
             }
             trusted(&file, true)?;
@@ -225,7 +226,7 @@ impl Witness {
         Ok(w)
     }
 
-    pub(super) fn validate(&self, vms: &WorkerVms, budget: &mut usize) -> Result<(), SandboxError> {
+    pub(super) fn validate(&self, vms: &WorkerVms) -> Result<(), SandboxError> {
         if vms.admit(&self.label)? != self.label {
             return Err(unknown());
         }
@@ -266,7 +267,6 @@ impl Witness {
         audit(
             &fd,
             *self.chain.last().ok_or_else(unknown)?,
-            budget,
             self.chain.len(),
         )
     }
@@ -359,23 +359,50 @@ fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxErro
     )))
 }
 
-fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), SandboxError> {
-    use nix::errno::Errno;
-    use nix::fcntl::{OFlag, openat};
-    use std::ffi::{CStr, OsStr};
-    use std::os::fd::IntoRawFd;
+/// Every object at or under `fd` is trusted and on the root's device and
+/// mount. Depth-first with an explicit stack, one descriptor per level and
+/// no recursion. No count bound (R7 rev 3: the host is the limit); `depth`
+/// (the parts above `fd`) plus the levels below stay within `LEVELS`, as for
+/// any path.
+fn audit(fd: &File, root: Id, depth: usize) -> Result<(), SandboxError> {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
-    if *budget == 0 || depth > DEPTH {
+    if depth > LEVELS {
         return Err(unknown());
     }
-    *budget -= 1;
+    let Some(names) = visit(fd, root)? else {
+        return Ok(());
+    };
+    let mut stack = vec![(fd.try_clone().map_err(state_io)?, names)];
+    while let Some((dir, names)) = stack.last_mut() {
+        let Some(name) = names.pop() else {
+            stack.pop();
+            continue;
+        };
+        let child = index_child(dir, OsStr::from_bytes(&name))?;
+        if depth + stack.len() > LEVELS {
+            return Err(unknown());
+        }
+        if let Some(names) = visit(&child, root)? {
+            stack.push((child, names));
+        }
+    }
+    Ok(())
+}
+
+/// Checks one object of an audit; for a directory, also its entry names.
+fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use std::ffi::CStr;
+    use std::os::fd::IntoRawFd;
     trusted(fd, false)?;
     let here = identity(fd.as_fd())?;
     if here.dev != root.dev || here.mount != root.mount {
         return Err(unknown());
     }
     if !fd.metadata().map_err(state_io)?.is_dir() {
-        return Ok(());
+        return Ok(None);
     }
     // Independent stream for metadata enumeration, relative to the verified directory FD;
     // no regular file is opened for access and no stream changes a mount's file offset.
@@ -400,25 +427,21 @@ fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), Sa
             .ok_or_else(unknown)?,
     );
     let _ = stream_fd.into_raw_fd();
+    let mut names = Vec::new();
     loop {
         Errno::clear();
         // SAFETY: exclusive access to live stream, consume each name before the next read.
         let ent = unsafe { libc::readdir(stream.0.as_ptr()) };
         if ent.is_null() {
             return if Errno::last_raw() == 0 {
-                Ok(())
+                Ok(Some(names))
             } else {
                 Err(unknown())
             };
         }
         let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
-            audit(
-                &index_child(fd, OsStr::from_bytes(name))?,
-                root,
-                budget,
-                depth + 1,
-            )?;
+            names.push(name.to_vec());
         }
     }
 }
@@ -586,12 +609,12 @@ mod host_tests {
     }
 
     /// The largest witness fits the ledger's row: a `PATH_MAX` label of
-    /// 6-byte escapes and `DEPTH` maximal identities.
+    /// 6-byte escapes and `LEVELS` maximal identities.
     #[test]
     fn the_largest_witness_fits_one_ledger_row() {
         let w = Witness {
             label: PathBuf::from("\u{1}".repeat(libc::PATH_MAX as usize - 1)),
-            chain: vec![at(u64::MAX, u64::MAX, u64::MAX); DEPTH],
+            chain: vec![at(u64::MAX, u64::MAX, u64::MAX); LEVELS],
             host: true,
         };
         let row = serde_json::to_vec(&w).unwrap().len() + 1;

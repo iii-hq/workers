@@ -454,3 +454,133 @@ fn ten_thousand_host_files_reserve_in_one_run() {
         reserve_many(10_000, std::time::Duration::from_secs(4));
     }
 }
+
+/// A new file only its owner may write, whatever the umask.
+#[cfg(target_os = "linux")]
+fn private(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+}
+
+/// R7 rev 3, no caps: an exact file 70 folders deep reserves on both
+/// routes; a build's writable folder with 20,000 entries and a 70-deep path
+/// is audited next to a sealed write, both ways.
+#[cfg(target_os = "linux")]
+#[test]
+fn deep_and_big_grants_reserve_without_caps() {
+    use crate::sealed::mounts::mediated::{EligibleFiles, HostFile};
+    use std::os::unix::fs::MetadataExt;
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let parts: Vec<String> = (0..70).map(|i| format!("d{i}")).collect();
+    let deep = root.join("deep").join(parts.join("/"));
+    fixture::directory(&deep);
+    let file = deep.join("f");
+    private(&file);
+    // The direct route.
+    drop(reserve(&vms, &root, "direct", &file).unwrap());
+    // The host route.
+    let pin = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    let m = pin.metadata().unwrap();
+    let mount = SealMount {
+        host_path: file.to_str().unwrap().into(),
+        guest_path: "/data/f".into(),
+        kind: SealMountKind::File,
+        read_only: false,
+    };
+    let host = EligibleFiles::host(
+        &[mount],
+        MountAuthority::Project,
+        vec![HostFile {
+            pin,
+            identity: (m.dev(), m.ino()),
+            chain: vec![],
+        }],
+    )
+    .unwrap();
+    let labels = [file.clone()];
+    let seal = vms
+        .reserve_sealed_generation(
+            "project",
+            "host",
+            ReservationPins::Host(&host),
+            &labels,
+            None,
+        )
+        .unwrap();
+    // A build next to the sealed write: its writable folder is audited.
+    let big = root.join("big");
+    fixture::directory(big.join(parts.join("/")));
+    for i in 0..20_000 {
+        private(&big.join(format!("f{i}")));
+    }
+    let mounts = [WorkerMount {
+        host_path: big.to_str().unwrap().into(),
+        guest_path: "/big".into(),
+        read_only: false,
+    }];
+    // Made first, so the umask cannot make it group-writable.
+    let out = root.join("out");
+    fixture::directory(&out);
+    let start = std::time::Instant::now();
+    let (_, writer) = vms
+        .claim_build_output("project", "build", &out, out.to_str().unwrap(), &mounts)
+        .unwrap();
+    let took = start.elapsed();
+    eprintln!("build next to a seal: {took:?}");
+    drop(seal);
+    // A sealed write next to that build audits its writable folder too.
+    let other = root.join("other");
+    private(&other);
+    drop(reserve(&vms, &root, "after", &other).unwrap());
+    drop(writer);
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// The adapter-state limits stay, with a typed error that names them.
+#[cfg(target_os = "linux")]
+#[test]
+fn adapter_state_limits_are_typed() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let file = root.join("f");
+    private(&file);
+    let mut markers = Vec::new();
+    for i in 0..128 {
+        let marker = Marker::create(
+            &vms.base,
+            Record::new(vm_id(&format!("k{i}")), Some(0), Some(vec![])),
+            vec![],
+            false,
+        )
+        .unwrap();
+        marker.retain();
+        markers.push(marker);
+    }
+    let error = reserve(&vms, &root, "full", &file).err().unwrap();
+    assert!(
+        matches!(&error, SandboxError::ResourceLimit(m)
+            if m.contains("at most 128 (RECORD_LIMIT, an adapter state limit)")),
+        "{error}"
+    );
+    drop(markers);
+    std::fs::remove_dir_all(vms.base.join(".sealed-write-claims-v1")).unwrap();
+    for i in 0..=STATE_ENTRY_LIMIT {
+        std::fs::write(vms.base.join(format!("e{i}")), b"").unwrap();
+    }
+    let error = reserve(&vms, &root, "entries", &file).err().unwrap();
+    assert!(
+        matches!(&error, SandboxError::ResourceLimit(m)
+            if m.contains("at most 4096 (STATE_ENTRY_LIMIT, an adapter state limit)")),
+        "{error}"
+    );
+}
