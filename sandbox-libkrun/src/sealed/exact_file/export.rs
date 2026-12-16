@@ -396,7 +396,7 @@ mod tests {
         use iii_supervisor::sealed_gate::{MAX_EXACT_FILES, entry_name};
         crate::sealed::exact_file::reserve_descriptors(MAX_EXACT_FILES)?;
         let mode = |i: usize| {
-            if i % 64 == 0 {
+            if i.is_multiple_of(64) {
                 GrantMode::ReadWrite
             } else {
                 GrantMode::ReadOnly
