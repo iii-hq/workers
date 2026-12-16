@@ -87,6 +87,19 @@ def test_quickstart_enforces_latest_and_applies_provider_environment():
     assert 'ANTHROPIC_API_KEY="$anthropic_api_key" OPENAI_API_KEY="$openai_api_key"' in script
 
 
+def test_quickstart_checks_provider_keys_before_installing():
+    script = (ROOT / "harness" / "tests" / "quickstart" / "run-ci.sh").read_text(
+        encoding="utf-8"
+    )
+    preflight = script.index("\ncheck_provider_key Anthropic ANTHROPIC_API_KEY ")
+    assert preflight < script.index('log "Step 1/9: Install iii')
+    assert "\ncheck_provider_key OpenAI OPENAI_API_KEY " in script
+    # The key reaches curl on stdin, never as a process argument.
+    assert "printf '%s\\n' \"$@\" | curl " in script
+    assert '-H @- "$url"' in script
+    assert "401 | 403)" in script
+
+
 def test_quickstart_waits_for_admitted_compose_add_operations():
     script = (ROOT / "harness" / "tests" / "quickstart" / "run-ci.sh").read_text(
         encoding="utf-8"
