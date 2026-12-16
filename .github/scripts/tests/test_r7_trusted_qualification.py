@@ -93,6 +93,34 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(sorted(set(full) - set(common)), ['fuse3'])
         self.assertNotEqual(plan('unrecognized').returncode, 0)
 
+    def test_prepare_paths_creates_every_image_folder_it_installs_into(self):
+        # Dropping infra/site from the mkdir list left $r/infra uncreated, so
+        # the next install stopped every fresh image at prepare-paths.
+        driver = DRIVER.read_text()
+        start = driver.index('mkdir -p "$r"/{')
+        last = 'for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done'
+        block = driver[start:driver.index(last) + len(last)]
+        names = re.search(r'for f in ([^;]+); do install -m 0555 "\$base/\$f" "\$r/infra/\$f"', block).group(1).split()
+        for role in ('reference', 'candidate'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
+                base, root = Path(tmp) / 'base', Path(tmp) / 'root'
+                base.mkdir()
+                root.mkdir()
+                for name in names:
+                    (base / name).write_text('x')
+                run = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; base=$1 r=$2 role=$3\n' + block,
+                                      'prepare', base, root, role],
+                                     env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                for name in names:
+                    self.assertTrue((root / 'infra' / name).is_file(), name)
+                mounts = ['usr/local/libexec/iii/iii-jail', 'usr/local/libexec/iii/iii-sealed-vmm']
+                if role == 'reference':
+                    mounts += ['infra/adapter', 'infra/iii-jail']
+                for mount in mounts:
+                    self.assertEqual((root / mount).stat().st_size, 0, mount)
+                self.assertFalse((root / 'infra/site').exists())
+
     def test_the_image_has_no_python_fuse_dependencies(self):
         # python3 stays for the base verifier (execute.py, witness.py,
         # observations.py); nothing builds or loads a Python FUSE binding.

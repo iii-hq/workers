@@ -124,7 +124,7 @@ install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
 # The host adapter folder: the product root step runs <adapter folder>/iii-jail.
 install -d -m 0755 "$base/adapter"
-mkdir -p "$r"/{work,out,source,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii}
+mkdir -p "$r"/{work,out,source,infra,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii}
 for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$base/$f" "$r/infra/$f"; done
 # Empty mount points only. Units bind F, or the product-installed files at
 # the same paths; the image itself never holds a launcher.
