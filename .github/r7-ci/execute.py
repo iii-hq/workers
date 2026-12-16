@@ -102,11 +102,6 @@ def main(scenario, case, *, mark, facts=None):
             raise Check('ineligible disposable exact project')
         env.update(R7_EXACT_PROJECT_FD=str(fd), R7_EXACT_PROJECT_ROOT=label)
         placement = (label, fd)
-    else:
-        import pyfuse3, trio  # noqa: F401 -- verify with the acceptance interpreter/uid
-        from importlib.metadata import version
-        if (version('pyfuse3'), version('trio')) != ('3.4.0', '0.27.0'):
-            raise Check('unexpected publisher dependencies')
     until = time.monotonic() + 120
     observer, subject = socket.socketpair()
     with observer, subject:

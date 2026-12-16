@@ -89,10 +89,58 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(set(common) < set(full))
         for package in ('musl-tools', 'libnss-resolve', 'python3', 'build-essential'):
             self.assertIn(package, common)
-        for package in ('fuse3', 'libfuse3-dev', 'python3-venv'):
-            self.assertIn(package, full)
-            self.assertNotIn(package, common)
+        # The product serves FUSE itself: the live lane adds only fusermount3.
+        self.assertEqual(sorted(set(full) - set(common)), ['fuse3'])
         self.assertNotEqual(plan('unrecognized').returncode, 0)
+
+    def test_prepare_paths_creates_every_image_folder_it_installs_into(self):
+        # Dropping infra/site from the mkdir list left $r/infra uncreated, so
+        # the next install stopped every fresh image at prepare-paths.
+        driver = DRIVER.read_text()
+        start = driver.index('mkdir -p "$r"/{')
+        last = 'for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done'
+        block = driver[start:driver.index(last) + len(last)]
+        names = re.search(r'for f in ([^;]+); do install -m 0555 "\$base/\$f" "\$r/infra/\$f"', block).group(1).split()
+        for role in ('reference', 'candidate'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
+                base, root = Path(tmp) / 'base', Path(tmp) / 'root'
+                base.mkdir()
+                root.mkdir()
+                for name in names:
+                    (base / name).write_text('x')
+                run = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; base=$1 r=$2 role=$3\n' + block,
+                                      'prepare', base, root, role],
+                                     env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                for name in names:
+                    self.assertTrue((root / 'infra' / name).is_file(), name)
+                mounts = ['usr/local/libexec/iii/iii-jail', 'usr/local/libexec/iii/iii-sealed-vmm']
+                if role == 'reference':
+                    mounts += ['infra/adapter', 'infra/iii-jail']
+                for mount in mounts:
+                    self.assertEqual((root / mount).stat().st_size, 0, mount)
+                self.assertFalse((root / 'infra/site').exists())
+
+    def test_the_image_has_no_python_fuse_dependencies(self):
+        # python3 stays for the base verifier (execute.py, witness.py,
+        # observations.py); nothing builds or loads a Python FUSE binding.
+        for scenario in ('exact-files', 'live-folder'):
+            with self.subTest(scenario=scenario):
+                run = subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
+                                     env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                packages = run.stdout.splitlines()
+                self.assertEqual([p for p in packages if p.startswith('python')], ['python3'])
+                self.assertEqual([p for p in packages if 'fuse' in p or 'cython' in p],
+                                 ['fuse3'] if scenario == 'live-folder' else [])
+        self.assertFalse((INFRA / 'python-requirements.txt').exists())
+        for path in sorted(INFRA.iterdir()):
+            if path.suffix in ('.sh', '.py', '.c', '.txt'):
+                with self.subTest(path=path.name):
+                    text = path.read_text()
+                    for word in ('pyfuse3', 'trio', 'pip ', 'venv', 'dist-packages', 'site-packages',
+                                 '/infra/site', 'pythonhosted', 'python-requirements'):
+                        self.assertNotIn(word, text)
 
     def test_transient_build_unit_denies_the_intended_numeric_prefixes(self):
         line, = (line for line in DRIVER.read_text().splitlines() if line.startswith('build=('))
@@ -151,11 +199,12 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn('pip install', driver)
         self.assertNotIn('/bin/pip', driver)
         self.assertIn('User=r7deps', driver)
-        self.assertIn('--no-build-isolation --no-deps', deps)
-        pins = [x for x in (INFRA / 'python-requirements.txt').read_text().splitlines() if x and not x.startswith('#')]
-        self.assertEqual(len(pins), 2)
-        for pin in pins:
-            self.assertRegex(pin, r'^\w+ @ https://files\.pythonhosted\.org/\S+ --hash=sha256:[0-9a-f]{64}$')
+        # r7deps only compiles the trusted peer and F, offline.
+        self.assertIn('[[ $# == 1 && $1 == peer ]]', deps)
+        self.assertNotIn('pip ', deps)
+        self.assertEqual(driver.count('/infra/deps.sh '), 1)
+        self.assertIn('--unit=r7-peer -p PrivateNetwork=yes /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin '
+                      '/bin/bash /infra/deps.sh peer', driver)
         self.assertLess(driver.index('unit_gone r7-build'), driver.index('/usr/bin/python3 -IS'))
         self.assertIn('--list --ignored --exact', (INFRA / 'build.sh').read_text())
         self.assertNotIn("['--list']", (INFRA / 'execute.py').read_text())

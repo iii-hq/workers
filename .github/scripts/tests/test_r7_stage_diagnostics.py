@@ -63,7 +63,8 @@ class StageDiagnostics(unittest.TestCase):
                               env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
 
     def test_failed_unit_keeps_its_nonzero_status_and_cannot_advance(self):
-        for role, code, label in [('peer', 32, 'peer-compile'), ('deps', 35, 'deps-install'),
+        for role, code, label in [('peer', 32, 'peer-compile'), ('peer', 31, 'peer-identity'),
+                                  ('deps', 35, 'unclassified'),
                                   ('build', 45, 'checkout-fetch'), ('build', 49, 'adapter-build'),
                                   ('accept', 74, 'file-effects'), ('accept', 76, 'cleanup-witness'),
                                   ('accept', 1, 'unclassified'), ('peer', 74, 'unclassified'),
@@ -99,18 +100,20 @@ class StageDiagnostics(unittest.TestCase):
 
     def test_all_inner_stage_codes_used_by_the_wrappers_have_names(self):
         names = (INFRA / 'diagnostics.sh').read_text()
-        for role, path in [('build', 'build.sh'), ('accept', 'accept.sh'), ('deps', 'deps.sh')]:
+        # deps.sh runs only in the peer unit.
+        for role, path in [('build', 'build.sh'), ('accept', 'accept.sh'), ('peer', 'deps.sh')]:
             script = (INFRA / path).read_text()
             self.assertIn('if (( rc != 0 )); then exit "$phase"; fi', script)
             for code in re.findall(r'^\s*phase=(\d+)$', script, re.M):
-                prefix = 'peer' if role == 'deps' and code == '32' else role
-                self.assertIn(f'{prefix}:{code}) echo ', names)
+                self.assertIn(f'{role}:{code}) echo ', names)
         driver = (INFRA / 'qualify.sh').read_text()
         self.assertIn('StandardOutput=null -p StandardError=null', driver)
         self.assertNotIn('journalctl', driver)
         self.assertNotIn('set -x', driver)
-        for role in ('peer', 'deps', 'build', 'accept'):
+        for role in ('peer', 'build', 'accept'):
             self.assertIn(f'r7_unit {role} systemd-run ', driver)
+        self.assertNotIn('r7_unit deps ', driver)
+        self.assertNotIn('deps:', names)
 
     def test_controller_phases_are_fixed_labels_in_grant_order(self):
         driver = (INFRA / 'qualify.sh').read_text()
