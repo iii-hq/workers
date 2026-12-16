@@ -76,6 +76,17 @@ impl AgentRow {
             && (self.status.as_deref().is_some_and(|s| s != "idle")
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
     }
+
+    /// [`Self::busy`] only because it waits on the person (a `waiting`
+    /// status, or something in `waitingFor`: a dialog, a prompt), not
+    /// working on a turn of its own.
+    pub fn only_waits(&self) -> bool {
+        self.busy()
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|s| s == "idle" || s == "waiting")
+    }
 }
 
 /// How a background session was started.
@@ -121,7 +132,7 @@ async fn claude(
 
 /// The background sessions the daemon runs (with `all`, also the ended ones).
 pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
-    Ok(agent_rows(config, all)
+    Ok(agent_rows(config, all, AGENTS_TIMEOUT)
         .await?
         .into_iter()
         .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
@@ -129,8 +140,12 @@ pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
         .collect())
 }
 
-/// `claude agents --json`'s rows, as the daemon printed them.
-async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>> {
+/// How long `claude agents --json` may take.
+const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `claude agents --json`'s rows, as the daemon printed them, within
+/// `limit` (the command is killed past it).
+async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<serde_json::Value>> {
     let mut args = vec!["agents".to_string(), "--json".to_string()];
     if all {
         args.push("--all".into());
@@ -142,7 +157,7 @@ async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>
         .envs(clean_env(config))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+    let output = tokio::time::timeout(limit, command.output())
         .await
         .map_err(|_| anyhow!("claude agents took too long"))??;
     // A listing that failed says nothing about which sessions run, even when
@@ -171,13 +186,22 @@ pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
 /// permission rule): a row that may be about `id` and cannot be read is an
 /// error, never taken for the session being gone.
 pub async fn find_strict(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    Ok(pick_strict(agent_rows(config, false).await?, id)?.filter(AgentRow::running))
+    find_strict_within(config, id, AGENTS_TIMEOUT).await
+}
+
+/// [`find_strict`], answered within `limit`: past it, an error.
+pub async fn find_strict_within(
+    config: &Config,
+    id: &str,
+    limit: Duration,
+) -> Result<Option<AgentRow>> {
+    Ok(pick_strict(agent_rows(config, false, limit).await?, id)?.filter(AgentRow::running))
 }
 
 /// [`find_strict`], also for a session that ended and the daemon still
 /// lists (`claude agents --all`): its row as the daemon keeps it.
 pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    pick_strict(agent_rows(config, true).await?, id)
+    pick_strict(agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
 }
 
 /// The background row of `id` (running ones first), every row that may be
