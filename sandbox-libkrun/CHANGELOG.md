@@ -78,7 +78,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   identity. In a folder, symlinks, special files, inner mounts and any `.iii`
   entry are hidden; hard links read. Every object shows the worker as its
   owner (uid and gid 65534 in a VM, 0 in a jail), never the host's owner; a
-  chown to another id is EPERM. The worker cannot create links, device
+  chown to another id is EPERM. A read-only folder shows the host modes, and
+  every write in it is EROFS. The worker cannot create links, device
   files, FIFOs or `.iii` names; a new file or folder never gets set-user-ID
   or set-group-ID bits, and a chmod that sets one is EPERM; an open for write or an attribute change of a file with more than
   one link is EPERM. Writes are write-through and `fsync` reaches the host.

@@ -107,7 +107,8 @@ process starts.
   special files, inner mounts and any `.iii` entry are hidden. Every object
   shows the worker as its owner (uid and gid 65534 in a VM, 0 in a jail),
   never the host's owner, so the owner mode bits apply; a chown to another
-  id is EPERM, and the host owner never changes. The worker
+  id is EPERM, and the host owner never changes. A read-only folder shows
+  the host modes, and every write in it is EROFS. The worker
   cannot create links, device files, FIFOs or `.iii` names; a new file or
   folder never gets set-user-ID or set-group-ID bits, and a chmod that sets
   one is EPERM. A file with more than one hard link reads,
