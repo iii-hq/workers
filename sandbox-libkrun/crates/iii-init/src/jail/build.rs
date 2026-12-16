@@ -149,6 +149,13 @@ pub(super) fn run(args: &BuildArgs) -> i32 {
 /// Process B: PID 1 of the build. It never returns.
 fn init(args: &BuildArgs) -> ! {
     super::set_pdeathsig();
+    // A new session and process group: `kill(0, ..)` in the script reaches
+    // the jail only, not the adapter's group (the pid namespace does not
+    // filter a group), and the host's terminal is no controlling tty here.
+    // SAFETY: plain syscall; B is not a group leader.
+    if let Err(e) = check(unsafe { libc::setsid() }, "setsid") {
+        super::die(e)
+    }
     let name = "jail";
     // SAFETY: valid buffer.
     if let Err(e) = check(

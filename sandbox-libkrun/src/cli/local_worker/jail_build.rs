@@ -21,6 +21,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     BUILD_COPIES, BUILD_EXPORT_ENV, BUILD_EXPORT_GUEST, BuildVm, RUN_SCRIPT_CMD, build_project,
@@ -78,10 +80,16 @@ impl CopyRules {
 
 /// Copy the tree at `src` into `dest`, a new folder, as the guest's `tar`
 /// would see it through a share. No link is followed: a link stays a link.
-/// Set-id bits go, special files and other filesystems (mount points) are
-/// left out, hard links stay linked, and mtimes are kept. Returns the
-/// number of entries copied.
-pub(crate) fn private_copy(src: &Path, dest: &Path, rules: &CopyRules) -> io::Result<u64> {
+/// Set-id bits go, special files and folders of other filesystems (mount
+/// points) are left out, hard links stay linked, and mtimes are kept. It
+/// stops when `stop` is set, or when the disk of `dest` is almost full (the
+/// build's disk guard). Returns the number of entries copied.
+pub(crate) fn private_copy(
+    src: &Path,
+    dest: &Path,
+    rules: &CopyRules,
+    stop: &AtomicBool,
+) -> io::Result<u64> {
     let root = open_path(src, libc::O_DIRECTORY)?;
     let meta = fstat(root.as_raw_fd())?;
     std::fs::create_dir(dest)?;
@@ -90,6 +98,8 @@ pub(crate) fn private_copy(src: &Path, dest: &Path, rules: &CopyRules) -> io::Re
         dev: meta.st_dev,
         links: HashMap::new(),
         entries: 0,
+        dest: dest.to_path_buf(),
+        stop,
     };
     copy.dir(root.as_raw_fd(), dest, true)?;
     set_dir_meta(dest, &meta)?;
@@ -102,13 +112,36 @@ struct Copy<'a> {
     /// (device, inode) of files with more than one link, and their copy.
     links: HashMap<(u64, u64), PathBuf>,
     entries: u64,
+    /// The copy's root, for the disk check.
+    dest: PathBuf,
+    stop: &'a AtomicBool,
 }
 
+/// Entries between two checks of the disk.
+const DISK_CHECK_EVERY: u64 = 256;
+
 impl Copy<'_> {
+    /// Stop when asked, or before the copy fills the host disk.
+    fn check(&self) -> io::Result<()> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "the build stopped",
+            ));
+        }
+        if self.entries % DISK_CHECK_EVERY == 0
+            && let Some(reason) = crate::cli::jail_build::disk_low(&self.dest)?
+        {
+            return Err(io::Error::other(reason));
+        }
+        Ok(())
+    }
+
     fn dir(&mut self, fd: RawFd, dest: &Path, root: bool) -> io::Result<()> {
         let mut names = list(fd)?;
         names.sort();
         for name in names {
+            self.check()?;
             let c = CString::new(name.as_bytes()).map_err(io::Error::other)?;
             let meta = match stat_at(fd, &c) {
                 Ok(meta) => meta,
@@ -118,39 +151,45 @@ impl Copy<'_> {
             };
             let kind = meta.st_mode & libc::S_IFMT;
             let id = (meta.st_dev as u64, meta.st_ino as u64);
-            if self.rules.skips(&name, root, kind == libc::S_IFDIR, id) || meta.st_dev != self.dev {
+            let is_dir = kind == libc::S_IFDIR;
+            // A folder on another filesystem is a mount point. Files are not
+            // checked: an overlayfs without xino gives them their layer's
+            // device.
+            if self.rules.skips(&name, root, is_dir, id) || (is_dir && meta.st_dev != self.dev) {
                 continue;
             }
             let to = dest.join(&name);
             match kind {
                 libc::S_IFDIR => {
+                    // O_NOFOLLOW: what the name is now, never a link's target.
                     let sub = open_at(fd, &c, libc::O_DIRECTORY)?;
-                    // Same check on the opened folder: no swap since the stat.
                     let opened = fstat(sub.as_raw_fd())?;
-                    if (opened.st_dev, opened.st_ino) != (meta.st_dev, meta.st_ino) {
-                        return Err(changed(&to));
+                    let id = (opened.st_dev as u64, opened.st_ino as u64);
+                    if opened.st_dev != self.dev || self.rules.skips(&name, root, true, id) {
+                        continue;
                     }
                     std::fs::create_dir(&to)?;
                     self.dir(sub.as_raw_fd(), &to, false)?;
-                    set_dir_meta(&to, &meta)?;
+                    set_dir_meta(&to, &opened)?;
                 }
                 libc::S_IFREG => {
-                    if meta.st_nlink > 1
+                    // The file the name holds now (an editor may have saved
+                    // it again since the stat), never a link's target.
+                    let file = open_at(fd, &c, libc::O_NONBLOCK)?;
+                    let opened = fstat(file.as_raw_fd())?;
+                    if opened.st_mode & libc::S_IFMT != libc::S_IFREG {
+                        continue;
+                    }
+                    let id = (opened.st_dev as u64, opened.st_ino as u64);
+                    if opened.st_nlink > 1
                         && let Some(first) = self.links.get(&id)
                     {
                         std::fs::hard_link(first, &to)?;
                         self.entries += 1;
                         continue;
                     }
-                    let file = open_at(fd, &c, libc::O_NONBLOCK)?;
-                    let opened = fstat(file.as_raw_fd())?;
-                    if opened.st_mode & libc::S_IFMT != libc::S_IFREG
-                        || (opened.st_dev, opened.st_ino) != (meta.st_dev, meta.st_ino)
-                    {
-                        return Err(changed(&to));
-                    }
                     copy_file(file, &to, &opened)?;
-                    if meta.st_nlink > 1 {
+                    if opened.st_nlink > 1 {
                         self.links.insert(id, to);
                     }
                 }
@@ -166,13 +205,6 @@ impl Copy<'_> {
         }
         Ok(())
     }
-}
-
-fn changed(path: &Path) -> io::Error {
-    io::Error::other(format!(
-        "{} changed while the build copied it",
-        path.display()
-    ))
 }
 
 /// The bits a copy keeps: permissions, no set-id or sticky bit.
@@ -356,6 +388,9 @@ pub(crate) async fn jail_build_command(
     }
     let hidden = hidden_ids(compose_state);
     let mounts_dir = scratch.join("mounts");
+    // A dropped build (cancel) stops the copy at its next entry.
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop_on_drop = StopOnDrop(stop.clone());
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&mounts_dir).map_err(|e| e.to_string())?;
         for (from, to, source) in copies {
@@ -364,7 +399,7 @@ pub(crate) async fn jail_build_command(
             } else {
                 CopyRules::whole(hidden.clone())
             };
-            private_copy(&from, &to, &rules)
+            private_copy(&from, &to, &rules, &stop)
                 .map_err(|e| format!("cannot copy {} for the build: {e}", from.display()))?;
         }
         Ok(())
@@ -400,6 +435,14 @@ pub(crate) async fn jail_build_command(
         },
         (vcpus, ram),
     ))
+}
+
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// `__jail-build` and its arguments. A host path holds no `:`, which ends it
@@ -495,7 +538,13 @@ mod tests {
         std::fs::write(src.join("a/build/keep"), "").unwrap();
         std::fs::write(src.join("node_modules.txt"), "").unwrap();
         let dest = t.path().join("copy");
-        private_copy(&src, &dest, &CopyRules::build_source(Vec::new())).unwrap();
+        private_copy(
+            &src,
+            &dest,
+            &CopyRules::build_source(Vec::new()),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(
             tree(&dest),
             [
@@ -520,7 +569,13 @@ mod tests {
         std::fs::create_dir_all(src.join("deep/.Iii")).unwrap();
         std::fs::create_dir_all(src.join("build")).unwrap();
         let dest = t.path().join("copy");
-        private_copy(&src, &dest, &CopyRules::whole(Vec::new())).unwrap();
+        private_copy(
+            &src,
+            &dest,
+            &CopyRules::whole(Vec::new()),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(tree(&dest), ["build/", "deep/", "node_modules/"]);
     }
 
@@ -541,7 +596,13 @@ mod tests {
         // A bind mount would keep the inode; a rename keeps it too.
         std::fs::rename(project.join(".iii/compose/ns"), src.join("ns")).unwrap();
         let dest = t.path().join("copy");
-        private_copy(&src, &dest, &CopyRules::whole(hidden)).unwrap();
+        private_copy(
+            &src,
+            &dest,
+            &CopyRules::whole(hidden),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(tree(&dest), ["state@"]);
     }
 
@@ -568,7 +629,13 @@ mod tests {
         let old = filetime::FileTime::from_unix_time(1_000_000, 5);
         filetime::set_file_mtime(src.join("tool"), old).unwrap();
         let dest = t.path().join("copy");
-        let n = private_copy(&src, &dest, &CopyRules::whole(Vec::new())).unwrap();
+        let n = private_copy(
+            &src,
+            &dest,
+            &CopyRules::whole(Vec::new()),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         drop(sock);
         assert_eq!(n, 4);
         assert_eq!(tree(&dest), ["out@", "rel@", "tool", "tool2"]);
@@ -583,6 +650,23 @@ mod tests {
             std::fs::metadata(dest.join("tool2")).unwrap().ino()
         );
         assert_eq!((tool.mtime(), tool.mtime_nsec()), (1_000_000, 5));
+    }
+
+    #[test]
+    fn a_stopped_copy_ends_before_its_next_entry() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("w");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a"), "x").unwrap();
+        let err = private_copy(
+            &src,
+            &t.path().join("copy"),
+            &CopyRules::whole(Vec::new()),
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!t.path().join("copy/a").exists());
     }
 
     #[test]

@@ -230,6 +230,11 @@ pub(crate) fn low_on_disk(
     None
 }
 
+/// [`low_on_disk`] for the filesystem of `path` now.
+pub(crate) fn disk_low(path: &Path) -> std::io::Result<Option<String>> {
+    statvfs_low(path)
+}
+
 fn statvfs_low(path: &Path) -> std::io::Result<Option<String>> {
     let s = nix::sys::statvfs::statvfs(path).map_err(std::io::Error::from)?;
     Ok(low_on_disk(

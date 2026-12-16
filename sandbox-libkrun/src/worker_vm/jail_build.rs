@@ -63,6 +63,11 @@ fn jail_ready() -> Result<PathBuf, String> {
     if !parent.join("cgroup.kill").exists() {
         return Err("the kernel has no cgroup.kill".into());
     }
+    nix::unistd::access(
+        &parent,
+        nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
+    )
+    .map_err(|e| format!("cannot make a cgroup in {}: {e}", parent.display()))?;
     crate::sandbox_daemon::jail::usable()
 }
 
@@ -91,6 +96,9 @@ mod leaf {
     /// The processes a build may have at once.
     const PIDS_MAX: u32 = 4096;
     const RETIRE_WAIT: Duration = Duration::from_secs(10);
+    /// A leaf older than this with no process is left over (its adapter
+    /// exited before the removal).
+    const STALE: Duration = Duration::from_secs(60);
 
     /// The cgroup of one jail build, `iii-build-<uuid>` under the delegated
     /// parent: the build VM's RAM and vCPUs as limits. Dropped, it kills
@@ -107,6 +115,7 @@ mod leaf {
         }
 
         pub(super) fn create_in(parent: &Path, ram_mib: u32, vcpus: u32) -> io::Result<Self> {
+            sweep(parent);
             let path = parent.join(format!("iii-build-{}", uuid::Uuid::new_v4().simple()));
             fs::create_dir(&path)?;
             // From here the folder is removed on any error.
@@ -157,6 +166,28 @@ mod leaf {
         #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
         pub(in crate::worker_vm) fn parent(&self) -> &Path {
             self.path.parent().unwrap_or(&self.path)
+        }
+    }
+
+    /// Remove the old build leaves under `parent` that hold no process. The
+    /// kernel refuses to remove one that does.
+    fn sweep(parent: &Path) {
+        let Ok(entries) = fs::read_dir(parent) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE));
+            if old
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("iii-build-")
+            {
+                let _ = fs::remove_dir(entry.path());
+            }
         }
     }
 
