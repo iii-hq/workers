@@ -162,6 +162,7 @@ pub async fn read_shell_path(shell: &Path, timeout: Duration) -> Result<String, 
         None,
         &[],
         None,
+        &[],
     );
     let cwd = std::env::var_os("HOME")
         .map(PathBuf::from)

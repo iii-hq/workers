@@ -432,7 +432,9 @@ async fn a_recheck_does_not_probe_an_agent_with_a_live_process() {
     let s: Started = boot(says_ok(), json!({}), fast_run()).await;
     run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;
     s.manager
-        .update_cache("fake", |c| c.status = ProbeStatus::SignIn)
+        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
+            c.status = ProbeStatus::SignIn
+        })
         .await;
     let before = initializes(&s.agent);
 
@@ -536,7 +538,9 @@ async fn a_recheck_probe_keeps_its_result_beside_a_live_chats_option_update() {
 
     let update = option_update();
     s.manager
-        .update_cache("fake", |c| c.absorb_update(&update))
+        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
+            c.absorb_update(&update)
+        })
         .await;
     assert!(recheck.await.unwrap());
     let cache = s.manager.cache("fake").await.unwrap();
@@ -565,7 +569,9 @@ async fn an_asked_probe_keeps_its_result_beside_a_turn() {
     // the asked probe's process hangs.
     let update = option_update();
     s.manager
-        .update_cache("fake", |c| c.absorb_update(&update))
+        .update_cache("fake", s.manager.sign_in_count("fake"), |c| {
+            c.absorb_update(&update)
+        })
         .await;
     s.agent.rewrite(json!({}));
     run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;

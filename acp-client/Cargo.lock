@@ -12,6 +12,7 @@ dependencies = [
  "clap",
  "iii-config-client",
  "iii-console-ui",
+ "iii-helpers",
  "iii-sdk",
  "libc",
  "mention-contract",
