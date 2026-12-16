@@ -6,15 +6,15 @@ use std::time::Duration;
 /// Spec rule 2: lines that end past this byte are ignored (RFC 9309 section 2.5).
 const MAX_PARSE_BYTES: usize = 512_000;
 
-/// Only this much of a path is compared, so a hostile file and a huge link cost
-/// milliseconds per URL.
+/// A longer path is not compared: it is disallowed when the file has any rule,
+/// so a hostile file and a huge link cost milliseconds per URL.
 const MAX_PATH_BYTES: usize = 8_192;
 
 /// The merged `*` group rules, the Crawl-delay and the Sitemap lines of one
 /// robots.txt.
 #[derive(Debug)]
 pub struct Robots {
-    /// (allow, pattern after `encode`).
+    /// (allow, pattern after `normalize`).
     rules: Vec<(bool, String)>,
     delay: Option<Duration>,
     sitemaps: Vec<String>,
@@ -48,7 +48,7 @@ pub fn parse(text: &str) -> Robots {
             key @ ("allow" | "disallow") => {
                 agent_run = false;
                 if in_star && !value.is_empty() {
-                    rules.push((key == "allow", encode(value)));
+                    rules.push((key == "allow", normalize(value)));
                 }
             }
             "crawl-delay" if in_star => {
@@ -74,15 +74,19 @@ pub fn parse(text: &str) -> Robots {
 impl Robots {
     /// Spec rule 7. `path_and_query` is percent-encoded as `url::Url` writes it.
     pub fn allowed(&self, path_and_query: &str) -> bool {
-        let path = &path_and_query[..path_and_query.floor_char_boundary(MAX_PATH_BYTES)];
-        path == "/robots.txt"
-            || self
-                .rules
-                .iter()
-                .filter(|(_, pattern)| matches(pattern, path))
-                .map(|(allow, pattern)| (pattern.len(), *allow))
-                .max()
-                .is_none_or(|(_, allow)| allow)
+        if path_and_query == "/robots.txt" || self.rules.is_empty() {
+            return true;
+        }
+        if path_and_query.len() > MAX_PATH_BYTES {
+            return false;
+        }
+        let path = normalize(path_and_query);
+        self.rules
+            .iter()
+            .filter(|(_, pattern)| matches(pattern, &path))
+            .map(|(allow, pattern)| (pattern.len(), *allow))
+            .max()
+            .is_none_or(|(_, allow)| allow)
     }
 
     /// Spec rule 8: the largest valid `*` group Crawl-delay.
@@ -96,19 +100,27 @@ impl Robots {
     }
 }
 
-// shortcut: %-escape case (%3c vs %3C) is not normalised; normalise both sides if a site needs it.
-/// Spec rule 5: every byte outside ASCII becomes `%XX`, as `url::Url` writes paths.
-fn encode(pattern: &str) -> String {
-    pattern
-        .bytes()
-        .map(|b| {
-            if b.is_ascii() {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
+/// Spec rule 5: one spelling for patterns and paths (RFC 9309 section 2.2.2). A
+/// byte outside ASCII becomes `%XX`, the escape of an unreserved character is
+/// decoded, and any other escape gets uppercase hex.
+fn normalize(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+        let escaped = match (byte, hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => Some((high * 16 + low) as u8),
+            _ => None,
+        };
+        i += if escaped.is_some() { 3 } else { 1 };
+        match escaped {
+            Some(b) if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => out.push(b.into()),
+            None if byte.is_ascii() => out.push(byte.into()),
+            _ => out.push_str(&format!("%{:02X}", escaped.unwrap_or(byte))),
+        }
+    }
+    out
 }
 
 /// Spec rule 6. Each literal between stars is taken at its first place after
@@ -277,10 +289,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_8_kib_of_a_path_are_compared() {
-        let r = parse("User-agent: *\nDisallow: /*b\n");
-        assert!(!r.allowed(&format!("/{}b", "a".repeat(8_190))));
-        assert!(r.allowed(&format!("/{}b", "a".repeat(8_191))));
+    fn a_path_over_8_kib_is_disallowed_when_there_are_rules() {
+        let r = parse("User-agent: *\nDisallow: /x\n");
+        let path = |len: usize| format!("/{}", "a".repeat(len - 1));
+        assert!(r.allowed(&path(8_192)));
+        assert!(!r.allowed(&path(8_193)));
+        assert!(parse("").allowed(&path(8_193)));
+    }
+
+    #[test]
+    fn percent_escapes_compare_in_one_spelling() {
+        let r = parse("User-agent: *\nDisallow: /private\nDisallow: /%7Ejoe\nDisallow: /a%3cb\n");
+        for p in ["/%70rivate", "/~joe", "/%7ejoe", "/a%3Cb"] {
+            assert!(!r.allowed(p), "{p}");
+        }
+        // An escaped slash is not a path separator, and a lone `%` stays.
+        let r = parse("User-agent: *\nDisallow: /a/b\nDisallow: /100%\n");
+        assert!(r.allowed("/a%2Fb"));
+        assert!(!r.allowed("/100%"));
     }
 
     #[test]

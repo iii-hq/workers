@@ -511,6 +511,8 @@ where
     let mut rules: HashMap<String, Result<Robots, String>> = HashMap::new();
     let (mut robots_skipped, mut warnings) = (Vec::new(), Vec::new());
     let (mut skipped, mut capped, mut slowed) = (0usize, false, false);
+    // A round ended, so the next page that starts waits `delay` first (rule 22).
+    let mut round_ended = false;
 
     let mut pending = FuturesUnordered::new();
     loop {
@@ -571,6 +573,9 @@ where
                     continue;
                 }
             }
+            if std::mem::take(&mut round_ended) && !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             started += 1;
             let fut = fetch(url.clone());
             pending.push(async move { (url, depth, fut.await) });
@@ -623,10 +628,7 @@ where
                 items.push(item);
             }
         }
-        // Sleep only when another page can start (rule 22).
-        if !delay.is_zero() && !frontier.is_empty() && (started as i64) < opts.max_pages {
-            tokio::time::sleep(delay).await;
-        }
+        round_ended = true;
     }
     if skipped > ROBOTS_SKIPPED_MAX {
         warnings.push(format!(
@@ -1073,6 +1075,17 @@ mod tests {
         let began = tokio::time::Instant::now();
         let (out, ..) = run_robots(&o, &[("https://e.com/", "")], &[]).await;
         assert_eq!(out.crawled, 1);
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        // Nor when every URL left is disallowed.
+        let answer = robots_txt(200, "User-agent: *\nDisallow: /no\n");
+        let (out, ..) = run_robots(
+            &o,
+            &[("https://e.com/", r#"<a href="/no">x</a>"#)],
+            &[("https://e.com/robots.txt", answer)],
+        )
+        .await;
+        assert_eq!(out.robots_skipped, ["https://e.com/no"]);
         assert!(began.elapsed() < Duration::from_secs(1));
     }
 
