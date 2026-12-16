@@ -101,6 +101,13 @@ impl FilteredDrain {
             expected,
         })
     }
+    /// Whether the boot owner wrote its completion: after the launcher's
+    /// unmount receipt and the view's clean exit, nothing earlier.
+    pub(crate) fn completion(&self) -> io::Result<impl Fn() -> bool + Send + Sync + 'static> {
+        let file = self.file.try_clone()?;
+        let expected = self.expected.clone();
+        Ok(move || matches!(state(&file, &expected), Ok(COMPLETE)))
+    }
     pub(crate) fn confirm(&self) -> Result<(), &'static str> {
         if !same_ticket(&self.dir, NAME, &self.file).unwrap_or(false) {
             return Err("sealed-stop/filtered-witness");
@@ -112,7 +119,7 @@ impl FilteredDrain {
         }
     }
 }
-pub(super) struct Pending(File);
+pub(super) struct Pending(File, Option<Box<dyn Send>>);
 impl Pending {
     pub fn take(scratch: &File, run: &SealRun) -> io::Result<Self> {
         let f = open(scratch, OFlag::O_RDWR).map_err(|e| {
@@ -125,11 +132,19 @@ impl Pending {
             return Err(unsupported("filtered drain already consumed"));
         }
         f.write_all_at(&[255], 0)?; // Before spawn; only explicit completion clears this.
-        Ok(Self(f))
+        Ok(Self(f, None))
+    }
+    /// Keep `held` (the mediated lanes) until `finish` wrote the witness: the
+    /// manager's exact-file owner reads an earlier lane end as a provider loss.
+    pub fn hold(self, held: impl Send + 'static) -> Self {
+        Self(self.0, Some(Box::new(held)))
     }
     pub fn finish(self, proof: Result<(), Failure>) -> io::Result<()> {
+        let Self(file, held) = self;
         let byte = proof.map_or_else(|e| e as u8, |()| COMPLETE);
-        self.0.write_all_at(&[byte], 0)?;
+        let written = file.write_all_at(&[byte], 0);
+        drop(held); // Only after the witness.
+        written?;
         proof.map_err(|e| io::Error::other(Failure::code(e as u8)))
     }
 }
@@ -300,5 +315,40 @@ mod tests {
         Pending::take(&dir, &run).unwrap().finish(Ok(())).unwrap();
         assert!(new.confirm().is_ok());
         assert!(guard.confirm().is_err());
+    }
+    /// What the boot owner holds (the mediated lanes) ends only after the
+    /// witness, so the manager's owner sees a completed drain at that end.
+    #[test]
+    fn the_held_lanes_end_after_the_witness() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        struct Lanes<F: Fn() -> bool>(F, Arc<AtomicU8>);
+        impl<F: Fn() -> bool> Drop for Lanes<F> {
+            fn drop(&mut self) {
+                self.1.store(1 + u8::from((self.0)()), Ordering::SeqCst);
+            }
+        }
+        for proof in [Ok(()), Err(Failure::Unmount)] {
+            let d = tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let run = SealRun {
+                vm_id: "demo".into(),
+                instance: 1.try_into().unwrap(),
+                seal_id: "a".repeat(32).try_into().unwrap(),
+            };
+            let guard = FilteredDrain::arm(d.path(), &run).unwrap();
+            let seen = Arc::new(AtomicU8::new(0));
+            let held = Lanes(guard.completion().unwrap(), seen.clone());
+            let ticket = Pending::take(&File::open(d.path()).unwrap(), &run).unwrap();
+            let ticket = ticket.hold(held);
+            assert_eq!(seen.load(Ordering::SeqCst), 0, "held until finish");
+            assert_eq!(ticket.finish(proof).is_ok(), proof.is_ok());
+            // 2: the lanes ended on a completed drain; 1: on a failed one.
+            assert_eq!(seen.load(Ordering::SeqCst), 1 + u8::from(proof.is_ok()));
+        }
     }
 }

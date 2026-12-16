@@ -448,6 +448,13 @@ jobs:
         if: matrix.worker == 'sandbox-libkrun'
         run: cargo test --locked --workspace --features embed-init,embed-libkrunfw
 
+      # The jail launcher and PID 1 ship as static musl binaries, where libc
+      # and std differ (musl's O_ACCMODE includes O_PATH). build-init.sh above
+      # added the target.
+      - name: iii-init tests on musl (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: cargo test --locked -p iii-init --lib --target x86_64-unknown-linux-musl
+
       # computer vendors xa11y-linux (AT-SPI only, patched; see
       # computer/vendor/xa11y-linux/PATCHES.md) outside its workspace, so its
       # tests run here. The musl build is the guard for "no system C library

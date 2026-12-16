@@ -18,11 +18,9 @@ use std::{
         unix::net::{UnixDatagram, UnixStream},
     },
 };
-#[cfg(any(sealed_vmm_abi, test))]
 use std::{os::fd::OwnedFd, time::Duration};
 
 pub(crate) type Channels = (UnixStream, UnixStream);
-#[cfg(any(sealed_vmm_abi, test))]
 pub(crate) struct View {
     pub(crate) slots: Vec<ExactSlot>,
     pub(crate) generation: [u8; 32],
@@ -94,7 +92,6 @@ pub(crate) fn send(
     )
 }
 
-#[cfg(any(sealed_vmm_abi, test))]
 pub(crate) fn receive(
     socket: UnixDatagram,
     run: &SealRun,

@@ -163,12 +163,14 @@ impl WorkerVms {
         parent: tokio::net::UnixStream,
         output: tokio::net::UnixStream,
     ) -> io::Result<()> {
+        let read_only = super::jail_mediates(&req.seal.mounts);
         self.private_folder_exchange(
             req,
             parent,
             output,
-            || match select()? {
+            move || match select()? {
                 SealBoundary::Vm => Ok(SealBoundary::Vm),
+                SealBoundary::Jail if read_only => Ok(SealBoundary::Jail),
                 _ => Err(SandboxError::BoundaryUnavailable(
                     super::EXACT_FILES_NEED_VM.into(),
                 )),

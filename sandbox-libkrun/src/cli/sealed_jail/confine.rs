@@ -81,8 +81,23 @@ const PLAIN: &[c_long] = &[
     SYS_exit_group,
 ];
 
-fn policy(endpoint: RawFd) -> Vec<Ins> {
-    let fd = endpoint as u32;
+/// The exact-file client waits on its two held lanes (glibc `poll`: the
+/// poll call on x86-64, ppoll on aarch64).
+#[cfg(target_arch = "x86_64")]
+const WAIT: &[c_long] = &[SYS_poll, SYS_ppoll];
+#[cfg(target_arch = "aarch64")]
+const WAIT: &[c_long] = &[SYS_ppoll];
+
+/// What a confined view serves, so which calls beyond its devices it makes.
+#[derive(Clone, Copy)]
+pub(super) enum Serves {
+    /// The folder view: bounded frames on its issuer endpoint.
+    Folder(RawFd),
+    /// Exact files: reads and writes on the two mediated lanes, and waits.
+    Files,
+}
+
+fn policy(serves: Serves) -> Vec<Ins> {
     let mut p = vec![
         load(4),
         eq(ARCH, 1, 0),
@@ -92,6 +107,15 @@ fn policy(endpoint: RawFd) -> Vec<Ins> {
     for &n in PLAIN {
         p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
     }
+    let fd = match serves {
+        Serves::Folder(endpoint) => Some(endpoint as u32),
+        Serves::Files => {
+            for &n in WAIT {
+                p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
+            }
+            None
+        }
+    };
     // Each block reloads the number; a mismatch inside one falls to the next.
     let mut block = |nr: c_long, checks: &[(u32, u32)]| {
         let n = checks.len() as u8;
@@ -103,44 +127,47 @@ fn policy(endpoint: RawFd) -> Vec<Ins> {
     };
     // The issuer frame deadlines (`Frame::read`, `Frame::write`), on the
     // endpoint only, and its shutdown after a lost frame.
-    for opt in [SO_RCVTIMEO, SO_SNDTIMEO] {
+    for opt in fd.map_or(&[][..], |_| &[SO_RCVTIMEO, SO_SNDTIMEO]) {
+        let fd = fd.unwrap_or_default();
         block(
             SYS_setsockopt,
             &[
                 (arg(0), fd),
                 (arg(1), SOL_SOCKET as u32),
-                (arg(2), opt as u32),
+                (arg(2), *opt as u32),
                 (arg(4), size_of::<timeval>() as u32),
             ],
         );
     }
-    block(SYS_shutdown, &[(arg(0), fd)]);
-    // `UnixStream::read`: recv(fd, buf, len, 0) from the peer only.
-    block(
-        SYS_recvfrom,
-        &[
-            (arg(0), fd),
-            (arg(3), 0),
-            (arg(4), 0),
-            (arg(4) + 4, 0),
-            (arg(5), 0),
-            (arg(5) + 4, 0),
-        ],
-    );
-    // `UnixStream::write`: send(fd, buf, len, MSG_NOSIGNAL) to the peer only.
-    block(
-        SYS_sendto,
-        &[
-            (arg(0), fd),
-            (arg(3), MSG_NOSIGNAL as u32),
-            (arg(4), 0),
-            (arg(4) + 4, 0),
-            (arg(5), 0),
-        ],
-    );
-    // `LiveViewFs::read` copies a bounded reply into an anonymous file for
-    // the server's writer. No huge pages, seals or other flags.
-    block(SYS_memfd_create, &[(arg(1), MFD_CLOEXEC)]);
+    if let Some(fd) = fd {
+        block(SYS_shutdown, &[(arg(0), fd)]);
+        // `UnixStream::read`: recv(fd, buf, len, 0) from the peer only.
+        block(
+            SYS_recvfrom,
+            &[
+                (arg(0), fd),
+                (arg(3), 0),
+                (arg(4), 0),
+                (arg(4) + 4, 0),
+                (arg(5), 0),
+                (arg(5) + 4, 0),
+            ],
+        );
+        // `UnixStream::write`: send(fd, buf, len, MSG_NOSIGNAL) to the peer only.
+        block(
+            SYS_sendto,
+            &[
+                (arg(0), fd),
+                (arg(3), MSG_NOSIGNAL as u32),
+                (arg(4), 0),
+                (arg(4) + 4, 0),
+                (arg(5), 0),
+            ],
+        );
+        // `LiveViewFs::read` copies a bounded reply into an anonymous file for
+        // the server's writer. No huge pages, seals or other flags.
+        block(SYS_memfd_create, &[(arg(1), MFD_CLOEXEC)]);
+    }
     // std's debug check that a dropped descriptor is still open.
     block(SYS_fcntl, &[(arg(1), F_GETFD as u32)]);
     // Wait and wake only: no PI, requeue or wake-op.
@@ -298,8 +325,8 @@ fn landlock() -> io::Result<Option<u32>> {
     Ok(Some(abi))
 }
 
-fn seccomp(endpoint: RawFd) -> io::Result<()> {
-    let mut code = policy(endpoint);
+fn seccomp(serves: Serves) -> io::Result<()> {
+    let mut code = policy(serves);
     let prog = sock_fprog {
         len: code.len().try_into().map_err(io::Error::other)?,
         filter: code.as_mut_ptr(),
@@ -324,15 +351,15 @@ fn seccomp(endpoint: RawFd) -> io::Result<()> {
     }
 }
 
-/// Confine this process for serving. `endpoint` is the issuer socket. The
-/// Landlock ABI is returned (`None`: the kernel has no Landlock).
-pub(super) fn confine(endpoint: RawFd) -> io::Result<Option<u32>> {
+/// Confine this process for serving. The Landlock ABI is returned (`None`:
+/// the kernel has no Landlock).
+pub(super) fn confine(serves: Serves) -> io::Result<Option<u32>> {
     // SAFETY: plain prctl; required before an unprivileged filter or domain.
     if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let abi = landlock()?;
-    seccomp(endpoint)?;
+    seccomp(serves)?;
     Ok(abi)
 }
 

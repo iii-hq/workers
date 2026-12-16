@@ -1,12 +1,15 @@
-//! File slots never accept a host directory. The one directory slot must come
-//! from the private stage constructed by this launcher for its filtered device.
-use super::{Args, frame, step, unsupported, view};
+//! No host file or folder descriptor becomes a guest mount. Each slot must
+//! come from a private stage this launcher mounted for its own FUSE device:
+//! the one folder view, or one read-only stage per exact file.
+use super::{Args, View, frame, step, unsupported, view};
 use crate::jail::sys;
 use iii_supervisor::sealed_gate::MountSpec;
 use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::{
+    ffi::CString,
     fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -33,13 +36,33 @@ pub(super) fn mount(
 }
 fn attach(src: &str, dst: &Path, flags: libc::c_ulong) -> io::Result<()> {
     mount(src, dst, None, libc::MS_BIND, None)?;
-    mount(
-        "none",
-        dst,
-        None,
-        libc::MS_BIND | libc::MS_REMOUNT | flags,
-        None,
+    let held = view::at("bind attributes", statvfs(dst))?;
+    view::at(
+        "bind remount",
+        mount("none", dst, None, remount(flags, held), None),
     )
+}
+
+fn statvfs(p: &Path) -> io::Result<libc::c_ulong> {
+    let p = CString::new(p.as_os_str().as_bytes())?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a valid path and a pointer to one statvfs.
+    if unsafe { libc::statvfs(p.as_ptr(), s.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs succeeded and filled it.
+    Ok(unsafe { s.assume_init() }.f_flag)
+}
+/// In a user namespace the kernel locks noexec on a mount copied from the
+/// host: a remount that clears it fails with EPERM. Keep it. With no atime
+/// flag, a remount keeps the bind's (also locked) atime mode.
+fn remount(flags: libc::c_ulong, held: libc::c_ulong) -> libc::c_ulong {
+    let noexec = if held & libc::ST_NOEXEC != 0 {
+        libc::MS_NOEXEC
+    } else {
+        0
+    };
+    libc::MS_BIND | libc::MS_REMOUNT | flags | noexec
 }
 
 // No workload runs yet. Every ancestor is a real directory in the private
@@ -73,19 +96,34 @@ fn target(root: &Path, name: &str, file: bool) -> io::Result<PathBuf> {
     Ok(at)
 }
 
-pub fn build(args: &Args, specs: &[MountSpec], view: Option<&fs::File>) -> io::Result<()> {
-    if view.is_some()
-        && (!args.filtered
-            || !args.grants.is_empty()
-            || !matches!(specs, [s] if !s.file && s.read_only && s.tag == frame::FILTERED))
-    {
+/// The gate's slots must be exactly the stages: none, the one read-only
+/// folder, or N read-only files tagged `grant0`..`grantN-1` in order.
+fn check_slots(view: View, specs: &[MountSpec], stages: usize) -> io::Result<()> {
+    let ok = match view {
+        View::None => specs.is_empty() && stages == 0,
+        View::Filtered => {
+            stages == 1
+                && matches!(specs, [s] if !s.file && s.read_only && s.tag == frame::FILTERED)
+        }
+        View::Files(n) => {
+            stages == n
+                && specs.len() == n
+                && specs
+                    .iter()
+                    .enumerate()
+                    .all(|(i, s)| s.file && s.read_only && s.tag == format!("grant{i}"))
+        }
+    };
+    if !ok {
         return Err(unsupported(
-            "filtered jail requires exactly one read-only directory slot",
+            "jail slots do not match the launcher's private read-only stages",
         ));
     }
-    if view.is_none() && (args.filtered || specs.len() != args.grants.len()) {
-        return Err(unsupported("pinned jail mount count mismatch"));
-    }
+    Ok(())
+}
+
+pub fn build(args: &Args, specs: &[MountSpec], stages: &[fs::File]) -> io::Result<()> {
+    check_slots(args.view, specs, stages.len())?;
     mount(
         "none",
         Path::new("/"),
@@ -158,26 +196,22 @@ pub fn build(args: &Args, specs: &[MountSpec], view: Option<&fs::File>) -> io::R
             SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
         )?;
     }
-    if let Some(source) = view {
-        let dst = target(&root, &specs[0].guest_path, false)?;
-        attach(&descriptor(source.as_raw_fd()), &dst, view::FLAGS)?;
-        view::verify_bind(source, &dst)?;
-    }
-    for (i, (spec, fd)) in specs.iter().zip(&args.grants).enumerate() {
-        if !spec.file
-            || spec.tag != format!("grant{i}")
-            || !fs::metadata(descriptor(*fd))?.is_file()
-        {
-            return Err(unsupported(
-                "managed jail accepts only indexed pinned regular file grants",
-            ));
+    match args.view {
+        View::Filtered => {
+            let dst = target(&root, &specs[0].guest_path, false)?;
+            attach(&descriptor(stages[0].as_raw_fd()), &dst, view::FLAGS)?;
+            view::verify_bind(&stages[0], &dst)?;
         }
-        let dst = target(&root, &spec.guest_path, true)?;
-        attach(
-            &descriptor(*fd),
-            &dst,
-            SAFE | libc::MS_NOEXEC | if spec.read_only { libc::MS_RDONLY } else { 0 },
-        )?;
+        // As the VM guest: the stage's one leaf, bound onto the file target.
+        View::Files(_) => {
+            for (spec, stage) in specs.iter().zip(stages) {
+                let leaf = view::leaf(stage)?;
+                let dst = target(&root, &spec.guest_path, true)?;
+                attach(&descriptor(leaf.as_raw_fd()), &dst, view::FLAGS)?;
+                view::verify_leaf_bind(&leaf, &dst)?;
+            }
+        }
+        View::None => (),
     }
     // pivot_root(".", ".") stacks the old root at the CWD; detach precisely
     // that mount. No old-root directory needs to be created in an image.
@@ -213,6 +247,69 @@ pub fn build(args: &Args, specs: &[MountSpec], view: Option<&fs::File>) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn slot(tag: &str, file: bool, read_only: bool) -> MountSpec {
+        MountSpec {
+            tag: tag.into(),
+            guest_path: format!("/data/{tag}"),
+            file,
+            read_only,
+        }
+    }
+    #[test]
+    fn every_slot_must_be_one_of_the_launchers_read_only_stages() {
+        let files = [slot("grant0", true, true), slot("grant1", true, true)];
+        check_slots(View::Files(2), &files, 2).unwrap();
+        check_slots(View::None, &[], 0).unwrap();
+        let folder = [slot(frame::FILTERED, false, true)];
+        check_slots(View::Filtered, &folder, 1).unwrap();
+        for (view, specs, stages) in [
+            // A slot with no stage of its own: no host file is mounted.
+            (View::None, &files[..1], 0),
+            (View::Files(2), &files[..1], 2),
+            (View::Files(2), &files[..], 1),
+            (View::Files(1), &files[..], 1),
+            (View::Files(1), &[slot("grant0", true, false)][..], 1),
+            (View::Files(1), &[slot("grant0", false, true)][..], 1),
+            (View::Files(1), &[slot("grant1", true, true)][..], 1),
+            (View::Files(2), &[files[1].clone(), files[0].clone()][..], 2),
+            (View::Files(1), &folder[..], 1),
+            (View::Filtered, &files[..1], 1),
+            (View::Filtered, &folder[..], 0),
+        ] {
+            assert!(
+                check_slots(view, specs, stages).is_err(),
+                "{view:?} {specs:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_bind_remount_keeps_a_locked_host_noexec() {
+        let base = libc::MS_BIND | libc::MS_REMOUNT;
+        let atime =
+            libc::MS_NOATIME | libc::MS_NODIRATIME | libc::MS_RELATIME | libc::MS_STRICTATIME;
+        for flags in [
+            SAFE | libc::MS_RDONLY,
+            SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
+            view::FLAGS,
+        ] {
+            for held in [0, libc::ST_NOSUID | libc::ST_NODEV, libc::ST_NOATIME] {
+                // Never weaker than asked; atime stays the bind's own.
+                assert_eq!(remount(flags, held), base | flags);
+                assert_eq!(remount(flags, held) & atime, 0);
+                assert_eq!(
+                    remount(flags, held | libc::ST_NOEXEC),
+                    base | flags | libc::MS_NOEXEC
+                );
+            }
+        }
+        // The raw call agrees with nix on a real mount.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let st = nix::sys::statvfs::statvfs(dir).unwrap();
+        assert_eq!(
+            statvfs(dir).unwrap() & libc::ST_NOEXEC != 0,
+            st.flags().contains(nix::sys::statvfs::FsFlags::ST_NOEXEC)
+        );
+    }
     #[test]
     fn target_only_descends_through_directories() {
         let dir = tempfile::tempdir().unwrap();

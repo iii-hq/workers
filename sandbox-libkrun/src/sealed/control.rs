@@ -110,7 +110,8 @@ pub(crate) enum StartupFailure {
     RootStep,
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,
-    /// The jail got exact file grants, which only the VM mediates.
+    /// The jail got a raw exact file grant, or a writable one: the jail
+    /// mediates read-only exact files only.
     #[error("{}", EXACT_FILES_NEED_VM)]
     ExactFilesNeedVm,
     #[error(

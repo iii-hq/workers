@@ -54,6 +54,15 @@ fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
         e => boot_error(e),
     }
 }
+/// Exact file grants the jail takes: read-only regular files only (Linux).
+/// Writable files and directories stay VM only (S305).
+fn jail_mediates(mounts: &[crate::wire::SealMount]) -> bool {
+    cfg!(target_os = "linux")
+        && mounts
+            .iter()
+            .all(|m| m.kind == crate::wire::SealMountKind::File && m.read_only)
+}
+
 fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
 }
@@ -326,9 +335,13 @@ impl WorkerVms {
         } else {
             None
         };
-        // Only the VM mediates exact host files; a jail would bind them in
-        // directly. Refuse there, never fall back.
-        if !files.is_empty() && selected != Some(SealBoundary::Vm) {
+        // The VM mediates every exact host file; the jail mediates read-only
+        // regular files only, through the same lane. Refuse the rest there,
+        // never fall back.
+        if !files.is_empty()
+            && selected != Some(SealBoundary::Vm)
+            && !(selected == Some(SealBoundary::Jail) && jail_mediates(files))
+        {
             return Err(SandboxError::BoundaryUnavailable(
                 EXACT_FILES_NEED_VM.into(),
             ));
@@ -439,7 +452,12 @@ impl WorkerVms {
             .await?;
             process.check_start()?;
             #[cfg(target_os = "linux")]
-            waiter.arm_filtered_jail(selected, grants.folder.is_some(), &workload.scratch, &run)?;
+            waiter.arm_filtered_jail(
+                selected,
+                grants.folder.is_some() || matches!(grants.pins, Pins::Exact(_)),
+                &workload.scratch,
+                &run,
+            )?;
             #[allow(unused_mut)]
             let mut plan = BootPlan {
                 run: run.clone(),
@@ -471,8 +489,9 @@ impl WorkerVms {
                     .map_err(boot_error)?;
                 let (owner, channels) =
                     crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
+                let ordered = waiter.order_exact(&owner)?;
                 grants.exact = Some(Arc::new(owner));
-                process.watch_exact(grants.exact.as_ref().unwrap())?;
+                process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;
                 Some(channels)
             } else {
                 None
@@ -608,7 +627,7 @@ impl WorkerVms {
             grants.declarations()
         };
         #[cfg(target_os = "linux")]
-        if selected == Some(SealBoundary::Vm) && !files.is_empty() {
+        if matches!(selected, Some(SealBoundary::Vm | SealBoundary::Jail)) && !files.is_empty() {
             let placement = self
                 .project_placement
                 .as_ref()

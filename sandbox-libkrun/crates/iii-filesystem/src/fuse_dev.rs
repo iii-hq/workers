@@ -8,6 +8,7 @@ use msb_krun_devices::virtio::fs::{DynFileSystemAdapter, Server};
 use std::{
     fs::File,
     io::{self, Read, Write},
+    os::fd::AsRawFd,
     sync::{Arc, atomic::AtomicI32},
 };
 
@@ -41,20 +42,101 @@ impl Device for File {
 /// Serve until the kernel ends the connection. `Ok` only when a read fails
 /// with ENODEV (unmounted or aborted): every other end is an error.
 pub fn serve(device: &impl Device, fs: Arc<dyn DynFileSystem>) -> io::Result<()> {
-    let server = Server::new(Arc::new(DynFileSystemAdapter::new(fs)), 0);
+    let connection = Connection::new(fs);
+    let mut buffers = Buffers::new();
+    while connection.turn(device, &mut buffers)? {}
+    Ok(())
+}
+
+/// Serve several devices on this one thread: wait until one has a request,
+/// answer it, repeat. `Ok` only when every device read failed with ENODEV.
+/// The devices must be non-blocking: a request its caller withdrew between
+/// the wait and the read is `EAGAIN`, not a read that blocks the others.
+pub fn serve_all<D: Device + AsRawFd>(devices: Vec<(D, Arc<dyn DynFileSystem>)>) -> io::Result<()> {
+    let mut live: Vec<_> = devices
+        .into_iter()
+        .map(|(device, fs)| (device, Connection::new(fs)))
+        .collect();
+    let mut buffers = Buffers::new();
+    while !live.is_empty() {
+        let mut ready: Vec<_> = live
+            .iter()
+            .map(|(device, _)| libc::pollfd {
+                fd: device.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: `ready` is ours; every descriptor in it is held by `live`.
+        if unsafe { libc::poll(ready.as_mut_ptr(), ready.len() as libc::nfds_t, -1) } < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        // Back to front, so removing an ended device keeps the other indexes.
+        for (i, p) in ready.iter().enumerate().rev() {
+            if p.revents != 0 && !live[i].1.turn(&Ready(&live[i].0), &mut buffers)? {
+                live.remove(i);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A device the wait found ready: EAGAIN now is a withdrawn request.
+struct Ready<'a, D>(&'a D);
+impl<D: Device> Device for Ready<'_, D> {
+    fn receive(&self, request: &mut [u8]) -> io::Result<usize> {
+        self.0.receive(request).map_err(|e| match e.raw_os_error() {
+            Some(libc::EAGAIN) => io::Error::from_raw_os_error(libc::ENOENT),
+            _ => e,
+        })
+    }
+    fn reply(&self, reply: &[u8]) -> io::Result<usize> {
+        self.0.reply(reply)
+    }
+}
+
+struct Buffers {
+    request: Vec<u8>,
+    reply: Vec<u8>,
+}
+impl Buffers {
+    fn new() -> Self {
+        Self {
+            request: vec![0; BUFFER],
+            reply: vec![0; BUFFER],
+        }
+    }
+}
+
+struct Connection {
+    server: Server<DynFileSystemAdapter>,
     // The guest exit-code ioctl of libkrun; nothing reads it on a host mount.
-    let exit = Arc::new(AtomicI32::new(0));
-    let mut request = vec![0; BUFFER];
-    let mut reply = vec![0; BUFFER];
-    loop {
-        let n = match device.receive(&mut request) {
+    exit: Arc<AtomicI32>,
+}
+impl Connection {
+    fn new(fs: Arc<dyn DynFileSystem>) -> Self {
+        Self {
+            server: Server::new(Arc::new(DynFileSystemAdapter::new(fs)), 0),
+            exit: Arc::new(AtomicI32::new(0)),
+        }
+    }
+    /// One request and its reply. `false` once the kernel ended the connection.
+    fn turn(&self, device: &impl Device, buffers: &mut Buffers) -> io::Result<bool> {
+        let Buffers { request, reply } = buffers;
+        let n = match device.receive(request) {
             Ok(n) => n,
-            Err(e) => match e.raw_os_error() {
-                Some(libc::ENODEV) => return Ok(()),
-                // As libfuse: a restarted read, or a request its caller withdrew.
-                Some(libc::EINTR | libc::ENOENT) => continue,
-                _ => return Err(e),
-            },
+            Err(e) => {
+                return match e.raw_os_error() {
+                    Some(libc::ENODEV) => Ok(false),
+                    // As libfuse: a restarted read, or a request its caller withdrew.
+                    Some(libc::EINTR | libc::ENOENT) => Ok(true),
+                    _ => Err(e),
+                };
+            }
         };
         if n < IN_HEADER {
             return Err(io::Error::new(
@@ -65,37 +147,35 @@ pub fn serve(device: &impl Device, fs: Arc<dyn DynFileSystem>) -> io::Result<()>
         let len = u32::from_ne_bytes(request[..4].try_into().unwrap_or_default());
         let unique = u64::from_ne_bytes(request[8..16].try_into().unwrap_or_default());
         let size = if len as usize != n {
-            error(&mut reply, unique, libc::EIO)
+            error(reply, unique, libc::EIO)
         } else {
             // The out header is its own buffer: the server splits the reply
             // there (see `Writer::from_slices`).
             let (header, body) = reply.split_at_mut(OUT_HEADER);
-            match server.handle_message(
+            match self.server.handle_message(
                 Reader::from_slices([&mut request[..n]]),
                 Writer::from_slices([header, body]),
                 &None,
-                &exit,
+                &self.exit,
             ) {
                 Ok(size) => size,
                 // Virtio only logs this. Here the caller would wait forever.
-                Err(_) => error(&mut reply, unique, libc::EIO),
+                Err(_) => error(reply, unique, libc::EIO),
             }
         };
         // FORGET, BATCH_FORGET and INTERRUPT have no reply.
         if size == 0 {
-            continue;
+            return Ok(true);
         }
         match device.reply(&reply[..size]) {
-            Ok(written) if written == size => (),
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "partial FUSE reply",
-                ));
-            }
+            Ok(written) if written == size => Ok(true),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "partial FUSE reply",
+            )),
             // The caller was interrupted and the kernel dropped its request.
-            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
-            Err(e) => return Err(e),
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(true),
+            Err(e) => Err(e),
         }
     }
 }

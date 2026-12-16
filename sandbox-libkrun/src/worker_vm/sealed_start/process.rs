@@ -43,6 +43,8 @@ pub(crate) struct Process {
     #[cfg(target_os = "linux")]
     exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
     #[cfg(target_os = "linux")]
+    exact_ordered: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "linux")]
     exact_failure: std::sync::OnceLock<watch::Receiver<bool>>,
     #[cfg(test)]
     pub(super) staging_gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -84,6 +86,21 @@ impl Waiter {
         }
         Ok(())
     }
+    /// A jail's exact files end in order: the boot owner closes the lanes
+    /// only after its drain proof, and a stop revokes only after the
+    /// launcher's unmount receipt. `None` for any other run.
+    pub(super) fn order_exact(
+        &self,
+        owner: &crate::sealed::exact_file::Owner,
+    ) -> Result<bool, SandboxError> {
+        let Some(drain) = &self.jail_drain else {
+            return Ok(false);
+        };
+        owner
+            .end_when(drain.completion().map_err(boot_error)?)
+            .map_err(boot_error)?;
+        Ok(true)
+    }
 }
 
 impl Process {
@@ -98,6 +115,8 @@ impl Process {
                 ),
                 #[cfg(target_os = "linux")]
                 exact_owner: Default::default(),
+                #[cfg(target_os = "linux")]
+                exact_ordered: Default::default(),
                 #[cfg(target_os = "linux")]
                 exact_failure: Default::default(),
                 #[cfg(test)]
@@ -147,13 +166,19 @@ impl Process {
         Ok(())
     }
     #[cfg(target_os = "linux")]
+    /// `ordered` (`Waiter::order_exact`): a jail run, whose stop revokes the
+    /// owner only after the boot owner is reaped (the launcher's unmount
+    /// receipt), never in `teardown`. Owner failure still revokes at once.
     pub(super) fn watch_exact(
         &self,
         owner: &Arc<crate::sealed::exact_file::Owner>,
+        ordered: bool,
     ) -> Result<(), SandboxError> {
         self.exact_owner
             .set(Arc::downgrade(owner))
             .map_err(|_| closed())?;
+        self.exact_ordered
+            .store(ordered, std::sync::atomic::Ordering::Release);
         self.exact_failure
             .set(owner.failure_signal())
             .map_err(|_| closed())?;
@@ -261,7 +286,12 @@ impl Process {
     fn teardown(&self) {
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Closed;
         #[cfg(target_os = "linux")]
-        if let Some(owner) = self.exact_owner.get().and_then(std::sync::Weak::upgrade) {
+        if let Some(owner) = self.exact_owner.get().and_then(std::sync::Weak::upgrade)
+            && (!self
+                .exact_ordered
+                .load(std::sync::atomic::Ordering::Acquire)
+                || !self.provider_live())
+        {
             let _ = owner.revoke();
         }
         self.stop.send_replace(true);
@@ -454,7 +484,7 @@ mod tests {
             let (process, _waiter) = Process::new();
             let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
             let owner = Arc::new(owner);
-            process.watch_exact(&owner).unwrap();
+            process.watch_exact(&owner, false).unwrap();
             if unexpected {
                 drop(channels);
                 tokio::time::timeout(Duration::from_secs(3), process.provider_lost())
@@ -523,6 +553,102 @@ time.sleep(float(sys.argv[2]))
         .await;
         assert!(forced);
         assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    /// The jail's view ends (and with it the mediated lanes) in every orderly
+    /// end: a worker that exits by itself or an ordered stop. The boot owner
+    /// closes its last lanes only after its drain proof; that is no provider
+    /// loss. A close before the proof (a crashed boot owner) still is one.
+    #[tokio::test]
+    async fn exact_lanes_closed_after_the_jail_drain_proof_are_no_provider_loss() {
+        use std::os::unix::fs::PermissionsExt;
+        for proven in [true, false] {
+            let scratch = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let run = SealRun {
+                vm_id: "demo".into(),
+                instance: 1.try_into().unwrap(),
+                seal_id: "a".repeat(32).try_into().unwrap(),
+            };
+            let (process, mut waiter) = Process::new();
+            waiter
+                .arm_filtered_jail(SealBoundary::Jail, true, scratch.path(), &run)
+                .unwrap();
+            // The boot owner's side of the ticket.
+            let proof =
+                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
+            let (owner, (ctrl, data)) =
+                crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            assert!(waiter.order_exact(&owner).unwrap());
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, true).unwrap();
+            if proven {
+                proof().unwrap();
+            }
+            drop((ctrl, data)); // The boot owner's last copies of the lanes.
+            let until = Instant::now() + Duration::from_secs(5);
+            while !owner.ended_by_itself() {
+                assert!(Instant::now() < until);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(process.provider_live(), proven);
+            let lost = tokio::time::timeout(Duration::from_millis(100), process.provider_lost());
+            assert_eq!(lost.await.is_ok(), !proven);
+            // No jail drain (the VM), no ordered end: every close is a loss.
+            let (_, vm) = Process::new();
+            let (other, _lanes) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            assert!(!vm.order_exact(&other).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ordered_jail_stop_revokes_the_exact_owner_after_the_unmount_receipt() {
+        // The boot owner stands in for the jail: after lifeline EOF its
+        // launcher still needs the served file stages until it reports their
+        // removal and exits. Only then may the stop revoke the generation.
+        for ordered in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, (ctrl, _data)) =
+                crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, ordered).unwrap();
+            process.stop(); // An external stop runs teardown first.
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            cmd.env_clear()
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    r#"
+import os, sys
+assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
+try: os.write(0, b'U')
+except BrokenPipeError: sys.exit(1)
+"#,
+                    crate::daemon_exit::LIFELINE_FD_ENV,
+                ])
+                .stdin(Stdio::from(OwnedFd::from(ctrl)));
+            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (status, forced) = reap_boot(
+                &mut child,
+                life,
+                None,
+                Duration::from_secs(5),
+                ordered,
+                || {
+                    let _ = owner.revoke();
+                },
+            )
+            .await;
+            assert!(!forced);
+            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
+            // Either way the generation ends revoked.
+            assert!(owner.revoke().is_ok());
+        }
     }
 
     #[tokio::test]

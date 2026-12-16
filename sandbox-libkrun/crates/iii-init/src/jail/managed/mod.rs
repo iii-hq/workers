@@ -21,6 +21,34 @@ fn step<T>(r: sys::Res<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::other(e.to_string()))
 }
 
+/// The private FUSE stages A mounts for the guest. No host file or folder
+/// descriptor is ever an input: grants reach the guest only through these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum View {
+    None,
+    /// The live folder view: one read-only directory.
+    Filtered,
+    /// N read-only exact files, one stage each (1 to 64).
+    Files(usize),
+}
+impl View {
+    fn parse(tail: &[String]) -> io::Result<Self> {
+        match tail {
+            [] => Ok(Self::None),
+            [v] if v == frame::FILTERED => Ok(Self::Filtered),
+            [v] => v
+                .strip_prefix(frame::EXACT)
+                .and_then(|n| n.strip_prefix(':'))
+                .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse().ok())
+                .filter(|n| (1..=64).contains(n))
+                .map(Self::Files)
+                .ok_or_else(|| unsupported("invalid managed view")),
+            _ => Err(unsupported("invalid managed view")),
+        }
+    }
+}
+
 struct Args {
     id: String,
     net: net::NetConfig,
@@ -31,8 +59,7 @@ struct Args {
     lower: RawFd,
     scratch: RawFd,
     workspace: Option<RawFd>,
-    grants: Vec<RawFd>,
-    filtered: bool,
+    view: View,
 }
 impl Args {
     fn parse(args: &[String]) -> io::Result<Self> {
@@ -46,7 +73,7 @@ impl Args {
             lower,
             scratch,
             workspace,
-            grants @ ..,
+            view @ ..,
         ] = args
         else {
             return Err(unsupported("invalid managed launcher arguments"));
@@ -55,9 +82,8 @@ impl Args {
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || grants.len() > 64
         {
-            return Err(unsupported("invalid managed run identity or slot count"));
+            return Err(unsupported("invalid managed run identity"));
         }
         let mib = mib
             .parse::<u32>()
@@ -87,17 +113,12 @@ impl Args {
             } else {
                 Some(fd(workspace)?)
             },
-            filtered: matches!(grants, [v] if v == frame::FILTERED),
-            grants: match grants {
-                [v] if v == frame::FILTERED => vec![],
-                _ => grants.iter().map(fd).collect::<io::Result<_>>()?,
-            },
+            view: View::parse(view)?,
         })
     }
     fn fds(&self) -> Vec<RawFd> {
         let mut v = vec![self.ctl, self.gate, self.data, self.lower, self.scratch];
         v.extend(self.workspace);
-        v.extend(&self.grants);
         v
     }
 }
@@ -161,9 +182,8 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
     step(net::configure(&args.net))?;
     sys::send_fd(args.ctl, frame::TAP, tap.as_raw_fd())?;
     drop(tap);
-    let stage = args
-        .filtered
-        .then(|| view::Stage::create(args.scratch, args.ctl))
+    let stage = (args.view != View::None)
+        .then(|| view::Stage::create(args.scratch, args.ctl, args.view))
         .transpose()?;
     if stage.is_none() {
         unsafe { libc::close(args.ctl) };
@@ -199,10 +219,13 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
         // private mount pins, completion channel and PID 1's parent lifeline.
         let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         if raw < 0 {
-            return Err(io::Error::last_os_error());
+            return view::at("PID 1 pidfd", Err(io::Error::last_os_error()));
         }
         let pidfd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
-        sys::send_fd(args.ctl, frame::INIT_PID, pidfd.as_raw_fd())?;
+        view::at(
+            "send PID 1",
+            sys::send_fd(args.ctl, frame::INIT_PID, pidfd.as_raw_fd()),
+        )?;
         drop(pidfd);
         let mut keep = vec![0, 1, 2, args.ctl, write.as_raw_fd()];
         keep.extend(stage.keep());
@@ -218,8 +241,8 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
             }
         }
         let code = sys::exit_code(status);
-        stage.remove()?;
-        sys::send_msg(args.ctl, frame::UNMOUNTED)?;
+        view::at("remove stages", stage.remove())?;
+        view::at("unmount receipt", sys::send_msg(args.ctl, frame::UNMOUNTED))?;
         return Ok(code);
     }
     // Parent holds no grant or channel while waiting on PID 1.
@@ -251,18 +274,18 @@ fn init(
         unsafe { libc::sethostname(c"sealed-jail".as_ptr(), 11) },
         "sethostname",
     ))?;
-    let view = if let Some(s) = stage {
+    let views = if let Some(s) = stage {
         unsafe { libc::close(args.ctl) };
-        Some(s.enter_guest(args)?)
+        s.enter_guest(args)?
     } else {
         view::Stage::prepare_dirs(args)?;
-        None
+        Vec::new()
     };
     let gate_stream = unsafe { UnixStream::from_raw_fd(args.gate) };
     let mut data = unsafe { UnixStream::from_raw_fd(args.data) };
     let gate = GuestGate::receive(gate_stream, &args.id)?;
-    filesystem::build(args, gate.mounts(), view.as_ref())?;
-    drop(view);
+    filesystem::build(args, gate.mounts(), &views)?;
+    drop(views);
     // All host object fds go away before any worker bytes arrive.
     step(sys::close_other_fds(&[0, 1, 2, args.gate, args.data]))?;
     step(super::drop_capabilities())?;
@@ -320,15 +343,46 @@ mod tests {
     use super::*;
     #[test]
     fn managed_launcher_accepts_only_distinct_private_descriptors() {
-        let mut args="0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 - 8".split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        assert!(!Args::parse(&args).unwrap().filtered);
-        *args.last_mut().unwrap() = frame::FILTERED.into();
-        let parsed = Args::parse(&args).unwrap();
-        assert!(parsed.filtered && parsed.grants.is_empty());
-        args.push("8".into());
-        assert!(Args::parse(&args).is_err());
-        args.pop();
+        let mut args="0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 -".split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(Args::parse(&args).unwrap().view, View::None);
+        assert_eq!(Args::parse(&args).unwrap().fds(), [3, 4, 5, 6, 7]);
+        *args.last_mut().unwrap() = "8".into();
+        assert_eq!(Args::parse(&args).unwrap().fds(), [3, 4, 5, 6, 7, 8]);
         *args.last_mut().unwrap() = "4".into();
         assert!(Args::parse(&args).is_err());
+        *args.last_mut().unwrap() = "-".into();
+        args.push(frame::FILTERED.into());
+        assert_eq!(Args::parse(&args).unwrap().view, View::Filtered);
+        args.push("8".into());
+        assert!(Args::parse(&args).is_err());
+    }
+    #[test]
+    fn the_launcher_takes_no_host_file_and_one_to_64_exact_stages() {
+        let base = "0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 -";
+        let parse = |tail: &str| {
+            let args = format!("{base} {tail}")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            Args::parse(&args).map(|a| a.view)
+        };
+        assert_eq!(parse("exact-read-v1:1").unwrap(), View::Files(1));
+        assert_eq!(parse("exact-read-v1:64").unwrap(), View::Files(64));
+        // A pinned host file descriptor is no longer a grant.
+        for tail in [
+            "8",
+            "8 9",
+            "exact-read-v1:0",
+            "exact-read-v1:65",
+            "exact-read-v1:01",
+            "exact-read-v1:+1",
+            "exact-read-v1:",
+            "exact-read-v1",
+            "exact-read-v1:1 exact-read-v1:1",
+            "exact-read-v1:1 8",
+            "filtered-read-v1 exact-read-v1:1",
+        ] {
+            assert!(parse(tail).is_err(), "{tail}");
+        }
     }
 }

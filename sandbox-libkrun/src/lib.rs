@@ -32,27 +32,30 @@ pub fn drop_inherited_capabilities() {
 
 /// The hidden FUSE server execs of this binary: the jail's read view
 /// (`__jail-view`) and the folder host's notes mount (`__folder-publisher`).
-/// fd 0 is the data connection and fd 1 the FUSE device. `None` for any other
-/// exec.
+/// fd 0 is the data connection and fd 1 the FUSE device. With arguments,
+/// `__jail-view` serves read-only exact files instead: fd 0 and fd 1 are the
+/// mediated lanes and the devices follow (`serve_files`). `None` for any
+/// other exec.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn try_fuse_server_early() -> Option<i32> {
     use std::os::fd::{FromRawFd, OwnedFd};
     let mut args = std::env::args_os().skip(1);
     let mode = args.next()?;
-    let serve: fn(OwnedFd, OwnedFd) -> i32 = match mode.to_str()? {
-        cli::sealed_jail::VIEW_MODE => cli::sealed_jail::serve_view,
-        folder_host::PUBLISHER_MODE => folder_host::serve_publisher,
-        _ => return None,
-    };
-    if args.next().is_some() {
-        return Some(2);
+    let mode = mode.to_str()?;
+    if mode != cli::sealed_jail::VIEW_MODE && mode != folder_host::PUBLISHER_MODE {
+        return None;
     }
+    let rest: Vec<_> = args.collect();
     // SAFETY: fresh exec, single-threaded; the parent set fd 0 and fd 1 for
     // this mode and nothing else in this process owns them.
-    Some(serve(unsafe { OwnedFd::from_raw_fd(0) }, unsafe {
-        OwnedFd::from_raw_fd(1)
-    }))
+    let (zero, one) = unsafe { (OwnedFd::from_raw_fd(0), OwnedFd::from_raw_fd(1)) };
+    Some(match (mode, rest.is_empty()) {
+        (cli::sealed_jail::VIEW_MODE, true) => cli::sealed_jail::serve_view(zero, one),
+        (cli::sealed_jail::VIEW_MODE, false) => cli::sealed_jail::serve_files(zero, one, &rest),
+        (_, true) => folder_host::serve_publisher(zero, one),
+        (_, false) => 2,
+    })
 }
 
 /// Entry point for the dedicated, explicitly provisioned folder-host exec only.

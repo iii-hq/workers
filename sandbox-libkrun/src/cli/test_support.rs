@@ -100,15 +100,25 @@ impl FuseMount {
     pub(crate) fn serve(&mut self, server: std::process::Child) {
         self.server = Some(server);
     }
-    /// The explicit unmount of a passing test: it must succeed.
+    /// The explicit unmount of a passing test: it must succeed. Non-lazy;
+    /// tried again for up to 1 s, as a file the test just closed can keep
+    /// the mount busy for a moment.
     pub(crate) fn unmount(&mut self) {
-        let status = std::process::Command::new("/usr/bin/fusermount3")
-            .env_clear()
-            .args(["-u", "--"])
-            .arg(&self.path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let mut tries = 40;
+        loop {
+            let out = std::process::Command::new("/usr/bin/fusermount3")
+                .env_clear()
+                .args(["-u", "--"])
+                .arg(&self.path)
+                .output()
+                .unwrap();
+            tries -= 1;
+            if out.status.success() {
+                break;
+            }
+            assert!(tries > 0, "{}", String::from_utf8_lossy(&out.stderr));
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         self.mounted = false;
     }
     /// The server, for its exit after `unmount`.
