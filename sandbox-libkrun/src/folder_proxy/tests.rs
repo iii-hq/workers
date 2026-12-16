@@ -392,6 +392,15 @@ fn the_confined_proxy_serves_every_rw_op() {
         };
         ok(try_call(v, 4, &req), what);
     }
+    let suid = Request::Setattr {
+        node: f.node,
+        valid: set::MODE,
+        mode: 0o4755,
+        size: 0,
+        atime: t,
+        mtime: t,
+    };
+    assert_eq!(try_call(v, 4, &suid), Err(libc::EPERM), "set-ID chmod");
     // An existing file: CREATE and OPEN with O_TRUNC, then the read side.
     let trunc = (libc::O_RDWR | libc::O_TRUNC) as u32;
     let again = Request::Create {

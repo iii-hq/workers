@@ -229,6 +229,17 @@ fn writable_folders_take_every_change_on_the_host() {
     assert_eq!(fs::read(&host).unwrap(), b"hello");
     let chown = v.setattr(CTX, e.inode, a, None, SetattrValid::UID);
     assert_eq!(errno(chown), libc::EPERM);
+    // A set-ID bit is EPERM; the mode stays (rev 3.5).
+    for set_id in [0o4755, 0o2755] {
+        a.st_mode = set_id;
+        let chmod = v.setattr(CTX, e.inode, a, None, SetattrValid::MODE);
+        assert_eq!(errno(chmod), libc::EPERM);
+        assert_eq!(fs::metadata(&host).unwrap().mode() & 0o7777, 0o600);
+    }
+    a.st_mode = 0o755;
+    v.setattr(CTX, e.inode, a, None, SetattrValid::MODE)
+        .unwrap();
+    assert_eq!(fs::metadata(&host).unwrap().mode() & 0o7777, 0o755);
 
     v.rename(CTX, dir.inode, &c("f"), root, &c("g"), 0).unwrap();
     assert_eq!(
