@@ -346,8 +346,7 @@ fn parse_sitemap(text: &str) -> Option<Sitemap> {
     let parse_to = |end: usize| parse_entries(&format!("{}{}", &head[..end], "</x>".repeat(64)));
     parse_to(head.rfind('<')?).or_else(|| {
         // The cut may be inside a comment that holds a `<`: go back to where it opens.
-        let closed = head.rfind("-->").map_or(0, |at| at + 3);
-        parse_to(closed + head[closed..].find("<!--")?)
+        parse_to(head.rfind("<!--")?)
     })
 }
 
@@ -1058,7 +1057,7 @@ mod tests {
         let entry = |name: &str| format!("<url><loc>https://e.com/{name}</loc></url>");
         let hidden = entry("hidden").repeat(MAX_PARSE_BYTES / 20);
         let text = format!(
-            "<urlset>{}<!-- closed -->{}<!-- <!-- {hidden} -->{}</urlset>",
+            "<urlset>{}<!-- closed --><n><![CDATA[ <!-- ]]></n>{}<!-- {hidden} -->{}</urlset>",
             entry("a"),
             entry("b"),
             entry("late"),

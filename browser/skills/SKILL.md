@@ -212,8 +212,8 @@ all but `browser::auto-fetch` also take a bulk `urls` list.
   files followed; `.xml.gz` read, in compat mode only when sent with
   `Content-Encoding: gzip`), start site only. One `url`, plus
   `search?`, `limit?` (1000, max 5000) and `include_subdomains?` (true).
-  Returns `{urls, sitemaps, stopped}`; pass `urls` to `browser::crawl` as
-  `start_urls`.
+  Returns `{urls, sitemaps, stopped}`; to fetch the pages, pass `urls` to
+  `browser::crawl` as `start_urls` with `max_pages` set to their number.
 
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local
