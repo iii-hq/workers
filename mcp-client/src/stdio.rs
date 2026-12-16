@@ -44,8 +44,29 @@ pub const BASE_ENV: &[&str] = &[
     "USERPROFILE",
 ];
 
-/// The child's whole environment, sorted by name: the `BASE_ENV` names the
-/// parent has, then the entry's own `env` over them. A name the entry sets
+/// The engine's telemetry opt-outs: `III_TELEMETRY_*` and every CI marker it
+/// checks (`CI_ENV_VARS` in the engine's `workers/telemetry/environment.rs`;
+/// the same list as `ide/src/exec/host.rs`). Forwarded when set, so an `iii` a
+/// child starts does not report where the worker's own environment opted out.
+pub const TELEMETRY_OPT_OUTS: &[&str] = &[
+    "III_TELEMETRY_ENABLED",
+    "III_TELEMETRY_DEV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
+    "BITBUCKET_BUILD_NUMBER",
+    "DRONE",
+    "TEAMCITY_VERSION",
+];
+
+/// The child's whole environment, sorted by name: the `BASE_ENV` and
+/// `TELEMETRY_OPT_OUTS` names the parent has, then the entry's own `env` over them. A name the entry sets
 /// itself is passed as written, `III_*` included.
 pub fn child_env(
     parent: &dyn Fn(&str) -> Option<String>,
@@ -54,6 +75,7 @@ pub fn child_env(
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = BASE_ENV
         .iter()
+        .chain(TELEMETRY_OPT_OUTS)
         .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
         .collect();
     for (k, v) in &entry.env {
@@ -374,6 +396,8 @@ mod tests {
             "HOME" => Some("/home/u".to_string()),
             "III_URL" => Some("ws://127.0.0.1:49134".to_string()),
             "AWS_SECRET_ACCESS_KEY" => Some("leak".to_string()),
+            "III_TELEMETRY_ENABLED" => Some("false".to_string()),
+            "CI" => Some("true".to_string()),
             _ => None,
         };
         let e = entry(&[
@@ -384,10 +408,12 @@ mod tests {
         ]);
         let got = child_env(&parent, &e, &resolved(&[("secret://GH", "tok")]));
         let want: Vec<(String, String)> = [
+            ("CI", "true"),
             ("FOO", "bar"),
             ("GITHUB_TOKEN", "tok"),
             ("HOME", "/home/u"),
             ("III_FOO", "1"),
+            ("III_TELEMETRY_ENABLED", "false"),
             ("PATH", "/opt/bin"),
         ]
         .iter()
