@@ -35,21 +35,23 @@ const RETRY_MS = 1_000
 /**
  * An ACP agent's own sign-in, run by acp-client: a choice of methods, then
  * a link with its code or the agent's own browser page, then the check.
- * Closing only stops reading the state: the sign-in goes on, and opening
+ * Closing only hides it: the sign-in goes on, and the state is read until
+ * it ends, so its row turns ready also with the window closed. Opening
  * again (here or on another device) shows it. Cancel ends it.
  */
 export function AcpSignInDialog({
   target,
+  open,
   onOpenChange,
   onSignedIn,
 }: {
-  /** The agent to sign in to; null closes the dialog. */
+  /** The agent to sign in to; a new object starts reading anew. */
   target: { agent: string; name: string } | null
+  open: boolean
   onOpenChange: (open: boolean) => void
   /** The agent is signed in: its row needs reading again. */
   onSignedIn: () => void
 }) {
-  const open = target !== null
   const [view, setView] = useState<View>({ kind: 'starting' })
   const [chosen, setChosen] = useState<string | null>(null)
   const [chooseError, setChooseError] = useState<string | null>(null)
@@ -60,6 +62,8 @@ export function AcpSignInDialog({
   const currentRef = useRef<AcpSignInState | null>(null)
   /** Ends the current wait at once, so the loop asks again. */
   const wakeRef = useRef<(() => void) | null>(null)
+  /** A cancel on its way: a start before it ends would get the old one back. */
+  const cancellingRef = useRef<Promise<unknown> | null>(null)
   const onSignedInRef = useRef(onSignedIn)
   onSignedInRef.current = onSignedIn
   const ids = useId()
@@ -92,6 +96,8 @@ export function AcpSignInDialog({
     setChooseError(null)
     setCopied(null)
     setBusy(false)
+    await cancellingRef.current
+    if (!live()) return
     try {
       show(run, await startAcpSignIn(agent))
     } catch (err) {
@@ -122,7 +128,7 @@ export function AcpSignInDialog({
     }
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: one loop per opening
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one loop per Sign in
   useEffect(() => {
     if (!target) return
     void begin(target.agent)
@@ -130,11 +136,11 @@ export function AcpSignInDialog({
       runRef.current++
       wakeRef.current?.()
     }
-  }, [target?.agent])
+  }, [target])
 
   // An answer sent to a sleeping phone or over a dropped connection is lost.
   useEffect(() => {
-    if (!open) return
+    if (!target) return
     let gone = false
     let off = () => {}
     let last: string | null = null
@@ -157,7 +163,7 @@ export function AcpSignInDialog({
       off()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [open])
+  }, [target])
 
   if (!target) return null
   const { agent, name } = target
@@ -174,7 +180,7 @@ export function AcpSignInDialog({
   const close = () => onOpenChange(false)
 
   const cancel = () => {
-    if (s) void cancelAcpSignIn(s.id).catch(() => undefined)
+    if (s) cancellingRef.current = cancelAcpSignIn(s.id).catch(() => undefined)
     close()
   }
 

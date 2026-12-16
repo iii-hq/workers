@@ -51,10 +51,12 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
   const [agents, setAgents] = useState<AcpAgentRow[]>([])
+  // Kept after the window closes, so the dialog reads on until the sign-in ends.
   const [signingIn, setSigningIn] = useState<{
     agent: string
     name: string
   } | null>(null)
+  const [signInOpen, setSignInOpen] = useState(false)
   // Per agent: two sign-outs can run at once.
   const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
   const [signOutErrors, setSignOutErrors] = useState<
@@ -170,9 +172,10 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     type="button"
                     variant="outline"
                     aria-label={`Sign in to ${entry.name}`}
-                    onClick={() =>
+                    onClick={() => {
                       setSigningIn({ agent: agent.agent, name: entry.name })
-                    }
+                      setSignInOpen(true)
+                    }}
                   >
                     Sign in
                   </Button>
@@ -180,8 +183,13 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                   <Button
                     type="button"
                     variant="outline"
-                    aria-label={`Sign out of ${entry.name}`}
+                    aria-label={
+                      signingOut[agent.agent]
+                        ? `Signing out of ${entry.name}…`
+                        : `Sign out of ${entry.name}`
+                    }
                     disabled={signingOut[agent.agent]}
+                    focusableWhenDisabled
                     onClick={() => void signOut(agent.agent, entry.name)}
                   >
                     {signingOut[agent.agent] ? W.SIGNING_OUT : W.SIGN_OUT}
@@ -205,19 +213,17 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         })}
       </SettingsList>
       {dialog}
-      {caps.agentSignIn ? (
-        <AcpSignInDialog
-          target={signingIn}
-          onOpenChange={(open) => {
-            if (!open) setSigningIn(null)
-          }}
-          onSignedIn={() => {
-            const agent = signingIn?.agent
-            if (agent) setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
-            reload()
-          }}
-        />
-      ) : null}
+      {/* Not under the capability: a worker restart must not unmount it. */}
+      <AcpSignInDialog
+        target={signingIn}
+        open={signInOpen}
+        onOpenChange={setSignInOpen}
+        onSignedIn={() => {
+          const agent = signingIn?.agent
+          if (agent) setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+          reload()
+        }}
+      />
     </SettingsSection>
   )
 }

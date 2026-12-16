@@ -33,21 +33,19 @@ const wire = {
 afterEach(() => call.mockReset())
 
 describe('the sign-in functions', () => {
-  it('call each function with its payload, and status with its own timeout', async () => {
+  // A lost answer must not hold the window for the default 5 minutes.
+  it('call each function with its payload, and the sign-in ones with a short timeout', async () => {
     call.mockResolvedValue(wire)
     await startAcpSignIn('codex')
     await chooseAcpSignIn('s1', 'device')
     await acpSignInStatus('s1', 3)
     await cancelAcpSignIn('s1')
+    const short = { timeoutMs: 35_000 }
     expect(call.mock.calls).toEqual([
-      ['acp-client::sign_in::start', { agent: 'codex' }],
-      ['acp-client::sign_in::choose', { id: 's1', method: 'device' }],
-      [
-        'acp-client::sign_in::status',
-        { id: 's1', version: 3 },
-        { timeoutMs: 35_000 },
-      ],
-      ['acp-client::sign_in::cancel', { id: 's1' }],
+      ['acp-client::sign_in::start', { agent: 'codex' }, short],
+      ['acp-client::sign_in::choose', { id: 's1', method: 'device' }, short],
+      ['acp-client::sign_in::status', { id: 's1', version: 3 }, short],
+      ['acp-client::sign_in::cancel', { id: 's1' }, short],
     ])
     expect(ACP_STATUS_TIMEOUT_MS).toBe(35_000)
   })

@@ -47,7 +47,11 @@ export interface AcpAgentRow {
   canSignOut: boolean
 }
 
-/** `status` waits up to 25 s for something newer; room to spare. */
+/**
+ * `status` waits up to 25 s for something newer; room to spare. The other
+ * sign-in calls answer sooner, and a lost answer must not hold the window
+ * for the default 5 minutes.
+ */
 export const ACP_STATUS_TIMEOUT_MS = 35_000
 
 const PHASES: ReadonlySet<string> = new Set<AcpSignInPhase>([
@@ -143,6 +147,15 @@ async function call(
   return (await getIiiClient()).call(functionId, payload)
 }
 
+async function signInCall(
+  functionId: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> {
+  return (await getIiiClient()).call(functionId, payload, {
+    timeoutMs: ACP_STATUS_TIMEOUT_MS,
+  })
+}
+
 export async function listAcpAgents(): Promise<AcpAgentRow[]> {
   const agents = record(await call('acp-client::agents::list', {})).agents
   return Array.isArray(agents) ? agents.map(parseRow) : []
@@ -150,14 +163,16 @@ export async function listAcpAgents(): Promise<AcpAgentRow[]> {
 
 /** The sign-in that runs for `agent`, or a new one. */
 export async function startAcpSignIn(agent: string): Promise<AcpSignInState> {
-  return parseState(await call('acp-client::sign_in::start', { agent }))
+  return parseState(await signInCall('acp-client::sign_in::start', { agent }))
 }
 
 export async function chooseAcpSignIn(
   id: string,
   method: string,
 ): Promise<AcpSignInState> {
-  return parseState(await call('acp-client::sign_in::choose', { id, method }))
+  return parseState(
+    await signInCall('acp-client::sign_in::choose', { id, method }),
+  )
 }
 
 /** Answers when the state is newer than `version`, or after 25 s. */
@@ -166,17 +181,13 @@ export async function acpSignInStatus(
   version: number,
 ): Promise<AcpSignInState> {
   return parseState(
-    await (await getIiiClient()).call(
-      'acp-client::sign_in::status',
-      { id, version },
-      { timeoutMs: ACP_STATUS_TIMEOUT_MS },
-    ),
+    await signInCall('acp-client::sign_in::status', { id, version }),
   )
 }
 
 /** Answers once the sign-in has ended, so a `start` after it begins anew. */
 export async function cancelAcpSignIn(id: string): Promise<AcpSignInState> {
-  return parseState(await call('acp-client::sign_in::cancel', { id }))
+  return parseState(await signInCall('acp-client::sign_in::cancel', { id }))
 }
 
 /** Answers the agent's row after the probe that follows the sign-out. */

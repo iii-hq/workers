@@ -42,20 +42,27 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
-// The dialog has its own tests: here only who it opens for, and its done.
+// The dialog has its own tests: here only who it opens for, its done and its close.
 vi.mock('@/components/chat/AcpSignInDialog', () => ({
   AcpSignInDialog: ({
     target,
+    open,
+    onOpenChange,
     onSignedIn,
   }: {
     target: { agent: string; name: string } | null
+    open: boolean
+    onOpenChange: (open: boolean) => void
     onSignedIn: () => void
   }) =>
     target ? (
-      <div data-sign-in-dialog={target.agent}>
+      <div data-sign-in-dialog={target.agent} data-open={String(open)}>
         {target.name}
         <button type="button" onClick={onSignedIn}>
           signed in
+        </button>
+        <button type="button" onClick={() => onOpenChange(false)}>
+          close
         </button>
       </div>
     ) : null,
@@ -226,6 +233,26 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(count('harness::harnesses::list')).toBe(catalogs + 1)
   })
 
+  it('keeps a closed dialog reading, and opens it again on Sign in', async () => {
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign in to Codex')?.click())
+    const dialog = () => document.querySelector('[data-sign-in-dialog="codex"]')
+    act(() => button(dialog(), 'close')?.click())
+    // Still there, hidden: the sign-in may end with the window closed.
+    expect(dialog()?.getAttribute('data-open')).toBe('false')
+    act(() => labelled('Sign in to Codex')?.click())
+    expect(dialog()?.getAttribute('data-open')).toBe('true')
+  })
+
+  it('keeps the dialog while acp-client restarts', async () => {
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign in to Codex')?.click())
+    act(() => setChatCapabilitiesForTests({ harnesses: true }))
+    expect(
+      document.querySelector('[data-sign-in-dialog="codex"]'),
+    ).not.toBeNull()
+  })
+
   it('keeps the last rows when a read fails', async () => {
     await render({ agentSignIn: true })
     engine.agents = null
@@ -247,7 +274,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     await render({ agentSignIn: true })
     const signOut = () =>
       row('acp-opencode')?.querySelector(
-        '[aria-label="Sign out of OpenCode"]',
+        '[aria-label*="out of OpenCode"]',
       ) as HTMLButtonElement
     act(() => signOut().click())
     expect(confirmDialog()?.textContent).toContain('Sign out of OpenCode?')
@@ -265,8 +292,13 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
       'acp-client::sign_out',
       { agent: 'opencode' },
     ])
-    expect(signOut().disabled).toBe(true)
+    // Focusable while it runs, so the focus the question gives back stays.
+    expect(signOut().disabled).toBe(false)
+    expect(signOut().getAttribute('aria-disabled')).toBe('true')
     expect(signOut().textContent).toBe('Signing out…')
+    expect(signOut().getAttribute('aria-label')).toBe(
+      'Signing out of OpenCode…',
+    )
 
     const lists = count('acp-client::agents::list')
     const catalogs = count('harness::harnesses::list')
@@ -299,21 +331,26 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
       AGENTS[1],
     ]
     await render({ agentSignIn: true })
-    const signOut = (name: string) => labelled(`Sign out of ${name}`)
+    const signOut = (name: string) =>
+      document.querySelector(
+        `[aria-label*="out of ${name}"]`,
+      ) as HTMLButtonElement | null
+    const running = (name: string) =>
+      signOut(name)?.getAttribute('aria-disabled') === 'true'
     for (const name of ['OpenCode', 'Codex']) {
       act(() => signOut(name)?.click())
       act(() => button(confirmDialog(), 'Sign out')?.click())
       await flush()
     }
-    expect(signOut('OpenCode')?.disabled).toBe(true)
-    expect(signOut('Codex')?.disabled).toBe(true)
+    expect(running('OpenCode')).toBe(true)
+    expect(running('Codex')).toBe(true)
 
     await act(async () => {
       engine.held[0]?.reject(new Error('OpenCode stayed signed in.'))
     })
     await flush()
-    expect(signOut('OpenCode')?.disabled).toBe(false)
-    expect(signOut('Codex')?.disabled).toBe(true)
+    expect(running('OpenCode')).toBe(false)
+    expect(running('Codex')).toBe(true)
     expect(signOut('Codex')?.textContent).toBe('Signing out…')
 
     await act(async () => {

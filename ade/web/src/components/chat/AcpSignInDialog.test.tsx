@@ -100,23 +100,30 @@ async function render(first?: AcpSignInState) {
   if (first) calls.startAcpSignIn.mockResolvedValue(first)
   const onOpenChange = vi.fn()
   const onSignedIn = vi.fn()
-  const show = (t: typeof target | null) =>
+  const show = (t: typeof target | null, open: boolean) =>
     root?.render(
       <TooltipProvider delay={0}>
         <AcpSignInDialog
           target={t}
+          open={open}
           onOpenChange={onOpenChange}
           onSignedIn={onSignedIn}
         />
       </TooltipProvider>,
     )
   root = createRoot(document.body.appendChild(document.createElement('div')))
-  await act(async () => show(target))
+  let current = { ...target }
+  await act(async () => show(current, true))
   return {
     onOpenChange,
     onSignedIn,
-    close: () => act(async () => show(null)),
-    reopen: () => act(async () => show(target)),
+    /** Hidden, still reading, as Settings closes it. */
+    close: () => act(async () => show(current, false)),
+    /** A new Sign in click: a new target. */
+    reopen: () => {
+      current = { ...target }
+      return act(async () => show(current, true))
+    },
   }
 }
 
@@ -387,18 +394,37 @@ describe('signing in to an ACP agent', () => {
     expect(button('Try again')).toBeDefined()
   })
 
-  it('goes on when closed, and ends on Cancel', async () => {
+  it('goes on when closed, so the row turns ready, and ends on Cancel', async () => {
     const first = await render(withLink)
     await first.close()
     expect(calls.cancelAcpSignIn).not.toHaveBeenCalled()
-    await act(async () => statuses[0]?.resolve({ ...withLink, version: 3 }))
-    expect(statuses).toHaveLength(1)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    // Finished on the phone while the window is closed.
+    await answer(state({ state: 'checking', version: 3 }))
+    await answer(state({ state: 'done', version: 4 }))
+    expect(first.onSignedIn).toHaveBeenCalledTimes(1)
     act(() => root?.unmount())
     statuses = []
     const second = await render(withLink)
     await act(async () => button('Cancel')?.click())
     expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
     expect(second.onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('starts again only once the cancel ended the old one', async () => {
+    let cancelled: (s: AcpSignInState) => void = () => undefined
+    calls.cancelAcpSignIn.mockReturnValue(
+      new Promise((resolve) => {
+        cancelled = resolve
+      }),
+    )
+    const { close, reopen } = await render(withLink)
+    await act(async () => button('Cancel')?.click())
+    await close()
+    await reopen()
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    await act(async () => cancelled(state({ state: 'cancelled', version: 3 })))
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
   })
 
   it('shows what start answers when the same dialog opens again', async () => {
@@ -414,9 +440,27 @@ describe('signing in to an ACP agent', () => {
       'Waiting for Codex… If a browser page is needed, it opens on the computer that runs iii.',
     )
     expect(text()).not.toContain('ABCD-EFGH')
-    await act(async () => statuses[0]?.resolve({ ...withLink, version: 3 }))
+    // Newer than what shows: only the end of its loop drops it.
+    await act(async () => statuses[0]?.resolve({ ...withLink, version: 6 }))
     expect(text()).not.toContain('ABCD-EFGH')
     expect(statuses.at(-1)?.version).toBe(5)
+  })
+
+  it('drops a start answered after a newer opening', async () => {
+    let late: (s: AcpSignInState) => void = () => undefined
+    calls.startAcpSignIn.mockReturnValueOnce(
+      new Promise((resolve) => {
+        late = resolve
+      }),
+    )
+    const { reopen } = await render()
+    calls.startAcpSignIn.mockResolvedValue(
+      state({ state: 'waiting', version: 5 }),
+    )
+    await reopen()
+    await act(async () => late({ ...withLink, version: 6 }))
+    expect(text()).not.toContain('ABCD-EFGH')
+    expect(statuses.map((s) => s.version)).toEqual([5])
   })
 
   it('says why it could not start, with Try again', async () => {
