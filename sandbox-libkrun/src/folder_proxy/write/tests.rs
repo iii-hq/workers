@@ -58,30 +58,12 @@ fn lookup(t: &Tree, parent: u64, name: &[u8]) -> Result<u64, Errno> {
     Ok(t.remember(parent, name, &fd)?.node)
 }
 
-/// OPEN as the design states it for C: walk with `O_PATH`, open by name
-/// with no `O_TRUNC`, the same identity, then `opened_for_write`.
+/// C's OPEN, which calls `opened_for_write`.
 fn open(t: &Tree, node: u64, flags: u32) -> Result<u64, Errno> {
-    let w = t.walk(node)?;
-    let want = stat(&w.object)?;
-    if !want.is_file() {
-        return Err(libc::EISDIR);
+    match super::super::read::open(t, node, flags)? {
+        Reply::Handle(h) => Ok(h),
+        other => panic!("not a handle: {other:?}"),
     }
-    let parent = w.parent.as_ref().ok_or(libc::EISDIR)?;
-    let file = File::from(sys::open(
-        parent.as_fd(),
-        &w.name,
-        access(flags) | BY_NAME,
-        0,
-    )?);
-    if stat(&file)?.id != want.id {
-        return Err(errno::STALE);
-    }
-    blocking(&file)?;
-    let (writes, _) = open_mode(flags)?;
-    if writes || flags & TRUNC != 0 {
-        opened_for_write(w.folder, &file, flags)?;
-    }
-    t.open_handle(node, file, writes)
 }
 
 fn mode(p: &Path) -> u32 {
@@ -384,7 +366,8 @@ fn setattr_sets_size_mode_and_times() {
         (1_000_000, 2_000_000, 7)
     );
     // MTIME_NOW wins over a given time; ATIME stays.
-    let a = attr(setattr(&e.t, node, set::MTIME_NOW, 0, 0, NOW, NOW));
+    let now = set::MTIME | set::MTIME_NOW;
+    let a = attr(setattr(&e.t, node, now, 0, 0, NOW, mt));
     assert!(a.mtime.sec > 2_000_000);
     assert_eq!(a.atime, at);
     // Size, mode and times on a directory.
@@ -757,4 +740,62 @@ fn every_rw_op_answers_through_the_stream_with_many_in_flight() {
     // Revoke: the proxy drains and ends cleanly.
     drop(manager);
     served.join().unwrap().unwrap();
+}
+
+// ---- review follow-ups ----
+
+#[test]
+fn a_new_name_over_a_hidden_object_is_eacces_not_eexist() {
+    let e = env();
+    std::os::unix::fs::symlink("/etc", e.rw.join("link")).unwrap();
+    mkfifo(&e.rw.join("fifo"));
+    fs::write(e.rw.join("file"), b"").unwrap();
+    let excl = WR | libc::O_EXCL as u32;
+    for hidden in [&b"link"[..], b"fifo", b"state"] {
+        assert_eq!(err(create(&e.t, RW, hidden, 0o644, excl)), libc::EACCES);
+        assert_eq!(err(mkdir(&e.t, RW, hidden, 0o755)), libc::EACCES);
+    }
+    assert_eq!(err(create(&e.t, RW, b"file", 0o644, excl)), libc::EEXIST);
+    assert_eq!(err(mkdir(&e.t, RW, b"file", 0o755)), libc::EEXIST);
+}
+
+#[test]
+fn create_of_a_shared_file_with_o_trunc_is_eperm_like_open() {
+    let e = env();
+    fs::write(e.rw.join("shared"), b"store").unwrap();
+    fs::hard_link(e.rw.join("shared"), e.rw2.join("outside")).unwrap();
+    let node = lookup(&e.t, RW, b"shared").unwrap();
+    assert_eq!(open(&e.t, node, RDONLY | TRUNC), Err(libc::EPERM));
+    assert_eq!(
+        err(create(&e.t, RW, b"shared", 0o644, RDONLY | TRUNC)),
+        libc::EPERM
+    );
+    created(create(&e.t, RW, b"shared", 0o644, RDONLY));
+    assert_eq!(fs::read(e.rw2.join("outside")).unwrap(), b"store");
+}
+
+#[test]
+fn another_folders_root_inside_a_writable_folder_is_ebusy() {
+    let dir = tempfile::tempdir().unwrap();
+    let outer = dir.path().join("outer");
+    fs::create_dir_all(outer.join("inner")).unwrap();
+    fs::create_dir(outer.join("empty")).unwrap();
+    fs::create_dir(outer.join("other")).unwrap();
+    let roots = [(&outer, false), (&outer.join("inner"), true)]
+        .map(|(p, ro)| (OwnedFd::from(File::open(p).unwrap()), ro));
+    let t = Tree::new(roots.into(), Default::default(), 1 << 20).unwrap();
+    assert_eq!(err(rmdir(&t, RW, b"inner")), libc::EBUSY);
+    assert_eq!(err(rename(&t, (RW, b"inner"), (RW, b"x"), 0)), libc::EBUSY);
+    assert_eq!(
+        err(rename(&t, (RW, b"empty"), (RW, b"inner"), 0)),
+        libc::EBUSY
+    );
+    assert_eq!(
+        err(rename(&t, (RW, b"other"), (RW, b"inner"), RENAME_EXCHANGE)),
+        libc::EBUSY
+    );
+    assert!(outer.join("inner").is_dir() && outer.join("empty").is_dir());
+    // Plain directories still move.
+    rename(&t, (RW, b"empty"), (RW, b"moved"), 0).unwrap();
+    rmdir(&t, RW, b"moved").unwrap();
 }
