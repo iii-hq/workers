@@ -6,8 +6,8 @@ use std::time::Duration;
 /// Spec rule 2: lines that end past this byte are ignored (RFC 9309 section 2.5).
 const MAX_PARSE_BYTES: usize = 512_000;
 
-/// A longer path is not compared: it is disallowed when the file has any rule,
-/// so a hostile file and a huge link cost milliseconds per URL.
+/// A longer path is not compared: it is disallowed when the file has any
+/// `Disallow` rule, so a hostile file and a huge link cost milliseconds per URL.
 const MAX_PATH_BYTES: usize = 8_192;
 
 /// The merged `*` group rules, the Crawl-delay and the Sitemap lines of one
@@ -74,7 +74,7 @@ pub fn parse(text: &str) -> Robots {
 impl Robots {
     /// Spec rule 7. `path_and_query` is percent-encoded as `url::Url` writes it.
     pub fn allowed(&self, path_and_query: &str) -> bool {
-        if path_and_query == "/robots.txt" || self.rules.is_empty() {
+        if path_and_query == "/robots.txt" || self.rules.iter().all(|(allow, _)| *allow) {
             return true;
         }
         if path_and_query.len() > MAX_PATH_BYTES {
@@ -289,12 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn a_path_over_8_kib_is_disallowed_when_there_are_rules() {
+    fn a_path_over_8_kib_is_disallowed_when_there_is_a_disallow_rule() {
         let r = parse("User-agent: *\nDisallow: /x\n");
         let path = |len: usize| format!("/{}", "a".repeat(len - 1));
         assert!(r.allowed(&path(8_192)));
         assert!(!r.allowed(&path(8_193)));
-        assert!(parse("").allowed(&path(8_193)));
+        for no_disallow in ["", "User-agent: *\nAllow: /\n"] {
+            assert!(parse(no_disallow).allowed(&path(8_193)), "{no_disallow}");
+        }
     }
 
     #[test]
