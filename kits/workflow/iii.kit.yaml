@@ -34,9 +34,9 @@ workers:
   # (an older harness makes workflow::start refuse every run that carries a ceiling).
   # 1.11.8, the first release after 1.11.7: harness::agent::extend, with which the Workflow profile loads its run protocol.
   # 1.11.9: a spawned child's end wakes its parent, with which the Workflow profile reads its check sub-agent's reply.
-  # 1.22.1, the first release after 1.22.0: the budget ledger several runs share, harness::budget::raise and its
+  # 1.23.1, the first release after 1.23.0: the budget ledger several runs share, harness::budget::raise and its
   # `max_parallel` (an older harness makes workflow::start refuse every run that names an objective).
-  harness: ^1.22.1
+  harness: ^1.23.1
   # iii-directory, state, kanban and ide: their first releases on iii-sdk 0.26 (observe v2).
   # Each range overlaps iii/deepwork's, so the two kits install side by side.
   # No caret: harness pulls iii-directory@latest. 1.3.14, the first release after 1.3.13: it parses and serves `functions_policy`

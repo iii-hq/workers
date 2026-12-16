@@ -214,7 +214,7 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the check sub-agent's reply reaches the agent only on a harness whose spawned child wakes its parent.
         self.assertIn("# 1.11.9: a spawned child's end wakes its parent", self.manifest)
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.6", 'workflow: ">=0.3.18"', "harness: ^1.22.1", 'fp: ">=0.4.10"',
+                          ["version: 0.2.6", 'workflow: ">=0.3.18"', "harness: ^1.23.1", 'fp: ">=0.4.10"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -1560,7 +1560,7 @@ class ProfileContractTests(unittest.TestCase):
             "An error that starts `run budget exceeded` is the run's ceiling, never a model's failure: it skips no model."])
 
     def test_readme_and_changelog_describe_the_budget(self):
-        self.assertHasAll(self.readme, ["harness 1.22.1 or newer", "workflow 0.3.18 or newer", "`fp` 0.4.10 or newer"])
+        self.assertHasAll(self.readme, ["harness 1.23.1 or newer", "workflow 0.3.18 or newer", "`fp` 0.4.10 or newer"])
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("- **A run stops at the budget left.**", changelog.split("\n## 0.1.25", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
@@ -2360,7 +2360,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("read-only", section)
         self.assertNotIn("since nobody could say yes", section)
         # 0.2.6: the floor moves for the child's wake (the manifest test pins the line).
-        floor = ("- **The floors of three workers move.** Harness goes from 1.11.8 to 1.22.1: `strict_limits=on` needs "
+        floor = ("- **The floors of three workers move.** Harness goes from 1.11.8 to 1.23.1: `strict_limits=on` needs "
                  "the budget its runs share, and before 1.11.9 the end of a spawned child did not wake its parent, so "
                  "the agent would start its check and never read the reply. Workflow goes from 0.3.17 to 0.3.18, and fp "
                  "from 0.4.3 to 0.4.10:")
