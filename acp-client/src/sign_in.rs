@@ -183,6 +183,7 @@ struct Record {
 }
 
 /// The task's ends of the terminal's channels.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Pty {
     screen: watch::Sender<Screen>,
     typed: mpsc::UnboundedReceiver<Input>,
@@ -580,7 +581,7 @@ async fn work(
     manager: &Arc<Manager>,
     entry: &AgentEntry,
     tx: &watch::Sender<SignInState>,
-    pty: &mut Pty,
+    #[cfg_attr(not(unix), allow(unused_variables))] pty: &mut Pty,
     held: &mut Held,
     chosen: oneshot::Receiver<String>,
 ) -> Result<(), String> {
