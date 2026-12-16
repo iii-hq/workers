@@ -19,8 +19,8 @@ workers:
   # (`max_total_tokens` on workflow::start, which an older worker refuses as an unknown key).
   # 0.3.17, the first release after 0.3.16: a fanout that follows another fanout item by item
   # (`"fanout":"<k>-work"` on a list ticket's check, which an older worker refuses at start).
-  # 0.3.18, the first release after 0.3.17: `accept`, `objective`, `max_parallel` and a loop's
-  # `quiet_passes` on workflow::start (an older worker refuses the unknown keys).
+  # 0.3.18, the first release after 0.3.17: `accept` and a loop's `quiet_passes` on workflow::start
+  # (an older worker refuses the unknown keys).
   # No caret, like state and ide.
   workflow: ">=0.3.18"
   # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
@@ -34,8 +34,7 @@ workers:
   # (an older harness makes workflow::start refuse every run that carries a ceiling).
   # 1.11.8, the first release after 1.11.7: harness::agent::extend, with which the Workflow profile loads its run protocol.
   # 1.11.9: a spawned child's end wakes its parent, with which the Workflow profile reads its check sub-agent's reply.
-  # 1.23.1, the first release after 1.23.0: the budget ledger several runs share, harness::budget::raise and its
-  # `max_parallel` (an older harness makes workflow::start refuse every run that names an objective).
+  # 1.23.1: the release 0.2.6 was measured on.
   harness: ^1.23.1
   # iii-directory, state, kanban and ide: their first releases on iii-sdk 0.26 (observe v2).
   # Each range overlaps iii/deepwork's, so the two kits install side by side.

@@ -56,21 +56,18 @@ RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list",
                  "fp::map", "fp::flatten", "fp::countBy", "fp::sortBy", "fp::nth", "judge::evaluate",
                  "github::pr::attention", "github::pr::reply")
 # The files the Workflow agent reads into its own conversation with directory::agents::get, with their size limits
-# (the three older files in bytes, the modules of 0.2.0, 0.2.1 and 0.2.2, workflow-synth, workflow-strict and
-# workflow-discover in characters).
-# 0.2.6 moved authoring (16,303), patterns (11,150) and synth (6,660) to what the honest caps, the strict-limits load
-# and the synthesis redo cost after each paid what it could inside its own file; the review's fixes moved authoring
-# to 16,644, synth to 7,829 and strict (4,193) to 4,358. The search until dry moved authoring to 16,955 (its Shapes
-# line) and added workflow-discover (9,022); a whole label call and the redo's scope moved synth to 8,399. Strict went to
-# 4,608 when it named the counters and the refusal that is not final.
+# (the three older files in bytes, the modules of 0.2.0, 0.2.1 and 0.2.2, workflow-synth and workflow-discover
+# in characters).
+# 0.2.6 moved authoring (16,303), patterns (11,150) and synth (6,660) to what the honest caps and the synthesis redo cost
+# after each paid what it could inside its own file; the review's fixes moved authoring to 16,644 and synth to 7,829.
+# The search until dry moved authoring to 16,955 (its Shapes line) and added workflow-discover (9,022); a whole label
+# call and the redo's scope moved synth to 8,399.
 DATA_FILES = {"workflow-list.md": 40000, "workflow-models.md": 40000, "workflow-longcheck.md": 40000,
               "workflow-authoring.md": 16946, "workflow-wake.md": 6234, "workflow-card.md": 10000,
               "workflow-ask.md": 3500, "workflow-git.md": 4500, "workflow-ticket.md": 3500, "workflow-pr.md": 7000,
-              "workflow-patterns.md": 11215, "workflow-synth.md": 8425, "workflow-strict.md": 4608,
-              "workflow-discover.md": 9344}
-# The modules the core's Modules section indexes; workflow-list, workflow-synth and workflow-strict are read by the
-# program (workflow-strict also by workflow-authoring), and workflow-discover by workflow-authoring, never from the
-# core's index.
+              "workflow-patterns.md": 11215, "workflow-synth.md": 8425, "workflow-discover.md": 9344}
+# The modules the core's Modules section indexes; workflow-list and workflow-synth are read by the program, and
+# workflow-discover by workflow-authoring, never from the core's index.
 MODULES = {"workflow-authoring", "workflow-wake", "workflow-models", "workflow-card", "workflow-ask", "workflow-git",
            "workflow-longcheck", "workflow-ticket", "workflow-pr", "workflow-patterns"}
 
@@ -1576,13 +1573,10 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the whole file too, front matter included (16,681 bytes before this release's edits).
         self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 16679)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
-        # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus
-        # workflow-strict (loaded only under strict_limits=on), the honest caps and the synthesis redo: 409,857; plus
-        # the review's fixes (a source for every number strict reads, the redo's own key and no count of redos): 410,144;
-        # plus the search until dry (workflow-discover, loaded only for such a search, and one line of authoring), a
-        # whole label call and the redo's scope in synth, and one clause each in the program and the list: 420,225;
-        # plus the search's review fixes (whole reads of tally and cover, a pass no finder answered): 420,649.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420964)
+        # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus the
+        # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
+        # limit came down with the hard budget's file, taken out before release.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 415629)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -2127,7 +2121,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("Never write through a shell redirect.", family(*IMPL))
 
     def test_removing_a_ticket_worktree_keeps_what_its_node_had_not_committed(self):
-        # A hard budget stopped a node after 8 files and `git worktree remove --force` lost them (MOT-6188).
+        # A budget stopped a node after 8 files and `git worktree remove --force` lost them (MOT-6188).
         for cut in self.annex.split("worktree remove --force")[1:]:
             self.assertTrue(cut.startswith((" <W>`", ' \\"$W\\""]')), f"by force only W, or a worktree just found clean: {cut[:60]}")
         calls = [json.loads(c.replace("<paths>", '"a","b"')) for c in re.findall(
@@ -2429,10 +2423,9 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("read-only", section)
         self.assertNotIn("since nobody could say yes", section)
         # 0.2.6: the floor moves for the child's wake (the manifest test pins the line).
-        floor = ("- **The floors of three workers move.** Harness goes from 1.11.8 to 1.23.1: `strict_limits=on` needs "
-                 "the budget its runs share, and before 1.11.9 the end of a spawned child did not wake its parent, so "
-                 "the agent would start its check and never read the reply. Workflow goes from 0.3.17 to 0.3.18, and fp "
-                 "from 0.4.3 to 0.4.10:")
+        floor = ("- **The floors of three workers move.** Harness goes from 1.11.8 to 1.23.1, the release this version was "
+                 "measured on: before 1.11.9 the end of a spawned child did not wake its parent, so the agent would start "
+                 "its check and never read the reply. Workflow goes from 0.3.17 to 0.3.18, and fp from 0.4.3 to 0.4.10:")
         self.assertIn(floor, section)
         self.assertNotIn("- The worker floors do not change.", section)
         self.assertLess(section.index("starts it itself.**"), section.index(floor))

@@ -11,7 +11,7 @@ This file is data for the workflow kit, not an agent: the Workflow agent reads i
 
 > One report that answers the goal from the done results: every claim cites its ticket as [KEY], disagreements are named, nothing no input supports. `evidence` holds one bare ticket key per ticket the report uses.
 
-**The run** (label `synth`). `<S>` is the Synthesize ticket's key. `<the done items>` is a JSON array with one `{"key":"<KEY>","title":"<its title>","result":"<its result text, verbatim>"}` per done item. With budget_tokens set, the request also has `"max_total_tokens":<L>` (Runs); under `strict_limits=on`, the keys of `workflow-strict` instead.
+**The run** (label `synth`). `<S>` is the Synthesize ticket's key. `<the done items>` is a JSON array with one `{"key":"<KEY>","title":"<its title>","result":"<its result text, verbatim>"}` per done item. With budget_tokens set, the request also has `"max_total_tokens":<L>` (Runs).
 
 With attempts of 2 or more:
 ```json
