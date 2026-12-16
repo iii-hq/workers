@@ -18,19 +18,25 @@ GRANT = INFRA / 'grant.sh'
 WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
 INSTALL = ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs'
 CASES = {
-    ('x86_64', 'live-folder'): ('Live notas/* (KVM)', 'ubuntu-24.04'),
-    ('aarch64', 'live-folder'): ('Live notas/* (jail)', 'ubuntu-24.04-arm'),
     ('x86_64', 'exact-files'): ('Exact files (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'exact-ro'): ('Exact files RO (jail)', 'ubuntu-24.04-arm'),
     ('aarch64', 'exact-rw'): ('Exact files RW (jail)', 'ubuntu-24.04-arm'),
+    ('x86_64', 'tree-ro'): ('Whole RO tree (KVM)', 'ubuntu-24.04'),
+    ('aarch64', 'tree-ro'): ('Whole RO tree (jail)', 'ubuntu-24.04-arm'),
+    ('x86_64', 'tree-rw'): ('Whole RW tree (KVM)', 'ubuntu-24.04'),
+    ('aarch64', 'tree-rw'): ('Whole RW tree (jail)', 'ubuntu-24.04-arm'),
+    ('x86_64', 'big-file'): ('Big file (KVM)', 'ubuntu-24.04'),
+    ('aarch64', 'big-file'): ('Big file (jail)', 'ubuntu-24.04-arm'),
+    ('x86_64', 'many-files'): ('5000 exact files (KVM)', 'ubuntu-24.04'),
+    ('aarch64', 'many-files'): ('5000 exact files (jail)', 'ubuntu-24.04-arm'),
+    ('x86_64', 'many-folders'): ('40 folders (KVM)', 'ubuntu-24.04'),
+    ('aarch64', 'many-folders'): ('40 folders (jail)', 'ubuntu-24.04-arm'),
     ('x86_64', 'mixed'): ('Mixed folders and files (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'mixed'): ('Mixed folders and files (jail)', 'ubuntu-24.04-arm'),
-    ('x86_64', 'multi-folder'): ('32 folders (KVM)', 'ubuntu-24.04'),
-    ('aarch64', 'multi-folder'): ('32 folders (jail)', 'ubuntu-24.04-arm'),
-    ('x86_64', 'many-files'): ('1024 files (KVM)', 'ubuntu-24.04'),
-    ('aarch64', 'many-files'): ('1024 files (jail)', 'ubuntu-24.04-arm'),
 }
-FOLDER_LANES = ('live-folder', 'mixed', 'multi-folder')
+# Host folders below /srv/r7-tree (accept.sh); the rest has only exact files.
+FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
+EXACT_LANES = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
 JAIL_TEXT = '''# Written by `iii-jail install`. Lets the iii sandbox launcher create a
 # user namespace and keep its capabilities there.
 abi <abi/4.0>,
@@ -87,28 +93,25 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(run.stdout, 'worker_vm::sealed_start::platform_tests::'
                                  'selected_managed_' + scenario.replace('-', '_') + '\n')
 
-    def test_image_package_sets_are_fixed_and_scenario_specific(self):
+    def test_image_package_set_is_fixed_and_the_same_for_every_lane(self):
         def plan(scenario):
             return subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
                                   env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
-        exact, live, ro, rw = plan('exact-files'), plan('live-folder'), plan('exact-ro'), plan('exact-rw')
-        self.assertEqual((exact.returncode, live.returncode, ro.returncode, rw.returncode), (0, 0, 0, 0))
-        self.assertEqual(ro.stdout, exact.stdout)
-        self.assertEqual(rw.stdout, exact.stdout)
-        common, full = exact.stdout.splitlines(), live.stdout.splitlines()
-        self.assertEqual(len(full), len(set(full)))
-        self.assertTrue(set(common) < set(full))
+        exact = plan('exact-files')
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        common = exact.stdout.splitlines()
+        self.assertEqual(len(common), len(set(common)))
         for package in ('musl-tools', 'libnss-resolve', 'python3', 'build-essential'):
             self.assertIn(package, common)
-        # The product serves FUSE itself: the live lane adds only fusermount3.
-        self.assertEqual(sorted(set(full) - set(common)), ['fuse3'])
-        self.assertNotEqual(plan('unrecognized').returncode, 0)
-        # Every lane with a live folder has the live set, every other the exact set.
-        for scenario in ('mixed', 'multi-folder', 'many-files'):
+        # The product serves FUSE itself: no lane installs fuse3 (fusermount3).
+        self.assertFalse([p for p in common if 'fuse' in p])
+        for scenario in sorted({s for _, s in CASES}):
             with self.subTest(scenario=scenario):
                 run = plan(scenario)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(run.stdout, live.stdout if scenario in FOLDER_LANES else exact.stdout)
+                self.assertEqual((run.returncode, run.stdout), (0, exact.stdout), run.stderr)
+        for scenario in ('unrecognized', 'live-folder', 'multi-folder', ''):
+            with self.subTest(refused=scenario):
+                self.assertNotEqual(plan(scenario).returncode, 0)
 
     def test_prepare_paths_creates_every_image_folder_it_installs_into(self):
         # Dropping infra/site from the mkdir list left $r/infra uncreated, so
@@ -148,8 +151,7 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 packages = run.stdout.splitlines()
                 self.assertEqual([p for p in packages if p.startswith('python')], ['python3'])
-                self.assertEqual([p for p in packages if 'fuse' in p or 'cython' in p],
-                                 ['fuse3'] if scenario in FOLDER_LANES else [])
+                self.assertEqual([p for p in packages if 'fuse' in p or 'cython' in p], [])
         self.assertFalse((INFRA / 'python-requirements.txt').exists())
         for path in sorted(INFRA.iterdir()):
             if path.suffix in ('.sh', '.py', '.c', '.txt'):
@@ -184,31 +186,23 @@ class PlanTests(unittest.TestCase):
         positions = [driver.index(p) for p in phases]
         self.assertEqual(positions, sorted(positions))
 
-    def test_image_gets_the_mtab_link_a_booted_host_has(self):
-        # Non-root `fusermount3 -u` (libfuse 3.14) opens /etc/mtab to find the
-        # caller's mount. Without it the publisher's teardown cannot unmount.
+    def test_the_image_has_no_publisher_setup(self):
+        # The live publisher is gone: no fuse.conf, no /etc/mtab link for a
+        # non-root fusermount3, no setuid exception, no /iii-note-* folders.
         driver = DRIVER.read_text()
-        lines = driver.splitlines()
-        start = lines.index('[[ ! -e $r/etc/mtab && ! -L $r/etc/mtab ]]')
-        self.assertEqual(lines[start + 1], 'ln -s ../proc/self/mounts "$r/etc/mtab"')
-        phases = ['/usr/bin/dpkg --audit', 'stage=publisher-config', 'ln -s ../proc/self/mounts', 'stage=identity-setup']
-        positions = [driver.index(p) for p in phases]
-        self.assertEqual(positions, sorted(positions))
-        step = '\n'.join(['set -euo pipefail', 'r=$1'] + lines[start:start + 2])
-        with tempfile.TemporaryDirectory() as root:
-            os.mkdir(os.path.join(root, 'etc'))
-            def run():
-                return subprocess.run(['bash', '-c', step, 'mtab', root], capture_output=True).returncode
-            self.assertEqual(run(), 0)
-            self.assertEqual(os.readlink(os.path.join(root, 'etc', 'mtab')), '../proc/self/mounts')
-            self.assertNotEqual(run(), 0)  # Never replace an existing entry.
+        for word in ('publisher-config', 'user_allow_other', 'fuse.conf', 'etc/mtab', 'fusermount3',
+                     'iii-note', 'has_folder'):
+            with self.subTest(word=word):
+                self.assertNotIn(word, driver)
+                self.assertNotIn(word, (INFRA / 'accept.sh').read_text())
 
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())
         for args in [(), ('x86_64',), ('aarch64', 'exact-files'), ('x86_64', 'exact-ro'), ('x86_64', 'exact-rw'),
-                     ('amd64', 'live-folder'), ('amd64', 'mixed'), ('x86_64', 'multi_folder'),
-                     ('aarch64', 'many'), ('x86_64', 'mixed-files'),
-                     ('x86_64', 'all'), ('x86_64', 'live-folder', 'extra')]:
+                     ('x86_64', 'live-folder'), ('aarch64', 'live-folder'), ('x86_64', 'multi-folder'),
+                     ('amd64', 'tree-ro'), ('amd64', 'mixed'), ('x86_64', 'many_folders'), ('x86_64', 'tree'),
+                     ('aarch64', 'many'), ('x86_64', 'mixed-files'), ('aarch64', 'big_file'),
+                     ('x86_64', 'all'), ('x86_64', 'tree-rw', 'extra')]:
             with self.subTest(args=args):
                 self.assertNotEqual(self.plan(*args).returncode, 0)
 
@@ -422,41 +416,30 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn('reference', accept)
         self.assertNotIn('ns-reference.result', driver)
 
-    def test_only_the_lanes_that_mount_fuse_get_the_fuse_device(self):
+    def test_only_the_jail_lanes_get_the_fuse_device(self):
         driver = DRIVER.read_text()
         start = driver.index('devices=(/dev/net/tun)')
         block = driver[start:driver.index('\ndevice_props=()', start)]
-        folder_rule = next(line for line in driver.splitlines() if line.startswith('has_folder() {'))
         tun, kvm, fuse = '/dev/net/tun', '/dev/kvm', '/dev/fuse'
-        for (arch, scenario), expected in {('x86_64', 'live-folder'): [tun, kvm, fuse],
-                                           ('aarch64', 'live-folder'): [tun, fuse],
-                                           ('x86_64', 'exact-files'): [tun, kvm],
-                                           ('aarch64', 'exact-ro'): [tun, fuse],
-                                           ('aarch64', 'exact-rw'): [tun, fuse],
-                                           ('x86_64', 'mixed'): [tun, kvm, fuse],
-                                           ('aarch64', 'mixed'): [tun, fuse],
-                                           ('x86_64', 'multi-folder'): [tun, kvm, fuse],
-                                           ('aarch64', 'multi-folder'): [tun, fuse],
-                                           ('x86_64', 'many-files'): [tun, kvm],
-                                           ('aarch64', 'many-files'): [tun, fuse]}.items():
+        for arch, scenario in CASES:
+            expected = [tun, kvm] if arch == 'x86_64' else [tun, fuse]
             with self.subTest(arch=arch, scenario=scenario):
-                r = subprocess.run(['/bin/bash', '-euc', 'arch=$1 scenario=$2; ' + folder_rule + '\n' + block +
+                r = subprocess.run(['/bin/bash', '-euc', 'arch=$1 scenario=$2; ' + block +
                                     '\nprintf "%s\\n" "${devices[@]}"',
                                     'test', arch, scenario], env={'PATH': os.defpath}, capture_output=True, text=True,
                                    timeout=5)
                 self.assertEqual((r.returncode, r.stdout.splitlines()), (0, expected), r.stderr)
-        # The jail's exact lanes need the device in the unit, and no fusermount3.
+        # The jail needs the device in the unit; the VM's views go through the guest kernel.
         accept = (INFRA / 'accept.sh').read_text()
         self.assertIn('[[ $(uname -m) == x86_64 || -c /dev/fuse ]]', accept)
-        self.assertEqual(accept.count('fusermount3'), 1)
 
-    def test_each_lane_gets_the_projects_and_publisher_config_of_its_mounts(self):
-        # accept.sh: /iii-note-project for a live folder, a fresh /dev/shm for
-        # exact files, both for the mixed lane; nothing for an unknown name.
+    def test_each_lane_gets_the_host_folders_and_projects_of_its_mounts(self):
+        # accept.sh: /srv/r7-tree and /srv/r7-outside for a host-folder lane, a
+        # fresh /dev/shm for exact files, both for mixed; nothing for an unknown name.
         accept = (INFRA / 'accept.sh').read_text()
         start = accept.index('case $scenario in')
         block = accept[start:accept.index('esac\n', start) + 4]
-        for scenario in sorted({s for _, s in CASES}) + ['exact-wo', '']:
+        for scenario in sorted({s for _, s in CASES}) + ['live-folder', 'multi-folder', 'exact-wo', '']:
             with self.subTest(scenario=scenario):
                 r = subprocess.run(['/bin/bash', '-euc', 'scenario=$1\n' + block + '\necho "$folder $exact"',
                                     'test', scenario], env={'PATH': os.defpath}, capture_output=True, text=True,
@@ -464,20 +447,19 @@ class ControllerTests(unittest.TestCase):
                 if scenario not in {s for _, s in CASES}:
                     self.assertNotEqual(r.returncode, 0)
                     continue
-                folder, exact = scenario in FOLDER_LANES, scenario in ('exact-files', 'exact-ro', 'exact-rw',
-                                                                      'mixed', 'many-files')
+                folder, exact = scenario in FOLDER_LANES, scenario in EXACT_LANES
                 self.assertEqual((r.returncode, r.stdout), (0, f'{int(folder)} {int(exact)}\n'), r.stderr)
-        self.assertIn('if (( folder )); then\n mount -t tmpfs', accept)
+        self.assertIn('if (( folder )); then\n # /srv/r7-outside is on the same filesystem and never granted.\n'
+                      ' install -d -m 0700 -o "$uid" -g "$gid" /srv/r7-tree /srv/r7-outside\n', accept)
         self.assertIn('if (( exact )); then\n mkdir -p /dev/shm', accept)
-        # The image's fuse.conf allows other users only for a lane with a publisher.
+        # Only tree-ro gets the inner mount, owned by r7accept, before the drop.
+        inner = 'mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/r7-tree/ro/mnt'
+        self.assertEqual(accept.count('mount -t tmpfs'), 3)
+        self.assertIn(" if [[ $scenario == tree-ro ]]; then\n", accept)
+        self.assertLess(accept.index(inner), accept.index('setpriv'))
+        # The image has the empty /srv the two folders go into.
         driver = DRIVER.read_text()
-        self.assertIn('if has_folder "$scenario"; then echo user_allow_other > "$r/etc/fuse.conf"; fi', driver)
-        rule = next(line for line in driver.splitlines() if line.startswith('has_folder() {'))
-        for scenario in sorted({s for _, s in CASES}):
-            with self.subTest(rule=scenario):
-                r = subprocess.run(['/bin/bash', '-c', rule + '\nhas_folder "$1"', 'test', scenario],
-                                   env={'PATH': os.defpath}, timeout=5)
-                self.assertEqual(r.returncode == 0, scenario in FOLDER_LANES)
+        self.assertRegex(driver, r'mkdir -p "\$r"/\{[^}]*\bsrv\b')
 
     def test_only_the_jail_lane_relaxes_proc_for_the_acceptance_unit(self):
         driver = DRIVER.read_text()
@@ -494,7 +476,8 @@ class ControllerTests(unittest.TestCase):
                                     'test', arch], env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.split('\n')[:-1], ['C', '--unit=r7-accept', '-p', 'PrivateNetwork=yes', '-p',
-                                 'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=180s', *extra])
+                                 'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=420s',
+                                 '-p', 'LimitNOFILE=1024:524288', *extra])
 
 
 class BaseCopies(unittest.TestCase):

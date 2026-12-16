@@ -20,14 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: 'Live notas/* (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: live-folder
-          - label: 'Live notas/* (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: live-folder
           - label: 'Exact files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
@@ -40,6 +32,46 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
+          - label: 'Whole RO tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-ro
+          - label: 'Whole RO tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-ro
+          - label: 'Whole RW tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-rw
+          - label: 'Whole RW tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-rw
+          - label: 'Big file (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: big-file
+          - label: 'Big file (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: big-file
+          - label: '5000 exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '5000 exact files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
+          - label: '40 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-folders
+          - label: '40 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-folders
           - label: 'Mixed folders and files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
@@ -48,22 +80,6 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed
-          - label: '32 folders (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: multi-folder
-          - label: '32 folders (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: multi-folder
-          - label: '1024 files (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: many-files
-          - label: '1024 files (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: many-files
     defaults:
       run:
         shell: bash
@@ -119,14 +135,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: 'Live notas/* (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: live-folder
-          - label: 'Live notas/* (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: live-folder
           - label: 'Exact files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
@@ -139,6 +147,46 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-rw
+          - label: 'Whole RO tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-ro
+          - label: 'Whole RO tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-ro
+          - label: 'Whole RW tree (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: tree-rw
+          - label: 'Whole RW tree (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: tree-rw
+          - label: 'Big file (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: big-file
+          - label: 'Big file (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: big-file
+          - label: '5000 exact files (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-files
+          - label: '5000 exact files (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-files
+          - label: '40 folders (KVM)'
+            runner: ubuntu-24.04
+            arch: x86_64
+            scenario: many-folders
+          - label: '40 folders (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: many-folders
           - label: 'Mixed folders and files (KVM)'
             runner: ubuntu-24.04
             arch: x86_64
@@ -147,22 +195,6 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed
-          - label: '32 folders (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: multi-folder
-          - label: '32 folders (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: multi-folder
-          - label: '1024 files (KVM)'
-            runner: ubuntu-24.04
-            arch: x86_64
-            scenario: many-files
-          - label: '1024 files (jail)'
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-            scenario: many-files
     defaults:
       run:
         shell: bash

@@ -22,7 +22,7 @@ PANIC_LINES = 2
 PANIC_HEADER = re.compile(rb"thread '[^']*'(?: \(\d+\))? panicked at ")
 PANIC_BYTES = 300
 # After a failure the harness may still be in its own cleanup; it prints its
-# test result only when it ends. Bounded well inside RuntimeMaxSec=180s.
+# test result only when it ends. Bounded well inside RuntimeMaxSec=420s.
 GRACE = 20
 PR_GET_DUMPABLE = 3
 PR_SET_DUMPABLE = 4
@@ -85,7 +85,7 @@ def main(scenario, case, *, mark, facts=None):
     facts = Facts() if facts is None else facts
     # /infra contains only reviewed, base-owned verifier code. -I excludes cwd.
     sys.path.insert(0, '/infra')
-    from witness import EXACT, SCENARIOS, verify
+    from witness import EXACT, FOLDER_LANES, SCENARIOS, Trees, deadline, verify
     from observations import Check
     if os.getuid() == 0 or os.getgroups() or scenario not in SCENARIOS:
         raise Check('unexpected acceptance identity or scenario')
@@ -93,16 +93,33 @@ def main(scenario, case, *, mark, facts=None):
                                         'SEALED_TEST_ADAPTER', 'SEALED_TEST_PEER')}
     fd = None
     placement = None
+    trees = None
     if scenario in EXACT:
         label = tempfile.mkdtemp(prefix='r7-', dir='/dev/shm')
         fd = os.open(label, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         m = os.fstat(fd)
+        # Not on the filesystem of the manager's state (HOME, TMPDIR).
         if (m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700 or
-                m.st_dev == os.stat('/iii-note-state').st_dev):
+                m.st_dev == os.stat(env['TMPDIR']).st_dev):
             raise Check('ineligible disposable exact project')
         env.update(R7_EXACT_PROJECT_FD=str(fd), R7_EXACT_PROJECT_ROOT=label)
         placement = (label, fd)
-    until = time.monotonic() + 120
+    try:
+        if scenario in FOLDER_LANES:
+            # The host folders exist before the harness starts: it needs
+            # R7_TREE (R7_OUTSIDE, R7_BIG_FILE_SHA256) to start the run.
+            trees = Trees(scenario, os.uname().machine)
+            env.update(trees.env)
+        until = time.monotonic() + deadline(scenario)
+        run(scenario, case, env, fd, placement, trees, until, mark=mark, facts=facts, verify=verify)
+    finally:
+        if trees is not None:
+            trees.close()
+        if fd is not None:
+            os.close(fd)
+
+
+def run(scenario, case, env, fd, placement, trees, until, *, mark, facts, verify):
     observer, subject = socket.socketpair()
     with observer, subject:
         env['R7_EVIDENCE_FD'] = str(subject.fileno())
@@ -132,7 +149,7 @@ def main(scenario, case, *, mark, facts=None):
             # transcript. There is no mode in which the transcript can replace them.
             def step(key):
                 facts.step = key
-            verify(scenario, observer, placement, until, mark=mark, step=step)
+            verify(scenario, observer, placement, trees, until, mark=mark, step=step)
             mark(77)  # Verdict also requires the exact libtest result.
             status = proc.wait(timeout=max(0, until - time.monotonic()))
             reader.join(max(0, until - time.monotonic()))
@@ -146,8 +163,6 @@ def main(scenario, case, *, mark, facts=None):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
-            if fd is not None:
-                os.close(fd)
 
 
 def slug(text):

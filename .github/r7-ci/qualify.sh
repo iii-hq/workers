@@ -7,27 +7,28 @@ set -euo pipefail
 shopt -s inherit_errexit
 plan() {
   case "$1:$2" in
-    x86_64:live-folder|aarch64:live-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_live_folder;;
     x86_64:exact-files) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_files;;
     # Exact files on the jail: A and B read-only, or A read-only and B read-write.
     aarch64:exact-ro) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_ro;;
     aarch64:exact-rw) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_rw;;
-    # N mounts in one run, on both boundaries (witness.py): two live folders
-    # with an RO and an RW exact file; 32 live folders; 1024 exact files (the caps).
-    x86_64:mixed|aarch64:mixed) echo worker_vm::sealed_start::platform_tests::selected_managed_mixed;;
-    x86_64:multi-folder|aarch64:multi-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_multi_folder;;
+    # Host folders and exact files, on both boundaries (witness.py): a whole
+    # RO tree, a whole RW tree with a host move-out, a big file, 5000 exact
+    # files, 40 folders, and RO and RW folders with exact files in one run.
+    x86_64:tree-ro|aarch64:tree-ro) echo worker_vm::sealed_start::platform_tests::selected_managed_tree_ro;;
+    x86_64:tree-rw|aarch64:tree-rw) echo worker_vm::sealed_start::platform_tests::selected_managed_tree_rw;;
+    x86_64:big-file|aarch64:big-file) echo worker_vm::sealed_start::platform_tests::selected_managed_big_file;;
     x86_64:many-files|aarch64:many-files) echo worker_vm::sealed_start::platform_tests::selected_managed_many_files;;
+    x86_64:many-folders|aarch64:many-folders) echo worker_vm::sealed_start::platform_tests::selected_managed_many_folders;;
+    x86_64:mixed|aarch64:mixed) echo worker_vm::sealed_start::platform_tests::selected_managed_mixed;;
     *) return 1;;
   esac
 }
-# The lanes with a live folder: the product's publisher mounts each one.
-has_folder() { [[ $1 == live-folder || $1 == mixed || $1 == multi-folder ]]; }
+# One package set for every lane: the product serves FUSE itself (the jail
+# opens /dev/fuse; the VM's views go through the guest kernel), so no fuse3.
 image_packages() {
   local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve)
   case "$1" in
-    # fusermount3 for the publisher mount; the product serves FUSE itself.
-    live-folder|mixed|multi-folder) packages+=(fuse3);;
-    exact-files|exact-ro|exact-rw|many-files) ;;
+    exact-files|exact-ro|exact-rw|tree-ro|tree-rw|big-file|many-files|many-folders|mixed) ;;
     *) return 1;;
   esac
   printf '%s\n' "${packages[@]}"
@@ -75,8 +76,8 @@ stage=host-packages
 apt-get update -qq
 apt-get install -y --no-install-recommends debootstrap acl apparmor-utils e2fsprogs ubuntu-keyring
 r=$base/root
-# A plain chroot into a host subdirectory is not a mount root. The publisher
-# checks that / is a filesystem root and its project is a separate direct child.
+# A plain chroot into a host subdirectory is not a mount root: the image is
+# its own filesystem, which also holds the host folders (/srv) of a run.
 stage=image-bootstrap
 mkdir -m 0755 "$r"
 truncate -s 6G "$base/root.ext4"
@@ -110,13 +111,6 @@ chroot "$r" /usr/bin/apt-get check
 audit=$(chroot "$r" /usr/bin/dpkg --audit)
 if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
 printf 'R7 image stage: package database clean\n'
-stage=publisher-config
-if has_folder "$scenario"; then echo user_allow_other > "$r/etc/fuse.conf"; fi
-# A booted host gets /etc/mtab from systemd-tmpfiles (debian.conf). Package
-# configuration above had no /proc, so tmpfiles did not run. A non-root
-# `fusermount3 -u` reads /etc/mtab to find the caller's mount.
-[[ ! -e $r/etc/mtab && ! -L $r/etc/mtab ]]
-ln -s ../proc/self/mounts "$r/etc/mtab"
 stage=identity-setup
 n=27000
 for u in r7deps r7build r7accept; do
@@ -134,7 +128,7 @@ install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
 # The host adapter folder: the product root step runs <adapter folder>/iii-jail.
 install -d -m 0755 "$base/adapter"
-mkdir -p "$r"/{work,out,source,infra,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii}
+mkdir -p "$r"/{work,out,source,infra,deps,run/r7,run/systemd/resolve,srv,usr/local/libexec/iii}
 for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$base/$f" "$r/infra/$f"; done
 # Empty mount points only. Units bind F, or the product-installed files at
 # the same paths; the image itself never holds a launcher.
@@ -142,7 +136,7 @@ jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm n
 mounts=("$r$jail" "$r$vmm")
 [[ $role == candidate ]] || mounts+=("$r/infra/adapter" "$r/infra/iii-jail")
 for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done
-find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/fusermount3" -exec chmod a-s {} +
+find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +
 # Only the host resolver's dedicated NSS socket, not a private-address HTTP
 # exception, the system bus, or the runner's general /run.
 stage='resolver-setup'
@@ -172,19 +166,19 @@ install -m 0555 "$base/deps/peer" "$r/infra/peer"
 install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
 install -m 0555 "$base/deps/ns-reference" "$r$neutral"
 stage=device-setup
-accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s)
+# The verifier's deadline is 120 s, or 300 s for big-file and many-files,
+# after the host folders exist. The manager raises its own soft file limit
+# for the exact files (two descriptors each).
+accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=420s -p LimitNOFILE=1024:524288)
 # The jail (every arch but x86_64) mounts a fresh procfs in its PID namespace,
 # as NC7c's probe does: the kernel refuses that under the overmounts of
 # ProtectKernelTunables= and ProtectProc=. The VMM mounts no procfs.
 [[ $arch == x86_64 ]] || accept_props+=(-p ProtectKernelTunables=no -p ProtectProc=default)
 devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
-# A live folder: the product's publisher, on both boundaries. The jail: also
-# the launcher's read view and its stages for exact files. The VM's exact
-# files go through the guest kernel instead.
-if has_folder "$scenario" || [[ $arch != x86_64 ]]; then
-  devices+=(/dev/fuse)
-fi
+# The jail serves its folder and exact-file views on /dev/fuse. The VM's
+# views go through the guest kernel instead.
+[[ $arch == x86_64 ]] || devices+=(/dev/fuse)
 device_props=()
 for dev in "${devices[@]}"; do
   [[ -c $dev ]]; setfacl -m u:r7accept:rw "$dev"; device_props+=(-p "BindPaths=$dev")

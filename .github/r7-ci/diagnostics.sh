@@ -44,24 +44,23 @@ r7_failure_label() {
 r7_accept_checks=(
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
-  incomplete-fixture-write
-  ineligible-disposable-exact-project invalid-evidence-metadata invalid-evidence-metadata-length
-  invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
-  new-note-not-observed-on-the-same-connection no-definite-child-exit
-  no-live-observation-before-stop no-unique-mount-id open-file-limit-below-the-file-cap
-  original-processes-or-sealed-leaf-survived-stop
-  peer-did-not-observe-each-folder-note peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
+  host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
+  ineligible-disposable-exact-project ineligible-host-tree invalid-evidence-metadata invalid-evidence-metadata-length
+  invalid-peer-result invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
+  more-than-one-write-after-the-move no-definite-child-exit
+  no-live-observation-before-stop open-file-limit-below-the-file-cap
+  original-processes-or-sealed-leaf-survived-stop outside-tree-changed
+  peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
   peer-did-not-observe-the-authorized-original-bytes peer-did-not-read-back-the-write
-  peer-did-not-read-every-granted-file
-  peer-did-not-read-the-granted-object-again peer-reported-a-failed-step peer-survived-stop
-  publisher-is-not-a-distinct-fuse-mount publisher-listing-changed publisher-was-not-empty
-  publisher-was-not-removed
-  qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes
-  sealed-leaf-disappeared-or-changed sealed-leaf-is-not-live short-february-write
-  short-january-write unexpected-acceptance-identity-or-scenario unexpected-cgroup-membership
-  unexpected-exact-placement unexpected-kernel-record
+  peer-did-not-read-every-granted-file peer-did-not-read-the-granted-bytes
+  peer-did-not-read-the-granted-object-again peer-reported-a-failed-step peer-step-not-on-the-host peer-survived-stop
+  peer-view-differs-from-the-host-tree
+  qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes run-created-a-forbidden-object
+  sealed-leaf-disappeared-or-changed sealed-leaf-is-not-live
+  unexpected-acceptance-identity-or-scenario unexpected-cgroup-membership
+  unexpected-kernel-record unexpected-peer-result unexpected-placement
   unexpected-replacement-leaf unexpected-sealed-leaf-name unexpected-witness-length
-  unlisted-listener-received-traffic unrecognized-live-placement witness-bytes-changed
+  unlisted-listener-received-traffic witness-bytes-changed
   wrong-architecture wrong-scenario wrong-start-receipt wrong-stop-receipt
   exception-brokenpipeerror exception-connectionabortederror exception-connectionrefusederror
   exception-connectionreseterror exception-error exception-fileexistserror
@@ -70,17 +69,22 @@ r7_accept_checks=(
   exception-typeerror exception-unicodedecodeerror exception-valueerror
 )
 
-# Every step key: none, the verifier's own steps, the peer's frame codes
-# (witness.PEER_STEPS) and other for an unknown code. Kept equal by the same test.
+# Every step key: none, the verifier's own steps, the peer's steps
+# (witness.PEER_STEPS, by code or name) and other for an unknown one. Kept
+# equal by the same test.
 r7_accept_steps=(
   none other read-a read-b refuse-write-a hide-sibling write-request held-inode-pwrite
   refuse-write-b reread-request reread-b
   open-rw-b refuse-truncate-b refuse-append-b refuse-chmod-b refuse-utimes-b
   refuse-fallocate-b refuse-shared-map-b
-  list-folder hide-note read-note note-request refuse-note-write hide-protected
-  read-file refuse-write-file files-request write-file reread-file list-folder-again read-new-note select-lane
-  held-write held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
-  unchanged-sibling folder-notes unchanged-guard deny-listener leaf-alive unchanged-after-stop
+  read-file refuse-write-file files-request write-file reread-file select-lane seed
+  ro-tree ro-hidden ro-create ro-mkdir ro-unlink ro-rename ro-chmod ro-truncate ro-open-write
+  rw-create rw-mkdir rw-write rw-fsync rw-truncate rw-rename-file rw-rename-dir rw-unlink rw-rmdir
+  rw-setid rw-symlink rw-link rw-mkfifo rw-reserved rw-shared-write rw-shared-read
+  move-open move-step1 move-wait move-write move-gone rw-tree big-read big-write big-fsync
+  folders-tree folder-rw folder-ro cross-rename contract-b write-b
+  held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
+  unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on
