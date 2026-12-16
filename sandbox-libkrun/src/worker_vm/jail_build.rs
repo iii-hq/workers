@@ -74,7 +74,10 @@ fn jail_ready() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 pub(super) use leaf::BuildLeaf;
 
+// Only the aarch64 R7 lane runs it; built wherever the feature is, so
+// clippy checks it on every host.
 #[cfg(all(test, target_os = "linux", feature = "integration-jail"))]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) mod platform;
 
 #[cfg(target_os = "linux")]
@@ -150,7 +153,8 @@ mod leaf {
         }
 
         /// The delegated cgroup the leaf is in.
-        #[cfg(test)]
+        #[cfg(all(test, feature = "integration-jail"))]
+        #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
         pub(in crate::worker_vm) fn parent(&self) -> &Path {
             self.path.parent().unwrap_or(&self.path)
         }

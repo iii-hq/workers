@@ -177,7 +177,7 @@ fn changed(path: &Path) -> io::Error {
 
 /// The bits a copy keeps: permissions, no set-id or sticky bit.
 fn plain_mode(mode: libc::mode_t) -> u32 {
-    (mode & 0o777) as u32
+    mode & 0o777
 }
 
 fn copy_file(from: OwnedFd, to: &Path, meta: &libc::stat) -> io::Result<()> {

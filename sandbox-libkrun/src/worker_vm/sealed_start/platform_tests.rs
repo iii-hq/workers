@@ -297,7 +297,7 @@ async fn drive(scenario: Scenario) -> Result<()> {
     ensure!(!home.path().starts_with(&project));
     let token = uuid::Uuid::new_v4().to_string();
     let mut req = request(&workspace, &prep, &token)?;
-    #[cfg(all(target_os = "linux", feature = "integration-jail"))]
+    #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
     if scenario == Scenario::JailBuild {
         crate::worker_vm::jail_build::platform::rebuild_in_jail(&mut req).await?;
     }
