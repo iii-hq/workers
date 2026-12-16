@@ -260,6 +260,7 @@ PROPERTIES = {
     'KillMode': (one_of({'control-group', 'process', 'mixed', 'none'}), 'bus-unit-util.c:2195',
                  'dbus-kill.c:59'),
     'LimitCORE': (rlimit, 'bus-unit-util.c:1410', 'dbus-execute.c:3400'),
+    'LimitNOFILE': (rlimit, 'bus-unit-util.c:1410', 'dbus-execute.c:3400'),  # every Limit* form
     'LockPersonality': (boolean, 'bus-unit-util.c:1078', 'dbus-execute.c:1792'),
     'MemoryMax': (size, 'bus-unit-util.c:627', 'dbus-cgroup.c:1226'),
     'MountAPIVFS': (boolean, 'bus-unit-util.c:1076', 'dbus-execute.c:2708'),
