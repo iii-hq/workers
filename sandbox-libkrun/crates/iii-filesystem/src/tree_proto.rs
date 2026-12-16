@@ -240,27 +240,46 @@ fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("tree protocol: {what}"))
 }
 
-struct Out(Vec<u8>);
+/// Frame body. A name over `MAX_NAME` marks it `long_name`, and `body`
+/// refuses it: the one-byte length never wraps.
+#[derive(Default)]
+struct Out {
+    buf: Vec<u8>,
+    long_name: bool,
+}
 impl Out {
+    fn body(self) -> io::Result<Vec<u8>> {
+        if self.long_name {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tree protocol: name longer than 255 bytes",
+            ));
+        }
+        Ok(self.buf)
+    }
     fn u8(&mut self, v: u8) -> &mut Self {
-        self.0.push(v);
+        self.buf.push(v);
         self
     }
     fn u32(&mut self, v: u32) -> &mut Self {
-        self.0.extend_from_slice(&v.to_le_bytes());
+        self.buf.extend_from_slice(&v.to_le_bytes());
         self
     }
     fn u64(&mut self, v: u64) -> &mut Self {
-        self.0.extend_from_slice(&v.to_le_bytes());
+        self.buf.extend_from_slice(&v.to_le_bytes());
         self
     }
     fn time(&mut self, t: Time) -> &mut Self {
-        self.0.extend_from_slice(&t.sec.to_le_bytes());
+        self.buf.extend_from_slice(&t.sec.to_le_bytes());
         self.u32(t.nsec)
     }
     fn name(&mut self, n: &[u8]) -> &mut Self {
+        if n.len() > MAX_NAME {
+            self.long_name = true;
+            return self;
+        }
         self.u8(n.len() as u8);
-        self.0.extend_from_slice(n);
+        self.buf.extend_from_slice(n);
         self
     }
     fn attr(&mut self, a: &Attr) -> &mut Self {
@@ -408,7 +427,7 @@ impl Request {
                 data,
             } => {
                 o.u64(*handle).u64(*offset);
-                o.0.extend_from_slice(data);
+                o.buf.extend_from_slice(data);
             }
             Self::Release { handle } | Self::Releasedir { handle } => {
                 o.u64(*handle);
@@ -566,7 +585,7 @@ impl Reply {
             Self::Created(a, h) => {
                 o.attr(a).u64(*h);
             }
-            Self::Data(d) => o.0.extend_from_slice(d),
+            Self::Data(d) => o.buf.extend_from_slice(d),
             Self::Written(n) => {
                 o.u32(*n);
             }
@@ -672,10 +691,11 @@ fn read_frame(r: &mut impl Read, head_len: usize) -> io::Result<Option<(u64, Vec
     Ok(Some((id, buf.split_off(8))))
 }
 
+/// A name over `MAX_NAME` is refused (`InvalidInput`); nothing is written.
 pub fn write_request(w: &mut impl Write, id: u64, req: &Request) -> io::Result<()> {
-    let mut o = Out(Vec::new());
+    let mut o = Out::default();
     req.body(&mut o);
-    frame(w, id, &[req.op()], &o.0)
+    frame(w, id, &[req.op()], &o.body()?)
 }
 
 /// `Ok(None)` when the peer closed the stream between frames.
@@ -686,13 +706,14 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<(u64, Request)>> {
     Ok(Some((id, Request::decode(rest[0], &rest[1..])?)))
 }
 
-/// `Err(errno)` sends the errno with no body. A 0 errno is invalid.
+/// `Err(errno)` sends the errno with no body. A 0 errno is invalid. A
+/// name over `MAX_NAME` is refused (`InvalidInput`); nothing is written.
 pub fn write_reply(w: &mut impl Write, id: u64, reply: Result<&Reply, i32>) -> io::Result<()> {
     match reply {
         Ok(reply) => {
-            let mut o = Out(Vec::new());
+            let mut o = Out::default();
             reply.body(&mut o);
-            frame(w, id, &0i32.to_le_bytes(), &o.0)
+            frame(w, id, &0i32.to_le_bytes(), &o.body()?)
         }
         Err(0) => Err(invalid("zero errno")),
         Err(errno) => frame(w, id, &errno.to_le_bytes(), &[]),
@@ -863,5 +884,54 @@ mod tests {
         huge.extend_from_slice(&[0; 16]);
         assert!(read_request(&mut huge.as_slice()).is_err());
         assert!(read_request(&mut [].as_slice()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_name_over_255_bytes_is_refused_and_never_wraps() {
+        let long = vec![b'a'; MAX_NAME + 1];
+        let max = vec![b'a'; MAX_NAME];
+        let requests = [
+            Request::Lookup {
+                parent: 1,
+                name: long.clone(),
+            },
+            Request::Rename {
+                old_parent: 2,
+                new_parent: 2,
+                flags: 0,
+                old_name: b"a".to_vec(),
+                new_name: long.clone(),
+            },
+        ];
+        for req in requests {
+            let mut buf = Vec::new();
+            let e = write_request(&mut buf, 1, &req).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            assert!(buf.is_empty(), "nothing is written");
+        }
+        let page = |name: &[u8]| {
+            Reply::Dir(vec![DirEntry {
+                ino: 3,
+                next: 1,
+                kind: libc::DT_REG,
+                name: name.to_vec(),
+            }])
+        };
+        let mut buf = Vec::new();
+        let e = write_reply(&mut buf, 1, Ok(&page(&long))).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(buf.is_empty());
+
+        // 255 bytes is the last length that fits.
+        round(Request::Lookup {
+            parent: 1,
+            name: max.clone(),
+        });
+        write_reply(&mut buf, 1, Ok(&page(&max))).unwrap();
+        let (_, body) = read_reply(&mut buf.as_slice()).unwrap().unwrap();
+        assert_eq!(
+            Reply::decode(op::READDIR, &body.unwrap()).unwrap(),
+            page(&max)
+        );
     }
 }
