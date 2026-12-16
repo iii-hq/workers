@@ -389,4 +389,102 @@ mod tests {
             assert!(group(&slots).is_err(), "{slots:?}");
         }
     }
+
+    #[test]
+    fn workspace_preserves_installed_content_and_makes_it_owner_writable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = File::open(temp.path()).unwrap();
+        let m = root.metadata().unwrap();
+        let ids = (m.uid(), m.gid());
+        workspace_on(&root, ids, &mount_id).unwrap(); // absent from image
+        let ws = temp.path().join("workspace");
+        let deps = ws.join("vendor");
+        fs::create_dir(&deps).unwrap();
+        let tool = deps.join("tool");
+        fs::write(&tool, b"installed").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o555)).unwrap();
+        let data = deps.join("data");
+        fs::write(&data, b"data").unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o444)).unwrap();
+        let outside = temp.path().join("source");
+        fs::create_dir(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
+        fs::set_permissions(&deps, fs::Permissions::from_mode(0o555)).unwrap();
+        workspace_on(&root, ids, &mount_id).unwrap();
+        for (p, mode) in [
+            (&ws, 0o700),
+            (&deps, 0o700),
+            (&tool, 0o700),
+            (&data, 0o600),
+            (&outside, 0o755),
+        ] {
+            assert_eq!(fs::metadata(p).unwrap().mode() & 0o7777, mode);
+        }
+        assert_eq!(fs::read(tool).unwrap(), b"installed");
+        fs::write(data, b"changed").unwrap();
+        fs::write(deps.join("new"), b"new").unwrap();
+    }
+
+    #[test]
+    fn refuses_workspace_aliases_and_foreign_mounts_before_changing_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = File::open(temp.path()).unwrap();
+        let m = root.metadata().unwrap();
+        let ids = (m.uid(), m.gid());
+        let ws = temp.path().join("workspace");
+        let other = temp.path().join("snapshot");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &ws).unwrap();
+        assert!(workspace_on(&root, ids, &mount_id).is_err());
+        fs::remove_file(&ws).unwrap();
+        fs::create_dir(&ws).unwrap();
+        let item = ws.join("item");
+        fs::write(&item, b"unchanged").unwrap();
+        for foreign in [&ws, &item] {
+            fs::set_permissions(foreign, fs::Permissions::from_mode(0o755)).unwrap();
+            let ino = fs::metadata(foreign).unwrap().ino();
+            assert!(
+                workspace_on(&root, ids, &|f| Ok(u64::from(f.metadata()?.ino() == ino))).is_err()
+            );
+            assert_eq!(fs::metadata(foreign).unwrap().mode() & 0o7777, 0o755);
+        }
+        fs::hard_link(&item, other.join("item")).unwrap();
+        assert!(workspace_on(&root, ids, &mount_id).is_err());
+        assert_eq!(fs::metadata(item).unwrap().mode() & 0o7777, 0o755);
+    }
+
+    #[test]
+    fn validates_existing_leaf_and_parents_without_truncation_or_mounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = File::open(temp.path()).unwrap();
+        fs::write(temp.path().join("existing"), b"preserve").unwrap();
+        assert!(
+            target(&root, "/existing", true)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_file()
+        );
+        assert_eq!(fs::read(temp.path().join("existing")).unwrap(), b"preserve");
+        assert!(target(&root, "/existing", false).is_err());
+        assert!(
+            target(&root, "/new/directory", false)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_dir()
+        );
+        assert!(target(&root, "/new/directory", true).is_err());
+        assert!(
+            target(&root, "/new/leaf", true)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_file()
+        );
+        std::os::unix::fs::symlink("new", temp.path().join("link")).unwrap();
+        assert!(target(&root, "/link", true).is_err());
+        assert!(target(&root, "/link/leaf", true).is_err());
+    }
 }

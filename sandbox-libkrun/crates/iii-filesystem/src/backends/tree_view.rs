@@ -182,8 +182,14 @@ fn wrong() -> io::Error {
     err(libc::EIO)
 }
 
-fn name(name: &CStr) -> Vec<u8> {
-    name.to_bytes().to_vec()
+/// The kernel passes names up to 1024 bytes; TreeFs carries 255. A longer
+/// name fails here, before it reaches the stream.
+fn name(name: &CStr) -> io::Result<Vec<u8>> {
+    let name = name.to_bytes();
+    if name.len() > tree_proto::MAX_NAME {
+        return Err(err(libc::ENAMETOOLONG));
+    }
+    Ok(name.to_vec())
 }
 
 fn stat(a: &Attr) -> io::Result<stat64> {
@@ -275,7 +281,7 @@ impl DynFileSystem for TreeViewFs {
     fn lookup(&self, _: Context, parent: u64, n: &CStr) -> io::Result<Entry> {
         match self.call(Request::Lookup {
             parent,
-            name: name(n),
+            name: name(n)?,
         })? {
             Reply::Entry(a) => entry(&a),
             _ => Err(wrong()),
@@ -380,7 +386,7 @@ impl DynFileSystem for TreeViewFs {
         match self.call(Request::Mkdir {
             parent,
             mode: mode & !umask & 0o7777,
-            name: name(n),
+            name: name(n)?,
         })? {
             Reply::Entry(a) => entry(&a),
             _ => Err(wrong()),
@@ -390,7 +396,7 @@ impl DynFileSystem for TreeViewFs {
     fn unlink(&self, _: Context, parent: u64, n: &CStr) -> io::Result<()> {
         match self.call(Request::Unlink {
             parent,
-            name: name(n),
+            name: name(n)?,
         })? {
             Reply::Empty => Ok(()),
             _ => Err(wrong()),
@@ -400,7 +406,7 @@ impl DynFileSystem for TreeViewFs {
     fn rmdir(&self, _: Context, parent: u64, n: &CStr) -> io::Result<()> {
         match self.call(Request::Rmdir {
             parent,
-            name: name(n),
+            name: name(n)?,
         })? {
             Reply::Empty => Ok(()),
             _ => Err(wrong()),
@@ -423,8 +429,8 @@ impl DynFileSystem for TreeViewFs {
             old_parent,
             new_parent,
             flags,
-            old_name: name(old),
-            new_name: name(new),
+            old_name: name(old)?,
+            new_name: name(new)?,
         })? {
             Reply::Empty => Ok(()),
             _ => Err(wrong()),
@@ -466,7 +472,7 @@ impl DynFileSystem for TreeViewFs {
             parent,
             mode: mode & !umask & 0o7777,
             flags: flags & CREATE_FLAGS,
-            name: name(n),
+            name: name(n)?,
         })? {
             Reply::Created(a, h) => Ok((entry(&a)?, Some(h), OpenOptions::empty())),
             _ => Err(wrong()),

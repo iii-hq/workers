@@ -73,14 +73,19 @@ pub(in crate::folder_host) fn read<T: DeserializeOwned>(
 }
 
 /// One frame with no fixed cap (R2): its bound is derived from its own
-/// content, `bound(&value)` bytes at most. The body grows only as its bytes
-/// arrive before `end`, never from the header alone.
+/// content, `bound(&value)` bytes at most. The header alone is checked
+/// against `ceiling` before any body byte is read. The body grows only as its
+/// bytes arrive before `end`, never from the header alone.
 pub(in crate::folder_host) fn read_derived<T: DeserializeOwned>(
     s: &UnixStream,
     end: Instant,
+    ceiling: usize,
     bound: impl FnOnce(&T) -> usize,
 ) -> io::Result<T> {
     let len = header(s, end)?;
+    if len > ceiling {
+        return Err(invalid_frame());
+    }
     let mut data = Vec::new();
     while data.len() < len {
         let at = data.len();
@@ -145,9 +150,9 @@ mod tests {
         let body = serde_json::to_vec(&vec![7u8; 1 << 20]).unwrap();
         let len = body.len();
         let got: Vec<u8> =
-            read_derived(&send_frame(&body), end(), |v: &Vec<u8>| 3 * v.len()).unwrap();
+            read_derived(&send_frame(&body), end(), len, |v: &Vec<u8>| 3 * v.len()).unwrap();
         assert_eq!(got.len(), 1 << 20);
-        let refused = read_derived(&send_frame(&body), end(), |_: &Vec<u8>| len - 1);
+        let refused = read_derived(&send_frame(&body), end(), len, |_: &Vec<u8>| len - 1);
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidData);
         // The fixed reader still refuses the same frame from its header.
         let fixed = read::<Vec<u8>>(&send_frame(&body), end());
@@ -161,11 +166,23 @@ mod tests {
         let (mut tx, rx) = UnixStream::pair().unwrap();
         tx.write_all(b"FHR1\xff\xff\xff\xff{}").unwrap();
         let end = Instant::now() + Duration::from_millis(200);
-        let got = read_derived::<serde_json::Value>(&rx, end, |_| usize::MAX);
+        let got = read_derived::<serde_json::Value>(&rx, end, usize::MAX, |_| usize::MAX);
         assert!(matches!(
             got.unwrap_err().kind(),
             io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
         ));
+    }
+
+    /// A header past the ceiling is refused at once, before its body.
+    #[test]
+    fn a_header_past_the_ceiling_is_refused_before_its_body() {
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        tx.write_all(b"FHR1\0\x01\0\0").unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now();
+        let got = read_derived::<serde_json::Value>(&rx, end, (1 << 16) - 1, |_| usize::MAX);
+        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

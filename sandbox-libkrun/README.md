@@ -84,8 +84,8 @@ process starts.
   (for example dirty pages of a shared mapping) when a run stops is lost.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
-  and must not hold iii state outside a `.iii` folder. Folders on vfat,
-  msdos or exFAT are refused (no stable identities).
+  and must not hold iii state outside a `.iii` folder. Some file systems are
+  refused; see Known limits.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
@@ -486,6 +486,11 @@ Two races of a build are accepted:
 
 Sealed folder grants:
 
+- Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any FUSE file
+  system are refused, read-only too, with an error that names the file
+  system type. On these, names have aliases (case, 8.3 short names, upcase
+  tables) or the server controls names, inode numbers and link counts, so
+  the hidden-name, reserved-identity and hard-link rules cannot hold.
 - The overlap check walks up from each pinned folder with `..`. A subfolder
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.
@@ -494,6 +499,10 @@ Sealed folder grants:
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an
   object out: its renames stay inside one folder.
+- The folder proxy has no parent-death signal: it stops when the manager's
+  control channel closes. A proxy thread blocked in a host call that never returns (for example on a hung
+  network file system) keeps the proxy and its folder descriptors until that
+  call returns.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.

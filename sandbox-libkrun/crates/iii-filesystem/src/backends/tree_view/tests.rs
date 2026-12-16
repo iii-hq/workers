@@ -467,3 +467,40 @@ fn a_reply_to_no_request_ends_the_view() {
     assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
     assert_eq!(op::GETATTR, Request::Getattr { node: 1 }.op());
 }
+
+#[test]
+fn a_name_over_255_bytes_fails_alone_and_the_stream_stays_up() {
+    let (view, peer) = Peer::new(1);
+    let long = std::ffi::CString::new(vec![b'a'; 300]).unwrap();
+    let long = long.as_c_str();
+    let ext = Extensions::default;
+    let refused = [
+        view.lookup(CTX, 2, long).err(),
+        view.create(CTX, 2, long, 0o644, false, libc::O_RDWR as u32, 0, ext())
+            .err(),
+        view.mkdir(CTX, 2, long, 0o755, 0, ext()).err(),
+        view.unlink(CTX, 2, long).err(),
+        view.rmdir(CTX, 2, long).err(),
+        view.rename(CTX, 2, long, 2, c"b", 0).err(),
+        view.rename(CTX, 2, c"a", 2, long, 0).err(),
+    ];
+    for e in refused {
+        assert_eq!(errno(e.expect("refused")), libc::ENAMETOOLONG);
+    }
+    assert!(peer.quiet(), "no long name reaches the proxy");
+
+    let view = Arc::new(view);
+    let v = view.clone();
+    let max = thread::spawn(move || {
+        let max = std::ffi::CString::new(vec![b'a'; 255]).unwrap();
+        v.lookup(CTX, 2, &max).map(|e| e.inode)
+    });
+    assert_eq!(
+        peer.answer(Ok(&Reply::Entry(attr(7)))),
+        Request::Lookup {
+            parent: 2,
+            name: vec![b'a'; 255]
+        }
+    );
+    assert_eq!(max.join().unwrap().unwrap(), 7);
+}
