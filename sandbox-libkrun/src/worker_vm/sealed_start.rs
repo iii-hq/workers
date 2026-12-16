@@ -575,7 +575,9 @@ impl WorkerVms {
         let selected = select()?;
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
-        let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
+        let (source_fd, pins) = self
+            .pin_grants(grants, &dir, !mounts.is_empty(), &process)
+            .await?;
         // Rev 3.4, before the proxy starts: a writable folder must not hold
         // an exact file (or the placement), on both routes.
         #[cfg(target_os = "linux")]
@@ -593,11 +595,19 @@ impl WorkerVms {
             Pins::Released => unreachable!(),
         };
         attempting!(GenerationReservation);
+        #[cfg(target_os = "linux")]
+        let roots = match &admitted {
+            Some(admitted) => admitted.writable_roots()?,
+            None => vec![],
+        };
+        #[cfg(not(target_os = "linux"))]
+        let roots = vec![];
         let reservation = self.reserve_sealed_generation(
             &req.auth,
             &req.state_key,
             evidence,
             &labels,
+            &roots,
             Some(process.clone()),
         )?;
         let finished = unallocated.take().expect("single preparation owner");
@@ -826,7 +836,7 @@ impl WorkerVms {
         result
     }
 
-    fn pin_grants(
+    async fn pin_grants(
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
@@ -890,6 +900,7 @@ impl WorkerVms {
                 &state,
                 &other,
             )
+            .await
             .map_err(denied)?;
             return Ok((source, Pins::Exact(eligible)));
         }

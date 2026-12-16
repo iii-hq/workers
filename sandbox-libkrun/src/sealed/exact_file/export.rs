@@ -92,21 +92,27 @@ impl DynFileSystem for ExportSet {
             entry_timeout: Duration::ZERO,
         })
     }
-    /// No attribute changes. Rev 3.5: a set-user-ID or set-group-ID mode is
-    /// EPERM, on the VM and the jail alike; the host mode never changes.
+    /// No attribute changes: the host mode never changes. Rev 3.5, as the
+    /// folder proxy: a mode that adds a set-ID bit the host file lacks now
+    /// is EPERM, on the VM and the jail alike; the owner checks it.
     fn setattr(
         &self,
         _: Context,
-        _: u64,
+        ino: u64,
         attr: stat64,
         _: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
-        if valid.contains(SetattrValid::MODE) && attr.st_mode & (libc::S_ISUID | libc::S_ISGID) != 0
-        {
-            return Err(errno(libc::EPERM));
+        if !valid.contains(SetattrValid::MODE) {
+            return Err(errno(libc::ENOSYS));
         }
-        Err(errno(libc::ENOSYS))
+        if ino == ROOT {
+            // The root (0555) has no set-ID bit.
+            let set_id = attr.st_mode & (libc::S_ISUID | libc::S_ISGID) != 0;
+            return Err(errno(if set_id { libc::EPERM } else { libc::ENOSYS }));
+        }
+        let slot = self.entry(ino).ok_or_else(|| errno(libc::ENOENT))?;
+        slot.chmod(attr.st_mode).and(Err(errno(libc::ENOSYS)))
     }
     fn open(
         &self,
@@ -272,24 +278,56 @@ mod tests {
         r.err().and_then(|e| e.raw_os_error())
     }
 
-    /// Rev 3.5: chmod 04755 (or any set-ID mode) of a read-write exact file
-    /// is EPERM, and the host mode stays.
+    /// Rev 3.5, as the folder proxy: a chmod that adds a set-ID bit the
+    /// host file lacks now is EPERM; one that keeps or clears the host's
+    /// bits passes that rule (ENOSYS: an exact file keeps its host mode).
+    /// The owner reads the host mode at each request. The host mode never
+    /// changes.
     #[test]
-    fn a_set_id_chmod_is_eperm_and_the_host_mode_stays() -> io::Result<()> {
+    fn only_a_chmod_that_adds_a_set_id_bit_is_eperm() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let file = tempfile::tempfile()?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        let host = |mode: u32| -> io::Result<()> {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, mode);
+            Ok(())
+        };
+        host(0o644)?;
         let g = [5; 32];
         let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
         let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
-        // SAFETY: stat64 is a plain C aggregate.
-        let mut attr: stat64 = unsafe { std::mem::zeroed() };
-        for mode in [0o4755, 0o2755, 0o6755] {
+        let chmod = |ino: u64, mode: u32| {
+            // SAFETY: stat64 is a plain C aggregate.
+            let mut attr: stat64 = unsafe { std::mem::zeroed() };
             attr.st_mode = libc::S_IFREG | mode;
-            let changed = fs.setattr(ctx(), LEAF, attr, None, SetattrValid::MODE);
-            assert_eq!(code(changed), Some(libc::EPERM), "{mode:o}");
+            code(fs.setattr(ctx(), ino, attr, None, SetattrValid::MODE))
+        };
+        let cases = [
+            // (host mode, requested mode, answer)
+            (0o644, 0o4755, libc::EPERM),
+            (0o644, 0o2755, libc::EPERM),
+            (0o644, 0o6755, libc::EPERM),
+            (0o644, 0o755, libc::ENOSYS),
+            (0o2755, 0o2775, libc::ENOSYS),
+            (0o2755, 0o755, libc::ENOSYS),
+            (0o2755, 0o6755, libc::EPERM),
+            (0o6755, 0o4755, libc::ENOSYS),
+            (0o6755, 0o2755, libc::ENOSYS),
+            (0o4755, 0o755, libc::ENOSYS),
+            (0o644, 0o2775, libc::EPERM),
+        ];
+        for (before, mode, answer) in cases {
+            host(before)?;
+            assert_eq!(chmod(LEAF, mode), Some(answer), "{before:o} to {mode:o}");
+            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, before);
         }
-        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o644);
+        assert_eq!(chmod(ROOT, 0o4555), Some(libc::EPERM));
+        assert_eq!(chmod(ROOT, 0o755), Some(libc::ENOSYS));
+        assert_eq!(chmod(LEAF + 1, 0o755), Some(libc::ENOENT));
+        // SAFETY: stat64 is a plain C aggregate.
+        let attr: stat64 = unsafe { std::mem::zeroed() };
+        let size = fs.setattr(ctx(), LEAF, attr, None, SetattrValid::SIZE);
+        assert_eq!(code(size), Some(libc::ENOSYS));
         owner.revoke()?;
         owner.drain()
     }

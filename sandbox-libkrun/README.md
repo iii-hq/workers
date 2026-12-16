@@ -107,9 +107,17 @@ process starts.
   special files, inner mounts and any `.iii` entry are hidden. Every object
   shows the worker as its owner (uid and gid 65534 in a VM, 0 in a jail),
   never the host's owner, so the owner mode bits apply; a chown to another
-  id is EPERM, and the host owner never changes. The worker
-  cannot create links, device files, FIFOs or `.iii` names; set-user-ID and
-  set-group-ID bits are cleared. A file with more than one hard link reads,
+  id is EPERM, and the host owner never changes. A read-only folder shows
+  the host modes, and every write in it is EROFS. The worker
+  cannot create links, device files, FIFOs or `.iii` names. A new file
+  never gets set-user-ID or set-group-ID bits; a new folder keeps only the
+  set-group-ID bit it inherits from a set-group-ID parent. Objects show the
+  host's set-ID bits. A chmod of a file whose mode has a set-ID bit is EPERM;
+  clearing works. A chmod of a folder that adds a set-ID bit is EPERM; in
+  the VM a folder chmod may keep or clear an existing bit, in the jail a
+  folder chmod that keeps one is EPERM too (guest filter). A writable folder
+  grant lets the worker change the mode and times of every object in it,
+  its root included, within these set-ID rules; owner changes are refused. A file with more than one hard link reads,
   but an open for write or an attribute change of it is EPERM. Writes are
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
@@ -120,6 +128,17 @@ process starts.
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are
   refused; see Known limits.
+- **Between live runs and builds.** The first one wins. A run is refused when
+  a writable exact file of it is in a live run's writable folder, or a
+  writable folder of it holds a live run's writable exact file, or is in, at
+  or above a live build's writable directory or a recorded build directory. A build is refused when it
+  writes in, at or above a live run's writable folder. The error is S501
+  "a writable grant overlaps a live sealed run's writable grant"; it names
+  no path of the other run. Only a containment proved by identity chains
+  refuses: a footprint that cannot be proved is no overlap, and no folder
+  run adds a proof (audit or file system list) to a build. Writable folders
+  of two runs may overlap, and a read-only exact file may be in another
+  run's writable folder.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or

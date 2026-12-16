@@ -33,6 +33,23 @@ fn the_record_ceiling_scales_with_the_scope_limit() {
     assert!(ceiling() >= ceiling_for(scope_limit()));
 }
 
+#[cfg(test)]
+#[test]
+fn folder_roots_are_kept_only_when_present() {
+    let plain = Record::new("0".repeat(32), Some(1), Some(vec![]));
+    assert!(!serde_json::to_string(&plain).unwrap().contains("roots"));
+    let text = r#"{"version":1,"vm":"x","generation":"00000000-0000-0000-0000-000000000000",
+        "start":1,"scopes":[],"roots":[{"chain":[{"dev":1,"ino":2,"mount":3}]}]}"#;
+    let record: Record = serde_json::from_str(text).unwrap();
+    assert_eq!(record.roots().unwrap().len(), 1);
+    // A writer never holds roots; an unknown key is refused.
+    let writer = text.replace(r#""start":1"#, r#""start":null"#);
+    let writer: Record = serde_json::from_str(&writer).unwrap();
+    assert!(writer.roots().is_err());
+    let extra = text.replace(r#"}]}]"#, r#"}],"label":"/x"}]"#);
+    assert!(serde_json::from_str::<Record>(&extra).is_err());
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
@@ -43,6 +60,9 @@ pub(super) struct Record {
     // An ordinary writer must keep its preexisting authorization on hosts where overlap
     // cannot be proved. Unknown is an exclusion for seals, never an empty set of writes.
     scopes: Option<Vec<Witness>>,
+    /// Rev 3.6: a live run's writable folder roots. Never on a writer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roots: Vec<index::FolderRoot>,
 }
 
 impl Record {
@@ -53,6 +73,29 @@ impl Record {
             generation: Uuid::new_v4(),
             start,
             scopes,
+            roots: vec![],
+        }
+    }
+    /// A sealed generation's writable folder roots (Rev 3.6).
+    pub(super) fn with_roots(mut self, roots: Vec<index::FolderRoot>) -> Self {
+        self.roots = roots;
+        self
+    }
+    pub(super) fn is_seal(&self) -> bool {
+        self.start.is_some()
+    }
+    /// The proved scopes; none for a writer with an unproved footprint.
+    pub(super) fn proved(&self) -> &[Witness] {
+        self.scopes.as_deref().unwrap_or(&[])
+    }
+    pub(super) fn roots(&self) -> Result<&[index::FolderRoot], SandboxError> {
+        if (self.roots.is_empty() || self.is_seal())
+            && self.roots.len() <= scope_limit()
+            && self.roots.iter().all(index::FolderRoot::valid)
+        {
+            Ok(&self.roots)
+        } else {
+            Err(refused("unproved or oversized writable folder roots"))
         }
     }
     fn path(&self, base: &Path) -> PathBuf {
