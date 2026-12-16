@@ -30,12 +30,13 @@ pub fn drop_inherited_capabilities() {
     sealed::inherited::drop_inherited();
 }
 
-/// The hidden FUSE server execs of this binary: the jail's read view
+/// The hidden FUSE server execs of this binary: the jail's views
 /// (`__jail-view`) and the folder host's notes mount (`__folder-publisher`).
-/// fd 0 is the data connection and fd 1 the FUSE device. With arguments,
-/// `__jail-view` serves exact files instead: fd 0 and fd 1 are the
-/// mediated lanes and the devices follow (`serve_files`). `None` for any
-/// other exec.
+/// `__jail-view folders <K>` serves every folder on the device at fd 1 from
+/// the issuer endpoints at fds 3.. (`serve_folders`); `__jail-view files ..`
+/// serves exact files: fd 0 and fd 1 are the mediated lanes and the devices
+/// follow (`serve_files`). The publisher has its data connection on fd 0
+/// and its device on fd 1. `None` for any other exec.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn try_fuse_server_early() -> Option<i32> {
@@ -54,8 +55,8 @@ pub fn try_fuse_server_early() -> Option<i32> {
         (cli::sealed_jail::VIEW_MODE, false) if rest.first().is_some_and(|w| w == "folders") => {
             cli::sealed_jail::serve_folders(zero, one, &rest)
         }
-        // TODO(C): remove with the one-folder view.
-        (cli::sealed_jail::VIEW_MODE, true) => cli::sealed_jail::serve_view(zero, one),
+        // A view without a mode word is not a view: never the publisher.
+        (cli::sealed_jail::VIEW_MODE, true) => 2,
         (cli::sealed_jail::VIEW_MODE, false) => cli::sealed_jail::serve_files(zero, one, &rest),
         (_, true) => folder_host::serve_publisher(zero, one),
         (_, false) => 2,
