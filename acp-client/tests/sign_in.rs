@@ -619,6 +619,24 @@ async fn signing_out_is_refused_while_a_sign_in_runs() {
 }
 
 #[tokio::test]
+async fn a_sign_in_is_refused_while_a_sign_out_runs() {
+    let script = json!({"logout": true, "answers": {"logout": {"hang": true}}});
+    let OnAccount { s, _dir, .. } = signed_in(script, false).await;
+    let manager = s.manager.clone();
+    let out = tokio::spawn(async move { manager.sign_out("fake").await });
+    eventually("the logout went out", || async {
+        !logged(&s, "logout").is_empty()
+    })
+    .await;
+    assert_eq!(
+        s.manager.sign_in_start("fake").await.unwrap_err(),
+        format!("{NAME} is signing out. Try again in a moment.")
+    );
+    assert!(out.await.unwrap().is_err());
+    assert!(s.manager.sign_in_start("fake").await.is_ok());
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_sign_out_is_not_asked_to() {
     let OnAccount { s, account, _dir } = signed_in(json!({}), false).await;
     assert_eq!(
@@ -684,10 +702,17 @@ async fn a_chat_gets_a_new_process_after_a_sign_in() {
 
 #[tokio::test]
 async fn a_turn_that_runs_through_a_sign_out_ends_normally() {
-    let OnAccount { s, account, _dir } = signed_in(slow_prompt(1500, None), false).await;
+    let OnAccount { s, account, _dir } = signed_in(slow_prompt(3000, None), false).await;
     s.turn("s1", "t1", json!({})).await.unwrap();
     prompted(&s).await;
     assert_eq!(s.manager.sign_out("fake").await.unwrap().state, "sign_in");
+    assert!(
+        s.host
+            .reports("s1")
+            .iter()
+            .all(|r| r["kind"] != "completed"),
+        "the turn must end after the sign-out"
+    );
     assert!(!account.exists());
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(row_state(&s).await, "sign_in");

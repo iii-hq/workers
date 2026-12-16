@@ -2,7 +2,7 @@
 //! task that publishes its state through a `watch` channel. Its process is
 //! the only one told that links can be shown and given the display.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -127,11 +127,40 @@ struct Record {
 pub(crate) struct SignIns {
     records: Mutex<HashMap<String, Record>>,
     counts: Mutex<HashMap<String, u64>>,
+    /// The agents a sign-out runs for; changed only under `records`.
+    signing_out: Mutex<HashSet<String>>,
+}
+
+/// Marks a running sign-out until dropped.
+struct SigningOut<'a>(&'a SignIns, String);
+
+impl Drop for SigningOut<'_> {
+    fn drop(&mut self) {
+        let _records = self.0.records();
+        self.0.signing_out().remove(&self.1);
+    }
 }
 
 impl SignIns {
     fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
         self.records.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn signing_out(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.signing_out.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks a sign-out of `key`, unless a sign-in of it runs.
+    fn sign_out(&self, key: &str) -> Option<SigningOut<'_>> {
+        let records = self.records();
+        if records
+            .values()
+            .any(|r| r.agent == key && !r.state.borrow().state.ended())
+        {
+            return None;
+        }
+        self.signing_out().insert(key.to_string());
+        Some(SigningOut(self, key.to_string()))
     }
 
     fn raise(&self, key: &str) {
@@ -192,6 +221,12 @@ impl Manager {
             .find(|r| r.agent == key && !r.state.borrow().state.ended())
         {
             return Ok(running.state.borrow().clone());
+        }
+        if self.sign_ins.signing_out().contains(key) {
+            return Err(format!(
+                "{} is signing out. Try again in a moment.",
+                entry.name
+            ));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = watch::channel(SignInState {
@@ -539,23 +574,21 @@ impl Manager {
         }
         let (entry, _) = self.snapshot(key)?;
         let name = &entry.name;
-        let running = self
-            .sign_ins
-            .records()
-            .values()
-            .any(|r| r.agent == key && !r.state.borrow().state.ended());
-        if running {
-            return Err(format!("A sign-in to {name} is running. Cancel it first."));
-        }
         let one = self.probe_lock(key);
         let _one = one.lock().await;
+        let Some(signing_out) = self.sign_ins.sign_out(key) else {
+            return Err(format!("A sign-in to {name} is running. Cancel it first."));
+        };
         let grace = self.options.probe.stop_grace;
         let did_not = || format!("{name} did not sign out.");
         let tmp = probe::temp_folder().map_err(|_| did_not())?;
         let mut agent = None;
         let started = start(self, &entry, tmp.path(), false, &mut agent).await;
         let outcome = match started {
-            Err(_) => Err(did_not()),
+            Err(_) => {
+                tracing::warn!(agent = %key, "the agent did not start for the sign-out");
+                Err(did_not())
+            }
             Ok((init, mut inbound)) => {
                 let process = agent.as_ref().expect("the process started");
                 let mut told = AgentCache::new("");
@@ -595,6 +628,7 @@ impl Manager {
         }
         // After the stop: the agent may still write in it.
         drop(tmp);
+        drop(signing_out);
         outcome?;
         tracing::info!(agent = %key, "the agent signed out");
         self.sign_ins.raise(key);
