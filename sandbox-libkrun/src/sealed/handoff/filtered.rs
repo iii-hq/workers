@@ -9,14 +9,13 @@
 //! plan's destinations; the destinations themselves travel in the boot plan.
 
 use super::{invalid, packet};
-use crate::folder_host::client::ConfirmedRead;
 use crate::folder_host::service::check_view_socket;
 use crate::sealed::boot_plan::FolderSlot;
 use crate::sealed::caps::MAX_FOLDERS;
 use crate::wire::{SealRun, WorkerMount, validate_mounts};
 use sha2::{Digest, Sha256};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::time::Duration;
 
@@ -76,20 +75,8 @@ fn digest(run: &SealRun, paths: &[&str]) -> io::Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 
-/// One datagram: every folder's endpoint, in plan order.
-pub(crate) fn send(
-    socket: &UnixDatagram,
-    run: &SealRun,
-    folders: &[(&str, &ConfirmedRead)],
-) -> io::Result<()> {
-    let views = folders
-        .iter()
-        .map(|(path, lease)| Ok((*path, lease.endpoint_for(run)?)))
-        .collect::<io::Result<Vec<_>>>()?;
-    send_endpoints(socket, run, &views)
-}
-
 /// `send` without the lease check: for tests that stand in for the issuer.
+#[cfg(test)]
 pub(crate) fn send_endpoints(
     socket: &UnixDatagram,
     run: &SealRun,
@@ -99,7 +86,7 @@ pub(crate) fn send_endpoints(
     let mut data = [0; 36];
     data[..4].copy_from_slice(MAGIC);
     data[4..].copy_from_slice(&digest(run, &paths)?);
-    let fds: Vec<RawFd> = views.iter().map(|(_, v)| v.as_raw_fd()).collect();
+    let fds: Vec<std::os::fd::RawFd> = views.iter().map(|(_, v)| v.as_raw_fd()).collect();
     packet::send(socket, &data, &fds)
 }
 

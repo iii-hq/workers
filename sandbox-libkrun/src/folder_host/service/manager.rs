@@ -2,7 +2,15 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 //! Private one-shot manager. Only trusted process deployment supplies the token,
-//! state HOME, executable, provider, and one project root. No daemon listener.
+//! state HOME, executable and host roots. No daemon listener.
+//!
+//! ```text
+//! admin    -> FHR1 Start {mode, ..}            (frame::LIMIT)
+//!          -> 'P' + exact project fd           (exact-v1; grants-v2 with exact_root)
+//! delivery <- FHR1 {"exact_project":bool}
+//! admin    -> FHR1 WorkerStartSealedRequest    (bound derived from its mounts)
+//! delivery <- started, then stopped receipts   (private_folder_exchange)
+//! ```
 
 use super::{HANDSHAKE, frame};
 use crate::sealed::start_failure::{StartCode, StartRefusal};
@@ -10,28 +18,52 @@ use crate::wire::{SealBoundary, State, WorkerStartSealedRequest, WorkerStopReque
 use crate::worker_vm::WorkerVms;
 use crate::{sandbox_daemon::SandboxError, sealed::handoff::BootEndpoints};
 use serde::{Deserialize, Serialize};
-use std::{io, os::unix::net::UnixStream, path::Path, time::Instant};
+use std::{io, os::unix::net::UnixStream, path::PathBuf, time::Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream as Socket,
     time::timeout,
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Start {
-    mode: Mode,
-}
-#[derive(Deserialize)]
-enum Mode {
-    #[serde(rename = "private-mounted-manager-v1")]
-    Mounted,
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode", deny_unknown_fields)]
+pub(super) enum Start {
+    // An empty struct variant: a unit variant would ignore extra fields.
     #[serde(rename = "private-exact-manager-v1")]
-    Exact,
+    Exact {},
+    /// F12 v2: host folders (any mode, plain host paths in the start
+    /// request) and exact files; with `exact_root`, the exact files' project
+    /// apart from the source root.
+    #[serde(rename = "private-grants-manager-v2")]
+    Grants { exact_root: Option<PathBuf> },
 }
 #[derive(Serialize)]
-struct Deployed<'a> {
-    managed_folder: &'a Path,
+struct Placed {
+    exact_project: bool,
+}
+
+/// Every field of a start request but its mounts fits in `frame::LIMIT`, as in
+/// v1; each mount adds at most one row: fixed keys plus two paths of
+/// `PATH_MAX` bytes, each byte at most a 6-byte JSON escape.
+const MOUNT_ROW: usize = 128 + 2 * 6 * libc::PATH_MAX as usize;
+fn request_bound(req: &WorkerStartSealedRequest) -> usize {
+    req.seal
+        .mounts
+        .len()
+        .saturating_mul(MOUNT_ROW)
+        .saturating_add(frame::LIMIT)
+}
+
+/// The exact project's descriptor: one `P` packet on `admin`.
+fn project(admin: &UnixStream) -> io::Result<std::fs::File> {
+    admin.set_read_timeout(Some(HANDSHAKE))?;
+    let mut tag = [0];
+    let (n, files) = crate::sealed::handoff::packet::receive(admin, &mut tag)?;
+    let [project] = <[_; 1]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
+    if n != 1 || tag != *b"P" || !project.metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(project)
 }
 
 // The ordinary stop request is forwards compatible. The private one-shot
@@ -84,53 +116,42 @@ pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::
     if !std::env::var("III_SANDBOX_WORKER_TOKEN").is_ok_and(|v| !v.is_empty()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let (manager, label) = match start.mode {
-        Mode::Mounted => {
-            let (manager, label) = WorkerVms::from_env().with_mounted_publisher()?;
-            frame::write(
-                &delivery,
-                &Deployed {
-                    managed_folder: &label,
-                },
-                Instant::now() + HANDSHAKE,
-            )?;
-            (manager, Some(label))
-        }
-        Mode::Exact => {
-            admin.set_read_timeout(Some(HANDSHAKE))?;
-            let mut tag = [0];
-            let (n, files) = crate::sealed::handoff::packet::receive(&admin, &mut tag)?;
-            let [project] = <[_; 1]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
-            if n != 1 || tag != *b"P" || !project.metadata()?.is_dir() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let manager = WorkerVms::from_env().with_exact_project(project)?;
-            frame::write(
-                &delivery,
-                &serde_json::json!({"exact_project":true}),
-                Instant::now() + HANDSHAKE,
-            )?;
-            (manager, None)
-        }
-    };
-    let req: WorkerStartSealedRequest = frame::read(&admin, Instant::now() + 6 * HANDSHAKE)?;
+    let (manager, grants) = place(WorkerVms::from_env(), start, &admin, &delivery)?;
+    let req: WorkerStartSealedRequest =
+        frame::read_derived(&admin, Instant::now() + 6 * HANDSHAKE, request_bound)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        match label {
-            Some(label) => {
-                manager
-                    .private_folder_session(req, &label, socket(admin)?, socket(delivery)?)
-                    .await
-            }
-            None => {
-                manager
-                    .private_exact_session(req, socket(admin)?, socket(delivery)?)
-                    .await
-            }
+        let (admin, delivery) = (socket(admin)?, socket(delivery)?);
+        if grants {
+            manager.private_grants_session(req, admin, delivery).await
+        } else {
+            manager.private_exact_session(req, admin, delivery).await
         }
     })
+}
+
+/// Holds the exact project of `start` (one `P` packet), if any, and replies
+/// `{"exact_project":bool}`. `true` with the grants manager (F12 v2).
+fn place(
+    manager: WorkerVms,
+    start: Start,
+    admin: &UnixStream,
+    delivery: &UnixStream,
+) -> io::Result<(WorkerVms, bool)> {
+    let (manager, grants) = match start {
+        Start::Exact {} => (manager.with_exact_project(project(admin)?)?, false),
+        Start::Grants { exact_root: None } => (manager, true),
+        Start::Grants {
+            exact_root: Some(root),
+        } => (manager.with_exact_placement(project(admin)?, root)?, true),
+    };
+    let placed = Placed {
+        exact_project: manager.has_exact_project(),
+    };
+    frame::write(delivery, &placed, Instant::now() + HANDSHAKE)?;
+    Ok((manager, grants))
 }
 
 impl WorkerVms {
@@ -233,6 +254,8 @@ async fn after_wait(
     cleanup
 }
 
+#[cfg(test)]
+mod grants_tests;
 #[cfg(test)]
 mod start_failure_tests;
 

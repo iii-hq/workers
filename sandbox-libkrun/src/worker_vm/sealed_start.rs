@@ -22,7 +22,6 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // TODO(E): `VerifiedFolder` and the publisher paths go (R9).
 mod folder;
 #[cfg(all(
     test,
@@ -330,24 +329,6 @@ impl WorkerVms {
         req: WorkerStartSealedRequest,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
         self.start_sealed_with(req, select, boot_command).await
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) async fn private_folder_session(
-        &self,
-        req: WorkerStartSealedRequest,
-        label: &Path,
-        parent: tokio::net::UnixStream,
-        output: tokio::net::UnixStream,
-    ) -> io::Result<()> {
-        self.authorize(&req.auth, Some(&req.state_key))
-            .map_err(io::Error::other)?;
-        if !matches!(&req.seal.mounts[..], [m] if m.read_only && m.kind == crate::wire::SealMountKind::Directory && label.as_os_str() == std::ffi::OsStr::new(&m.host_path))
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.private_folder_exchange(req, parent, output, select, boot_command)
-            .await
     }
 
     async fn start_sealed_with(
