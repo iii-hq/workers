@@ -24,7 +24,7 @@ def family(*names):
 # Only the five coder calls that write are denied, so the child reads with the calls its base prompt teaches.
 SPAWN_CHECK = ('`harness::spawn {"agent":"iii","display":{"name":"check"},"task":"Change nothing: no file, git, board, install, '
                'migration or rm. Check that <paths> meet <the acceptance, pasted, without git or board steps>; run it as its '
-               'user would. Reply pass or fail, with <call> → <observed> for each check you ran.","options":{"functions":'
+               'user would<, with the goal\'s command tool>. Reply pass or fail, with <call> → <observed> for each check you ran.","options":{"functions":'
                '{"deny":["coder::create-file","coder::update-file","coder::delete-file","coder::move",'
                '"coder::scaffold-worker","kanban::*"]}}}`')
 NEW_FUNCTIONS = ("harness::ask::withdraw", "harness::ask::list", "harness::link-card",
@@ -1225,7 +1225,7 @@ class ProfileContractTests(unittest.TestCase):
             "checked (`workflow-synth`).",
             "and with synthesize=off `Synthesis: not run (synthesize=off)`.",
             # A checked report that was not approved keeps the run ticket out of Done; an unchecked one settles as done.
-            "`backlog` with `unverified` when an integrated card or the `Synthesize:` ticket is unverified;",
+            "`backlog` with `unverified` when an integrated card or the newest `Synthesize:` ticket is unverified;",
             # The lanes and label rules would make a done synthesis `verified`: the lanes rule itself defers to Step G.
             "`done` = verified (the `Synthesize:` ticket: lane and labels as Step G writes them); `backlog` = blocked,",
             "A run whose request declared `accept` is approved only when `workflow::status` shows `acceptance.state` "
@@ -1675,7 +1675,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual([part for part in lead_ins[1:] if part in self.core], [])
         # A session that never loads the program still has what working alone needs, in the core or a module.
         # 0.2.6: two of four measured sessions never loaded the ticket module from its line in Modules alone.
-        self.assertIn("1. **Scout**, in one reply: `workflow-ticket` when the goal names a ticket, `shell::exec", self.core)
+        self.assertIn("1. **Scout**, in one reply: `workflow-ticket` for a ticket to work, `shell::exec", self.core)
         self.assertHasAll(self.core, ["\n## Alone\n", "1. **Scout**, in one reply:", "**On your own, never** commit, "
                                       "branch, merge, push, open a pull request or write on one, deploy,",
                                       "run it yourself, in that turn, as `workflow-git` says"])
@@ -1943,7 +1943,7 @@ class ProfileContractTests(unittest.TestCase):
             "When the status reply was omitted, read `nodes` first, as Step D reads `node_errors` but with path `/nodes`, "
             "and apply the test above to it.",
             "(`attempts` bounds this ticket's waves instead: Outcome)",
-            "with every result its `**Passed**` comments hold, is its `result` among the synthesis's done items."])
+            "with every result its `**Passed**` comments hold, is its `result` among the synthesis's done items: one entry, its key once."])
         self.assertLess(listfile.index("post one comment on the ticket that opens `**Passed**`"),
                         listfile.index("only then take the names this run passed out of the card's `Items` bullet"))
         # The second and third bullets exclude each other: a ticket that passed items earlier never takes the third.
@@ -2120,7 +2120,24 @@ class ProfileContractTests(unittest.TestCase):
         # The nodes never read the person's words: their copy stays.
         self.assertIn("Never write through a shell redirect.", family(*IMPL))
 
+    def test_a_split_check_profile_is_named_and_keeps_the_transient_retry(self):
+        # The split moved the plain check's rules out of `workflow-verifier`: a template that names no profile, or a rule
+        # that matches the old name only, leaves a check without them, or failing on one provider error.
+        authoring = (KIT / "agents/workflow-authoring.md").read_text()
+        for text in (self.annex, authoring):
+            self.assertIn("every node whose profile is `workflow-planner` or starts `workflow-verifier`", text)
+        self.assertIn('"profile":"workflow-verifier-check","read_only":true,"fanout":"work"', authoring)
+        for path in (KIT / "agents").glob("*.md"):
+            for before in re.split(r'"task"?(?:: ?"| `")?Mode: check\.|the task `"Mode: check\.', path.read_text())[:-1]:
+                self.assertIn('"profile":"workflow-verifier-check"', before[-420:], path.name)
+
     def test_removing_a_ticket_worktree_keeps_what_its_node_had_not_committed(self):
+        # A copy a failed rebase set aside may hold the only saved edits: landing the rebuilt card does not delete it.
+        self.assertIn("with its `-r<N>` copies (`git branch --list \"workflow/<slug>-<k>-r*\"`) except any whose last commit is "
+                      "`wip: unfinished`; keep and name those and every other ticket branch", self.annex)
+        # Both a worktree still listed and one attached again undo that commit before the node goes on.
+        self.assertIn("(it makes unfinished edits uncommitted again); an unlisted W_K whose branch", self.annex)
+        self.assertIn("then handled as a listed one, and its code task carries", self.annex)
         # A budget stopped a node after 8 files and `git worktree remove --force` lost them (MOT-6188).
         for cut in self.annex.split("worktree remove --force")[1:]:
             self.assertTrue(cut.startswith((" <W>`", ' \\"$W\\""]')), f"by force only W, or a worktree just found clean: {cut[:60]}")
@@ -2129,7 +2146,8 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         undo, remove, keep = calls  # Steps C, D and E
         self.assertEqual(remove["env"], {"W": "<W_K>"})
-        bare = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        bare = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull}
 
         def sh(call, cwd, **env):
             return subprocess.run([call["command"], *call["args"]], cwd=cwd, env={**bare, **env}, capture_output=True, text=True)
@@ -2339,7 +2357,7 @@ class ProfileContractTests(unittest.TestCase):
             # and 0 of 15 sessions made one; 0.2.4 and 0.2.5 offered it, and 0 of 42 unattended sessions got one.
             # It starts whenever no run checks the work: also when the words asked but nobody can say yes to a run.
             "Otherwise, when Review chooses the check and no run checks the work, make this call without asking: "
-            + SPAWN_CHECK + ". The child's reply wakes you; go on from there."])
+            + SPAWN_CHECK + ". The child's reply wakes you."])
         self.assertNotIn("report when the child's reply wakes you", self.core)
         self.assertNotIn("Runs allows a run", self.core)
         # 0.2.1: the program's runs=off rule is said once, in its own line (Modules).
@@ -2668,8 +2686,8 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.1: the dispatcher sends `<KEY>\nargs: [resume=<KEY>] project=<id> [rule args]`; `resume=` marks a run ticket.
         modules = self.section(self.core, "Modules")
         # 0.2.6: a ticket the goal names is worked alone too, unless `board=on` asks for the program.
-        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key, when no arg is "
-                      "`resume=` or `board=on`.", modules.splitlines())
+        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key to work, unless the program "
+                      "loads.", modules.splitlines())
         program = next(line for line in modules.splitlines() if line.startswith("- The program, "))
         # The program keeps `board=on`, `project=` with any other goal and a run ticket, not a ticket named in chat.
         self.assertIn("`resume=`, `board=on` or `board=one`, or `project=` with no ticket key;", program)
@@ -2699,7 +2717,10 @@ class ProfileContractTests(unittest.TestCase):
             "message and its comments may add to it.",
             # A run ticket the goal names resumes its run, as the program does with a `wf:run` ticket; not under runs=off.
             "Labelled `wf:run`, with no `runs=off`: load the program, leave this file.",
-            "Several keys: read each, do step 2 once for all, then step 3 for each.",
+            "Several keys: read each, do step 2 once for all, then step 3 for each, by its own status line.",
+            # A typed `board=off` leaves the board alone; a dispatched card must still be ended on it.
+            "With `board=off` or words to leave the ticket alone, and no `project=` (a dispatch sends one), step 1 is the only "
+            "kanban call: skip step 3.",
             "A comment by `kanban-dispatch` (`▶ Started`, `⛔ Unfinished`) is the board's, not the goal.",
             "2. **Do it** as Alone says, with the check Review and Runs choose.",
             # Under nobody to answer no card is asked, so an access only a person can give blocks the ticket.
@@ -2741,7 +2762,7 @@ class ProfileContractTests(unittest.TestCase):
             "- **Review:** <the report's Review line>"])
         # The comment is the only result a board reader sees: the report, a question's answer with its sources.
         self.assertHasAll(ticket, [
-            "The comment is the report, since nothing else on the board shows the result:",
+            "The comment is the report: markdown",
             "<the report's first sentence; for a question or a lookup, the whole answer, every fact with where it comes "
             "from>", "- **Changed:** <its line in the report>", "- **Checked:** <its line in the report>",
             "- **Not checked:** <its line in the report>", "- **Decided:** <its line in the report>",
@@ -3047,8 +3068,10 @@ class ProfileContractTests(unittest.TestCase):
     # A node session's text is its profile's chain, root first, as iii-directory composes it (agents.rs compose_prompt).
     @staticmethod
     def compose(pid, read=lambda name: (KIT / f"agents/{name}.md").read_text() if (KIT / f"agents/{name}.md").exists() else None):
-        bodies = []
+        bodies, seen = [], []
         while pid and (text := read(pid)) is not None:
+            assert pid not in seen, f"extends loop: {seen + [pid]}"
+            seen.append(pid)
             head, body = text[len("---\n"):].split("\n---\n", 1)
             bodies.insert(0, body)
             pid = (re.findall(r"^extends: *(\S+)$", head, re.M) or [None])[0]

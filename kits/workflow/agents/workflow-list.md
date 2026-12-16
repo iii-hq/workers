@@ -22,4 +22,4 @@ A list ticket runs in a plain wave beside the other tickets (Step C of the run p
 
 The ticket's result text, in its terminal comment under every outcome, is the `result` of each item its last run passed and no `**Passed**` comment holds, under `### <item>`, then `- **Passed earlier:** <names>` for those its `**Passed**` comments hold, then one line per item left: `- **Not passed:** <item>: <reason>`. Evidence: at most five lines of the verdicts' `checks` in all, each opened with its item, then one `sources: N of M` line, N and M summed over theirs. A copy's `new_items` are not created (its task allows none); its `loose_ends` are kept as Step D says.
 
-**Synthesis** (Step G). Each passed item counts as one item in `done`, under every outcome of its ticket, and the ticket's result text, with every result its `**Passed**` comments hold, is its `result` among the synthesis's done items.
+**Synthesis** (Step G). Each passed item counts as one item in `done`, under every outcome of its ticket, and the ticket's result text, with every result its `**Passed**` comments hold, is its `result` among the synthesis's done items: one entry, its key once.

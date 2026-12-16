@@ -10,7 +10,6 @@ functions:
   - coder::read-file
   - browser::dynamic-fetch
   - workflow-result::submit
-# Enforced by the harness: a synthesis check may read and nothing else (no shell::*, fp::pipe or fp::batch).
 functions_policy:
   allow:
     - kanban::ticket::get
