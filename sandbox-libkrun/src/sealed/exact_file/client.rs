@@ -164,7 +164,8 @@ pub(crate) struct Client {
 }
 impl Client {
     /// `modes` from the trusted manifest: the owner's hello must state
-    /// exactly these (EACCES otherwise).
+    /// exactly these (EACCES otherwise). Only the sealed VMM uses it.
+    #[cfg(any(sealed_vmm_abi, test))]
     pub(crate) fn new(
         generation: [u8; 32],
         lanes: (UnixStream, UnixStream),

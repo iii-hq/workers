@@ -28,6 +28,7 @@ const COPIED: &[&str] = &[
     "ContractVersion",
     "AdapterInfoRequest",
     "AdapterInfo",
+    "SealLimits",
     "WorkerPrepareRequest",
     "WorkerPrepareResponse",
     "WorkerStartRequest",
@@ -63,10 +64,12 @@ fn wire_examples_round_trip() {
     for (name, example) in &fixture {
         // `<Type>@<version>`: an older peer's message, read and written as `<Type>`.
         match name.split('@').next().unwrap_or(name) {
-            "RouterInfo" => continue,
+            // The router answers it; its `info` is this adapter's `AdapterInfo`.
+            "RouterInfo" => round_trips::<AdapterInfo>(name, &example["info"]),
             "ContractVersion" => round_trips::<ContractVersion>(name, example),
             "AdapterInfoRequest" => round_trips::<AdapterInfoRequest>(name, example),
             "AdapterInfo" => round_trips::<AdapterInfo>(name, example),
+            "SealLimits" => round_trips::<SealLimits>(name, example),
             "WorkerPrepareRequest" => round_trips::<WorkerPrepareRequest>(name, example),
             "WorkerPrepareResponse" => round_trips::<WorkerPrepareResponse>(name, example),
             "WorkerStartRequest" => round_trips::<WorkerStartRequest>(name, example),

@@ -47,7 +47,9 @@ pub(crate) fn delegated() -> io::Result<PathBuf> {
     let fd = File::open(&parent).map_err(context("cannot open the delegated cgroup parent"))?;
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(fd.as_raw_fd(), s.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(context("cannot inspect the delegated cgroup parent")(
+            io::Error::last_os_error(),
+        ));
     }
     if unsafe { s.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
         return Err(unsupported("delegation is not on cgroup v2"));
