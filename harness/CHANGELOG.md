@@ -102,10 +102,13 @@
   OAuth token, `authentication_failed` or `authentication_error`, "Invalid bearer token", "run
   /login"), that its sign-in was refused, that the accounts are signed in from the apps, not in
   a Claude Code session, and that a `harness::spawn` into the same `session_id` runs it again
-  once that is done; each line of its quoted reply that repeats Claude Code's phrasing is
-  replaced the same way. provider-claude-code already words these failures so and runs the
-  turn again once by itself; this covers an older worker's records and a reply that quotes
-  them. Other harnesses' words are untouched.
+  once that is done; each line of its quoted reply that repeats Claude Code's phrasing, for
+  any of those errors, is replaced the same way. `harness::status` (so what an agent reads
+  after `harness::observe` wakes it) hands out a `claude-code` session's `result_error` and
+  `stop_reason`, and those of an iii turn on the `claude-code` provider, with the same
+  words. provider-claude-code already words these failures so and runs the turn again once by
+  itself; this covers an older worker's records and a reply that quotes them. Other
+  harnesses' and providers' words are untouched.
 - A conversation of an external harness (`claude-code`, an ACP agent) that `harness::send`
   created, or sent to, never joined the project of its working folder: the external path left
   before membership on send, so its project's account pin and `skip_permissions` were ignored

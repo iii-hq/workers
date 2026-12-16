@@ -256,23 +256,28 @@ impl Ending {
     /// /login"): its sign-ins are managed outside any session, and an agent
     /// that read them would send the person into one.
     pub(crate) fn foreign(record: &ExtTurnRecord, reply: Option<String>) -> Self {
-        let claude_code = record.worker == CLAUDE_CODE_WORKER || record.harness == CLAUDE_CODE;
+        let claude_code = ran_claude_code(record);
         let error = record
             .result_error
             .as_deref()
             .or(record.reason.as_deref())
             .filter(|_| record.status == TurnStatus::Failed)
-            .map(
-                |error| match claude_code && says_sign_in(error, SIGN_IN_ERRORS) {
-                    true => CLAUDE_CODE_SIGN_IN,
-                    false => error,
-                },
-            );
+            .map(|error| match claude_code {
+                true => without_claude_code_sign_in(error, true),
+                false => error.to_string(),
+            });
         let reply = reply.map(|reply| match claude_code {
             true => without_sign_in_lines(&reply),
             false => reply,
         });
-        Self::from_parts(&record.turn_id, record.status, None, error, reply, true)
+        Self::from_parts(
+            &record.turn_id,
+            record.status,
+            None,
+            error.as_deref(),
+            reply,
+            true,
+        )
     }
 
     fn from_parts(
@@ -310,7 +315,7 @@ impl Ending {
 }
 
 /// The harness, and the worker, that run Claude Code sub-agents.
-const CLAUDE_CODE: &str = "claude-code";
+pub(crate) const CLAUDE_CODE: &str = "claude-code";
 const CLAUDE_CODE_WORKER: &str = "provider-claude-code";
 
 /// What a Claude Code sub-agent's report says in place of Claude Code's own
@@ -336,18 +341,39 @@ const SIGN_IN_ERRORS: &[&str] = &[
 ];
 
 /// The same in a reply, where only Claude Code's own phrasing counts (a
-/// reply about a page for users who are not logged in stays as it is).
+/// reply about a page for users who are not logged in stays as it is):
+/// every kind of [`SIGN_IN_ERRORS`], the two plain ones in the form Claude
+/// Code shows them ("Not logged in · Please run /login").
 const SIGN_IN_IN_A_REPLY: &[&str] = &[
     "not logged in ·",
-    "please run /login",
+    "invalid api key ·",
     "oauth token revoked",
+    "oauth token has been revoked",
     "authentication_failed",
+    "authentication_error",
     "invalid bearer token",
+    "run /login",
 ];
 
 fn says_sign_in(text: &str, words: &[&str]) -> bool {
     let text = text.to_lowercase();
     words.iter().any(|w| text.contains(w))
+}
+
+/// Whether the claude-code harness ran `record`.
+pub(crate) fn ran_claude_code(record: &ExtTurnRecord) -> bool {
+    record.worker == CLAUDE_CODE_WORKER || record.harness == CLAUDE_CODE
+}
+
+/// A Claude Code turn's error or reason, as an agent may read it: a failed
+/// turn's Claude Code sign-in error (`failed`) in words that say where its
+/// sign-ins are managed, and any other text with each line in Claude Code's
+/// own sign-in phrasing replaced.
+pub(crate) fn without_claude_code_sign_in(text: &str, failed: bool) -> String {
+    if failed && says_sign_in(text, SIGN_IN_ERRORS) {
+        return CLAUDE_CODE_SIGN_IN.to_string();
+    }
+    without_sign_in_lines(text)
 }
 
 /// `reply` with each line that quotes Claude Code's sign-in error replaced.

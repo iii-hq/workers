@@ -663,6 +663,50 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
         .await
         .unwrap();
     assert!(!origin.to_string().contains("/login"), "{origin}");
+    // Nor what an agent reads of it with harness::status.
+    for verbose in [false, true] {
+        let status = crate::functions::status::handle(
+            &stack.deps,
+            crate::functions::status::StatusRequest {
+                session_id: child.session_id.clone(),
+                verbose,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            status.result_error.as_deref(),
+            Some(crate::child_report::CLAUDE_CODE_SIGN_IN)
+        );
+        let status = serde_json::to_string(&status).unwrap();
+        assert!(!status.contains("/login"), "{status}");
+    }
+
+    // Each of Claude Code's sign-in errors, as it shows them, quoted in a
+    // reply.
+    for quoted in [
+        "Not logged in · Please run /login",
+        "Invalid API key · Please run /login",
+        "OAuth token revoked · Please run /login",
+        "API Error: 401 OAuth token has been revoked",
+        "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}",
+        "Agent terminated early (error type authentication_failed)",
+        "Failed to authenticate. API Error: 401 Invalid bearer token",
+        "Login expired · Please run /login",
+    ] {
+        let reply = format!("Checking the page.\n{quoted}");
+        let ending = crate::child_report::Ending::foreign(&record, Some(reply));
+        let text = crate::child_report::text(&report, "s-new", &ending);
+        assert!(
+            text.contains(&format!(
+                "Checking the page.\n{}\n",
+                crate::child_report::CLAUDE_CODE_SIGN_IN
+            )),
+            "{quoted}: {text}"
+        );
+        assert!(!text.contains(quoted), "{quoted}: {text}");
+    }
 
     // A reply about a page for users who are not logged in stays as it is,
     // and another harness's words are its own.
