@@ -15,6 +15,8 @@ use std::os::fd::AsFd;
 pub(super) mod fixture;
 mod index;
 mod ledger;
+#[cfg(test)]
+pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
 use index::{RootSet, Witness};
 use ledger::Record;
@@ -63,6 +65,10 @@ pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError 
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
+/// Rev 3.6: the object at the end of `chain` is in, at or above one of `roots`.
+fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id]) -> bool {
+    roots.iter().any(|r| r.holds(chain) || r.within(chain))
+}
 /// Rev 3.6: the first run wins. Never names the other run's path or worker.
 pub(super) fn live_overlap() -> SandboxError {
     SandboxError::SourceRejected(
@@ -88,18 +94,36 @@ impl Exclusions {
             roots: vec![],
         }
     }
-    fn is_empty(&self) -> bool {
-        self.held.is_empty() && self.roots.is_empty()
-    }
     /// Rev 3.6: a build writes neither in nor above a live run's writable
-    /// folder. A missing suffix is made in `w`, never above a root.
-    fn check_roots(&self, w: &Witness, missing: bool) -> Result<(), SandboxError> {
+    /// folder, by the build path's chain. A missing suffix is made below the
+    /// chain's end, never above a root.
+    fn check_roots(&self, chain: &[index::Id], missing: bool) -> Result<(), SandboxError> {
         if self
             .roots
             .iter()
-            .any(|r| r.holds(w) || (!missing && r.within(w)))
+            .any(|r| r.holds(chain) || (!missing && r.within(chain)))
         {
             return Err(live_overlap());
+        }
+        Ok(())
+    }
+    /// Rev 3.6 when only folder runs are live: a proved containment is the
+    /// one refusal. No proof runs; a path whose chain cannot be read is no
+    /// overlap.
+    fn check_roots_only(&self, path: &Path, may_create: bool) -> Result<(), SandboxError> {
+        let mut existing = path;
+        while may_create && std::fs::symlink_metadata(existing).is_err() {
+            let Some(parent) = existing.parent() else {
+                return Ok(());
+            };
+            existing = parent;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(lineage) = File::open(existing)
+            .ok()
+            .and_then(|dir| FolderRoot::of(&dir).ok())
+        {
+            return self.check_roots(lineage.chain(), existing != path);
         }
         Ok(())
     }
@@ -128,8 +152,11 @@ impl Exclusions {
         path: &Path,
         may_create: bool,
     ) -> Result<(), SandboxError> {
-        if self.is_empty() {
-            return Ok(());
+        if self.held.is_empty() {
+            if self.roots.is_empty() {
+                return Ok(());
+            }
+            return self.check_roots_only(path, may_create);
         }
         let mut existing = path;
         if may_create {
@@ -150,7 +177,7 @@ impl Exclusions {
         }
         let (w, _) = Witness::locate(existing)?;
         self.compare(&w, existing != path)?;
-        self.check_roots(&w, existing != path)?;
+        self.check_roots(w.chain(), existing != path)?;
         if path == existing {
             self.audit(vms, &w)?;
         }
@@ -274,7 +301,7 @@ impl WorkerVms {
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
         let seals = self.build_exclusions(lock.as_ref(), key)?;
-        if !seals.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
+        if !seals.held.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
             return Err(ledger::full(
                 "build writer generations next to a sealed write",
             ));
@@ -303,7 +330,7 @@ impl WorkerVms {
             }
             Ok(scopes)
         })();
-        let scopes = if seals.is_empty() {
+        let scopes = if seals.held.is_empty() {
             scopes.ok()
         } else {
             Some(scopes?)
@@ -312,7 +339,7 @@ impl WorkerVms {
             &self.base,
             Record::new(vm_id(key), None, scopes),
             vec![],
-            seals.is_empty(),
+            seals.held.is_empty(),
         )?;
         Ok((dir, Arc::new(marker)))
     }
@@ -439,27 +466,39 @@ impl WorkerVms {
             if !writes && roots.is_empty() {
                 continue;
             }
+            // Rev 3.6, the first run wins, on a proved containment only: no
+            // writable exact file of one live run in another's writable
+            // folder; nor a live build's proved writable directory in, at or
+            // above this run's folders. An unproved footprint is no overlap.
             let seal = record.is_seal();
             let theirs = RootSet::of(record.roots()?);
-            let scopes = record.scopes()?;
-            // Rev 3.6, the first run wins: no writable exact file of one
-            // live run in another's writable folder; nor a live build's
-            // writable directory in, at or above this run's folders.
-            if batch.held.iter().any(|w| theirs.holds(w))
-                || (seal && scopes.iter().any(|w| mine.holds(w)))
-                || (!seal
-                    && scopes
-                        .iter()
-                        .any(|w| roots.iter().any(|r| r.holds(w) || r.within(w))))
+            let proved = record.proved();
+            if batch.held.iter().any(|w| theirs.holds(w.chain()))
+                || (seal && proved.iter().any(|w| mine.holds(w.chain())))
+                || (!seal && proved.iter().any(|w| holds_or_within(roots, w.chain())))
             {
                 return Err(live_overlap());
             }
             if !writes {
                 continue;
             }
-            for w in scopes {
+            for w in record.scopes()? {
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
+            }
+        }
+        // Rev 3.6: a recorded build directory in, at or above this run's
+        // folders, by its chain; one that cannot be read is no overlap.
+        #[cfg(target_os = "linux")]
+        if !roots.is_empty() {
+            let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
+            for (_, dir) in dirs {
+                let lineage = File::open(&dir)
+                    .ok()
+                    .and_then(|dir| FolderRoot::of(&dir).ok());
+                if lineage.is_some_and(|l| holds_or_within(roots, l.chain())) {
+                    return Err(live_overlap());
+                }
             }
         }
         if writes {

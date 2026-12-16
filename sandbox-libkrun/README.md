@@ -120,11 +120,14 @@ process starts.
 - **Between live runs and builds.** The first one wins. A run is refused when
   a writable exact file of it is in a live run's writable folder, or a
   writable folder of it holds a live run's writable exact file, or is in, at
-  or above a live build's writable directory. A build is refused when it
+  or above a live build's writable directory or a recorded build directory. A build is refused when it
   writes in, at or above a live run's writable folder. The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
-  no path of the other run. Writable folders of two runs may overlap, and a
-  read-only exact file may be in another run's writable folder.
+  no path of the other run. Only a containment proved by identity chains
+  refuses: a footprint that cannot be proved is no overlap, and no folder
+  run adds a proof (audit or file system list) to a build. Writable folders
+  of two runs may overlap, and a read-only exact file may be in another
+  run's writable folder.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or

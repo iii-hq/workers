@@ -958,3 +958,81 @@ fn builds_and_live_writable_folders_do_not_overlap() {
     drop(writer);
     drop(run(&p, "a", &[], &[&out.join("sub")]).unwrap());
 }
+
+/// Rev 3.6 limits: a folder-only run never refuses on an unproved
+/// footprint. It starts next to a live build whose footprint is unproved
+/// (an untrusted parent); an exact-file seal there is still refused.
+#[test]
+fn a_folder_run_starts_next_to_an_unproved_build() {
+    use crate::worker_vm::mount_claims::fixture;
+    use std::os::unix::fs::PermissionsExt;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let shared = p.roots.join("shared");
+    fixture::directory(&shared);
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let out = shared.join("out");
+    let (_, writer) = p
+        .vms
+        .claim_build_output("project", "w", &out, out.to_str().unwrap(), &[])
+        .unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+    let file = notes.join("f");
+    owner_only(&file);
+    let refused = run(&p, "b", &[(&file, false)], &[]).err().unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BuildDirRefused(m)
+            if m == "unproved or oversized writer footprint"),
+        "{refused}"
+    );
+    drop(writer);
+}
+
+/// Rev 3.6 limits: a build next to a live folder-only run takes only the
+/// containment check, no proof. With no file system on the allow list it
+/// still runs; next to a live exact-file seal the proof refuses it.
+#[test]
+fn a_build_next_to_a_folder_run_takes_no_proof() {
+    use crate::worker_vm::mount_claims::FOREIGN_FS;
+    let p = placed();
+    let claim = |key: &str, out: &Path| {
+        p.vms
+            .claim_build_output("project", key, out, out.to_str().unwrap(), &[])
+            .map(|(_, writer)| writer)
+    };
+    let a = run(&p, "a", &[], &[&p.roots.join("notes")]).unwrap();
+    FOREIGN_FS.set(true);
+    drop(claim("b", &p.roots.join("out")).unwrap());
+    FOREIGN_FS.set(false);
+    drop(a);
+    let file = p.roots.join("f");
+    owner_only(&file);
+    let seal = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    FOREIGN_FS.set(true);
+    let refused = claim("c", &p.roots.join("out2")).err().unwrap();
+    FOREIGN_FS.set(false);
+    assert!(
+        matches!(&refused, SandboxError::BuildDirRefused(m)
+            if m == "writable overlap index requires a supported local filesystem"),
+        "{refused}"
+    );
+    drop(seal);
+}
+
+/// Rev 3.6: a folder run whose writable folder holds, or is in, a recorded
+/// build directory is refused, by the directory's chain.
+#[test]
+fn a_folder_run_is_refused_around_a_recorded_build_dir() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let recorded = p.roots.join("notes").join("built");
+    fixture::directory(recorded.join("sub"));
+    fixture::directory(p.roots.join("apart"));
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(&scoped, "builder", &recorded, "build_dir", None, None)
+        .unwrap();
+    live_overlap(run(&p, "a", &[], &[&p.roots.join("notes")]), &p.host);
+    live_overlap(run(&p, "a", &[], &[&recorded.join("sub")]), &p.host);
+    drop(run(&p, "a", &[], &[&p.roots.join("apart")]).unwrap());
+}

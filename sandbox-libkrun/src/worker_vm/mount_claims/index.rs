@@ -15,7 +15,7 @@ use std::os::unix::fs::MetadataExt;
 pub(super) const LEVELS: usize = libc::PATH_MAX as usize / 2 + 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct Id {
+pub(super) struct Id {
     dev: u64,
     ino: u64,
     mount: u64,
@@ -109,6 +109,20 @@ impl Held {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: on this thread no file system is on the allow list.
+    pub(in crate::worker_vm) static FOREIGN_FS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+fn foreign_filesystem() -> bool {
+    #[cfg(test)]
+    return FOREIGN_FS.get();
+    #[cfg(not(test))]
+    false
+}
+
 fn unknown() -> SandboxError {
     refused("cannot prove a controlled, alias-free directory topology")
 }
@@ -116,6 +130,7 @@ fn unknown() -> SandboxError {
 /// Rev 3.6: a live run's writable folder root, by its identity chain (`/`
 /// first, the root last). No label and no tree audit: it is matched only by
 /// (device, inode) containment, so a bind view of the root matches too.
+/// `of` also gives the chain of a build directory, with no proof.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(in crate::worker_vm) struct FolderRoot {
@@ -158,15 +173,19 @@ impl FolderRoot {
         (1..=LEVELS).contains(&self.chain.len())
     }
 
-    /// `w` is this root or below it.
-    pub(super) fn holds(&self, w: &Witness) -> bool {
-        let root = self.chain.last();
-        root.is_some_and(|r| w.chain.iter().any(|x| same(x, r)))
+    pub(super) fn chain(&self) -> &[Id] {
+        &self.chain
     }
 
-    /// This root is `w` or below it.
-    pub(super) fn within(&self, w: &Witness) -> bool {
-        let leaf = w.chain.last();
+    /// The object at the end of `chain` is this root or below it.
+    pub(super) fn holds(&self, chain: &[Id]) -> bool {
+        let root = self.chain.last();
+        root.is_some_and(|r| chain.iter().any(|x| same(x, r)))
+    }
+
+    /// This root is the object at the end of `chain` or below it.
+    pub(super) fn within(&self, chain: &[Id]) -> bool {
+        let leaf = chain.last();
         leaf.is_some_and(|l| self.chain.iter().any(|x| same(x, l)))
     }
 }
@@ -180,9 +199,9 @@ impl RootSet {
         Self(roots.map(|r| (r.dev, r.ino)).collect())
     }
 
-    /// `w` is one of the roots or below one.
-    pub(super) fn holds(&self, w: &Witness) -> bool {
-        w.chain.iter().any(|x| self.0.contains(&(x.dev, x.ino)))
+    /// The object at the end of `chain` is one of the roots or below one.
+    pub(super) fn holds(&self, chain: &[Id]) -> bool {
+        chain.iter().any(|x| self.0.contains(&(x.dev, x.ino)))
     }
 }
 
@@ -254,6 +273,10 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
 }
 
 impl Witness {
+    pub(super) fn chain(&self) -> &[Id] {
+        &self.chain
+    }
+
     /// One regular file, a host or a placement leaf: compared by `host_rule`.
     fn by_host_rule(&self) -> bool {
         self.host || self.placement
@@ -360,6 +383,7 @@ impl Witness {
             let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
             // SAFETY: live fd and writable statfs buffer. Read only on success.
             if unsafe { libc::fstatfs(fd.as_raw_fd(), fs.as_mut_ptr()) } != 0
+                || foreign_filesystem()
                 || !matches!(
                     unsafe { fs.assume_init() }.f_type,
                     libc::TMPFS_MAGIC

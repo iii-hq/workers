@@ -84,6 +84,10 @@ impl Record {
     pub(super) fn is_seal(&self) -> bool {
         self.start.is_some()
     }
+    /// The proved scopes; none for a writer with an unproved footprint.
+    pub(super) fn proved(&self) -> &[Witness] {
+        self.scopes.as_deref().unwrap_or(&[])
+    }
     pub(super) fn roots(&self) -> Result<&[index::FolderRoot], SandboxError> {
         if (self.roots.is_empty() || self.is_seal())
             && self.roots.len() <= scope_limit()
