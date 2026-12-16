@@ -43,10 +43,6 @@ beforeEach(() => {
   )
   sent.inputs = []
   reader = null
-  let ids = 0
-  vi.spyOn(crypto, 'randomUUID').mockImplementation(
-    () => `w${++ids}` as ReturnType<typeof crypto.randomUUID>,
-  )
 })
 
 afterEach(() => {
@@ -59,12 +55,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** A window; the one opened last is the one `take` feeds. */
-async function render(first: boolean, owner: string | null = null) {
+/** A window, w1, w2, … in the order it opens; `take` feeds the last one. */
+async function render(first: boolean, owner: string | null = 'w1') {
   const root = createRoot(
     document.body.appendChild(document.createElement('div')),
   )
-  roots.push(root)
+  const me = `w${roots.push(root)}`
   let mine: TerminalReader | null = null
   await act(async () =>
     root.render(
@@ -75,6 +71,7 @@ async function render(first: boolean, owner: string | null = null) {
         rows={24}
         live
         first={first}
+        me={me}
         owner={owner}
         onReader={(r) => {
           mine = reader = r
@@ -90,7 +87,7 @@ async function render(first: boolean, owner: string | null = null) {
 async function take(
   start: number,
   text: string,
-  owner: string | null = null,
+  owner: string | null = 'w1',
   cols = 80,
   to: (TerminalReader | null)[] = [reader],
 ) {
@@ -109,6 +106,12 @@ describe('the sign-in terminal with xterm', () => {
     await render(true)
     await take(0, QUERIES)
     expect(typed().join('')).toContain('\x1b[1;1R')
+  })
+
+  it('of two windows open before the terminal starts, only its owner answers', async () => {
+    const both = [(await render(true))(), (await render(true))()]
+    await take(0, '\x1b[6n', 'w1', 80, both)
+    expect(sent.inputs).toEqual([{ data: '\x1b[1;1R' }])
   })
 
   it('a window opened on a sign-in that runs already answers nothing', async () => {
@@ -130,13 +133,13 @@ describe('the sign-in terminal with xterm', () => {
     expect(typed()).toHaveLength(1)
   })
 
-  it('a window opened later answers once the worker names it, but not the kept output', async () => {
+  it('a window opened later answers what comes next, but not the kept output', async () => {
     vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({
       cols: 100,
       rows: 24,
     })
-    await render(false, 'w9')
-    expect(sent.inputs).toEqual([{ owner: 'w1', cols: 100, rows: 24 }])
+    await render(false)
+    expect(sent.inputs).toEqual([{ cols: 100, rows: 24 }])
     await take(0, QUERIES, 'w1', 100)
     expect(typed()).toEqual([])
     await take(QUERIES.length, '\x1b[6n', 'w1', 100)
@@ -146,13 +149,12 @@ describe('the sign-in terminal with xterm', () => {
   it('of two windows on one size, the one opened last answers', async () => {
     const first = await render(true)
     await take(0, 'a', 'w1')
-    const second = await render(false, 'w1')
-    expect(sent.inputs).toEqual([{ owner: 'w1' }, { owner: 'w2' }])
+    const second = await render(false, 'w2')
     const both = [first(), second()]
     await take(0, 'a', 'w2', 80, both)
     await take(1, '\x1b[6n', 'w2', 80, both)
     // The answer of w1 would carry its claim: it does not own the terminal.
-    expect(sent.inputs.slice(2)).toEqual([{ data: '\x1b[1;2R' }])
+    expect(sent.inputs).toEqual([{ data: '\x1b[1;2R' }])
   })
 
   // A program can ask (DECSET 1004) to be told when the focus comes and goes.
@@ -187,7 +189,7 @@ describe('the sign-in terminal with xterm', () => {
     await render(true)
     await take(0, 'a')
     const bytes = new TextEncoder().encode('\x1b[6n')
-    const grid = { cols: 80, rows: 24, owner: null }
+    const grid = { cols: 80, rows: 24, owner: 'w1' }
     await act(async () => {
       reader?.take({ start: 10, bytes }, grid)
       reader?.take({ start: 20, bytes }, grid)

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use base64::Engine;
@@ -107,7 +107,7 @@ pub struct SignInState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
     /// The window that sets the terminal's size and answers its program's
-    /// queries, from the first `input` that names one to the end.
+    /// queries: the last one that a `start`, `choose` or `input` named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// In `waiting` and `failed`, and any output `status` was asked for.
@@ -190,6 +190,8 @@ struct Record {
     /// Of the entry it started with.
     fingerprint: String,
     state: watch::Receiver<SignInState>,
+    /// Weak: the state closes with its task.
+    tx: Weak<watch::Sender<SignInState>>,
     screen: watch::Receiver<Screen>,
     end: mpsc::UnboundedSender<End>,
     input: mpsc::UnboundedSender<Input>,
@@ -296,6 +298,29 @@ impl SignIns {
     }
 }
 
+fn check_owner(owner: &Option<String>) -> Result<(), String> {
+    let fits = |o: &String| (1..=MAX_OWNER_BYTES).contains(&o.len());
+    let all = owner.as_ref().is_none_or(fits);
+    all.then_some(()).ok_or(NOT_AN_OWNER.into())
+}
+
+impl Record {
+    /// Gives the terminal, open or to come, to the window `owner`.
+    fn give(&self, owner: Option<String>) {
+        let (Some(owner), Some(tx)) = (owner, self.tx.upgrade()) else {
+            return;
+        };
+        tx.send_if_modified(|s| {
+            let new = !s.state.ended() && s.owner.as_ref() != Some(&owner);
+            if new {
+                s.owner = Some(owner);
+                s.version += 1;
+            }
+            new
+        });
+    }
+}
+
 /// The state once it ended; one whose task is gone is as it was left.
 async fn ended(mut state: watch::Receiver<SignInState>) -> SignInState {
     let _ = state.wait_for(|s| s.state.ended()).await;
@@ -316,8 +341,14 @@ fn to(tx: &watch::Sender<SignInState>, phase: Phase, fill: impl FnOnce(&mut Sign
 }
 
 impl Manager {
-    /// Starts a sign-in of `key`, or gives the one that runs for it.
-    pub async fn sign_in_start(self: &Arc<Self>, key: &str) -> Result<SignInState, String> {
+    /// Starts a sign-in of `key`, or gives the one that runs for it. Its
+    /// terminal is the window `owner`'s from now on.
+    pub async fn sign_in_start(
+        self: &Arc<Self>,
+        key: &str,
+        owner: Option<String>,
+    ) -> Result<SignInState, String> {
+        check_owner(&owner)?;
         let mut records = self.sign_ins.records();
         // Under the lock `shutdown` ends them all with.
         if self.is_closing() {
@@ -329,6 +360,7 @@ impl Manager {
             .values()
             .find(|r| r.agent == key && !r.state.borrow().state.ended())
         {
+            running.give(owner);
             return Ok(running.state.borrow().clone());
         }
         if self.sign_ins.signing_out().contains(key) {
@@ -348,9 +380,10 @@ impl Manager {
             other_ways: false,
             cols: None,
             rows: None,
-            owner: None,
+            owner,
             secret: None,
         });
+        let tx = Arc::new(tx);
         let (screen_tx, screen) = watch::channel(Screen::default());
         let (end, ends) = mpsc::unbounded_channel();
         let (input, typed) = mpsc::unbounded_channel();
@@ -362,6 +395,7 @@ impl Manager {
                 agent: key.to_string(),
                 fingerprint: entry.fingerprint(),
                 state: rx,
+                tx: Arc::downgrade(&tx),
                 screen,
                 end,
                 input,
@@ -379,7 +413,14 @@ impl Manager {
     }
 
     /// Picks the method of a sign-in in `choose`; gives its state after that.
-    pub async fn sign_in_choose(&self, id: &str, method: &str) -> Result<SignInState, String> {
+    /// Its terminal is the window `owner`'s from now on.
+    pub async fn sign_in_choose(
+        &self,
+        id: &str,
+        method: &str,
+        owner: Option<String>,
+    ) -> Result<SignInState, String> {
+        check_owner(&owner)?;
         let mut state = {
             let mut records = self.sign_ins.records();
             let record = records.get_mut(id).ok_or(OVER)?;
@@ -392,6 +433,7 @@ impl Manager {
                     let _ = choice.send(method.to_string());
                 }
             }
+            record.give(owner);
             record.state.clone()
         };
         let _ = state.wait_for(|s| s.state != Phase::Choose).await;
@@ -458,12 +500,7 @@ impl Manager {
         if data.as_ref().is_some_and(|d| d.len() > MAX_INPUT_BYTES) {
             return Err(TOO_MUCH.into());
         }
-        if owner
-            .as_ref()
-            .is_some_and(|o| !(1..=MAX_OWNER_BYTES).contains(&o.len()))
-        {
-            return Err(NOT_AN_OWNER.into());
-        }
+        check_owner(&owner)?;
         let typed = match data.filter(|d| !d.is_empty()) {
             Some(data) => {
                 let waiting = record.waiting.clone();
@@ -527,7 +564,7 @@ async fn run(
     manager: Arc<Manager>,
     entry: AgentEntry,
     id: String,
-    tx: watch::Sender<SignInState>,
+    tx: Arc<watch::Sender<SignInState>>,
     mut pty: Pty,
     mut ends: mpsc::UnboundedReceiver<End>,
     chosen: oneshot::Receiver<String>,
@@ -1343,6 +1380,7 @@ mod tests {
                 agent: "a".into(),
                 fingerprint: fingerprint.into(),
                 state,
+                tx: Weak::new(),
                 screen: watch::channel(Screen::default()).1,
                 end,
                 input: mpsc::unbounded_channel().0,

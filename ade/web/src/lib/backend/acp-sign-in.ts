@@ -48,7 +48,7 @@ export interface AcpSignInState {
   rows: number | null
   /**
    * The window that owns the terminal: it sets the size and answers the
-   * program's queries. Null until a window takes it.
+   * program's queries. Null when none was named yet.
    */
   owner: string | null
   output: AcpTerminalOutput | null
@@ -200,17 +200,23 @@ export async function listAcpAgents(): Promise<AcpAgentRow[]> {
   return Array.isArray(agents) ? agents.map(parseRow) : []
 }
 
-/** The sign-in that runs for `agent`, or a new one. */
-export async function startAcpSignIn(agent: string): Promise<AcpSignInState> {
-  return parseState(await signInCall('acp-client::sign_in::start', { agent }))
+/** The sign-in that runs for `agent`, or a new one, its terminal owned by the window `owner`. */
+export async function startAcpSignIn(
+  agent: string,
+  owner: string,
+): Promise<AcpSignInState> {
+  return parseState(
+    await signInCall('acp-client::sign_in::start', { agent, owner }),
+  )
 }
 
 export async function chooseAcpSignIn(
   id: string,
   method: string,
+  owner: string,
 ): Promise<AcpSignInState> {
   return parseState(
-    await signInCall('acp-client::sign_in::choose', { id, method }),
+    await signInCall('acp-client::sign_in::choose', { id, method, owner }),
   )
 }
 

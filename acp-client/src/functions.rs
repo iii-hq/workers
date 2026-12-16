@@ -41,6 +41,14 @@ pub struct ProbeRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct StartRequest {
+    /// The key of the agent's entry.
+    pub agent: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SignInRequest {
     /// The sign-in's id.
     pub id: String,
@@ -52,6 +60,8 @@ pub struct ChooseRequest {
     pub id: String,
     /// The id of one of the methods its state lists.
     pub method: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -318,12 +328,15 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
     let m = manager.clone();
     iii.register_function(
         SIGN_IN_START,
-        RegisterFunction::new_async(move |request: ProbeRequest| {
+        RegisterFunction::new_async(move |request: StartRequest| {
             let m = m.clone();
-            async move { m.sign_in_start(&request.agent).await.map_err(Error::Handler) }
+            async move {
+                let state = m.sign_in_start(&request.agent, request.owner).await;
+                state.map_err(Error::Handler)
+            }
         })
         .description(
-            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner (from input) handles; its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner handles (the last one that start, choose or input named); its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
         )
         .metadata(internal())
         .observable(false),
@@ -334,8 +347,8 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: ChooseRequest| {
             let m = m.clone();
             async move {
-                let state = m.sign_in_choose(&request.id, &request.method).await;
-                state.map_err(Error::Handler)
+                let state = m.sign_in_choose(&request.id, &request.method, request.owner);
+                state.await.map_err(Error::Handler)
             }
         })
         .description("Pick the method of a sign-in in state choose; answers its state after that.")

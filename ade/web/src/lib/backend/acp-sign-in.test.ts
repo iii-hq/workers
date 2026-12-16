@@ -38,14 +38,18 @@ describe('the sign-in functions', () => {
   // A lost answer must not hold the window for the default 5 minutes.
   it('call each function with its payload, and the sign-in ones with a short timeout', async () => {
     call.mockResolvedValue(wire)
-    await startAcpSignIn('codex')
-    await chooseAcpSignIn('s1', 'device')
+    await startAcpSignIn('codex', 'w1')
+    await chooseAcpSignIn('s1', 'device', 'w2')
     await acpSignInStatus('s1', 3)
     await cancelAcpSignIn('s1')
     const short = { timeoutMs: 35_000 }
     expect(call.mock.calls).toEqual([
-      ['acp-client::sign_in::start', { agent: 'codex' }, short],
-      ['acp-client::sign_in::choose', { id: 's1', method: 'device' }, short],
+      ['acp-client::sign_in::start', { agent: 'codex', owner: 'w1' }, short],
+      [
+        'acp-client::sign_in::choose',
+        { id: 's1', method: 'device', owner: 'w2' },
+        short,
+      ],
       ['acp-client::sign_in::status', { id: 's1', version: 3 }, short],
       ['acp-client::sign_in::cancel', { id: 's1' }, short],
     ])
@@ -84,7 +88,7 @@ describe('the sign-in functions', () => {
         { name: 'No id' },
       ],
     })
-    expect(await startAcpSignIn('codex')).toEqual({
+    expect(await startAcpSignIn('codex', 'w1')).toEqual({
       id: 's1',
       agent: 'codex',
       state: 'choose',

@@ -13,7 +13,6 @@ import {
   webLink,
 } from '@/lib/backend/acp-sign-in'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { mintId } from '@/lib/session-id'
 
 export interface TerminalReader {
   /** The position after the last byte shown. */
@@ -59,6 +58,7 @@ export default function AcpSignInTerminal({
   rows,
   live,
   first,
+  me,
   owner,
   onReader,
   onLeave,
@@ -70,8 +70,10 @@ export default function AcpSignInTerminal({
   rows: number
   /** False once the command ended: nothing is sent any more. */
   live: boolean
-  /** This window saw the sign-in begin, so it answers the program until a window owns the terminal. */
+  /** This window saw the sign-in begin, so all its output is new to it. */
   first: boolean
+  /** This window, as `owner` names it. */
+  me: string
   /** The window that owns the terminal, as the worker last said. */
   owner: string | null
   onReader: (reader: TerminalReader | null) => void
@@ -122,8 +124,6 @@ export default function AcpSignInTerminal({
     const region = el.querySelector('.live-region')
     region?.setAttribute('aria-live', 'off')
 
-    /** This window, as the worker's `owner` names it. */
-    const me = mintId('')
     let offset = 0
     let sending = false
     let typed = ''
@@ -213,7 +213,7 @@ export default function AcpSignInTerminal({
 
     const entered = () => {
       // xterm's own report came before the claim and was not sent.
-      if (!answers() && t.modes.sendFocusMode) typed += '\x1b[I'
+      if (!mine() && t.modes.sendFocusMode) typed += '\x1b[I'
       claim()
       if (!region) return
       region.textContent = ''
@@ -240,16 +240,16 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    // Only the owner answers queries (before there is one, the window that saw
-    // the sign-in begin), and not for old output: else every window types its
-    // answers. A modified F3 in another window is lost with them.
-    const answers = () => (owner ? mine() : now.current.first)
+    // Only the owner answers queries, and not for old output: else every window
+    // types its answers. A modified F3 in another window is lost with them.
     const data = t.onData((d) => {
-      if (!ANSWER.test(d) || (answers() && !quiet)) type.current(d)
+      if (!ANSWER.test(d) || (mine() && !quiet)) type.current(d)
     })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)
-    claim()
+    // No claim: the worker named the window that was opened last, before the
+    // program asked anything. A second claim here lets two windows answer.
+    boxChanged()
 
     now.current.onReader({
       offset: () => offset,

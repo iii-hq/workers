@@ -30,6 +30,7 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { mintId } from '@/lib/session-id'
 import { cn } from '@/lib/utils'
 import type { TerminalReader } from './AcpSignInTerminal'
 
@@ -114,7 +115,9 @@ export function AcpSignInDialog({
   /** Where F6 and the first focus go while the terminal shows. */
   const leaveRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
-  /** The sign-in this window saw before its terminal: it answers the program. */
+  /** This window, as a terminal's `owner` names it: new with each sign-in it reads. */
+  const [me, setMe] = useState('')
+  /** The sign-in this window saw before its terminal: all its output is new. */
   const [begun, setBegun] = useState<string | null>(null)
   const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
   const ids = useId()
@@ -144,8 +147,10 @@ export function AcpSignInDialog({
   const begin = async (agent: string) => {
     const run = ++runRef.current
     const live = () => run === runRef.current
+    const owner = mintId('')
     wakeRef.current?.()
     currentRef.current = null
+    setMe(owner)
     setView({ kind: 'starting' })
     setChosen(null)
     setBegun(null)
@@ -155,7 +160,7 @@ export function AcpSignInDialog({
     await cancellingRef.current
     if (!live()) return
     try {
-      show(run, await startAcpSignIn(agent))
+      show(run, await startAcpSignIn(agent, owner))
     } catch (err) {
       if (live()) setView({ kind: 'error', message: errText(err) })
       return
@@ -299,7 +304,7 @@ export function AcpSignInDialog({
     setBusy(true)
     setChooseError(null)
     try {
-      show(run, await chooseAcpSignIn(current.id, method))
+      show(run, await chooseAcpSignIn(current.id, method, me))
     } catch (err) {
       if (run === runRef.current) setChooseError(errText(err))
     } finally {
@@ -532,6 +537,7 @@ export function AcpSignInDialog({
                     name={name}
                     cols={terminal.cols}
                     rows={terminal.rows}
+                    me={me}
                     owner={terminal.owner}
                     live={phase === 'terminal'}
                     first={phase === 'terminal' && begun === terminal.id}

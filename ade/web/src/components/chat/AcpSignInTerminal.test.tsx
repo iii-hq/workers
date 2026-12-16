@@ -141,11 +141,6 @@ beforeEach(() => {
   committed = null
   xterm.fit.proposal = { cols: 80, rows: 24 }
   xterm.links.handler = null
-  // Each window is w1, w2, … in the order it opens.
-  let ids = 0
-  vi.spyOn(crypto, 'randomUUID').mockImplementation(
-    () => `w${++ids}` as ReturnType<typeof crypto.randomUUID>,
-  )
 })
 
 afterEach(() => {
@@ -172,7 +167,8 @@ async function render(over: Partial<Props> = {}) {
     rows: 24,
     live: true,
     first: false,
-    // The worker names this window: it opened before.
+    me: 'w1',
+    // The worker names this window: it was opened last.
     owner: 'w1',
     onReader: (r) => {
       reader = r
@@ -252,10 +248,9 @@ describe('the sign-in terminal', () => {
   // A window that only watches must not take the terminal.
   it('a repaint after a gap takes nothing', async () => {
     await render({ owner: 'w9' })
-    await answerInput()
     await take(0, 3, 80, 24, 'w9')
     await take(10, 12, 80, 24, 'w9')
-    expect(inputs()).toEqual([{ owner: 'w1' }, { cols: 80, rows: 24 }])
+    expect(inputs()).toEqual([{ cols: 80, rows: 24 }])
   })
 
   it('what_is_typed_meanwhile_goes_in_one_next_call', async () => {
@@ -301,18 +296,19 @@ describe('the sign-in terminal', () => {
     },
   )
 
-  it.each([
-    [
-      { cols: 100, rows: 30 },
-      { owner: 'w1', cols: 100, rows: 30 },
-    ],
-    // Two windows of one size: else both answer the program.
-    [{ cols: 80, rows: 24 }, { owner: 'w1' }],
-  ])('takes the terminal when it opens on a box of %o', async (box, input) => {
-    xterm.fit.proposal = box
-    await render({ owner: 'w9' })
-    expect(inputs()).toEqual([input])
-  })
+  // The worker named the window that was opened last: the person is there.
+  it.each([true, false])(
+    'leaves the terminal to its owner until the person types (first: %s)',
+    async (first) => {
+      xterm.fit.proposal = { cols: 100, rows: 30 }
+      await render({ first, owner: 'w9' })
+      expect(inputs()).toEqual([])
+      await type('a')
+      expect(inputs()).toEqual([
+        { data: 'a', cols: 100, rows: 30, owner: 'w1' },
+      ])
+    },
+  )
 
   it('sends no size once another window took the terminal, until the person types', async () => {
     xterm.fit.proposal = { cols: 100, rows: 30 }
@@ -365,6 +361,7 @@ describe('the sign-in terminal', () => {
 
   it('a stale state that still names the other owner does not cancel its claim', async () => {
     await render({ owner: 'w9' })
+    await act(async () => box().dispatchEvent(new FocusEvent('focusin')))
     await type('x')
     await take(0, 3, 80, 24, 'w9')
     await answerInput()

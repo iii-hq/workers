@@ -228,7 +228,10 @@ describe('signing in to an ACP agent', () => {
   it('says it starts the agent, and asks for the state from there', async () => {
     calls.startAcpSignIn.mockReturnValue(new Promise(() => undefined))
     await render()
-    expect(calls.startAcpSignIn).toHaveBeenCalledWith('codex')
+    expect(calls.startAcpSignIn).toHaveBeenCalledWith(
+      'codex',
+      expect.any(String),
+    )
     expect(text()).toContain('Sign in to Codex')
     expect(statusLines()).toContain('Starting Codex…')
   })
@@ -261,7 +264,11 @@ describe('signing in to an ACP agent', () => {
     ])
     await act(async () => (radios[1] as HTMLElement).click())
     await act(async () => button('Continue')?.click())
-    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith('s1', 'browser')
+    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith(
+      's1',
+      'browser',
+      calls.startAcpSignIn.mock.calls[0][1],
+    )
     expect(text()).toContain('Waiting for Codex…')
     expect(dialog().contains(document.activeElement)).toBe(true)
   })
@@ -311,7 +318,11 @@ describe('signing in to an ACP agent', () => {
     )
     expect(dialog().querySelector('[role="radio"]')).toBeNull()
     await act(async () => button('Continue')?.click())
-    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith('s1', 'login')
+    expect(calls.chooseAcpSignIn).toHaveBeenCalledWith(
+      's1',
+      'login',
+      expect.any(String),
+    )
   })
 
   it('shows the link and its code, and opens nothing by itself', async () => {
@@ -754,6 +765,8 @@ describe('signing in to an ACP agent', () => {
     await render()
     await answer({ ...term, version: 3 })
     expect(terminal()?.dataset.first).toBe('true')
+    // Else the worker's owner is no window, and the program gets no answer.
+    expect(view.props?.me).toBe(calls.startAcpSignIn.mock.calls[0][1])
   })
 
   it('opened again on Sign in, the same window no longer counts as the first', async () => {
