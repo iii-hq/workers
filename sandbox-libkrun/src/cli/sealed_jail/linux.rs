@@ -250,15 +250,13 @@ fn run(
     } else {
         cmd.arg("-");
     }
-    // R3: one folders stage, then one files stage.
-    if let Some(served) = &served {
-        let modes: Vec<_> = served
-            .files
-            .iter()
-            .flat_map(|view| view.slots.iter().map(|s| s.read_only))
-            .collect();
-        // TODO(integration): `frame::view_args(plan.folders.len(), modes.len())` (A, R3).
-        cmd.args(frame::view_args(plan.folders.len(), &modes));
+    // R3: one folders stage, then one files stage, counts only. PID 1 takes
+    // each entry's mode from the gate plan.
+    if served.is_some() {
+        cmd.args(frame::view_args(
+            plan.folders.len(),
+            plan.mediated_files.len(),
+        ));
     }
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();

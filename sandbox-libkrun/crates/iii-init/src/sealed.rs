@@ -169,7 +169,7 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
         until: Instant::now() + TIMEOUT,
         received: false,
     };
-    let released = install_and_wait(stream, id, mounts::install, || {
+    let released = install_and_wait(stream, id, mounts::install_all, || {
         if std::env::var("III_BLOCK_ROOT_UPPER").as_deref() != Ok("tmpfs") {
             return Err((
                 InstallRefusal::Workspace,
@@ -192,11 +192,11 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
 fn install_and_wait<S: Read + Write, T>(
     stream: S,
     id: &str,
-    mut install: impl FnMut(&MountSpec) -> io::Result<()>,
+    install: impl FnOnce(&[MountSpec]) -> io::Result<()>,
     prepare: impl FnOnce() -> Result<T, (InstallRefusal, InitError)>,
 ) -> Result<T, InitError> {
     let gate = GuestGate::receive(stream, id).map_err(InitError::Sealed)?;
-    if let Err(error) = gate.mounts().iter().try_for_each(&mut install) {
+    if let Err(error) = install(gate.mounts()) {
         let _ = gate.refuse(InstallRefusal::Mount);
         return Err(InitError::Sealed(error));
     }
