@@ -115,6 +115,8 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     fs::create_dir_all(a.join("x/y/z")).unwrap();
     fs::create_dir(&b).unwrap();
     fs::write(a.join("x/y/z/deep"), b"deep").unwrap();
+    fs::set_permissions(a.join("x/y/z/deep"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(b.join("top"), b"b").unwrap();
     for i in 0..500 {
         fs::write(a.join(format!("f{i:03}-{}", "n".repeat(200))), [i as u8]).unwrap();
@@ -136,7 +138,10 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     assert_eq!(errno(lookup(&v, TOP, "2")), libc::ENOENT);
 
     let root = walk(&v, "0").unwrap();
-    assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o222, 0);
+    // The host modes, write bits too (rev 3.6b); the proxy refuses writes.
+    assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o7777, 0o755);
+    let (s, _) = v.getattr(CTX, deep, None).unwrap();
+    assert_eq!(s.st_mode & 0o7777, 0o644);
     let w = v.open(CTX, deep, false, libc::O_WRONLY as u32);
     assert_eq!(errno(w), libc::EROFS);
     let t = v.open(CTX, deep, false, (libc::O_RDONLY | libc::O_TRUNC) as u32);

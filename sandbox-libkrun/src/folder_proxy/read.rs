@@ -43,7 +43,7 @@ pub(super) fn lookup(t: &Tree, parent: u64, name: &[u8]) -> Result<Reply, Errno>
     if parent == TOP {
         let node = entry(t, name).ok_or(errno::HIDDEN)?;
         let w = t.walk(node)?;
-        return Ok(Reply::Entry(t.attr(node, w.folder, &w.object)?));
+        return Ok(Reply::Entry(t.attr(node, &w.object)?));
     }
     let w = t.walk(parent)?;
     let fd = t.admit(&w.object, name)?.ok_or(libc::ENOENT)?;
@@ -55,12 +55,12 @@ pub(super) fn getattr(t: &Tree, node: u64) -> Result<Reply, Errno> {
         return Ok(Reply::Attr(top()));
     }
     match t.walk(node) {
-        Ok(w) => Ok(Reply::Attr(t.attr(node, w.folder, &w.object)?)),
+        Ok(w) => Ok(Reply::Attr(t.attr(node, &w.object)?)),
         // Unlinked or renamed over by the worker, still open: its fd (the
         // view sends no handle).
         Err(errno::STALE) => {
-            let (folder, fd) = t.detached(node, false)?.ok_or(errno::STALE)?;
-            Ok(Reply::Attr(t.attr(node, folder, &fd)?))
+            let (_, fd) = t.detached(node, false)?.ok_or(errno::STALE)?;
+            Ok(Reply::Attr(t.attr(node, &fd)?))
         }
         Err(e) => Err(e),
     }

@@ -344,7 +344,7 @@ impl Tree {
                 n
             }
         };
-        Ok(self.policy(node, folder, &st))
+        Ok(self.policy(node, &st))
     }
 
     /// FORGET: `count` fewer lookups. At 0, with no child recorded, the
@@ -517,17 +517,16 @@ impl Tree {
         Ok(self.roots[r.folder].folder)
     }
 
-    /// The policy's attributes of an object in `folder` (set-ID bits
-    /// cleared; write bits cleared in a read-only folder).
-    pub(super) fn attr(&self, node: u64, folder: Folder, fd: &OwnedFd) -> Result<Attr, Errno> {
-        Ok(self.policy(node, folder, &sys::stat(fd.as_fd())?))
+    /// The policy's attributes of an object (set-ID bits
+    /// cleared). A read-only folder shows the host's write bits too (rev
+    /// 3.6b): a mode-checking kernel then answers a write with the mount's
+    /// EROFS, not EACCES; the ro mount and the proxy refuse every write.
+    pub(super) fn attr(&self, node: u64, fd: &OwnedFd) -> Result<Attr, Errno> {
+        Ok(self.policy(node, &sys::stat(fd.as_fd())?))
     }
 
-    fn policy(&self, node: u64, folder: Folder, st: &Stat) -> Attr {
-        let mut mode = st.mode & !(libc::S_ISUID | libc::S_ISGID);
-        if folder.read_only {
-            mode &= !0o222;
-        }
+    fn policy(&self, node: u64, st: &Stat) -> Attr {
+        let mode = st.mode & !(libc::S_ISUID | libc::S_ISGID);
         Attr {
             node,
             size: st.size,

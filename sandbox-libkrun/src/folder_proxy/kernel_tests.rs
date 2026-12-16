@@ -321,3 +321,61 @@ fn the_reported_owner_gets_the_owner_bits() {
         served.join().unwrap().unwrap();
     }
 }
+
+/// Rev 3.6b: a read-only folder shows the host mode, write bits too, so a
+/// mode-checking kernel lets the owner's write reach the mount's or the
+/// proxy's EROFS (not EACCES). With the `ro` mount flag the kernel refuses
+/// first; on a `rw` mount the proxy does. A host file that is really 0444
+/// stays EACCES where the kernel checks the mode first.
+#[test]
+#[ignore]
+fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    let truncate = |p: &Path| {
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid C path.
+        if unsafe { libc::truncate(c.as_ptr(), 0) } == 0 {
+            None
+        } else {
+            Some(io::Error::last_os_error().raw_os_error().unwrap())
+        }
+    };
+    let write_open = |p: &Path| errno(OpenOptions::new().write(true).open(p));
+    for (options, locked) in [
+        ("ro,nosuid,nodev,noexec,default_permissions", libc::EROFS),
+        ("rw,nosuid,nodev,noexec,default_permissions", libc::EACCES),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ro, mnt) = (dir.path().join("ro"), dir.path().join("mnt"));
+        fs::create_dir(&ro).unwrap();
+        fs::create_dir(&mnt).unwrap();
+        open_to_all(&ro, 0o755);
+        fs::write(ro.join("f"), b"data").unwrap();
+        open_to_all(&ro.join("f"), 0o644);
+        fs::write(ro.join("g"), b"lock").unwrap();
+        open_to_all(&ro.join("g"), 0o444);
+
+        let (view, manager, served) = proxy(&[(&ro, true)]);
+        let fs = TreeViewFs::new(view).unwrap().owned_by(me.0, me.1);
+        let (mut mount, device) = FuseMount::new(&mnt, options);
+        let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+        let top = mnt.join("0");
+
+        let shown = fs::metadata(top.join("f")).unwrap().mode() & 0o7777;
+        assert_eq!(shown, 0o644, "{options}");
+        assert_eq!(fs::metadata(&top).unwrap().mode() & 0o7777, 0o755);
+        assert_eq!(fs::read(top.join("f")).unwrap(), b"data");
+        assert_eq!(truncate(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("g")), Some(locked), "{options}");
+        assert_eq!(fs::read(ro.join("f")).unwrap(), b"data");
+
+        mount.unmount();
+        kernel.join().unwrap().unwrap();
+        drop(manager);
+        served.join().unwrap().unwrap();
+    }
+}

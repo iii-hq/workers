@@ -346,7 +346,7 @@ pub(super) fn setattr(
             utimes(fd.as_fd(), valid, atime, mtime)?;
         }
     }
-    Ok(Reply::Attr(t.attr(node, folder, fd)?))
+    Ok(Reply::Attr(t.attr(node, fd)?))
 }
 
 /// What SETATTR acts on: the walked node, or a detached fd of it.

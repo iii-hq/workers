@@ -200,7 +200,6 @@ fn three_hundred_roots_in_two_messages_serve_then_drain_on_revoke() {
         ) else {
             panic!()
         };
-        assert_eq!(root.mode & 0o200 == 0, j % 2 == 0, "folder {j} mode");
         let Reply::Entry(n) = call(
             &mut view,
             3,
@@ -211,6 +210,17 @@ fn three_hundred_roots_in_two_messages_serve_then_drain_on_revoke() {
         ) else {
             panic!()
         };
+        // The mode shows the host's (rev 3.6b): a write open tells the folder.
+        let write = Request::Open {
+            node: n.node,
+            flags: libc::O_WRONLY as u32,
+        };
+        let opened = try_call(&mut view, 6, &write);
+        if j % 2 == 0 {
+            assert_eq!(opened, Err(libc::EROFS), "folder {j} is read-only");
+        } else {
+            assert!(opened.is_ok(), "folder {j} is writable");
+        }
         let Reply::Handle(h) = call(
             &mut view,
             4,

@@ -611,8 +611,13 @@ fn every_mutation_in_a_read_only_folder_is_erofs() {
     for flags in [WR, RDWR, RDONLY | TRUNC] {
         assert_eq!(open(&e.t, file, flags), Err(libc::EROFS));
     }
-    // Not mutations: a getattr-only setattr and fsync.
-    assert_eq!(attr(setattr(&e.t, file, 0, 0, 0, NOW, NOW)).mode & 0o222, 0);
+    // Not mutations: a getattr-only setattr (the host mode, rev 3.6b) and
+    // fsync.
+    let host_mode = mode(&e.ro.join("file"));
+    assert_eq!(
+        attr(setattr(&e.t, file, 0, 0, 0, NOW, NOW)).mode & 0o7777,
+        host_mode
+    );
     assert_eq!(fsync(&e.t, h, true), Ok(Reply::Empty));
     assert_eq!(fs::read(e.ro.join("file")).unwrap(), b"ro data");
     assert!(e.ro.join("dir").is_dir() && !e.ro.join("new").exists());
