@@ -36,23 +36,14 @@ pub(super) fn mount(
 }
 fn attach(src: &str, dst: &Path, flags: libc::c_ulong) -> io::Result<()> {
     mount(src, dst, None, libc::MS_BIND, None)?;
-    let held = view::at("bind attributes", held(dst))?;
+    let held = view::at("bind attributes", statvfs(dst))?;
     view::at(
         "bind remount",
-        mount(
-            "none",
-            dst,
-            None,
-            libc::MS_BIND | libc::MS_REMOUNT | flags | held,
-            None,
-        ),
+        mount("none", dst, None, remount(flags, held), None),
     )
 }
 
-/// A bind of a host mount keeps its flags. In a user namespace the kernel
-/// locks the noexec and atime flags of a mount copied from the host: a
-/// remount that would change them fails with EPERM. Keep them as they are.
-fn held(p: &Path) -> io::Result<libc::c_ulong> {
+fn statvfs(p: &Path) -> io::Result<libc::c_ulong> {
     let p = CString::new(p.as_os_str().as_bytes())?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: a valid path and a pointer to one statvfs.
@@ -60,26 +51,18 @@ fn held(p: &Path) -> io::Result<libc::c_ulong> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: statvfs succeeded and filled it.
-    Ok(kept(unsafe { s.assume_init() }.f_flag))
+    Ok(unsafe { s.assume_init() }.f_flag)
 }
-/// The kernel's value; libc has no `ST_RELATIME` for musl.
-const ST_RELATIME: libc::c_ulong = 0x1000;
-fn kept(st: libc::c_ulong) -> libc::c_ulong {
-    let mut ms = 0;
-    for (s, m) in [
-        (libc::ST_NOEXEC, libc::MS_NOEXEC),
-        (libc::ST_NOATIME, libc::MS_NOATIME),
-        (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
-    ] {
-        if st & s != 0 {
-            ms |= m;
-        }
-    }
-    // With no atime flag, a remount means relatime.
-    if st & (libc::ST_NOATIME | ST_RELATIME) == 0 {
-        ms |= libc::MS_STRICTATIME;
-    }
-    ms
+/// In a user namespace the kernel locks noexec on a mount copied from the
+/// host: a remount that clears it fails with EPERM. Keep it. With no atime
+/// flag, a remount keeps the bind's (also locked) atime mode.
+fn remount(flags: libc::c_ulong, held: libc::c_ulong) -> libc::c_ulong {
+    let noexec = if held & libc::ST_NOEXEC != 0 {
+        libc::MS_NOEXEC
+    } else {
+        0
+    };
+    libc::MS_BIND | libc::MS_REMOUNT | flags | noexec
 }
 
 // No workload runs yet. Every ancestor is a real directory in the private
@@ -300,21 +283,31 @@ mod tests {
         }
     }
     #[test]
-    fn a_bind_remount_keeps_the_locked_host_flags() {
-        let relatime = ST_RELATIME | libc::ST_NOSUID;
-        assert_eq!(kept(relatime), 0);
-        assert_eq!(kept(relatime | libc::ST_NOEXEC), libc::MS_NOEXEC);
-        assert_eq!(kept(libc::ST_NOATIME), libc::MS_NOATIME);
-        assert_eq!(kept(relatime | libc::ST_NODIRATIME), libc::MS_NODIRATIME);
-        assert_eq!(kept(0), libc::MS_STRICTATIME);
-        // A real mount: its own atime mode comes back unchanged.
-        let here = held(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    fn a_bind_remount_keeps_a_locked_host_noexec() {
+        let base = libc::MS_BIND | libc::MS_REMOUNT;
+        let atime =
+            libc::MS_NOATIME | libc::MS_NODIRATIME | libc::MS_RELATIME | libc::MS_STRICTATIME;
+        for flags in [
+            SAFE | libc::MS_RDONLY,
+            SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
+            view::FLAGS,
+        ] {
+            for held in [0, libc::ST_NOSUID | libc::ST_NODEV, libc::ST_NOATIME] {
+                // Never weaker than asked; atime stays the bind's own.
+                assert_eq!(remount(flags, held), base | flags);
+                assert_eq!(remount(flags, held) & atime, 0);
+                assert_eq!(
+                    remount(flags, held | libc::ST_NOEXEC),
+                    base | flags | libc::MS_NOEXEC
+                );
+            }
+        }
+        // The raw call agrees with nix on a real mount.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let st = nix::sys::statvfs::statvfs(dir).unwrap();
         assert_eq!(
-            here & !(libc::MS_NOEXEC
-                | libc::MS_NOATIME
-                | libc::MS_NODIRATIME
-                | libc::MS_STRICTATIME),
-            0
+            statvfs(dir).unwrap() & libc::ST_NOEXEC != 0,
+            st.flags().contains(nix::sys::statvfs::FsFlags::ST_NOEXEC)
         );
     }
     #[test]

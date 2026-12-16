@@ -24,7 +24,7 @@ use iii_supervisor::sealed_gate::{HostGate, MountSpec};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use std::{
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     net::ToSocketAddrs,
     os::{
         fd::{AsRawFd, OwnedFd},
@@ -60,9 +60,11 @@ pub(super) async fn install(
             let error = result
                 .err()
                 .unwrap_or_else(|| io::Error::other("missing jail installation"));
-            // The manager gets only a failure code; this one line is for the
-            // operator's log.
-            eprintln!(
+            // The manager gets only a failure code. This one line goes to the
+            // boot owner's stderr: the worker's console log. Not `eprintln!`,
+            // which panics on a closed pipe and would lose the typed failure.
+            let _ = writeln!(
+                io::stderr(),
                 "iii jail: install failed: {}",
                 error.to_string().replace('\n', " / ")
             );

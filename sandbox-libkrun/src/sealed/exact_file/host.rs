@@ -58,11 +58,12 @@ impl Channels {
             }
         }
     }
-    /// One line for the operator's log when the peer is lost (not after a
-    /// revoke, nor after the peer's own proof of an orderly end).
+    /// One stderr line when the peer is lost (not after a revoke, nor after
+    /// the peer's own proof of an orderly end). Not `eprintln!`: a panic on
+    /// a closed pipe here would change the drain result.
     fn lost(&self, why: std::fmt::Arguments) {
         if !self.closed.load(Ordering::SeqCst) && !self.ended.get().is_some_and(|ended| ended()) {
-            eprintln!("iii exact files: peer lost: {why}");
+            let _ = writeln!(io::stderr(), "iii exact files: peer lost: {why}");
         }
     }
     fn stop(&self, unexpected: bool) -> io::Result<()> {
@@ -299,17 +300,17 @@ async fn serve(
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
         let broken = if frame[..32] != g {
-            "generation"
+            Some("generation")
         } else if seq != expected {
-            "sequence"
+            Some("sequence")
         } else if channels.disconnected(0)? {
-            "hangup"
+            Some("hangup")
         } else if channels.closed.load(Ordering::SeqCst) {
-            "closed"
+            Some("closed")
         } else {
-            ""
+            None
         };
-        if !broken.is_empty() {
+        if let Some(broken) = broken {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{broken} (op {op}, seq {seq} of {expected})"),

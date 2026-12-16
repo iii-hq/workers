@@ -331,8 +331,8 @@ mod tests {
         }
     }
     /// This crate runs on musl, whose `O_ACCMODE` includes `O_PATH`: std's
-    /// `custom_flags` drops it there. The host tests use glibc, so a source
-    /// check stands in for a musl run.
+    /// `custom_flags` drops it there. CI also runs these tests on musl; this
+    /// check catches the plain form on glibc too.
     #[test]
     fn no_path_only_open_goes_through_std_custom_flags() {
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
