@@ -226,18 +226,36 @@ async fn the_end_proof_outlives_the_reap() {
     );
 }
 
-/// An exit at the bound is an exit: the drain reads it and does not kill.
-#[tokio::test]
-async fn an_exit_at_the_drain_bound_is_drained() {
-    let (mut proxy, tree, _dir) = started("served", 1).await;
+/// The proxy exits 0 by itself: the view closes the stream.
+async fn exited_in_order() -> (FolderProxy, Arc<Lease>, tempfile::TempDir) {
+    let (mut proxy, tree, dir) = started("served", 1).await;
     let lease = proxy.watch().unwrap();
     drop(tree);
+    // Only the pidfd: the end proof is not read here.
     tokio::time::timeout(LONG, lease.exited.lost())
         .await
         .unwrap();
-    // A zero bound elapses before the reactor reports the exit.
-    proxy.drain_within(Duration::ZERO).await.unwrap();
+    (proxy, lease, dir)
+}
+
+/// An exit that the wait missed is still an exit: past the bound, the drain
+/// reads it, keeps the proof and does not kill. This wait never ends.
+#[tokio::test]
+async fn an_exit_past_the_drain_bound_is_drained() {
+    let (proxy, lease, _dir) = exited_in_order().await;
+    proxy
+        .drain_after(std::future::pending(), Duration::from_millis(50))
+        .await
+        .unwrap();
     assert!(lease.live());
+}
+
+/// The kill keeps an exit that came before its signal.
+#[tokio::test]
+async fn an_exit_before_the_kill_is_kept() {
+    let (mut proxy, lease, _dir) = exited_in_order().await;
+    let status = proxy.kill().unwrap();
+    assert!(drained(status) && lease.live(), "{status}");
 }
 
 #[test]
