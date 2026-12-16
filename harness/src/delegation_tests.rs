@@ -652,10 +652,12 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
         )),
         "{text}"
     );
+    // Its reply is the child's: the line of Claude Code's error is left
+    // out, the error above says why it failed.
     assert!(
         text.contains(&format!(
             "<sub_agent_reply>\nChecking the page.\n{}\nStopped.\n</sub_agent_reply>",
-            crate::child_report::CLAUDE_CODE_SIGN_IN
+            crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT
         )),
         "{text}"
     );
@@ -684,7 +686,10 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
     }
 
     // Each of Claude Code's sign-in errors, as it shows them, quoted in a
-    // reply.
+    // reply: left out, whether the child failed or not, and only a failed
+    // child's error says its sign-in was refused.
+    let mut completed = record.clone();
+    completed.status = TurnStatus::Completed;
     for quoted in [
         "Not logged in · Please run /login",
         "Invalid API key · Please run /login",
@@ -696,17 +701,40 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
         "Login expired · Please run /login",
     ] {
         let reply = format!("Checking the page.\n{quoted}");
-        let ending = crate::child_report::Ending::foreign(&record, Some(reply));
-        let text = crate::child_report::text(&report, "s-new", &ending);
-        assert!(
-            text.contains(&format!(
-                "Checking the page.\n{}\n",
-                crate::child_report::CLAUDE_CODE_SIGN_IN
-            )),
-            "{quoted}: {text}"
-        );
-        assert!(!text.contains(quoted), "{quoted}: {text}");
+        for child in [&record, &completed] {
+            let ending = crate::child_report::Ending::foreign(child, Some(reply.clone()));
+            let text = crate::child_report::text(&report, "s-new", &ending);
+            assert!(
+                text.contains(&format!(
+                    "Checking the page.\n{}\n",
+                    crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT
+                )),
+                "{quoted}: {text}"
+            );
+            assert!(!text.contains(quoted), "{quoted}: {text}");
+            assert_eq!(
+                text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN),
+                child.status == TurnStatus::Failed,
+                "{quoted}: {text}"
+            );
+        }
     }
+
+    // A child that did not fail and says "run /login" in words of its own
+    // (a page to sign in to) keeps its reply whole, and nothing tells the
+    // agent a sign-in was refused.
+    let reply = "DONE: Run /login to access the test site.\nThe handler returns authentication_error for a bad key.";
+    let ending = crate::child_report::Ending::foreign(&completed, Some(reply.into()));
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(text.contains(reply), "{text}");
+    assert!(
+        !text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN),
+        "{text}"
+    );
+    assert!(
+        !text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT),
+        "{text}"
+    );
 
     // A reply about a page for users who are not logged in stays as it is,
     // and another harness's words are its own.
