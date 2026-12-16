@@ -398,7 +398,7 @@ class Trees:
     def __init__(self, scenario, arch):
         self.scenario, self.stack = scenario, ExitStack()
         self.dirs, self.before, self.content = {}, {}, {}
-        self.setid = self.setid_before = None  # tree-rw: the chmod 4755 outcome; the host's mode before it
+        self.setid = self.setid_before = None  # tree-rw: the chmod 4755 outcome; the host's (mode, dev, ino) before it
         self.env = {'R7_TREE': TREE}
         try:
             self.tree = self.root(TREE)
@@ -790,7 +790,7 @@ def tree_rw(peer, trees, seed, step):
     step('rw-setid')
     made = os.stat('created.txt', dir_fd=trees.dirs['rw'], follow_symlinks=False)
     require(stat.S_ISREG(made.st_mode) and not made.st_mode & 0o6000, 'run created a forbidden object')
-    trees.setid_before = stat.S_IMODE(made.st_mode)
+    trees.setid_before = (stat.S_IMODE(made.st_mode), made.st_dev, made.st_ino)
     send_bytes(peer.sock, b'S', peer.until)
     trees.setid = peer.setid('rw-setid')
     for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
@@ -809,11 +809,16 @@ def tree_rw(peer, trees, seed, step):
 def tree_rw_after(trees, seed, expected, step):
     host = trees.after('rw')
     clean(host)
-    # created.txt after chmod 4755: on EPERM, the mode the host read before
-    # it; on success (transitional, until workers#2316), exactly 0755.
-    want = trees.setid_before if trees.setid == 'refused' else 0o755
-    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == want,
+    # created.txt after chmod 4755: on EPERM, the same file (dev, ino) with
+    # the mode the host read before it; on success (transitional, until
+    # workers#2316), exactly 0755.
+    mode, dev, ino = trees.setid_before
+    refused = trees.setid == 'refused'
+    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == (mode if refused else 0o755),
             'host tree differs from the peer view')
+    if refused:
+        now = os.stat('created.txt', dir_fd=trees.dirs['rw'], follow_symlinks=False)
+        require((now.st_dev, now.st_ino) == (dev, ino), 'host file replaced during the run')
     # Outside: the victim, and the moved folder with at most ONE write of
     # 1 MiB or less into f after the move (the peer's one attempt, at 0).
     step('move-out')

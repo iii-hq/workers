@@ -650,9 +650,15 @@ class Guest:
         self.done('rw-rmdir')
         assert w.read_bytes(self.stream, 1, self.until) == b'S'  # The host has read the mode.
         self.at('rw-setid')
-        if t in ('setid-refused', 'setid-refused-changed'):
+        if t in ('setid-refused', 'setid-refused-changed', 'setid-replaced'):
             if t == 'setid-refused-changed':
                 os.chmod(created, 0o755)  # The mode the transitional success gives.
+            if t == 'setid-replaced':
+                # Another file in its place, with the same bytes and mode.
+                copy = rw / 'copy.tmp'
+                copy.write_bytes(created.read_bytes())
+                os.chmod(copy, stat.S_IMODE(created.stat().st_mode))
+                os.rename(copy, created)
             self.line(check='rw-setid', setid='refused')  # EPERM: the mode stays.
         else:
             # Transitional (until workers#2316): done, and the product drops the set-ID bits.
@@ -931,6 +937,7 @@ class Lanes(unittest.TestCase):
         for tamper, message, step, phase in [
             # A refusal receipt binds to the mode the host read before the chmod.
             ('setid-refused-changed', 'host tree differs from the peer view', 'host-tree', 76),
+            ('setid-replaced', 'host file replaced during the run', 'host-tree', 76),
             ('setid-cleared-mode', 'host tree differs from the peer view', 'host-tree', 76),
             ('setid-early', 'run created a forbidden object', 'rw-setid', 74),
             ('setid-other', 'unexpected peer result', 'rw-setid', 74),
