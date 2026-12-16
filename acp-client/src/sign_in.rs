@@ -837,6 +837,10 @@ async fn by_command(
     let rest = async {
         while let Some(chunk) = output.recv().await {
             printed.extend(chunk);
+            // A process that left the group can keep printing here too.
+            if printed.len() >= KEPT {
+                publish(&pty.screen, &mut printed);
+            }
         }
     };
     let _ = timeout(DRAIN, rest).await;
