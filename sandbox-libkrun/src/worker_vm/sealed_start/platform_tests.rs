@@ -246,12 +246,21 @@ async fn drive(scenario: Scenario) -> Result<()> {
             None => Some(format!("teardown timed out: {}", last_line(&said))),
         })
     };
-    finish(
+    let refused = pending.is_some();
+    let result = finish(
         &mut ctrl,
         deadline,
         pending,
         cleanup,
         session.map_err(anyhow::Error::from).and_then(|r| r),
     )
-    .await
+    .await;
+    if refused {
+        // A refused start names the boot owner's or the manager's own reason.
+        let said = said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return result.map_err(|e| anyhow::anyhow!("{e}; {}", start_detail(&said)));
+    }
+    result
 }

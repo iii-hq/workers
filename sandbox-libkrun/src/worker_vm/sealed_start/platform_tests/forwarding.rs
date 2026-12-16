@@ -62,11 +62,32 @@ pub(super) async fn forward_start(
 pub(super) fn last_line(said: &[u8]) -> String {
     let said = String::from_utf8_lossy(said);
     let lines = || said.lines().rev().map(str::trim);
-    lines()
-        .find(|l| l.starts_with("Error: "))
-        .or_else(|| lines().find(|l| !l.is_empty()))
-        .unwrap_or("no stderr")
-        .chars()
+    printable(
+        lines()
+            .find(|l| l.starts_with("Error: "))
+            .or_else(|| lines().find(|l| !l.is_empty()))
+            .unwrap_or("no stderr"),
+        200,
+    )
+}
+
+/// For a refused start: the jail boot owner's own failure line, which the
+/// manager reduces to a code, else the manager's last line.
+pub(super) fn start_detail(said: &[u8]) -> String {
+    let text = String::from_utf8_lossy(said);
+    match text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| l.starts_with("iii jail: "))
+    {
+        Some(line) => printable(line, 250),
+        None => last_line(said),
+    }
+}
+
+fn printable(line: &str, max: usize) -> String {
+    line.chars()
         .map(|c| {
             if c == ' ' || c.is_ascii_graphic() {
                 c
@@ -74,7 +95,7 @@ pub(super) fn last_line(said: &[u8]) -> String {
                 '?'
             }
         })
-        .take(200)
+        .take(max)
         .collect()
 }
 
@@ -104,6 +125,9 @@ fn only_normal_exits_can_finish_a_session() {
     );
     let noisy = [b"a\x1b[31m\tb\r\xff".as_slice(), &[b'z'; 300]].concat();
     assert_eq!(last_line(&noisy), format!("a?[31m?b??{}", "z".repeat(190)));
+    let said = b"iii jail: install failed: stage\nError: VM boot failed\n";
+    assert_eq!(start_detail(said), "iii jail: install failed: stage");
+    assert_eq!(start_detail(b"Error: refused\n"), "Error: refused");
 }
 
 // Every stage a waiter can report (the supervisors and the jail drain codes

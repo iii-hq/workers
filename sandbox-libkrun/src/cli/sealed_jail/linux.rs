@@ -57,9 +57,16 @@ pub(super) async fn install(
         let mut ready = Some(ready);
         let result = run(plan, mounts, journal, runtime, stop, &mut ready);
         if let Some(ready) = ready {
-            let _ = ready.send(Err(result
+            let error = result
                 .err()
-                .unwrap_or_else(|| io::Error::other("missing jail installation"))));
+                .unwrap_or_else(|| io::Error::other("missing jail installation"));
+            // The manager gets only a failure code; this one line is for the
+            // operator's log.
+            eprintln!(
+                "iii jail: install failed: {}",
+                error.to_string().replace('\n', " / ")
+            );
+            let _ = ready.send(Err(error));
         } else {
             let _ = ended.send(result);
         }
