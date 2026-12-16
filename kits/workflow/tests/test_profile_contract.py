@@ -1593,11 +1593,10 @@ class ProfileContractTests(unittest.TestCase):
             "from your next reply it stands in place of Alone, Review, Runs, Turns and the module lines above.",
             # 0.2.1: a dispatched ticket that is no run ticket, and a change under finish=pr, have modules of their own.
             # 0.2.6: so does a ticket the goal names, without board=on; only new tickets, rounds or a plan load it.
-            "Load it when the args (a profile's defaults too) carry `resume=`, `board=on` or `board=one`, or `project=` "
-            "with no ticket key; "
+            "Load it per Arguments; on `project=` with no ticket key; "
             "when the person asks for new tickets, rounds or a plan to approve; before your first write, when a run "
             "will start under `approve=on`, `design=on`, "
-            "`critic=on`, `votes=` or `judges=on`; for a change under `finish=pr-merge`; and on any notification or message "
+            "`critic=on`, `votes=` or `judges=on`; for a change under `finish=pr-merge`; and on any message "
             "about a run, card, branch or pull request it started (`df <R> …`), never one you started without it.",
             # The runs=off rule moved here from Runs, in place of the opt-ins sentence.
             "Under `runs=off` only `resume=` and those messages load it.",
@@ -2039,9 +2038,12 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn(" board=auto ", self.annex)
         # 0.2.0: the lean core names `board=on` and `board=one` only as args that load the program.
         self.assertEqual(self.core.count("board=one"), 1)
-        # A profile's own `board=on` counts: a session set it aside because the message did not carry it.
-        self.assertIn("Load it when the args (a profile's defaults too) carry `resume=`, `board=on` or `board=one`, or "
-                      "`project=` with no ticket key;", self.core)
+        # A profile's own `board=on` counts, and where the args are read: 4 of 6 paid sessions whose profile set it never
+        # loaded the program while only the last module line said so ("There are no args here").
+        # Under runs=off only `resume=` loads it, here as in the module line and in workflow-ticket.
+        self.assertIn("With `resume=` in the args, or `board=on` or `board=one` and no `runs=off`, your first call loads "
+                      "the program (Modules), however small the goal.", self.core)
+        self.assertIn("no ticket, no workflow run, unless an arg loads the program.", self.core)
         section = self.annex.split("\n## Board off\n", 1)[1].split("\n## Runs\n", 1)[0]
         # With no run ticket: results whole in the chat, finish=pr by the outcome item 4 would give, no resume line.
         self.assertHasAll(section, [
@@ -2214,7 +2216,7 @@ class ProfileContractTests(unittest.TestCase):
         core_arguments = self.core.split("\n## Arguments\n", 1)[1].split("\n## Alone\n", 1)[0]
         self.assertHasAll(core_arguments, [
             "A profile that extends this one may name, in its own text, `key=value` pairs to run every goal with: they "
-            "are its defaults (never `finish=pr` or `finish=pr-merge`). Per key, a Composer arg replaces a default and "
+            "are its default args (never `finish=pr` or `finish=pr-merge`). Per key, a Composer arg replaces a default and "
             "an arg typed in the message replaces a Composer arg."])
         # A push stays with a typed arg, a composer pick, a dispatch rule or a card answer.
         finish = next(line for line in self.annex.splitlines() if line.startswith("- `finish` (dev flow):"))
@@ -2606,20 +2608,20 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.1: the dispatcher sends `<KEY>\nargs: [resume=<KEY>] project=<id> [rule args]`; `resume=` marks a run ticket.
         modules = self.section(self.core, "Modules")
         # 0.2.6: a ticket the goal names is worked alone too, unless `board=on` asks for the program.
-        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key, when no arg is "
-                      "`resume=` or `board=on`.", modules.splitlines())
+        self.assertIn("- `workflow-ticket`, a board ticket you work alone: on a kanban ticket key, when no arg "
+                      "loads the program.", modules.splitlines())
         program = next(line for line in modules.splitlines() if line.startswith("- The program, "))
         # The program keeps `board=on`, `project=` with any other goal and a run ticket, not a ticket named in chat.
-        self.assertIn("`resume=`, `board=on` or `board=one`, or `project=` with no ticket key;", program)
+        self.assertIn("Load it per Arguments; on `project=` with no ticket key;", program)
         self.assertNotIn("on a kanban ticket key with no `project=`;", program)
         self.assertNotIn("when the person says to work a ticket", program)
         self.assertNotIn("when the goal is a kanban ticket key", self.core)
         ticket = (KIT / "agents/workflow-ticket.md").read_text()
         # Where both lines hold, the program wins, as 0.2.0 promised for a rule with `board=on`; not under runs=off,
         # where the core loads the program for no arg, so the ticket is worked alone and still ended on the board.
-        self.assertIn("With `board=on`, `board=one` or `finish=pr-merge` in the args, and no `runs=off`, the ticket is "
-                      "the program's: load the program (Modules) and leave this file.", ticket)
-        self.assertIn("Otherwise you work the ticket alone (under `runs=off` a `finish=pr-merge` counts as `finish=pr`, "
+        self.assertIn("With `board=on` or `board=one` (a profile's too) or `finish=pr-merge` in the args, and no "
+                      "`runs=off`, the ticket is the program's: load it (Modules) and leave this file.", ticket)
+        self.assertIn("Otherwise work it alone (under `runs=off` a `finish=pr-merge` counts as `finish=pr`, "
                       "and a `Note:` line says nothing was merged)", ticket)
         self.assertIn("Under `runs=off` only `resume=` and those messages load it.", modules)
         # The release note says what a named ticket loses: it ends Done on the agent's own check.
