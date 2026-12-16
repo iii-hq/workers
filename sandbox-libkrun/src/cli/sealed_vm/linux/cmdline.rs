@@ -2,9 +2,6 @@
 //! error; the VMM's own 16 KiB check (msb_krun_arch `CMDLINE_MAX_SIZE`) is not
 //! the guest's limit. On x86 every virtio-mmio device and every guest env pair
 //! is on the command line, so the boot owner checks the bound before the VMM.
-// Integration: `linux.rs` calls `check(&planned_env(..), ..)` after
-// `GrantPlan::prepare`, and `confined.rs` takes its env from `guest_env`.
-#![allow(dead_code)]
 
 use crate::sealed::control::StartupFailure;
 use iii_supervisor::{env_channel, sealed_gate};

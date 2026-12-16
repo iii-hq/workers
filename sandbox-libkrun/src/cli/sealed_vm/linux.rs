@@ -39,9 +39,8 @@ mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
 use crate::sealed::{cgroup, root_step};
-use grants::{FilteredFd, GrantPlan};
+use grants::GrantPlan;
 const DEADLINE: Duration = Duration::from_secs(45);
-const MAX_FILES: usize = 64;
 
 pub(super) fn prerequisites() -> io::Result<()> {
     attempting(VmStage::BootAssets);
@@ -100,19 +99,67 @@ struct Config {
     hidden: Vec<(u64, u64)>,
     lower: RawFd,
     workspace: Option<RawFd>,
+    /// One `files` device for every exact file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exact: Option<grants::ExactFds>,
+    /// One `folders` device for every folder: the proxy's TreeFs stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    filtered: Option<FilteredFd>,
+    folders: Option<RawFd>,
 }
-const CFG_MAX: usize = 16 * 1024;
+/// R2: the frame bound is derived from the exact file count, which leads
+/// the frame: the fixed fields, then one mode (`false,`) per file.
+fn cfg_max(files: u32) -> Option<usize> {
+    const FIXED: usize = 64 * 1024;
+    const PER_FILE: usize = "false,".len();
+    usize::try_from(files)
+        .ok()?
+        .checked_mul(PER_FILE)?
+        .checked_add(4 + FIXED)
+}
 impl Config {
     fn fds(&self) -> Vec<RawFd> {
         let mut v = vec![self.net, self.gate, self.env, self.lower];
         v.extend(self.workspace);
-        v.extend(self.filtered.map(|slot| slot.fd));
+        v.extend(self.views());
         v.extend(self.exact.iter().flat_map(|e| e.channels));
         v
+    }
+    /// The folder proxy's stream: the only view the filter knows.
+    fn views(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.folders.iter().copied()
+    }
+    fn files(&self) -> io::Result<u32> {
+        let n = self.exact.as_ref().map_or(0, |e| e.read_only.len());
+        u32::try_from(n).map_err(|_| unsupported("too many sealed exact files"))
+    }
+    /// `u32 files | json`, at most `cfg_max(files)` bytes.
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let files = self.files()?;
+        let mut frame = files.to_be_bytes().to_vec();
+        serde_json::to_writer(&mut frame, self)
+            .map_err(|_| io::Error::other("invalid private VMM frame"))?;
+        if cfg_max(files).is_none_or(|max| frame.len() > max) {
+            return Err(io::Error::other("private VMM frame too large"));
+        }
+        Ok(frame)
+    }
+    /// Reads one frame of `len` bytes; the bound comes from its file count.
+    fn decode(len: usize, mut input: impl io::Read) -> io::Result<Self> {
+        let invalid = || io::Error::other("invalid private VMM frame size");
+        let mut count = [0; 4];
+        input.read_exact(&mut count)?;
+        let files = u32::from_be_bytes(count);
+        if !cfg_max(files).is_some_and(|max| (5..=max).contains(&len)) {
+            return Err(invalid());
+        }
+        let mut data = vec![0; len - 4];
+        input.read_exact(&mut data)?;
+        let cfg: Self = serde_json::from_slice(&data)
+            .map_err(|_| io::Error::other("invalid private VMM frame"))?;
+        if cfg.files()? != files {
+            return Err(invalid());
+        }
+        Ok(cfg)
     }
     fn validate(&self) -> io::Result<()> {
         if self.parent <= 1
@@ -131,13 +178,9 @@ impl Config {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c))
             || self.exact.as_ref().is_some_and(|e| {
-                e.slots.is_empty()
-                    || e.slots.len() > MAX_FILES
-                    || e.channels.iter().any(|fd| !(3..2048).contains(fd))
+                e.read_only.is_empty() || e.channels.iter().any(|fd| !(3..2048).contains(fd))
             })
-            || self
-                .filtered
-                .is_some_and(|slot| self.exact.is_some() || !(3..2048).contains(&slot.fd))
+            || self.folders.is_some_and(|fd| !(3..2048).contains(&fd))
         {
             return Err(unsupported(
                 "unsupported sealed VM shape, run identity or kernel workdir",
@@ -291,9 +334,16 @@ pub(super) async fn install(
     let GrantPlan {
         mut specs,
         exact,
-        filtered,
+        folders,
         mut keep,
     } = GrantPlan::prepare(&plan.folders, &plan.mediated_files, received)?;
+    // Before any VMM resource: on x86 each device and env pair is on the
+    // guest command line, which the guest kernel cuts with no error.
+    cmdline::check(
+        &cmdline::planned_env(&run.seal_id, &work.workdir, work.memory_mib),
+        usize::from(exact.is_some()) + usize::from(folders.is_some()),
+    )
+    .map_err(io::Error::other)?;
     attempting(VmStage::GuestEnvironment);
     use iii_supervisor::sealed_gate::{ARGV_ENV, BOOT_ID_ENV, encode_argv};
     let mut pairs: Vec<_> = work.env.into_iter().collect();
@@ -366,8 +416,9 @@ pub(super) async fn install(
         .as_deref()
         .map(|p| pin_staged(p, true))
         .transpose()?;
+    // F2 order: the folders, the exact files, then the snapshot.
     if workspace.is_some() {
-        specs.insert(0, MountSpec::source_snapshot());
+        specs.push(MountSpec::source_snapshot());
     }
     attempting(VmStage::MachineConfig);
     let cfg = Config {
@@ -389,14 +440,10 @@ pub(super) async fn install(
         lower: lower.as_raw_fd(),
         workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
         exact,
-        filtered,
+        folders,
     };
     cfg.validate()?;
-    let frame =
-        serde_json::to_vec(&cfg).map_err(|_| io::Error::other("invalid private VMM frame"))?;
-    if frame.len() > CFG_MAX {
-        return Err(io::Error::other("private VMM frame too large"));
-    }
+    let frame = cfg.encode()?;
     attempting(VmStage::CgroupLimits);
     let group = Arc::new(cgroup::Group::create(cfg.mib, cfg.cpus.into(), || {
         crate::cli::sealed_jail::drain::LeafOwner::claim(
@@ -594,14 +641,8 @@ pub(super) fn vmm() -> io::Result<()> {
     let mut input = io::stdin().lock();
     input.read_exact(&mut header)?;
     let len = u32::from_be_bytes(header) as usize;
-    if !(1..=CFG_MAX).contains(&len) {
-        return Err(io::Error::other("invalid private VMM frame size"));
-    }
-    let mut data = vec![0; len];
-    input.read_exact(&mut data)?;
+    let cfg = Config::decode(len, &mut input)?;
     drop(input);
-    let cfg: Config =
-        serde_json::from_slice(&data).map_err(|_| io::Error::other("invalid private VMM frame"))?;
     cfg.validate()?;
     confined::enter(cfg)
 }
@@ -625,7 +666,7 @@ mod tests {
             lower: 6,
             workspace: Some(7),
             exact: None,
-            filtered: None,
+            folders: None,
             hidden: vec![],
         }
     }

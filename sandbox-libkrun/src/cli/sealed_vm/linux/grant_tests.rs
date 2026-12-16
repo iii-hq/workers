@@ -1,26 +1,38 @@
 use super::*;
 use crate::sealed::{
-    boot_plan::FolderSlot,
+    boot_plan::{ExactSlot, FolderSlot},
     handoff,
     mounts::{MountAuthority, PinnedMountSet, ProjectMountRoot},
 };
 use crate::wire::{SealMount, SealMountKind, SealRun};
-use iii_filesystem::{Context, FlatRead, ZeroCopyWriter};
-use std::os::unix::{fs::FileExt, net::UnixDatagram};
-use std::sync::atomic::{AtomicBool, Ordering};
+use iii_filesystem::Context;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixDatagram;
 
-// Hand the production receiver the same private FRV2 frame as the issuer. This
-// tests only the VM side of the seam, not publisher eligibility or kernel setup.
-fn receive_view(endpoint: &UnixStream) -> ReceivedGrants {
-    let run: SealRun = serde_json::from_value(
+fn run() -> SealRun {
+    serde_json::from_value(
         serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
     )
-    .unwrap();
+    .unwrap()
+}
+/// FRV3 with the proxy's stream, then EFM1 if `exact`, as the boot child
+/// gets them. Tests only the VM side of the seam, not the proxy.
+fn receive_tree(
+    tree: Option<(&[FolderSlot], &UnixStream)>,
+    exact: Option<(&[ExactSlot], &handoff::exact::Channels)>,
+) -> ReceivedGrants {
     let (tx, rx) = UnixDatagram::pair().unwrap();
-    handoff::filtered::send_endpoints(&tx, &run, &[("/notas", endpoint)]).unwrap();
+    if let Some((folders, stream)) = tree {
+        handoff::filtered::send_tree(&tx, &run(), folders, stream).unwrap();
+    }
+    if let Some((slots, channels)) = exact {
+        handoff::exact::send(&tx, &run(), slots, channels).unwrap();
+    }
     ReceivedGrants::Mediated(handoff::MediatedGrants {
-        folders: handoff::filtered::receive(&rx, &run, &["/notas".into()]).unwrap(),
-        files: None,
+        folders: tree
+            .map(|(folders, _)| handoff::filtered::receive_tree(&rx, &run(), folders).unwrap()),
+        files: exact
+            .map(|(slots, _)| handoff::exact::receive(&rx, &run(), slots.to_vec()).unwrap()),
     })
 }
 
@@ -30,98 +42,105 @@ fn folder(path: &str) -> [FolderSlot; 1] {
         read_only: true,
     }]
 }
-
-// The real broker protocol, with a single in-memory note as its trusted source.
-struct Notes(Arc<AtomicBool>);
-impl FlatRead for Notes {
-    fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
-        unreachable!()
-    }
-    fn lookup(&mut self, name: &[u8]) -> io::Result<(u64, u64)> {
-        if name == b"new" && self.0.load(Ordering::Acquire) {
-            Ok((2, 4))
-        } else {
-            Err(io::ErrorKind::NotFound.into())
-        }
-    }
-    fn size(&mut self, n: u64) -> io::Result<u64> {
-        match n {
-            1 => Ok(0),
-            2 => Ok(4),
-            _ => Err(io::ErrorKind::NotFound.into()),
-        }
-    }
-    fn bytes(&mut self, node: u64, offset: u64, count: u32) -> io::Result<Vec<u8>> {
-        assert_eq!((node, offset, count), (2, 0, 4));
-        Ok(b"note".to_vec())
-    }
+fn folder_slots(k: usize) -> Vec<FolderSlot> {
+    (0..k)
+        .map(|j| FolderSlot {
+            guest_path: format!("/notas/{j}"),
+            read_only: j % 2 == 0,
+        })
+        .collect()
 }
-#[derive(Default)]
-struct Sink(Vec<u8>);
-impl ZeroCopyWriter for Sink {
-    fn write_from(&mut self, f: &File, count: usize, offset: u64) -> io::Result<usize> {
-        self.0.resize(count, 0);
-        f.read_exact_at(&mut self.0, offset)?;
-        Ok(count)
+fn exact_slots(n: usize) -> Vec<ExactSlot> {
+    (0..n)
+        .map(|i| ExactSlot {
+            guest_path: format!("/data/f{i}"),
+            read_only: i % 3 != 0,
+        })
+        .collect()
+}
+/// Two exact lanes whose owner ends stay open (a closed lane is no port).
+fn lanes() -> (handoff::exact::Channels, [UnixStream; 2]) {
+    let (control, owner_control) = UnixStream::pair().unwrap();
+    let (bytes, owner_bytes) = UnixStream::pair().unwrap();
+    ((control, bytes), [owner_control, owner_bytes])
+}
+
+const CTX: Context = Context {
+    uid: 1000,
+    gid: 1000,
+    pid: 1,
+};
+
+/// K folders through the plan: K entries of the one `folders` device, each
+/// in its own mode, served by the one stream the proxy sent.
+#[test]
+fn every_folder_is_an_entry_of_the_one_stream() {
+    for k in [1, 3, 40] {
+        let folders = folder_slots(k);
+        let (proxy, stream) = UnixStream::pair().unwrap();
+        let plan = GrantPlan::prepare(&folders, &[], receive_tree(Some((&folders, &stream)), None))
+            .unwrap();
+        drop(stream);
+        assert!(plan.exact.is_none());
+        let [kept] = <[_; 1]>::try_from(plan.keep).unwrap();
+        assert_eq!(plan.folders, Some(kept.as_raw_fd()));
+        let expected: Vec<MountSpec> = folders
+            .iter()
+            .enumerate()
+            .map(|(j, f)| MountSpec {
+                tag: "folders".into(),
+                guest_path: f.guest_path.clone(),
+                file: false,
+                read_only: f.read_only,
+                entry: Some(j as u32),
+            })
+            .collect();
+        assert_eq!(plan.specs, expected);
+        // The kept descriptor is the proxy's peer.
+        (&proxy).write_all(b"tree").unwrap();
+        let mut b = [0; 4];
+        (&UnixStream::from(kept)).read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"tree");
     }
 }
 
 #[test]
-fn exact_filtered_slot_reads_new_note_without_backing_directory() {
-    let (host, endpoint) = UnixStream::pair().unwrap();
-    let revoke = host.try_clone().unwrap();
-    let published = Arc::new(AtomicBool::new(false));
-    let notes = Notes(published.clone());
-    let server = std::thread::spawn(move || iii_filesystem::serve_flat_read(host, notes));
-    let plan = GrantPlan::prepare(&folder("/notas"), &[], receive_view(&endpoint)).unwrap();
-    drop(endpoint);
-    assert!(plan.exact.is_none());
-    let [socket] = <[_; 1]>::try_from(plan.keep).unwrap();
-    assert_eq!(plan.filtered.unwrap().fd, socket.as_raw_fd());
-    let [mount] = <[_; 1]>::try_from(plan.specs).unwrap();
-    assert!(!mount.file && mount.read_only);
-    assert_eq!(mount.guest_path, "/notas");
-    let (tag, fs) = grants::filtered_export(socket.into()).unwrap();
-    assert_eq!(tag, "grant0");
-    assert_eq!(tag, mount.tag);
-    const CTX: Context = Context {
-        uid: 1000,
-        gid: 1000,
-        pid: 1,
-    };
-    assert_eq!(
-        fs.lookup(CTX, 1, c"new").err().unwrap().raw_os_error(),
-        Some(libc::ENOENT)
-    );
-    published.store(true, Ordering::Release);
-    let node = fs.lookup(CTX, 1, c"new").unwrap().inode;
-    let (h, _) = fs.open(CTX, node, false, 0).unwrap();
-    let mut sink = Sink::default();
-    assert_eq!(
-        fs.read(CTX, node, h.unwrap(), &mut sink, 4, 0, None, 0)
-            .unwrap(),
-        4
-    );
-    assert_eq!(sink.0, b"note");
-    revoke.shutdown(Shutdown::Both).unwrap();
-    server.join().unwrap().unwrap();
-    assert!(
-        fs.read(CTX, node, h.unwrap(), &mut sink, 4, 0, None, 0)
-            .is_err()
-    );
+fn missing_stale_or_unexpected_folder_grant_fails_closed() {
+    let folders = folder("/notas");
+    let (_proxy, stream) = UnixStream::pair().unwrap();
+    let tree = || receive_tree(Some((&folders, &stream)), None);
+    assert!(GrantPlan::prepare(&[], &[], tree()).is_err());
+    assert!(GrantPlan::prepare(&folders, &[], ReceivedGrants::Files(vec![])).is_err());
+    // A stream with no folder in the plan, or a plan folder with no stream.
+    assert!(GrantPlan::prepare(&[], &exact_slots(1), tree()).is_err());
+    let (channels, _owner) = lanes();
+    let slots = exact_slots(1);
+    let files_only = receive_tree(None, Some((&slots, &channels)));
+    assert!(GrantPlan::prepare(&folders, &slots, files_only).is_err());
+    // An empty mediated set is no plan's grant.
+    let empty = ReceivedGrants::Mediated(handoff::MediatedGrants {
+        folders: None,
+        files: None,
+    });
+    assert!(GrantPlan::prepare(&[], &[], empty).is_err());
 }
 
+/// Needs C's `TreeViewFs`: the export greets the proxy, and a closed or
+/// silent proxy is no device. Un-ignore at integration.
 #[test]
-fn missing_stale_or_unexpected_filtered_grant_fails_closed() {
-    let (host, endpoint) = UnixStream::pair().unwrap();
-    assert!(GrantPlan::prepare(&[], &[], receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(&folder("/other"), &[], receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(&folder("/notas"), &[], ReceivedGrants::Files(vec![])).is_err());
-    std::io::Write::write_all(&mut &host, &[0; 9]).unwrap();
-    assert!(grants::filtered_export(endpoint).is_err());
-    let (host, endpoint) = UnixStream::pair().unwrap();
-    drop(host);
-    assert!(grants::filtered_export(endpoint).is_err());
+#[ignore = "integration: TreeViewFs (C)"]
+fn the_folders_export_needs_a_live_proxy() {
+    let (proxy, stream) = UnixStream::pair().unwrap();
+    drop(proxy);
+    assert!(grants::folders_export(stream).is_err());
+    let (_proxy, stream) = UnixStream::pair().unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_millis(50)))
+        .unwrap();
+    assert!(grants::folders_export(stream).is_err());
+    // A served stream is the `folders` device; TOP has no entry `"0"` before
+    // the proxy names it, which the proxy tests cover.
+    let _ = CTX;
 }
 
 #[test]
@@ -172,7 +191,7 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
         let (tx, rx) = UnixDatagram::pair().unwrap();
         handoff::exact::send(&tx, &run, &slots, &channels).unwrap();
         ReceivedGrants::Mediated(handoff::MediatedGrants {
-            folders: vec![],
+            folders: None,
             files: Some(handoff::exact::receive(&rx, &run, slots.to_vec()).unwrap()),
         })
     };
@@ -189,14 +208,16 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
     for (i, s) in plan.specs.iter().enumerate() {
         assert!(s.file);
         assert_eq!(
-            (&s.tag, &s.guest_path, s.read_only),
+            (s.tag.as_str(), &s.guest_path, s.read_only, s.entry),
             (
-                &format!("grant{i}"),
+                "files",
                 &slots[i].guest_path,
-                slots[i].read_only
+                slots[i].read_only,
+                Some(i as u32)
             )
         );
     }
+    assert_eq!(plan.exact.as_ref().unwrap().read_only, [true, false]);
     let mut cfg = super::tests::fixture();
     cfg.exact = plan.exact;
     let exact = cfg.exact.as_ref().unwrap();
@@ -234,16 +255,14 @@ fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
         cfg.workspace.unwrap(),
         2048,
     ] {
-        cfg.filtered = Some(FilteredFd { fd });
+        cfg.folders = Some(fd);
         assert!(cfg.validate().is_err());
     }
     let pairs = [(); 4].map(|_| UnixStream::pair().unwrap());
     cfg.net = pairs[0].0.as_raw_fd();
     cfg.gate = pairs[1].0.as_raw_fd();
     cfg.env = pairs[2].0.as_raw_fd();
-    cfg.filtered = Some(FilteredFd {
-        fd: pairs[3].0.as_raw_fd(),
-    });
+    cfg.folders = Some(pairs[3].0.as_raw_fd());
     confined::validate_ports(&cfg).unwrap();
     let duplicate = pairs[1].0.try_clone().unwrap();
     let file = tempfile::tempfile().unwrap();
@@ -253,7 +272,159 @@ fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
         file.as_raw_fd(),
         datagram.as_raw_fd(),
     ] {
-        cfg.filtered = Some(FilteredFd { fd });
+        cfg.folders = Some(fd);
         assert!(confined::validate_ports(&cfg).is_err());
+    }
+}
+
+/// R3/R8: one `folders` device and one `files` device for any mix; the
+/// specs list every folder entry, then every file entry, each in its mode.
+#[test]
+fn a_mixed_plan_has_one_folders_and_one_files_device_in_order() {
+    for (k, n) in [(1, 1), (2, 3), (40, 5000)] {
+        let folders = folder_slots(k);
+        let slots = exact_slots(n);
+        let (proxy, stream) = UnixStream::pair().unwrap();
+        let (channels, _owner) = lanes();
+        let plan = GrantPlan::prepare(
+            &folders,
+            &slots,
+            receive_tree(Some((&folders, &stream)), Some((&slots, &channels))),
+        )
+        .unwrap();
+        let expected: Vec<MountSpec> = folders
+            .iter()
+            .enumerate()
+            .map(|(j, f)| MountSpec {
+                tag: "folders".into(),
+                guest_path: f.guest_path.clone(),
+                file: false,
+                read_only: f.read_only,
+                entry: Some(j as u32),
+            })
+            .chain(slots.iter().enumerate().map(|(i, s)| MountSpec {
+                tag: "files".into(),
+                guest_path: s.guest_path.clone(),
+                file: true,
+                read_only: s.read_only,
+                entry: Some(i as u32),
+            }))
+            .collect();
+        assert_eq!(plan.specs, expected);
+        let exact = plan.exact.as_ref().unwrap();
+        assert_eq!(
+            exact.read_only,
+            slots.iter().map(|s| s.read_only).collect::<Vec<_>>()
+        );
+        // Every descriptor the VMM gets is held, once: one stream, two lanes.
+        let kept: Vec<RawFd> = plan.keep.iter().map(AsRawFd::as_raw_fd).collect();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(plan.folders, Some(kept[0]));
+        assert_eq!(&kept[1..], &exact.channels);
+        (&proxy).write_all(&[7]).unwrap();
+        let mut b = [0];
+        (&UnixStream::from(plan.keep[0].try_clone().unwrap()))
+            .read_exact(&mut b)
+            .unwrap();
+        assert_eq!(b, [7]);
+        // The VMM config takes both devices, in a frame whose bound comes
+        // from the file count.
+        let mut cfg = super::tests::fixture();
+        let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
+        [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+        // Real descriptors: the fixture's numbers could be any of the above.
+        let (lower, workspace) = (tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap());
+        (cfg.lower, cfg.workspace) = (lower.as_raw_fd(), Some(workspace.as_raw_fd()));
+        (cfg.exact, cfg.folders) = (plan.exact, plan.folders);
+        cfg.validate().unwrap();
+        confined::validate_ports(&cfg).unwrap();
+        assert!(kept.iter().all(|fd| cfg.fds().contains(fd)));
+        let frame = cfg.encode().unwrap();
+        let back = Config::decode(frame.len(), &frame[..]).unwrap();
+        assert_eq!(back.exact.unwrap().read_only.len(), n);
+        assert_eq!(back.folders, cfg.folders);
+    }
+}
+
+#[test]
+fn a_mixed_grant_that_differs_from_the_plan_fails_closed() {
+    let folders = folder_slots(2);
+    let slots = exact_slots(2);
+    let (_proxy, stream) = UnixStream::pair().unwrap();
+    let (channels, _owner) = lanes();
+    let both = || receive_tree(Some((&folders, &stream)), Some((&slots, &channels)));
+    let mut flipped = slots.clone();
+    flipped[1].read_only = !flipped[1].read_only;
+    for (plan_folders, plan_slots, received) in [
+        // Folders the stream was not sent for, or none at all.
+        (&[][..], &slots[..], both()),
+        (
+            &folders[..],
+            &slots[..],
+            receive_tree(None, Some((&slots, &channels))),
+        ),
+        // Files the plan does not have, with other modes, or missing.
+        (&folders[..], &[][..], both()),
+        (&folders[..], &flipped[..], both()),
+        (
+            &folders[..],
+            &slots[..],
+            receive_tree(Some((&folders, &stream)), None),
+        ),
+        (&folders[..], &slots[..], ReceivedGrants::Files(vec![])),
+    ] {
+        assert!(GrantPlan::prepare(plan_folders, plan_slots, received).is_err());
+    }
+    // Both alone still work.
+    assert!(
+        GrantPlan::prepare(&folders, &[], receive_tree(Some((&folders, &stream)), None)).is_ok()
+    );
+    assert!(GrantPlan::prepare(&[], &slots, receive_tree(None, Some((&slots, &channels)))).is_ok());
+}
+
+/// R2: no count cap. The frame bound follows the file count it states, and
+/// a frame that states another count, or exceeds its bound, is refused.
+#[test]
+fn the_vmm_frame_bound_comes_from_the_file_count() {
+    let exact = |n| {
+        Some(grants::ExactFds {
+            channels: [20, 21],
+            generation: [0; 32],
+            read_only: vec![false; n],
+        })
+    };
+    for (e, f, ok) in [
+        (exact(1), None, true),
+        (None, Some(100), true),
+        (exact(50_000), Some(100), true),
+        (exact(0), None, false),
+    ] {
+        let mut cfg = super::tests::fixture();
+        (cfg.exact, cfg.folders) = (e, f);
+        assert_eq!(cfg.validate().is_ok(), ok);
+        if ok {
+            let frame = cfg.encode().unwrap();
+            assert!(Config::decode(frame.len(), &frame[..]).is_ok());
+        }
+    }
+    // A folder stream cannot alias an exact lane.
+    let mut cfg = super::tests::fixture();
+    (cfg.exact, cfg.folders) = (exact(1), Some(20));
+    assert!(cfg.validate().is_err());
+    // The stated count must be the frame's, and the length within its bound.
+    let mut cfg = super::tests::fixture();
+    cfg.exact = exact(3);
+    let frame = cfg.encode().unwrap();
+    let mut lying = frame.clone();
+    lying[..4].copy_from_slice(&2u32.to_be_bytes());
+    assert!(Config::decode(lying.len(), &lying[..]).is_err());
+    let bound = 4 + 64 * 1024 + 3 * "false,".len();
+    let mut padded = frame.clone();
+    padded.resize(bound + 1, b' ');
+    assert!(Config::decode(padded.len(), &padded[..]).is_err());
+    padded.truncate(bound);
+    assert!(Config::decode(padded.len(), &padded[..]).is_ok());
+    for len in [0, 4] {
+        assert!(Config::decode(len, &frame[..]).is_err());
     }
 }

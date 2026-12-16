@@ -1,7 +1,7 @@
 //! Single-threaded fresh exec only. Bind the *open objects*, not the paths by
 //! which they were admitted. Discard all source fds before the VMM exists:
 //! in particular a directory fd across chroot would retain the old mount tree.
-use super::{Config, LIBKRUNFW_BYTES, filter, unsupported};
+use super::{Config, LIBKRUNFW_BYTES, cmdline, filter, unsupported};
 use iii_filesystem::{GrantMode, PassthroughFs};
 use iii_supervisor::{env_channel, sealed_gate};
 use std::{
@@ -259,7 +259,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
     let mut ports = std::collections::HashSet::new();
     for fd in [cfg.net, cfg.env, cfg.gate]
         .into_iter()
-        .chain(cfg.filtered.map(|slot| slot.fd))
+        .chain(cfg.views())
         .chain(cfg.exact.iter().flat_map(|e| e.channels))
     {
         // Duplicate with fcntl: even a bad input is rejected without taking ownership.
@@ -429,7 +429,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     for fd in cfg.fds() {
         if ![cfg.net, cfg.env, cfg.gate].contains(&fd)
             && cfg.exact.as_ref().is_none_or(|e| !e.channels.contains(&fd))
-            && cfg.filtered.is_none_or(|slot| slot.fd != fd)
+            && !cfg.views().any(|view| view == fd)
         {
             check(unsafe { libc::close(fd) })?;
         }
@@ -453,12 +453,13 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         ));
     }
     progress(b'S')?;
-    filter::install(cfg.filtered.map(|slot| slot.fd))?;
+    let views: Vec<RawFd> = cfg.views().collect();
+    filter::install(&views)?;
     progress(b'F')?;
-    if let Some(slot) = cfg.filtered {
-        // SAFETY: this exec owns the unique, checked, retained view descriptor.
-        let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(slot.fd) };
-        exports.push(super::grants::filtered_export(socket)?);
+    if let Some(fd) = cfg.folders {
+        // SAFETY: this exec owns the unique, checked, retained stream.
+        let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+        exports.push(super::grants::folders_export(stream)?);
     }
     if let Some(e) = cfg.exact {
         // SAFETY: inventory and socket checks proved unique ownership before confinement.
@@ -466,10 +467,10 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             .channels
             .map(|fd| unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) });
         let modes = e
-            .slots
+            .read_only
             .iter()
-            .map(|s| {
-                if s.read_only {
+            .map(|&ro| {
+                if ro {
                     GrantMode::ReadOnly
                 } else {
                     GrantMode::ReadWrite
@@ -477,9 +478,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
             })
             .collect();
         let client = crate::sealed::exact_file::Client::new(e.generation, (control, bytes), modes)?;
-        for i in 0..e.slots.len() {
-            exports.push((format!("grant{i}"), client.export(i)?));
-        }
+        exports.push((sealed_gate::FILES_TAG.into(), client.export_set()?));
     }
     progress(b'H')?;
     // Keep SDK stdio on /dev/null. The bootstrap status pipe is consumed
@@ -512,23 +511,13 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
                 .port(sealed_gate::PORT_NAME, cfg.gate, cfg.gate)
                 .port(env_channel::ENV_PORT_NAME, cfg.env, -1)
         })
+        // The same pairs that the boot owner's command line check counted.
         .exec(|e| {
             e.path("/init.sealed.krun")
                 .workdir("/")
-                .env(sealed_gate::BOOT_ID_ENV, &cfg.id)
-                .env(env_channel::ENV_PORT_ENV, env_channel::ENV_PORT_NAME)
-                .env("III_BLOCK_ROOT_LOWER", "/dev/vda")
-                .env("III_BLOCK_ROOT_LOWER_FSTYPE", "erofs")
-                .env("III_BLOCK_ROOT_UPPER", "tmpfs")
-                .env("III_WORKER_WORKDIR", &cfg.cwd)
-                .env(
-                    "III_WORKER_MEM_BYTES",
-                    &(u64::from(cfg.mib) << 20).to_string(),
-                )
-                .env("III_INIT_IP", &cfg.ip.to_string())
-                .env("III_INIT_GW", &cfg.gw.to_string())
-                .env("III_INIT_CIDR", "30")
-                .env("III_INIT_DNS", &cfg.gw.to_string())
+                .envs(cmdline::guest_env(
+                    &cfg.id, &cfg.cwd, cfg.mib, cfg.ip, cfg.gw,
+                ))
         });
     for (tag, fs) in exports {
         builder = builder.fs(|f| f.tag(&tag).custom(fs));

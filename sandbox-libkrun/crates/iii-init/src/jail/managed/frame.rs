@@ -4,10 +4,6 @@ use std::io::{self, Read, Write};
 
 pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
-// Refused by the launcher, as are `folders-v2` and `exact-files-v3`. Kept
-// only for the host's old words: remove when the host sends `view_args`.
-pub const FILTERED: &str = "filtered-read-v1";
-pub const EXACT: &str = "exact-files-v2";
 // The view tail is zero, one or two words, in this order: `folders-v3:<K>`
 // for the one folders stage, then `exact-files-v4:<N>` for the one files
 // stage. Counts only, each at least 1 and with no cap: every entry's mode
@@ -111,16 +107,6 @@ impl Work {
     }
 }
 
-/// The `<modes>` of the old `EXACT` word: `true` is read-only. Remove with
-/// `EXACT`.
-pub fn exact_modes(read_only: &[bool]) -> String {
-    let words: Vec<_> = read_only
-        .iter()
-        .map(|&ro| if ro { "ro" } else { "rw" })
-        .collect();
-    words.join(",")
-}
-
 /// The launcher's view tail for `folders` folders and `files` exact files,
 /// in the frozen order.
 pub fn view_args(folders: usize, files: usize) -> Vec<String> {
@@ -175,7 +161,6 @@ mod tests {
             view_args(300, 50_000),
             ["folders-v3:300", "exact-files-v4:50000"]
         );
-        assert_eq!(exact_modes(&[true, false]), "ro,rw");
     }
     #[test]
     fn mock_pid1_receives_work_only_after_isolation_and_waits_for_release() {
