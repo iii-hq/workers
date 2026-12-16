@@ -123,7 +123,7 @@ class StrictLimitsTests(unittest.TestCase):
 
     def test_the_report_tells_hard_from_observed(self):
         self.assertIn("- `- **Budget:** <used> of <limit> tokens<, $<used> of $<limit>> in runs (hard, objective <O>)"
-                      "<, <stranded.tokens> of them for calls a harness restart cut off or left open six hours>; <own> tokens in your own turns and "
+                      "<, <stranded.tokens> of them for calls a harness restart or a failed settle cut off>; <own> tokens in your own turns and "
                       "sub-agents (observed, not capped)`", self.strict)
         self.assertIn("- `- **Extra passes:** <n> loop repeats, <n> refires, <n> corrections, <n> retries; reruns: "
                       "<labels, or none>`: `counters` (`loop_repeats`, `refires`, `corrections`, `transient_retries`) summed "
