@@ -629,6 +629,98 @@ mod tests {
     }
     const SHORT: Duration = Duration::from_millis(50);
     const LIMIT: Duration = Duration::from_secs(5);
+    /// A guard against a hang, never a timing claim.
+    const HANG: Duration = Duration::from_secs(20);
+    const FAKE_BOOT: &str = "PRIVATE_FAKE_BOOT";
+
+    /// The boot owner stand-in: this test binary in `fake_boot` `mode`,
+    /// with its lifeline, `lane` on fd 0. Returns once the fake runs (its
+    /// ready byte on fd 2), so no timed part counts its start.
+    async fn boot(mode: &str, lane: Option<OwnedFd>) -> (tokio::process::Child, Lifeline) {
+        use tokio::io::AsyncReadExt;
+        let path = module_path!().split_once("::").unwrap().1;
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear()
+            .env(FAKE_BOOT, mode)
+            .args([
+                "--exact",
+                &format!("{path}::fake_boot"),
+                "--test-threads=1",
+                "-q",
+            ])
+            .stdin(lane.map_or_else(Stdio::null, Stdio::from))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        let mut ready = [0];
+        let mut stderr = child.stderr.take().unwrap();
+        tokio::time::timeout(HANG, stderr.read_exact(&mut ready))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ready, b"R");
+        (child, life)
+    }
+
+    /// `reap_boot` with a hang guard.
+    async fn reaped(
+        child: &mut tokio::process::Child,
+        life: Lifeline,
+        grace: Duration,
+        ordered: bool,
+        invalidate: impl FnOnce(),
+    ) -> (io::Result<std::process::ExitStatus>, bool) {
+        let reap = reap_boot(child, life, None, grace, ordered, invalidate);
+        tokio::time::timeout(grace + HANG, reap)
+            .await
+            .expect("the reap hung")
+    }
+
+    /// Not a test: the boot owner stand-in that `boot` starts. It writes its
+    /// ready byte, then by mode: `ignores` the stop; `obeys` it (exit 0 at
+    /// lifeline EOF); `retires <ms>` (exit 0 that long after the EOF);
+    /// `receipt` (after the EOF, one byte on fd 0: exit 0, or 1 when the
+    /// lane is gone).
+    #[test]
+    fn fake_boot() {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+        let Ok(mode) = std::env::var(FAKE_BOOT) else {
+            return;
+        };
+        // SAFETY: fd 2 is this fake's stderr pipe; one live byte.
+        assert_eq!(unsafe { libc::write(2, b"R".as_ptr().cast(), 1) }, 1);
+        let fd = std::env::var(crate::daemon_exit::LIFELINE_FD_ENV)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the lifeline's read end, inherited by this fake alone.
+        let mut lifeline = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut eof = || assert_eq!(lifeline.read(&mut [0]).unwrap(), 0);
+        let code = match mode.split_once(' ').unwrap_or((&mode, "")) {
+            ("ignores", _) => loop {
+                std::thread::sleep(HANG);
+            },
+            ("obeys", _) => {
+                eof();
+                0
+            }
+            ("retires", ms) => {
+                eof();
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                0
+            }
+            ("receipt", _) => {
+                eof();
+                // SAFETY: fd 0 is the lane this fake borrows.
+                let mut lane = unsafe { std::fs::File::from_raw_fd(0) };
+                i32::from(lane.write_all(b"U").is_err())
+            }
+            _ => 2,
+        };
+        std::process::exit(code);
+    }
 
     #[tokio::test]
     async fn the_first_loss_of_any_of_k_folders_is_the_runs_provider_loss() {
@@ -712,30 +804,13 @@ mod tests {
             let log = Arc::new(Mutex::new(Vec::new()));
             let mut owner = LoggedGrant::new("owner", true, &log);
             let mut proxy = LoggedGrant::new("proxy", true, &log);
-            let script = if stuck {
-                "import time; time.sleep(60)"
-            } else {
-                "import os, sys; assert os.read(int(os.environ[sys.argv[1]]), 1) == b''"
-            };
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear().args([
-                "-I",
-                "-B",
-                "-c",
-                script,
-                crate::daemon_exit::LIFELINE_FD_ENV,
-            ]);
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (_, escalated) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_millis(300),
-                ordered,
-                || invalidate_all(&mut owner, &mut proxy),
-            )
+            let (mut child, life) = boot(if stuck { "ignores" } else { "obeys" }, None).await;
+            // The escalation's bound: short for an owner that ignores the
+            // stop; for one that obeys, only a hang guard.
+            let grace = if stuck { SHORT } else { HANG };
+            let (_, escalated) = reaped(&mut child, life, grace, ordered, || {
+                invalidate_all(&mut owner, &mut proxy)
+            })
             .await;
             assert_eq!(escalated, stuck);
             log.lock().unwrap().push("reaped".into());
@@ -819,24 +894,9 @@ mod tests {
         let retire = DRAIN_GRACE + Duration::from_millis(500);
         assert!(BOOT_STOP_GRACE >= crate::sealed::cgroup::RETIRE_DEADLINE + retire);
         for ordered in [true, false] {
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear().args([
-                "-I",
-                "-B",
-                "-c",
-                r#"
-import os, sys, time
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-time.sleep(float(sys.argv[2]))
-"#,
-                crate::daemon_exit::LIFELINE_FD_ENV,
-                &retire.as_secs_f64().to_string(),
-            ]);
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) =
-                reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
+            let mode = format!("retires {}", retire.as_millis());
+            let (mut child, life) = boot(&mode, None).await;
+            let (status, forced) = reaped(&mut child, life, BOOT_STOP_GRACE, ordered, || ()).await;
             assert!(!forced);
             assert!(status.unwrap().success());
         }
@@ -870,21 +930,8 @@ time.sleep(float(sys.argv[2]))
     #[tokio::test]
     async fn a_boot_owner_that_ignores_the_stop_is_killed_after_the_grace() {
         use std::os::unix::process::ExitStatusExt;
-        let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-        cmd.env_clear()
-            .args(["-I", "-B", "-c", "import time; time.sleep(60)"]);
-        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-        let mut child = cmd.spawn().unwrap();
-        drop(cmd);
-        let (status, forced) = reap_boot(
-            &mut child,
-            life,
-            None,
-            Duration::from_millis(200),
-            false,
-            || (),
-        )
-        .await;
+        let (mut child, life) = boot("ignores", None).await;
+        let (status, forced) = reaped(&mut child, life, SHORT, false, || ()).await;
         assert!(forced);
         assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
     }
@@ -968,34 +1015,10 @@ time.sleep(float(sys.argv[2]))
             let owner = Arc::new(owner);
             process.watch_exact(&owner, ordered).unwrap();
             process.stop(); // An external stop runs teardown first.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(ctrl)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    let _ = owner.revoke();
-                },
-            )
+            let (mut child, life) = boot("receipt", Some(OwnedFd::from(ctrl))).await;
+            let (status, forced) = reaped(&mut child, life, HANG, ordered, || {
+                let _ = owner.revoke();
+            })
             .await;
             assert!(!forced);
             assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
@@ -1010,34 +1033,10 @@ except BrokenPipeError: sys.exit(1)
             let (lane, peer) = UnixStream::pair().unwrap();
             // After actual lifeline EOF the inert boot emits one final byte on
             // the borrowed lane. Early shutdown deterministically prevents it.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(peer)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    lane.shutdown(Shutdown::Both).unwrap();
-                },
-            )
+            let (mut child, life) = boot("receipt", Some(OwnedFd::from(peer))).await;
+            let (status, forced) = reaped(&mut child, life, HANG, ordered, || {
+                lane.shutdown(Shutdown::Both).unwrap();
+            })
             .await;
             assert!(!forced);
             assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
