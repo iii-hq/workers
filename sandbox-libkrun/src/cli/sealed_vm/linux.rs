@@ -38,10 +38,10 @@ mod grant_tests;
 mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
+use crate::sealed::caps::{MAX_EXACT_FILES, MAX_FOLDERS};
 use crate::sealed::{cgroup, root_step};
-use grants::{FilteredFd, GrantPlan};
+use grants::GrantPlan;
 const DEADLINE: Duration = Duration::from_secs(45);
-const MAX_FILES: usize = 64;
 
 pub(super) fn prerequisites() -> io::Result<()> {
     attempting(VmStage::BootAssets);
@@ -100,19 +100,25 @@ struct Config {
     hidden: Vec<(u64, u64)>,
     lower: RawFd,
     workspace: Option<RawFd>,
+    /// One `files` device for every exact file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exact: Option<grants::ExactFds>,
+    /// One `folders` device for every read-only folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    filtered: Option<FilteredFd>,
+    folders: Option<grants::FolderFds>,
 }
-const CFG_MAX: usize = 16 * 1024;
+const CFG_MAX: usize = 64 * 1024;
 impl Config {
     fn fds(&self) -> Vec<RawFd> {
         let mut v = vec![self.net, self.gate, self.env, self.lower];
         v.extend(self.workspace);
-        v.extend(self.filtered.map(|slot| slot.fd));
+        v.extend(self.views());
         v.extend(self.exact.iter().flat_map(|e| e.channels));
         v
+    }
+    /// The folders' issuer endpoints, in folder order.
+    fn views(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.folders.iter().flat_map(|f| f.fds.iter().copied())
     }
     fn validate(&self) -> io::Result<()> {
         if self.parent <= 1
@@ -131,13 +137,13 @@ impl Config {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c))
             || self.exact.as_ref().is_some_and(|e| {
-                e.slots.is_empty()
-                    || e.slots.len() > MAX_FILES
+                !(1..=MAX_EXACT_FILES).contains(&e.read_only.len())
                     || e.channels.iter().any(|fd| !(3..2048).contains(fd))
             })
-            || self
-                .filtered
-                .is_some_and(|slot| self.exact.is_some() || !(3..2048).contains(&slot.fd))
+            || self.folders.as_ref().is_some_and(|f| {
+                !(1..=MAX_FOLDERS).contains(&f.fds.len())
+                    || f.fds.iter().any(|fd| !(3..2048).contains(fd))
+            })
         {
             return Err(unsupported(
                 "unsupported sealed VM shape, run identity or kernel workdir",
@@ -291,9 +297,16 @@ pub(super) async fn install(
     let GrantPlan {
         mut specs,
         exact,
-        filtered,
+        folders,
         mut keep,
     } = GrantPlan::prepare(&plan.folders, &plan.mediated_files, received)?;
+    // Before any VMM resource: on x86 each device and env pair is on the
+    // guest command line, which the guest kernel cuts with no error.
+    cmdline::check(
+        &cmdline::planned_env(&run.seal_id, &work.workdir, work.memory_mib),
+        usize::from(exact.is_some()) + usize::from(folders.is_some()),
+    )
+    .map_err(io::Error::other)?;
     attempting(VmStage::GuestEnvironment);
     use iii_supervisor::sealed_gate::{ARGV_ENV, BOOT_ID_ENV, encode_argv};
     let mut pairs: Vec<_> = work.env.into_iter().collect();
@@ -366,8 +379,9 @@ pub(super) async fn install(
         .as_deref()
         .map(|p| pin_staged(p, true))
         .transpose()?;
+    // F2 order: the folders, the exact files, then the snapshot.
     if workspace.is_some() {
-        specs.insert(0, MountSpec::source_snapshot());
+        specs.push(MountSpec::source_snapshot());
     }
     attempting(VmStage::MachineConfig);
     let cfg = Config {
@@ -389,7 +403,7 @@ pub(super) async fn install(
         lower: lower.as_raw_fd(),
         workspace: workspace.as_ref().map(AsRawFd::as_raw_fd),
         exact,
-        filtered,
+        folders,
     };
     cfg.validate()?;
     let frame =
@@ -625,7 +639,7 @@ mod tests {
             lower: 6,
             workspace: Some(7),
             exact: None,
-            filtered: None,
+            folders: None,
             hidden: vec![],
         }
     }

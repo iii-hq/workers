@@ -170,6 +170,73 @@ pub(crate) struct MediatedGrants {
     pub(crate) files: Option<exact::View>,
 }
 
+/// The gate's slots of a run's mediated grants and what serves them (F2,
+/// F3), the same on the VM and the jail.
+#[cfg(target_os = "linux")]
+pub(crate) struct Planned {
+    /// Every folder entry (`folders`, `0..K`), then every file entry
+    /// (`files`, `0..N`), each in its own mode.
+    pub(crate) specs: Vec<iii_supervisor::sealed_gate::MountSpec>,
+    /// One issuer endpoint per folder, in folder order.
+    pub(crate) folders: Vec<UnixStream>,
+    pub(crate) files: Option<exact::View>,
+}
+
+#[cfg(target_os = "linux")]
+impl MediatedGrants {
+    /// Only what the boot plan authorized, in its order. At least one grant.
+    pub(crate) fn planned(
+        self,
+        folders: &[super::boot_plan::FolderSlot],
+        files: &[super::boot_plan::ExactSlot],
+    ) -> io::Result<Planned> {
+        use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec};
+        let differs = || invalid("sealed grants differ from authorized boot plan");
+        let entry = |i: usize| u32::try_from(i).map_err(|_| differs());
+        if (self.folders.is_empty() && self.files.is_none()) || self.folders.len() != folders.len()
+        {
+            return Err(differs());
+        }
+        let mut planned = Planned {
+            specs: Vec::with_capacity(folders.len() + files.len()),
+            folders: Vec::with_capacity(folders.len()),
+            files: None,
+        };
+        for (j, (view, expected)) in self.folders.into_iter().zip(folders).enumerate() {
+            // ReadView is constructed only by the checked run/path handoff.
+            let (guest_path, endpoint) = view.into_parts();
+            if guest_path != expected.guest_path {
+                return Err(differs());
+            }
+            planned.specs.push(MountSpec {
+                tag: FOLDERS_TAG.into(),
+                guest_path,
+                file: false,
+                read_only: true,
+                entry: Some(entry(j)?),
+            });
+            planned.folders.push(endpoint);
+        }
+        match (files, self.files) {
+            ([], None) => (),
+            ([_, ..], Some(view)) if view.slots == files => {
+                for (i, slot) in files.iter().enumerate() {
+                    planned.specs.push(MountSpec {
+                        tag: FILES_TAG.into(),
+                        guest_path: slot.guest_path.clone(),
+                        file: true,
+                        read_only: slot.read_only,
+                        entry: Some(entry(i)?),
+                    });
+                }
+                planned.files = Some(view);
+            }
+            _ => return Err(differs()),
+        }
+        Ok(planned)
+    }
+}
+
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller
 /// must abort the start on error. Consumes the socket even if the packet is malformed.
 #[cfg(target_os = "linux")]
