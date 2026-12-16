@@ -467,6 +467,14 @@ impl AgentCache {
         {
             return text;
         }
+        if let Some(method) = crate::sign_in::usable(&self.auth_methods, &[]).first() {
+            let hint = [&method.description, &method.name, &method.id]
+                .map(|text| single_line(text, MAX_SIGN_IN_DESCRIPTION_CHARS))
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or_default();
+            return format!("Sign in from Settings › Harnesses in the ADE ({hint})");
+        }
         let first = self.auth_methods.first();
         let nonempty = |key| {
             first
@@ -1042,24 +1050,25 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_detail_uses_the_first_auth_methods_description() {
-        let mut cache = AgentCache::new("fp");
+    fn sign_in_detail_names_settings_and_a_method_it_can_run() {
+        let detail = |methods| with_methods(methods).sign_in_detail("fake", &[]);
+        assert_eq!(detail(json!([])), "Sign in to the agent in a terminal");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in to the agent in a terminal"
+            detail(json!([{"id": "login", "name": "Login with opencode"}])),
+            "Sign in from Settings › Harnesses in the ADE (Login with opencode)"
         );
-        cache.auth_methods = vec![json!({"id": "login", "name": "Login with opencode"})];
+        // A key is not asked for there, so its words are not the hint.
+        let key = json!({"id": "key", "name": "API key", "description": "Use a key", "_meta": {"api-key": {}}});
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in: Login with opencode"
+            detail(
+                json!([key, {"id": "login", "name": "Log in", "description": "Use\nyour account"}])
+            ),
+            "Sign in from Settings › Harnesses in the ADE (Use your account)"
         );
-        cache.auth_methods = vec![
-            json!({"id": "login", "name": "Login with opencode", "description": "Run `opencode auth login` in the terminal"}),
-            json!({"id": "key", "name": "API key", "description": "Use a key"}),
-        ];
+        assert_eq!(detail(json!([key])), "Use a key");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Run `opencode auth login` in the terminal"
+            detail(json!([{"id": "key", "name": "API key", "type": "env_var"}])),
+            "Sign in: API key"
         );
     }
 
@@ -1130,7 +1139,7 @@ mod tests {
             let cache = with_methods(json!([first, unusable]));
             assert_eq!(
                 cache.sign_in_detail("fake", &[]),
-                "Use Console",
+                "Sign in from Settings › Harnesses in the ADE (Use Console)",
                 "{unusable}"
             );
         }

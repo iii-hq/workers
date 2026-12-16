@@ -665,7 +665,7 @@ fn method_id(method: &Value) -> Option<String> {
 /// The methods a sign-in from here can run: no `type` or `agent`, and no key
 /// asked of us. Those not in `known` (listed only because links can be
 /// shown) first; each group in the agent's order.
-fn usable(offered: &[Value], known: &[String]) -> Vec<Method> {
+pub(crate) fn usable(offered: &[Value], known: &[String]) -> Vec<Method> {
     let mut methods: Vec<(bool, Method)> = offered
         .iter()
         .filter(|m| m.get("type").is_none_or(|t| t.is_null() || t == "agent"))

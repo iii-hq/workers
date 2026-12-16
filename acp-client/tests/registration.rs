@@ -368,7 +368,7 @@ async fn agents_probe_waits_and_answers_the_row() {
     assert_eq!(row.state, "sign_in");
     assert_eq!(
         row.detail.as_deref(),
-        Some("Run `fake login` in the terminal")
+        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
     );
     assert_eq!(describe(&host).await["state"], "sign_in");
     assert!(manager.probe("nobody").await.is_err());
