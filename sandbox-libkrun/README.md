@@ -172,6 +172,27 @@ worker VM (sandboxes ignore them):
   for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
 - Any other host gets a clear `UnsupportedPlatform` error from Compose when a
   project needs the adapter.
+- **Sealed workers (Linux) need a delegated cgroup v2 parent** with the
+  `cpu`, `memory` and `pids` controllers enabled: the parent of the
+  adapter's own cgroup, writable by the adapter's user. Each sealed run gets
+  a leaf there with its CPU, memory and pids limits. The adapter never
+  enables a controller or moves itself. Without it, `adapter::info` does not
+  advertise `worker.seal` and says why in `seal_unavailable`. From a login
+  shell under systemd (the user manager delegates `cpu memory pids`; check
+  `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.subtree_control`):
+
+  ```sh
+  systemd-run --user --scope -p Delegate=yes -- sh -c '
+    cg=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+    mkdir "$cg/adapter" && echo 0 > "$cg/adapter/cgroup.procs"
+    echo "+cpu +memory +pids" > "$cg/cgroup.subtree_control"
+    exec iii compose --up'
+  ```
+
+  The scope is delegated to the user; the shell moves itself into the leaf
+  `adapter` (a cgroup with controllers enabled for its children holds no
+  process), enables the three controllers on the scope, and starts Compose
+  there. A system service does the same with `Delegate=cpu memory pids`.
 
 ## Boundaries
 
