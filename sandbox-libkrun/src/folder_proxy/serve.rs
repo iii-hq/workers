@@ -2,22 +2,20 @@
 //!
 //! ```text
 //! reader (this thread) --(id, request)--> queue --> WORKERS threads --> reply
-//! control thread: R or EOF on fd 0 -> stop reading the stream
+//! control thread: R or EOF on fd 0 -> close the queue, stop reading
+//!                 (a request still in the socket buffer never runs)
 //! end of reading -> queued and running requests finish -> stream shut
 //!                -> every handle and directory closes -> Ok (exit 0)
 //! ```
 use super::tree::{Errno, Tree};
 use super::{read, write};
 use iii_filesystem::tree_proto::{self, Reply, Request};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Barrier;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -34,7 +32,69 @@ struct Shared {
     /// Shuts the stream down; the reader then sees its end.
     stream: UnixStream,
     in_flight: Mutex<HashSet<u64>>,
-    revoked: AtomicBool,
+    queue: Queue,
+}
+
+/// Requests read but not yet taken by a worker. The revoke and the end of
+/// the queue are set under its lock: no request enters after the revoke.
+#[derive(Default)]
+struct Queue {
+    state: Mutex<Jobs>,
+    /// A job was added, or the reader ended.
+    ready: Condvar,
+    /// A job was taken, or the manager revoked.
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct Jobs {
+    items: VecDeque<(u64, Request)>,
+    revoked: bool,
+    ended: bool,
+}
+
+impl Queue {
+    fn wait<'a>(on: &Condvar, g: MutexGuard<'a, Jobs>) -> MutexGuard<'a, Jobs> {
+        on.wait(g).unwrap_or_else(|e| e.into_inner())
+    }
+    /// `false`: revoked, `job` dropped. Waits while the queue is full.
+    fn push(&self, job: (u64, Request)) -> bool {
+        let mut g = lock(&self.state);
+        while g.items.len() >= QUEUE && !g.revoked {
+            g = Self::wait(&self.room, g);
+        }
+        if g.revoked {
+            return false;
+        }
+        g.items.push_back(job);
+        self.ready.notify_one();
+        true
+    }
+    /// The next job; `None` once the reader ended and the queue is empty.
+    fn take(&self) -> Option<(u64, Request)> {
+        let mut g = lock(&self.state);
+        loop {
+            if let Some(job) = g.items.pop_front() {
+                self.room.notify_one();
+                return Some(job);
+            }
+            if g.ended {
+                return None;
+            }
+            g = Self::wait(&self.ready, g);
+        }
+    }
+    fn revoked(&self) -> bool {
+        lock(&self.state).revoked
+    }
+    fn revoke(&self) {
+        lock(&self.state).revoked = true;
+        self.room.notify_all();
+    }
+    fn end(&self) {
+        lock(&self.state).ended = true;
+        self.ready.notify_all();
+    }
 }
 
 /// The served stream with its threads, started before the process is
@@ -42,11 +102,10 @@ struct Shared {
 pub(super) struct Server {
     shared: Arc<Shared>,
     reader: UnixStream,
-    queue: SyncSender<(u64, Request)>,
     workers: Vec<JoinHandle<()>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -54,10 +113,11 @@ impl Shared {
     fn stop(&self) {
         let _ = self.stream.shutdown(Shutdown::Read);
     }
-    /// Revoke: no new request; a reply the view does not read in time ends
-    /// the stream instead of the drain.
+    /// Revoke: no new request, also none already in the socket buffer; a
+    /// reply the view does not read in time ends the stream instead of the
+    /// drain.
     fn revoke(&self) {
-        self.revoked.store(true, Ordering::Release);
+        self.queue.revoke();
         let _ = self.stream.set_write_timeout(Some(DRAIN_WRITE));
         self.stop();
     }
@@ -76,22 +136,20 @@ impl Server {
             writer: Mutex::new(stream.try_clone()?),
             stream: stream.try_clone()?,
             in_flight: Mutex::default(),
-            revoked: AtomicBool::new(false),
+            queue: Queue::default(),
         });
-        let (queue, jobs) = sync_channel(QUEUE);
-        let jobs = Arc::new(Mutex::new(jobs));
         // Every thread is fully started before `start` returns: the
         // caller's syscall filter comes next, and glibc aborts a thread that
         // cannot register rseq (the process then dies of SIGSEGV).
         let started = Arc::new(Barrier::new(WORKERS + 2));
         let workers = (0..WORKERS)
             .map(|i| {
-                let (shared, jobs, started) = (shared.clone(), jobs.clone(), started.clone());
+                let (shared, started) = (shared.clone(), started.clone());
                 std::thread::Builder::new()
                     .name(format!("folder-proxy-{i}"))
                     .spawn(move || {
                         settled(&started);
-                        work(&shared, &jobs)
+                        work(&shared)
                     })
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -108,7 +166,6 @@ impl Server {
         Ok(Self {
             shared,
             reader: stream,
-            queue,
             workers,
         })
     }
@@ -119,11 +176,13 @@ impl Server {
         let Self {
             shared,
             mut reader,
-            queue,
             workers,
         } = self;
         let mut first = true;
         while let Ok(Some((id, req))) = tree_proto::read_request(&mut reader) {
+            if shared.queue.revoked() {
+                break;
+            }
             // HELLO first; a duplicate id in flight ends the stream.
             if first != matches!(req, Request::Hello { .. }) {
                 break;
@@ -133,11 +192,11 @@ impl Server {
                 shared.tree.forget(node, count);
                 continue;
             }
-            if !lock(&shared.in_flight).insert(id) || queue.send((id, req)).is_err() {
+            if !lock(&shared.in_flight).insert(id) || !shared.queue.push((id, req)) {
                 break;
             }
         }
-        drop(queue);
+        shared.queue.end();
         let mut clean = true;
         for w in workers {
             clean &= w.join().is_ok();
@@ -158,11 +217,8 @@ fn settled(started: &Barrier) {
     started.wait();
 }
 
-fn work(shared: &Shared, jobs: &Mutex<Receiver<(u64, Request)>>) {
-    loop {
-        let Ok((id, req)) = lock(jobs).recv() else {
-            return;
-        };
+fn work(shared: &Shared) {
+    while let Some((id, req)) = shared.queue.take() {
         // A failed operation is its errno, never the end of the proxy.
         let reply =
             catch_unwind(AssertUnwindSafe(|| answer(&shared.tree, req))).unwrap_or(Err(libc::EIO));

@@ -144,12 +144,17 @@ struct PathBeneath {
     parent_fd: i32,
 }
 
-/// Every right Landlock ABI `abi` (>= 3) handles, and the attribute size.
+/// The highest Landlock ABI whose rights this code knows. A newer kernel
+/// gets the rights of this one: never a guessed right.
+const KNOWN_ABI: u32 = 8;
+
+/// Every right Landlock ABI `abi` (>= 3, at most `KNOWN_ABI`) handles, and
+/// the attribute size.
 fn ruleset(abi: u32) -> (RulesetAttr, usize) {
+    let abi = abi.min(KNOWN_ABI);
     let fs_rights = match abi {
         3 | 4 => 15,
-        5..=8 => 16,
-        _ => 17,
+        _ => 16,
     };
     let attr = RulesetAttr {
         handled_access_fs: (1 << fs_rights) - 1,
@@ -263,5 +268,24 @@ pub(super) fn seccomp() -> io::Result<()> {
             "seccomp TSYNC: thread {tid} did not sync"
         ))),
         _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_landlock_abi_gets_only_the_known_rights() {
+        let (known, known_size) = ruleset(KNOWN_ABI);
+        assert_eq!(known.handled_access_fs, (1 << 16) - 1);
+        for abi in [KNOWN_ABI + 1, 40] {
+            let (attr, size) = ruleset(abi);
+            assert_eq!(attr.handled_access_fs, known.handled_access_fs);
+            assert_eq!(attr.handled_access_net, known.handled_access_net);
+            assert_eq!(attr.scoped, known.scoped);
+            assert_eq!(size, known_size);
+        }
+        assert_eq!(ruleset(3).0.handled_access_fs, (1 << 15) - 1);
     }
 }

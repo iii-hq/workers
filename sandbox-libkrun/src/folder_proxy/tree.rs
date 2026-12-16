@@ -10,14 +10,18 @@
 //!
 //! A node's record stays while the worker holds a lookup of it or of a
 //! child. A name the worker removed or renamed over keeps its node until
-//! FORGET; its walk is then `errno::STALE`.
+//! FORGET; its walk is then `errno::STALE`, but its open handles stay
+//! usable by fd (detached: no walk). The worker's own RENAME, UNLINK and
+//! RMDIR change the host and the records under one lock that every walk
+//! also takes: a walk never sees one without the other. A host move is
+//! still `errno::STALE` at the next op.
 use super::sys::{self, Stat};
 use iii_filesystem::tree_proto::{Attr, TOP, Time, errno};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 pub(super) type Errno = i32;
 type Id = (u64, u64);
@@ -67,12 +71,17 @@ struct Handle {
     node: u64,
     file: Arc<File>,
     id: Id,
+    folder: Folder,
+    /// The worker removed or renamed over its name: used by fd, no walk.
+    detached: bool,
 }
 
 struct Dir {
     node: u64,
     dir: Arc<Mutex<OwnedFd>>,
     id: Id,
+    folder: Folder,
+    detached: bool,
 }
 
 pub(super) struct Tree {
@@ -80,6 +89,9 @@ pub(super) struct Tree {
     root_ids: HashSet<Id>,
     reserved: HashSet<Id>,
     nodes: Mutex<Nodes>,
+    /// Read by every walk; written by the worker's host renames and
+    /// removals with their record updates.
+    moves: RwLock<()>,
     next_node: AtomicU64,
     handles: Mutex<HashMap<u64, Handle>>,
     dirs: Mutex<HashMap<u64, Dir>>,
@@ -92,6 +104,14 @@ const FIRST_ROOT: u64 = 2;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read(m: &RwLock<()>) -> RwLockReadGuard<'_, ()> {
+    m.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write(m: &RwLock<()>) -> RwLockWriteGuard<'_, ()> {
+    m.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A walk that does not reach its recorded object.
@@ -135,6 +155,7 @@ impl Tree {
             roots,
             reserved,
             nodes: Mutex::default(),
+            moves: RwLock::default(),
             next_node: AtomicU64::new(first),
             handles: Mutex::default(),
             dirs: Mutex::default(),
@@ -164,6 +185,12 @@ impl Tree {
 
     /// Re-walk `node` from its root.
     pub(super) fn walk(&self, node: u64) -> Result<Walked, Errno> {
+        let _walks = read(&self.moves);
+        self.walk_held(node)
+    }
+
+    /// `walk` for a caller that holds the read side of `moves`.
+    fn walk_held(&self, node: u64) -> Result<Walked, Errno> {
         if node == TOP {
             return Err(errno::ROOT);
         }
@@ -348,8 +375,58 @@ impl Tree {
         }
     }
 
-    /// After a successful rename: the node of `old` now is `new` (RENAME_EXCHANGE: both swap).
-    pub(super) fn renamed(&self, old: (u64, &[u8]), new: (u64, &[u8]), exchange: bool) {
+    /// RENAME: `host` renames on the host, then the node of `old` is `new`
+    /// (RENAME_EXCHANGE: both swap), with no walk between. The open handles
+    /// of a replaced target (`replaced`: its identity) are detached.
+    pub(super) fn rename(
+        &self,
+        old: (u64, &[u8]),
+        new: (u64, &[u8]),
+        exchange: bool,
+        replaced: Option<Id>,
+        host: impl FnOnce() -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let _moving = write(&self.moves);
+        host()?;
+        let gone = self.renamed(old, new, exchange);
+        if let (Some(node), Some(id), false) = (gone, replaced, exchange) {
+            self.detach(node, id);
+        }
+        Ok(())
+    }
+
+    /// UNLINK or RMDIR: `host` removes `name` (identity `id`) on the host,
+    /// then the record, with no walk between. Its open handles are detached.
+    pub(super) fn remove(
+        &self,
+        parent: u64,
+        name: &[u8],
+        id: Id,
+        host: impl FnOnce() -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let _moving = write(&self.moves);
+        host()?;
+        if let Some(node) = self.removed(parent, name) {
+            self.detach(node, id);
+        }
+        Ok(())
+    }
+
+    /// The handles and directories of `node` on the object `id` stop
+    /// walking: they keep their fd.
+    fn detach(&self, node: u64, id: Id) {
+        let ours = |n: u64, i: Id| n == node && i == id;
+        for h in lock(&self.handles).values_mut() {
+            h.detached |= ours(h.node, h.id);
+        }
+        for d in lock(&self.dirs).values_mut() {
+            d.detached |= ours(d.node, d.id);
+        }
+    }
+
+    /// After a host rename: the node of `old` now is `new` (RENAME_EXCHANGE:
+    /// both swap). Returns the node `new` named before, if any.
+    fn renamed(&self, old: (u64, &[u8]), new: (u64, &[u8]), exchange: bool) -> Option<u64> {
         let mut nodes = lock(&self.nodes);
         let old_key = (old.0, old.1.to_vec());
         let new_key = (new.0, new.1.to_vec());
@@ -381,11 +458,22 @@ impl Tree {
         for node in emptied {
             Self::collect(&mut nodes, node);
         }
+        b
     }
 
-    /// After a successful unlink or rmdir.
-    pub(super) fn removed(&self, parent: u64, name: &[u8]) {
-        lock(&self.nodes).names.remove(&(parent, name.to_vec()));
+    /// After a host unlink or rmdir. Returns the node `name` named, if any.
+    fn removed(&self, parent: u64, name: &[u8]) -> Option<u64> {
+        lock(&self.nodes).names.remove(&(parent, name.to_vec()))
+    }
+
+    /// The folder of a recorded node.
+    fn folder_of(&self, node: u64) -> Result<Folder, Errno> {
+        if let Some(root) = self.root_of(node) {
+            return Ok(root.folder);
+        }
+        let nodes = lock(&self.nodes);
+        let r = nodes.map.get(&node).ok_or(errno::STALE)?;
+        Ok(self.roots[r.folder].folder)
     }
 
     /// The policy's attributes of an object in `folder` (set-ID bits
@@ -415,6 +503,7 @@ impl Tree {
     /// A new handle for an open regular file of `node`.
     pub(super) fn open_handle(&self, node: u64, file: File, _writable: bool) -> Result<u64, Errno> {
         let id = sys::stat(file.as_fd())?.id;
+        let folder = self.folder_of(node)?;
         let h = self.next_handle.fetch_add(1, Ordering::Relaxed);
         lock(&self.handles).insert(
             h,
@@ -422,24 +511,37 @@ impl Tree {
                 node,
                 file: Arc::new(file),
                 id,
+                folder,
+                detached: false,
             },
         );
         Ok(h)
     }
 
     /// The file of `handle`, after re-walking its node and checking that the
-    /// walk still names the file's identity (else `errno::STALE`).
+    /// walk still names the file's identity (else `errno::STALE`). A
+    /// detached handle is its file, with no walk.
     pub(super) fn handle(&self, handle: u64) -> Result<(Folder, Arc<File>), Errno> {
-        let (node, file, id) = {
+        let _walks = read(&self.moves);
+        let (node, file, id, folder, detached) = {
             let handles = lock(&self.handles);
             let h = handles.get(&handle).ok_or(libc::EBADF)?;
-            (h.node, h.file.clone(), h.id)
+            (h.node, h.file.clone(), h.id, h.folder, h.detached)
         };
-        let w = self.walk(node)?;
+        if detached {
+            return Ok((folder, file));
+        }
+        self.walked(node, id)?;
+        Ok((folder, file))
+    }
+
+    /// `node` re-walked (the read side of `moves` held) still names `id`.
+    fn walked(&self, node: u64, id: Id) -> Result<(), Errno> {
+        let w = self.walk_held(node)?;
         if sys::stat(w.object.as_fd())?.id != id {
             return Err(errno::STALE);
         }
-        Ok((w.folder, file))
+        Ok(())
     }
 
     /// RELEASE: the handle's file closes when no op still uses it.
@@ -454,6 +556,7 @@ impl Tree {
     /// keeps the offset of one READDIR page at a time.
     pub(super) fn open_dir(&self, node: u64, dir: OwnedFd) -> Result<u64, Errno> {
         let id = sys::stat(dir.as_fd())?.id;
+        let folder = self.folder_of(node)?;
         let h = self.next_handle.fetch_add(1, Ordering::Relaxed);
         lock(&self.dirs).insert(
             h,
@@ -461,6 +564,8 @@ impl Tree {
                 node,
                 dir: Arc::new(Mutex::new(dir)),
                 id,
+                folder,
+                detached: false,
             },
         );
         Ok(h)
@@ -468,16 +573,16 @@ impl Tree {
 
     /// The directory of `handle` after the same re-walk as `handle`.
     pub(super) fn dir(&self, handle: u64) -> Result<(Folder, Arc<Mutex<OwnedFd>>), Errno> {
-        let (node, dir, id) = {
+        let _walks = read(&self.moves);
+        let (node, dir, id, folder, detached) = {
             let dirs = lock(&self.dirs);
             let d = dirs.get(&handle).ok_or(libc::EBADF)?;
-            (d.node, d.dir.clone(), d.id)
+            (d.node, d.dir.clone(), d.id, d.folder, d.detached)
         };
-        let w = self.walk(node)?;
-        if sys::stat(w.object.as_fd())?.id != id {
-            return Err(errno::STALE);
+        if !detached {
+            self.walked(node, id)?;
         }
-        Ok((w.folder, dir))
+        Ok((folder, dir))
     }
 
     pub(super) fn release_dir(&self, handle: u64) -> Result<(), Errno> {

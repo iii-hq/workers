@@ -35,7 +35,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[allow(dead_code)] // E: the manager spawns this mode.
+/// The hidden CLI mode the manager spawns for the proxy (`main.rs` matches
+/// the same text).
+#[cfg_attr(test, allow(dead_code))] // Unit tests spawn a fake proxy instead.
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
@@ -43,7 +45,7 @@ pub(crate) const FDS_PER_MESSAGE: usize = 250;
 pub(crate) const ROOTS_BYTE: u8 = b'F';
 /// Control bytes: the proxy is ready; the manager revokes.
 pub(crate) const READY: u8 = b'K';
-#[allow(dead_code)] // E sends it; any byte or EOF revokes here.
+/// The manager sends it; here any byte or EOF on fd 0 revokes.
 pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;
@@ -94,11 +96,13 @@ pub(crate) fn run_inherited() -> io::Result<()> {
 /// Start, confine, report `READY`, serve until the revoke, drain.
 pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
     control.set_read_timeout(Some(START_LIMIT))?;
+    // Before the roots arrive: a soft limit below their count makes
+    // recvmsg cut the fds (MSG_CTRUNC).
+    start::raise_nofile()?;
     let start = start::read_start(&control)?;
     let roots = start::receive_roots(&control, start.folders.len())?;
     let roots = start::check_roots(&start, roots)?;
     control.set_read_timeout(None)?;
-    start::raise_nofile()?;
     confine::landlock(&roots)?;
     let reserved = start.reserved.iter().copied().collect();
     let tree = tree::Tree::new(roots, reserved, MAX_NODES).map_err(io::Error::from_raw_os_error)?;

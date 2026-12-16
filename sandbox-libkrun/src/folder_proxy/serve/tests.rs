@@ -188,3 +188,70 @@ fn operations_of_the_writable_part_never_end_the_proxy() {
     drop(view);
     served.join().unwrap().unwrap();
 }
+
+/// Rev 3.3: the reader stops queueing at the revoke. Unread 1 MiB replies
+/// block every worker, so the queue fills and later requests wait in the
+/// socket; after `R`, none of those may run on the host.
+#[test]
+fn requests_still_buffered_at_a_revoke_never_run() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
+    let (mut view, mut manager, served) = proxy(&[(d.path(), false)]);
+    assert_eq!(hello(&mut view), 1);
+    let root = 2;
+    let big = node(call(
+        &mut view,
+        1,
+        &Request::Lookup {
+            parent: root,
+            name: b"big".to_vec(),
+        },
+    ));
+    let h = handle(call(
+        &mut view,
+        2,
+        &Request::Open {
+            node: big,
+            flags: 0,
+        },
+    ));
+    let reads = (WORKERS + QUEUE + 40) as u64;
+    for i in 0..reads {
+        let read = Request::Read {
+            handle: h,
+            offset: 0,
+            size: tree_proto::MAX_DATA as u32,
+        };
+        tree_proto::write_request(&mut view, 100 + i, &read).unwrap();
+    }
+    for i in 0..10u64 {
+        let mkdir = Request::Mkdir {
+            parent: root,
+            mode: 0o755,
+            name: format!("m{i}").into_bytes(),
+        };
+        tree_proto::write_request(&mut view, 10_000 + i, &mkdir).unwrap();
+    }
+    thread::sleep(std::time::Duration::from_millis(200));
+    manager.write_all(&[crate::folder_proxy::REVOKE]).unwrap();
+    // The revoke shuts the stream's read side: a write then fails (EPIPE).
+    let probe = Request::Getattr { node: root };
+    let mut tries = 0;
+    while tree_proto::write_request(&mut view, 20_000 + tries, &probe).is_ok() {
+        tries += 1;
+        assert!(tries < 1000, "no revoke");
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut answered = Vec::new();
+    while let Ok(Some((id, _))) = tree_proto::read_reply(&mut view) {
+        answered.push(id);
+    }
+    served.join().unwrap().unwrap();
+    assert!(answered.iter().all(|id| *id < 10_000), "{answered:?}");
+    let made: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n != "big")
+        .collect();
+    assert!(made.is_empty(), "ran after the revoke: {made:?}");
+}
