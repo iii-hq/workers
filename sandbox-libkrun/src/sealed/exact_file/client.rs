@@ -289,12 +289,6 @@ impl Slot {
         let access = if self.read_only() { 0 } else { 2 };
         self.request(1, 0, 0, 0, access, |_, n| Ok(n))
     }
-    /// A mode change: the owner checks `mode` against the host file and
-    /// never changes it. EPERM when it adds a set-ID bit, else ENOSYS.
-    pub(crate) fn chmod(&self, mode: u32) -> io::Result<()> {
-        // Every answer is an error; a value breaks the wire.
-        self.request(6, 0, 0, 0, u64::from(mode & 0o7777), |_, _| Err(invalid()))
-    }
     pub(crate) fn open(&self, flags: u32) -> io::Result<u64> {
         if self.mode == GrantMode::ReadOnly && (flags & 3 != 0 || flags & 0x200 != 0) {
             return Err(errno(libc::EROFS));
