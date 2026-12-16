@@ -426,3 +426,32 @@ fn the_vmm_frame_bound_comes_from_the_file_count() {
         assert!(Config::decode(len, &frame[..]).is_err());
     }
 }
+
+/// The owner queues its hello on the control lane before the VMM starts.
+/// The VMM's port check takes it (`Client::new` reads and checks it).
+#[test]
+fn the_vmm_accepts_the_owners_queued_hello() {
+    use crate::sealed::exact_file::Owner;
+    use iii_filesystem::GrantMode;
+    let g = [9; 32];
+    let file = tempfile::tempfile().unwrap();
+    let (owner, (ctrl, bytes)) = Owner::new(g, vec![(file, GrantMode::ReadOnly)]).unwrap();
+    let mut queued = libc::pollfd {
+        fd: ctrl.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd on a descriptor this test holds.
+    assert_eq!(unsafe { libc::poll(&mut queued, 1, 5000) }, 1, "no hello");
+    let mut cfg = super::tests::fixture();
+    let ports = [(); 3].map(|_| UnixStream::pair().unwrap());
+    [cfg.net, cfg.env, cfg.gate] = ports.each_ref().map(|p| p.0.as_raw_fd());
+    cfg.exact = Some(grants::ExactFds {
+        channels: [ctrl.as_raw_fd(), bytes.as_raw_fd()],
+        generation: g,
+        read_only: vec![true],
+    });
+    confined::validate_ports(&cfg).unwrap();
+    drop((ctrl, bytes));
+    let _ = owner.drain();
+}
