@@ -7,14 +7,44 @@
 # shellcheck disable=SC2154
 
 # Reviewed constants: the profile names, files and texts that one root step
-# may add. The base (reference) installs the jail only; the candidate also
-# installs the VMM helper (same launcher bytes, second path and profile).
+# may add. The reference expects what the base product installs
+# (r7_base_copies, set by qualify.sh from the base tree); a candidate may
+# install the jail and the VMM helper (same launcher bytes, two paths and
+# profiles).
 r7_expected_names() {
   case $1 in
-    reference) echo iii-jail;;
+    reference) [[ -n ${r7_base_copies:-} ]] && echo "$r7_base_copies";;
     candidate) echo iii-jail iii-sealed-vmm;;
     *) return 1;;
   esac
+}
+
+# The copies the base product's root step installs: the `name:` of each
+# entry of `COPIES` in its jail/install.rs, in order. Each name must have a
+# reviewed text, appear once, and the count must match the array length. A
+# `cfg` in the list stops the job: the set must be the same on every arch.
+# usage: r7_product_names <install.rs>
+r7_product_names() {
+  local head='^pub const COPIES: \[InstalledCopy; ([1-9][0-9]*)\] = \[$'
+  local entry='^ +name: "([a-z0-9-]+)",$'
+  local line n='' closed=no name names=() seen=' '
+  [[ $(realpath -e -- "$1") == "$1" && -f $1 ]] || return 1
+  while IFS= read -r line; do
+    if [[ -z $n ]]; then
+      if [[ $line =~ $head ]]; then n=${BASH_REMATCH[1]}; fi
+      continue
+    fi
+    if [[ $line == '];' ]]; then closed=yes; break; fi
+    if [[ $line == *cfg* ]]; then return 1; fi
+    if [[ $line =~ $entry ]]; then names+=("${BASH_REMATCH[1]}"); fi
+  done < "$1"
+  [[ $closed == yes && ${#names[@]} == "$n" ]] || return 1
+  for name in "${names[@]}"; do
+    r7_profile_text "$name" > /dev/null || return 1
+    [[ $seen != *" $name "* ]] || return 1
+    seen+="$name "
+  done
+  echo "${names[*]}"
 }
 
 r7_profile_text() {

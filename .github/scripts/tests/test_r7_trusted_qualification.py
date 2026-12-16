@@ -16,6 +16,7 @@ INFRA = ROOT / '.github/r7-ci'
 DRIVER = INFRA / 'qualify.sh'
 GRANT = INFRA / 'grant.sh'
 WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
+INSTALL = ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs'
 CASES = {
     ('x86_64', 'live-folder'): ('Live notas/* (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'live-folder'): ('Live notas/* (jail)', 'ubuntu-24.04-arm'),
@@ -45,8 +46,11 @@ profile iii-sealed-vmm /usr/local/libexec/iii/iii-sealed-vmm flags=(unconfined) 
 '''
 
 
-def grant(script, *args):
-    """Run one pure grant.sh function; nothing here touches the host."""
+def grant(script, *args, base_copies=None):
+    """Run one pure grant.sh function; nothing here touches the host.
+    base_copies stands in for qualify.sh's r7_base_copies (the reference)."""
+    if base_copies is not None:
+        script = f'r7_base_copies={shlex.quote(base_copies)}; ' + script
     return subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ' + script,
                            'test', str(GRANT), *map(str, args)],
                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
@@ -368,6 +372,126 @@ class ControllerTests(unittest.TestCase):
                                  'MemoryMax=6G', '-p', 'Delegate=cpu memory pids', '-p', 'RuntimeMaxSec=180s', *extra])
 
 
+class BaseCopies(unittest.TestCase):
+    """The reference expects what the base product installs. A fixed list (the
+    jail only) failed every reference once the base installed the VMM copy too
+    (run 49678588567: profile=1 tree=2 on both arches)."""
+
+    @staticmethod
+    def copies():
+        # An independent read of the product's list: the name of each entry.
+        block = re.search(r'^pub const COPIES: \[InstalledCopy; (\d+)\] = \[\n(.*?)^\];$', INSTALL.read_text(), re.M | re.S)
+        names = re.findall(r'^ +name: "([^"]+)",$', block.group(2), re.M)
+        assert len(names) == int(block.group(1)), names
+        return names
+
+    @staticmethod
+    def s1_for(s0, names, launcher, raw):
+        """S1 as a root step that installs `names` leaves it."""
+        import hashlib
+        texts = {'iii-jail': JAIL_TEXT, 'iii-sealed-vmm': VMM_TEXT}
+        lines = s0.read_text().splitlines() + ['tree d 0:0 755 - /usr/local/libexec/iii -']
+        for name, sha in zip(names, raw, strict=True):
+            lines += [f'profile {name} unconfined {sha}',
+                      f'tree f 0:0 644 1 /etc/apparmor.d/{name} {hashlib.sha256(texts[name].encode()).hexdigest()}',
+                      f'tree f 0:0 755 1 /usr/local/libexec/iii/{name} {launcher}']
+        return ''.join(line + '\n' for line in sorted(lines, key=lambda x: x.encode()))
+
+    def test_the_controller_reads_the_copies_of_the_base_tree(self):
+        driver = DRIVER.read_text()
+        line = 'r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs")\n'
+        self.assertEqual(driver.count(line), 1)
+        self.assertEqual(driver.count('r7_base_copies'), 1)
+        # Both roles, after the tighten and before any package, image or unit.
+        order = ['trap ', 'r7_tighten\n', 'stage=base-copies\n' + line, 'apt-get update -qq', 'r7_unit peer']
+        positions = [driver.index(s) for s in order]
+        self.assertEqual(positions, sorted(positions))
+        r = grant('r7_product_names "$1"', INSTALL)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, ' '.join(self.copies()) + '\n', ''))
+        self.assertEqual(self.copies(), ['iii-jail', 'iii-sealed-vmm'])
+
+    def test_the_reference_accepts_exactly_what_this_tree_installs(self):
+        names, launcher = self.copies(), 'a' * 64
+        raw = [c * 64 for c in 'bcdef'[:len(names)]]
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n')
+            s1.write_text(self.s1_for(s0, names, launcher, raw))
+            r = grant('r7_base_copies=$(r7_product_names "$1"); shift; r7_effects_check reference "$@"',
+                      INSTALL, s0, s1, launcher, *raw)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 root step effects: exact (reference)\n', ''))
+
+    def test_the_former_jail_only_reference_gives_the_counts_of_the_live_failure(self):
+        launcher, raw = 'a' * 64, ['b' * 64, 'c' * 64]
+        with tempfile.TemporaryDirectory() as tmp:
+            s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
+            s0.write_text('tree d 0:0 755 - /etc/apparmor.d -\n')
+            s1.write_text(self.s1_for(s0, ['iii-jail', 'iii-sealed-vmm'], launcher, raw))
+            r = grant('r7_effects_check reference "$@"', s0, s1, launcher, raw[0], base_copies='iii-jail')
+            self.assertEqual((r.returncode, r.stderr),
+                             (1, 'R7 root step effects: differ; namespace=0 profile=1 value=0 tree=2\n'))
+            r = grant('r7_effects_check reference "$@"', s0, s1, launcher, *raw, base_copies='iii-jail iii-sealed-vmm')
+            self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
+
+    def test_product_names_refuse_a_list_they_cannot_vouch_for(self):
+        def source(n, *names, extra=''):
+            entries = ''.join(f'    InstalledCopy {{\n        name: "{name}",\n        installed: X,\n    }},\n'
+                              for name in names)
+            return ("pub struct InstalledCopy {\n    pub name: &'static str,\n}\n\n"
+                    f'pub const COPIES: [InstalledCopy; {n}] = [\n{extra}{entries}];\n')
+        cases = [
+            (source(1, 'iii-jail'), 'iii-jail'),
+            (source(2, 'iii-jail', 'iii-sealed-vmm'), 'iii-jail iii-sealed-vmm'),
+            (source(2, 'iii-sealed-vmm', 'iii-jail'), 'iii-sealed-vmm iii-jail'),
+            (source(3, 'iii-jail', 'iii-sealed-vmm'), None),
+            (source(1, 'iii-jail', 'iii-sealed-vmm'), None),
+            (source(0), None),
+            (source(2, 'iii-jail', 'iii-jail'), None),
+            (source(1, 'iii-other'), None),
+            (source(2, 'iii-jail', 'iii-sealed-vmm', extra='    #[cfg(target_arch = "x86_64")]\n'), None),
+            (source(1, 'iii-jail').replace('];\n', ''), None),
+            ('pub const OTHER: [u8; 1] = [\n    1,\n];\n', None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'install.rs'
+            for text, want in cases:
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    r = grant('r7_product_names "$1"', path)
+                    if want is None:
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertEqual(r.stdout, '')
+                    else:
+                        self.assertEqual((r.returncode, r.stdout), (0, want + '\n'))
+            # Only the canonical path of a regular file.
+            path.write_text(source(1, 'iii-jail'))
+            link = Path(tmp) / 'link.rs'
+            link.symlink_to(path)
+            for bad in (link, f'{tmp}/./install.rs', f'{tmp}/missing.rs', tmp):
+                with self.subTest(path=bad):
+                    self.assertNotEqual(grant('r7_product_names "$1"', bad).returncode, 0)
+
+    def test_the_vmm_path_control_follows_the_installed_copies(self):
+        driver = DRIVER.read_text()
+        start = driver.index('# The VMM path has a grant only')
+        block = driver[start:driver.index('r7_survivor_control\n', start)]
+        stub = 'r7_control() { echo "$1 $2"; }; r7_jail_probe() { echo "$1 $2"; }; role=$1 arch=$2 base=/b jail=/j vmm=/v; '
+        both = 'iii-jail iii-sealed-vmm'
+        for role, copies, arch, want in [
+            ('reference', both, 'x86_64', ['PC3v granted', 'NC7b refused', 'NC7c works', 'NC8 denied']),
+            ('reference', both, 'aarch64', ['PC3v granted', 'NC7b refused', 'NC7c works']),
+            ('reference', 'iii-jail', 'aarch64', ['NC2w denied', 'NC7b refused', 'NC7c works']),
+            ('candidate', 'iii-jail', 'x86_64', ['PC3v granted']),
+        ]:
+            with self.subTest(role=role, copies=copies, arch=arch):
+                r = grant(stub + block, role, arch, base_copies=copies)
+                self.assertEqual((r.returncode, r.stdout.splitlines(), r.stderr), (0, want, ''))
+        # A reference without the base's list runs no control.
+        r = grant(stub + block, 'reference', 'x86_64')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, '')
+
+
 class GrantEffects(unittest.TestCase):
     def test_profile_texts_are_the_reviewed_constants(self):
         for name, text in (('iii-jail', JAIL_TEXT), ('iii-sealed-vmm', VMM_TEXT)):
@@ -375,7 +499,11 @@ class GrantEffects(unittest.TestCase):
                 r = grant('r7_profile_text "$1"', name)
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, text, ''))
         self.assertNotEqual(grant('r7_profile_text other').returncode, 0)
-        self.assertEqual(grant('r7_expected_names reference').stdout, 'iii-jail\n')
+        # The reference expects the base product's copies; never a default.
+        self.assertNotEqual(grant('r7_expected_names reference').returncode, 0)
+        self.assertNotEqual(grant('r7_expected_names reference', base_copies='').returncode, 0)
+        for copies in ('iii-jail', 'iii-jail iii-sealed-vmm'):
+            self.assertEqual(grant('r7_expected_names reference', base_copies=copies).stdout, copies + '\n')
         self.assertEqual(grant('r7_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
         self.assertNotEqual(grant('r7_expected_names other').returncode, 0)
         # The product's own jail text: this base's format string, or the
@@ -383,6 +511,7 @@ class GrantEffects(unittest.TestCase):
         source = (ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs').read_text()
         self.assertTrue(JAIL_TEXT in source or 'profile iii-jail {path} flags=(unconfined) {{\\n  userns,\\n\\n'
                         '  include if exists <local/iii-jail>\\n}}\\n' in source)
+        self.assertIn(VMM_TEXT, source)
 
     def test_expected_s1_adds_exactly_the_reviewed_files_and_profiles(self):
         import hashlib
@@ -391,9 +520,10 @@ class GrantEffects(unittest.TestCase):
             s0 = Path(tmp) / 's0'
             s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n'
                           'tree d 0:0 755 - /usr/local/libexec -\nvalue /proc/sys/kernel/x 1\n')
-            for role, names in (('reference', ['iii-jail']), ('candidate', ['iii-jail', 'iii-sealed-vmm'])):
-                with self.subTest(role=role):
-                    r = grant('r7_expected_s1 "$@"', role, s0, launcher, *raw[:len(names)])
+            for role, names in (('reference', ['iii-jail']), ('reference', ['iii-jail', 'iii-sealed-vmm']),
+                                ('candidate', ['iii-jail', 'iii-sealed-vmm'])):
+                with self.subTest(role=role, names=names):
+                    r = grant('r7_expected_s1 "$@"', role, s0, launcher, *raw[:len(names)], base_copies=' '.join(names))
                     self.assertEqual(r.returncode, 0, r.stderr)
                     added = sorted(set(r.stdout.splitlines()) - set(s0.read_text().splitlines()))
                     want = ['tree d 0:0 755 - /usr/local/libexec/iii -']
@@ -410,7 +540,7 @@ class GrantEffects(unittest.TestCase):
                          ('candidate', s0, launcher, raw[0]), ('reference', s0, 'x' * 64, raw[0]),
                          ('other', s0, launcher, raw[0]), ('reference', s0, launcher, 'B' * 64)):
                 with self.subTest(args=args[0::2]):
-                    self.assertNotEqual(grant('r7_expected_s1 "$@"', *args).returncode, 0)
+                    self.assertNotEqual(grant('r7_expected_s1 "$@"', *args, base_copies='iii-jail').returncode, 0)
 
     def test_effect_diff_prints_only_fixed_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -463,9 +593,9 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text('namespace :glycin:\nprofile :glycin:bwrap enforce ' + 'c' * 64 + '\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             s1.write_text(exact)
-            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
             self.assertEqual((r.returncode, r.stdout), (0, 'R7 root step effects: exact (reference)\n'))
             for extra, counts in [('profile :glycin:extra unconfined ' + 'd' * 64, 'namespace=0 profile=1'),
                                   ('namespace :new:', 'namespace=1 profile=0'),
@@ -473,7 +603,7 @@ class GrantEffects(unittest.TestCase):
                 with self.subTest(extra=extra):
                     lines = sorted(exact.splitlines() + [extra], key=lambda x: x.encode())
                     s1.write_text('\n'.join(lines) + '\n')
-                    r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+                    r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
                     self.assertEqual(r.returncode, 1)
                     self.assertEqual(r.stderr, f'R7 root step effects: differ; {counts} value=0 tree=0\n')
                     self.assertNotIn('extra', r.stdout + r.stderr)
@@ -517,12 +647,12 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1 = Path(tmp) / 's0', Path(tmp) / 's1'
             s0.write_text(link + '\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             self.assertIn(link + '\n', exact)
             s1.write_text(exact)
-            self.assertEqual(grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw).returncode, 0)
+            self.assertEqual(grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail').returncode, 0)
             s1.write_text(exact.replace(link, link.replace('usr.sbin.sssd /etc', 'usr.sbin.sssd /tmp')))
-            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw)
+            r = grant('r7_effects_check "$@"', 'reference', s0, s1, launcher, raw, base_copies='iii-jail')
             self.assertEqual((r.returncode, r.stderr),
                              (1, 'R7 root step effects: differ; namespace=0 profile=0 value=0 tree=2\n'))
 
@@ -535,14 +665,14 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1, nc9, after = (Path(tmp) / n for n in ('s0', 's1', 'nc9', 'after'))
             s0.write_text('value /x 1\n')
-            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout
+            exact = grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout
             s1.write_text(exact)
             after.write_text(exact)
             # What the kernel shows with the NC9 profile loaded, in snapshot form.
             r = grant('r7_nc9_text > /dev/null; printf "namespace %q\\nprofile %q enforce %s\\n" '
                       '":r7-nc9:" ":r7-nc9:r7-nc9-dummy" "$1"', sha)
             nc9.write_text(''.join(sorted((exact + r.stdout).splitlines(True), key=lambda x: x.encode())))
-            seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw)
+            seen = grant('r7_effects_check "$@" 2>&1', 'reference', s0, nc9, launcher, raw, base_copies='iii-jail')
             self.assertEqual(seen.returncode, 1)
             message = seen.stdout.rstrip('\n')
             r = grant('r7_nc9_verdict "$@"', 1, message, s1, after, 'yes', nc9)
@@ -617,12 +747,13 @@ class GrantEffects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s0, s1, nc9 = (Path(tmp) / n for n in ('s0', 's1', 'nc9'))
             s0.write_text(''.join(f'profile /p{i:05} enforce {sha}\n' for i in range(9000)))  # Far above a pipe.
-            s1.write_text(grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw).stdout)
+            s1.write_text(grant('r7_expected_s1 "$@"', 'reference', s0, launcher, raw, base_copies='iii-jail').stdout)
             nc9.write_text(f'namespace :r7-nc9:\n{s1.read_text()}profile :r7-nc9:r7-nc9-dummy enforce {sha}\n')
 
             def run(script):
                 return subprocess.run(
-                    ['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; source "$1"; shift; ' + script,
+                    ['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; source "$1"; shift; '
+                     'r7_base_copies=iii-jail; ' + script,
                      'test', str(GRANT), 'reference', s0, nc9, launcher, raw], env={'PATH': os.defpath},
                     capture_output=True, text=True, timeout=30, restore_signals=False,
                     preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN))
