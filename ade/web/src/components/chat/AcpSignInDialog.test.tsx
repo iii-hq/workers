@@ -99,7 +99,7 @@ afterEach(() => {
 async function render(first?: AcpSignInState) {
   if (first) calls.startAcpSignIn.mockResolvedValue(first)
   const onOpenChange = vi.fn()
-  const onSignedIn = vi.fn()
+  const onEnded = vi.fn()
   const show = (t: typeof target, open: boolean) =>
     root?.render(
       <TooltipProvider delay={0}>
@@ -107,7 +107,7 @@ async function render(first?: AcpSignInState) {
           target={t}
           open={open}
           onOpenChange={onOpenChange}
-          onSignedIn={onSignedIn}
+          onEnded={onEnded}
         />
       </TooltipProvider>,
     )
@@ -116,7 +116,7 @@ async function render(first?: AcpSignInState) {
   await act(async () => show(current, true))
   return {
     onOpenChange,
-    onSignedIn,
+    onEnded,
     /** Hidden, still reading, as Settings closes it. */
     close: () => act(async () => show(current, false)),
     /** A new Sign in click: a new target. */
@@ -290,22 +290,32 @@ describe('signing in to an ACP agent', () => {
   })
 
   it('checks, then ends signed in and says so once', async () => {
-    const { onSignedIn, onOpenChange } = await render(
+    const { onEnded, onOpenChange } = await render(
       state({ state: 'checking', version: 4 }),
     )
     expect(statusLines()).toContain('Checking that Codex works…')
     await answer(state({ state: 'done', version: 5 }))
     expect(text()).toContain('Codex is signed in')
     expect(announced()).toContain('Codex is signed in')
-    expect(onSignedIn).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledTimes(1)
     expect(statuses).toHaveLength(1)
     act(() => button('Done')?.click())
     expect(onOpenChange).toHaveBeenCalledWith(false)
-    expect(onSignedIn).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+  })
+
+  it('in the check, Close only closes: it is too late to cancel', async () => {
+    const { onOpenChange } = await render(
+      state({ state: 'checking', version: 4 }),
+    )
+    expect(button('Cancel')).toBeUndefined()
+    act(() => button('Close')?.click())
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(calls.cancelAcpSignIn).not.toHaveBeenCalled()
   })
 
   it('says why it failed, and tries again', async () => {
-    await render(withLink)
+    const { onEnded } = await render(withLink)
     await answer(
       state({
         state: 'failed',
@@ -317,6 +327,8 @@ describe('signing in to an ACP agent', () => {
     expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
       'The agent still asks for a sign-in.',
     )
+    // The check that failed changed the agent's row too.
+    expect(onEnded).toHaveBeenCalledTimes(1)
     calls.startAcpSignIn.mockResolvedValue(state({ id: 's2' }))
     await act(async () => button('Try again')?.click())
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
@@ -324,8 +336,9 @@ describe('signing in to an ACP agent', () => {
   })
 
   it('says it was cancelled elsewhere, with Try again', async () => {
-    await render(withLink)
+    const { onEnded } = await render(withLink)
     await answer(state({ state: 'cancelled', version: 3 }))
+    expect(onEnded).toHaveBeenCalledTimes(1)
     expect(text()).toContain('This sign-in was cancelled')
     expect(announced()).toContain('This sign-in was cancelled')
     expect(button('Try again')).toBeDefined()
@@ -373,23 +386,24 @@ describe('signing in to an ACP agent', () => {
     calls.listAcpAgents.mockResolvedValue([
       { agent: 'codex', harness: 'acp-codex', name: 'Codex', state: 'ready' },
     ])
-    const { onSignedIn } = await render(withLink)
+    const { onEnded } = await render(withLink)
     await act(async () =>
       statuses[0]?.reject(new Error('This sign-in is over. Start a new one.')),
     )
     expect(text()).toContain('Codex is signed in')
-    expect(onSignedIn).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledTimes(1)
   })
 
   it('reads the row of a sign-in that is over: not signed in', async () => {
     calls.listAcpAgents.mockResolvedValue([
       { agent: 'codex', harness: 'acp-codex', name: 'Codex', state: 'sign_in' },
     ])
-    await render(withLink)
+    const { onEnded } = await render(withLink)
     await act(async () =>
       statuses[0]?.reject(new Error('This sign-in is over. Start a new one.')),
     )
     expect(text()).toContain('This sign-in is over.')
+    expect(onEnded).toHaveBeenCalledTimes(1)
     expect(text()).not.toContain('Start a new one')
     expect(button('Try again')).toBeDefined()
   })
@@ -402,7 +416,7 @@ describe('signing in to an ACP agent', () => {
     // Finished on the phone while the window is closed.
     await answer(state({ state: 'checking', version: 3 }))
     await answer(state({ state: 'done', version: 4 }))
-    expect(first.onSignedIn).toHaveBeenCalledTimes(1)
+    expect(first.onEnded).toHaveBeenCalledTimes(1)
     act(() => root?.unmount())
     statuses = []
     const second = await render(withLink)
@@ -489,5 +503,51 @@ describe('signing in to an ACP agent', () => {
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
     await act(async () => cancelled(state({ state: 'cancelled', version: 3 })))
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows how it ended when the cancel for another way finds it over', async () => {
+    calls.cancelAcpSignIn.mockResolvedValue(
+      state({ state: 'done', version: 4 }),
+    )
+    const { onEnded } = await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    expect(text()).toContain('Codex is signed in')
+    expect(onEnded).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts another way also when its cancel fails', async () => {
+    calls.cancelAcpSignIn.mockRejectedValue(new Error('timeout'))
+    await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts no other way once Cancel was pressed, but goes on after the X', async () => {
+    const pending: ((s: AcpSignInState) => void)[] = []
+    calls.cancelAcpSignIn.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    )
+    const first = await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    await act(async () => button('Cancel')?.click())
+    expect(first.onOpenChange).toHaveBeenCalledWith(false)
+    const ended = state({ state: 'cancelled', version: 3 })
+    await act(async () => {
+      for (const resolve of pending) resolve(ended)
+    })
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    expect(first.onEnded).toHaveBeenCalledTimes(1)
+
+    act(() => root?.unmount())
+    pending.length = 0
+    await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    const x = dialog().querySelector(
+      '[data-slot="dialog-close"]',
+    ) as HTMLButtonElement
+    await act(async () => x.click())
+    await act(async () => pending[0]?.(ended))
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(3)
   })
 })

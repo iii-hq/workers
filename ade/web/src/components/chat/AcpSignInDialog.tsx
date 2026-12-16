@@ -37,20 +37,21 @@ const RETRY_MS = 1_000
  * a link with its code or the agent's own browser page, then the check.
  * Closing only hides it: the sign-in goes on, and the state is read until
  * it ends, so its row turns ready also with the window closed. Opening
- * again (here or on another device) shows it. Cancel ends it.
+ * again (here or on another device) shows it. Cancel ends it, up to the
+ * check: there the agent has signed in, and the check ends it.
  */
 export function AcpSignInDialog({
   target,
   open,
   onOpenChange,
-  onSignedIn,
+  onEnded,
 }: {
   /** The agent to sign in to; a new object starts reading anew. */
   target: { agent: string; name: string }
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The agent is signed in: its row needs reading again. */
-  onSignedIn: () => void
+  /** The sign-in ended, however: the agent's row needs reading again. */
+  onEnded: () => void
 }) {
   const [view, setView] = useState<View>({ kind: 'starting' })
   const [chosen, setChosen] = useState<string | null>(null)
@@ -64,8 +65,10 @@ export function AcpSignInDialog({
   const wakeRef = useRef<(() => void) | null>(null)
   /** A cancel on its way: a start before it ends would get the old one back. */
   const cancellingRef = useRef<Promise<unknown> | null>(null)
-  const onSignedInRef = useRef(onSignedIn)
-  onSignedInRef.current = onSignedIn
+  const onEndedRef = useRef(onEnded)
+  onEndedRef.current = onEnded
+  /** The sign-in whose end was told, so a later answer does not tell it again. */
+  const toldRef = useRef<string | null>(null)
   const ids = useId()
 
   const show = (run: number, next: AcpSignInState) => {
@@ -76,7 +79,10 @@ export function AcpSignInDialog({
       return
     currentRef.current = next
     setView({ kind: 'state', s: next })
-    if (next.state === 'done') onSignedInRef.current()
+    if (ENDED.has(next.state) && toldRef.current !== next.id) {
+      toldRef.current = next.id
+      onEndedRef.current()
+    }
     wakeRef.current?.()
   }
 
@@ -120,7 +126,8 @@ export function AcpSignInDialog({
           )
           if (!live()) return
           setView({ kind: 'over', ready })
-          if (ready) onSignedInRef.current()
+          toldRef.current = current.id
+          onEndedRef.current()
           return
         }
         await wait(new Promise((resolve) => setTimeout(resolve, RETRY_MS)))
@@ -199,8 +206,16 @@ export function AcpSignInDialog({
     const run = ++runRef.current
     wakeRef.current?.()
     setBusy(true)
-    await cancelAcpSignIn(current.id).catch(() => undefined)
-    if (run === runRef.current) void begin(agent)
+    // A failed cancel starts anyway: `start` gives the running sign-in back.
+    const cancelling = cancelAcpSignIn(current.id).catch(() => null)
+    cancellingRef.current = cancelling
+    const ended = await cancelling
+    if (run !== runRef.current) return
+    // Cancel pressed meanwhile replaced it: no new sign-in.
+    const restart = cancellingRef.current === cancelling
+    // It may have ended otherwise meanwhile: signed in, or failed.
+    if (ended && (ended.state !== 'cancelled' || !restart)) show(run, ended)
+    else if (restart) void begin(agent)
   }
 
   const copy = (text: string) => {
@@ -376,9 +391,16 @@ export function AcpSignInDialog({
                   {W.OTHER_WAY}
                 </Button>
               ) : null}
-              <Button size="lg" variant="secondary" onClick={cancel}>
-                {W.CANCEL}
-              </Button>
+              {/* In the check the agent has signed in: too late to cancel. */}
+              {phase === 'checking' ? (
+                <Button size="lg" variant="secondary" onClick={close}>
+                  {W.CLOSE}
+                </Button>
+              ) : (
+                <Button size="lg" variant="secondary" onClick={cancel}>
+                  {W.CANCEL}
+                </Button>
+              )}
               {phase === 'choose' && method ? (
                 <Button
                   size="lg"

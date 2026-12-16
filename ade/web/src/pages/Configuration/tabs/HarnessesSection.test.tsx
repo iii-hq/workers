@@ -15,17 +15,24 @@ interface Held {
   reject: (reason: unknown) => void
 }
 // The engine: the harness catalogue, acp-client's agent rows (or a failure
-// when `agents` is null), and `sign_out`, answered by `signOut` or held.
+// when `agents` is null), and `sign_out`, answered by `signOut` or held. A
+// function named in `hold` waits in `parked` for the test.
 const engine = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
   agents: null as unknown[] | null,
   signOut: null as ((payload: unknown) => unknown) | null,
   held: [] as Held[],
+  hold: new Set<string>(),
+  parked: [] as [string, Held][],
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call: async (fn: string, payload?: unknown) => {
       engine.calls.push([fn, payload])
+      if (engine.hold.has(fn))
+        return new Promise((resolve, reject) => {
+          engine.parked.push([fn, { resolve, reject }])
+        })
       if (fn === 'harness::harnesses::list') return { harnesses: HARNESSES }
       if (fn === 'acp-client::agents::list') {
         if (!engine.agents) throw new Error('no acp-client')
@@ -42,24 +49,24 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
-// The dialog has its own tests: here only who it opens for, its done and its close.
+// The dialog has its own tests: here only who it opens for, its end and its close.
 vi.mock('@/components/chat/AcpSignInDialog', () => ({
   AcpSignInDialog: ({
     target,
     open,
     onOpenChange,
-    onSignedIn,
+    onEnded,
   }: {
     target: { agent: string; name: string } | null
     open: boolean
     onOpenChange: (open: boolean) => void
-    onSignedIn: () => void
+    onEnded: () => void
   }) =>
     target ? (
       <div data-sign-in-dialog={target.agent} data-open={String(open)}>
         {target.name}
-        <button type="button" onClick={onSignedIn}>
-          signed in
+        <button type="button" onClick={onEnded}>
+          ended
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           close
@@ -168,6 +175,8 @@ beforeEach(() => {
   engine.agents = AGENTS
   engine.signOut = null
   engine.held.length = 0
+  engine.hold.clear()
+  engine.parked.length = 0
 })
 
 afterEach(() => {
@@ -218,7 +227,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(button(row('iii'), 'Models and providers')).toBeDefined()
   })
 
-  it('opens the dialog for that agent, and reads both lists again once signed in', async () => {
+  it('opens the dialog for that agent, and reads both lists again once it ended', async () => {
     await render({ agentSignIn: true })
     expect(document.querySelector('[data-sign-in-dialog]')).toBeNull()
     act(() => labelled('Sign in to Codex')?.click())
@@ -227,7 +236,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
 
     const lists = count('acp-client::agents::list')
     const catalogs = count('harness::harnesses::list')
-    act(() => button(dialog, 'signed in')?.click())
+    act(() => button(dialog, 'ended')?.click())
     await flush()
     expect(count('acp-client::agents::list')).toBe(lists + 1)
     expect(count('harness::harnesses::list')).toBe(catalogs + 1)
@@ -279,15 +288,12 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     engine.agents = null
     act(() => labelled('Sign in to Codex')?.click())
     act(() =>
-      button(
-        document.querySelector('[data-sign-in-dialog]'),
-        'signed in',
-      )?.click(),
+      button(document.querySelector('[data-sign-in-dialog]'), 'ended')?.click(),
     )
     await flush()
     expect(
       row('acp-codex')?.querySelector('[aria-label="Sign in to Codex"]'),
-    ).not.toBeNull()
+    ).toBeInstanceOf(HTMLButtonElement)
     expect(document.querySelector('[role="alert"]')).toBeNull()
   })
 
@@ -339,11 +345,65 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(count('harness::harnesses::list')).toBe(catalogs + 1)
     expect(
       row('acp-opencode')?.querySelector('[aria-label="Sign in to OpenCode"]'),
-    ).not.toBeNull()
+    ).toBeInstanceOf(HTMLButtonElement)
     // The catalogue still says ready: the colour follows the agent's row.
     expect(row('acp-opencode')?.querySelector('.text-warn')?.textContent).toBe(
       'Signed out',
     )
+  })
+
+  it('reads the catalogue again after a sign-in ended, not the read in flight', async () => {
+    await render({ agentSignIn: true })
+    engine.hold.add('harness::harnesses::list')
+    act(() => labelled('Sign in to Codex')?.click())
+    const ended = () =>
+      act(() =>
+        button(
+          document.querySelector('[data-sign-in-dialog]'),
+          'ended',
+        )?.click(),
+      )
+    ended()
+    await flush()
+    const catalogs = count('harness::harnesses::list')
+    // Started before the second end: its answer may be older.
+    ended()
+    await flush()
+    expect(count('harness::harnesses::list')).toBe(catalogs)
+    engine.parked[0]?.[1].resolve({ harnesses: HARNESSES })
+    await flush()
+    expect(count('harness::harnesses::list')).toBe(catalogs + 1)
+    engine.parked[1]?.[1].resolve({ harnesses: HARNESSES })
+    await flush()
+  })
+
+  it('shows the row a sign-out answers at once, and an older read does not undo it', async () => {
+    await render({ agentSignIn: true })
+    engine.hold.add('acp-client::agents::list')
+    act(() => labelled('Sign out of OpenCode')?.click())
+    act(() => button(confirmDialog(), 'Sign out')?.click())
+    await flush()
+    // A read from before the sign-out ended.
+    act(() => labelled('Sign in to Codex')?.click())
+    act(() =>
+      button(document.querySelector('[data-sign-in-dialog]'), 'ended')?.click(),
+    )
+    await flush()
+    await act(async () => {
+      engine.held[0]?.resolve({
+        ...AGENTS[1],
+        state: 'sign_in',
+        can_sign_in: true,
+        can_sign_out: false,
+      })
+    })
+    await flush()
+    const signedOut = () =>
+      row('acp-opencode')?.querySelector('[aria-label="Sign in to OpenCode"]')
+    expect(signedOut()).toBeInstanceOf(HTMLButtonElement)
+    await act(async () => engine.parked[0]?.[1].resolve({ agents: AGENTS }))
+    await flush()
+    expect(signedOut()).toBeInstanceOf(HTMLButtonElement)
   })
 
   it('keeps each sign-out running and its failure apart', async () => {
@@ -413,10 +473,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     const signInDone = async (name: string) => {
       act(() => labelled(`Sign in to ${name}`)?.click())
       act(() =>
-        button(
-          document.querySelector('[data-open="true"]'),
-          'signed in',
-        )?.click(),
+        button(document.querySelector('[data-open="true"]'), 'ended')?.click(),
       )
       await flush()
     }

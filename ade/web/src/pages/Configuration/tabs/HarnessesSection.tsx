@@ -65,16 +65,20 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
-  const reload = useCallback(() => {
-    void refreshHarnessCatalog()
-    if (!caps.agentSignIn) return
-    const seq = ++readSeq.current
-    // A failed read keeps the last rows.
-    listAcpAgents().then(
-      (rows) => seq === readSeq.current && setAgents(rows),
-      () => {},
-    )
-  }, [caps.agentSignIn])
+  /** `fresh` after a sign-in or sign-out: a read from before it is too old. */
+  const reload = useCallback(
+    (fresh = false) => {
+      void refreshHarnessCatalog(fresh)
+      if (!caps.agentSignIn) return
+      const seq = ++readSeq.current
+      // A failed read keeps the last rows.
+      listAcpAgents().then(
+        (rows) => seq === readSeq.current && setAgents(rows),
+        () => {},
+      )
+    },
+    [caps.agentSignIn],
+  )
   useEffect(() => {
     if (caps.harnesses) reload()
   }, [caps.harnesses, reload])
@@ -94,12 +98,14 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     setSigningOut((s) => ({ ...s, [agent]: true }))
     setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
     try {
-      await signOutAcpAgent(agent)
+      const row = await signOutAcpAgent(agent)
+      // The reload below drops every read that started before this answer.
+      setAgents((rows) => rows.map((r) => (r.agent === row.agent ? row : r)))
     } catch (error) {
       setSignOutErrors((e) => ({ ...e, [agent]: errText(error) }))
     } finally {
       setSigningOut((s) => ({ ...s, [agent]: false }))
-      reload()
+      reload(true)
     }
   }
 
@@ -223,9 +229,9 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           target={target}
           open={signInShown === target.agent}
           onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
-          onSignedIn={() => {
+          onEnded={() => {
             setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
-            reload()
+            reload(true)
           }}
         />
       ))}
