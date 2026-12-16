@@ -466,6 +466,43 @@ fn a_reply_to_no_request_ends_the_view() {
     peer.reply(id + 100, Ok(&Reply::Attr(attr(6))));
     assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
     assert_eq!(op::GETATTR, Request::Getattr { node: 1 }.op());
+    // The view's own fault: ABORT before its close (rev 3.5).
+    assert_eq!(peer.next().1, Request::Abort);
+}
+
+/// Every fault close of the view sends ABORT first; its orderly close
+/// (drop) and the peer's close send nothing.
+#[test]
+fn a_fault_close_sends_abort_and_an_orderly_close_does_not() {
+    // A reply body that does not decode for its op.
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view);
+    let v = view.clone();
+    let waiting = thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err());
+    let (id, _) = peer.next();
+    tree_proto::write_reply(&mut &peer.stream, id, Ok(&Reply::Written(1))).unwrap();
+    assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
+    assert_eq!(peer.next().1, Request::Abort);
+    assert!(peer.quiet());
+
+    // A malformed reply frame: a negative errno.
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view);
+    let v = view.clone();
+    let waiting = thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err());
+    let (id, _) = peer.next();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&12u32.to_le_bytes());
+    frame.extend_from_slice(&id.to_le_bytes());
+    frame.extend_from_slice(&(-1i32).to_le_bytes());
+    io::Write::write_all(&mut &peer.stream, &frame).unwrap();
+    assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
+    assert_eq!(peer.next().1, Request::Abort);
+
+    // The view goes away: no ABORT.
+    let (view, peer) = Peer::new(1);
+    drop(view);
+    assert!(peer.quiet());
 }
 
 #[test]

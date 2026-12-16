@@ -293,3 +293,24 @@ fn a_revoked_proxy_fails_the_view_with_eio() {
     // A view dropped after the end does not hang.
     drop(v);
 }
+
+/// Rev 3.5: a reply to no request is the view's own fault. The view sends
+/// ABORT before it closes, and the proxy ends as a fault (exit 3), never as
+/// an orderly close.
+#[test]
+fn a_view_fault_close_sends_abort_and_the_proxy_ends_with_a_fault() {
+    use super::serve::End;
+    use iii_filesystem::tree_proto;
+    let d = tempfile::tempdir().unwrap();
+    let (stream, _manager, served, mut tap) = super::serve::tests::tapped(&[(d.path(), true)]);
+    let v = TreeViewFs::new(stream).unwrap();
+    lookup(&v, TOP, "0").unwrap();
+    // A frame "from the proxy" with an id the view never sent.
+    tree_proto::write_reply(&mut tap, 9_999, Ok(&tree_proto::Reply::Empty)).unwrap();
+    assert_eq!(served.join().unwrap().unwrap(), End::Fault);
+    assert_eq!(errno(lookup(&v, TOP, "0")), libc::EIO);
+    // The view's orderly close (drop) is not a fault.
+    let (stream, _manager, served) = proxy(&[(d.path(), true)]);
+    drop(TreeViewFs::new(stream).unwrap());
+    assert_eq!(served.join().unwrap().unwrap(), End::Closed);
+}

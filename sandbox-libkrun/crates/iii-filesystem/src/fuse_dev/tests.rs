@@ -96,8 +96,8 @@ fn serving(fs: Arc<dyn DynFileSystem>) -> (Kernel, thread::JoinHandle<io::Result
 type Peer = thread::JoinHandle<io::Result<()>>;
 
 /// A `TreeViewFs` and its TreeFs peer. The peer answers `HELLO`, then each
-/// request with `answer` (`FORGET` gets no reply). It ends when the view
-/// closes the stream.
+/// request with `answer` (`FORGET` gets no reply; `ABORT`, the view's
+/// fault, neither). It ends when the view closes the stream.
 fn tree_view(
     mut answer: impl FnMut(Request) -> Result<Reply, i32> + Send + 'static,
 ) -> (Arc<dyn DynFileSystem>, Peer) {
@@ -110,6 +110,7 @@ fn tree_view(
                     answer(req).ok();
                     continue;
                 }
+                Request::Abort => continue,
                 req => answer(req),
             };
             tree_proto::write_reply(&mut stream, id, reply.as_ref().map_err(|&e| e))?;

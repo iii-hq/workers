@@ -17,7 +17,11 @@
 //! After the roots check, the proxy writes `K` on fd 0 (ready). An `R` byte
 //! or a hang-up on fd 0 revokes: no new op starts (the queued ones are
 //! dropped unanswered), the ops already started end, every handle closes,
-//! and the process exits 0 (the drain receipt).
+//! and the process exits 0 (the drain receipt). Any other end of the stream
+//! drains the same way. Exit 0 also when the view closed the stream (EOF,
+//! or ECONNRESET from a VMM that exits with replies unread); exit 3 when
+//! the proxy ended the stream itself or the view sent ABORT (rev 3.5;
+//! `serve::End`). A start failure exits 1.
 
 mod confine; // C
 mod read; // C
@@ -72,9 +76,10 @@ pub(crate) struct ProxyRoot {
     pub(crate) inode: u64,
 }
 
-/// The `__folder-proxy` entry: fd 0 control, fd 1 the TreeFs stream. A
-/// start failure writes one short line on fd 2 (never folder content).
-pub(crate) fn run_inherited() -> io::Result<()> {
+/// The `__folder-proxy` entry: fd 0 control, fd 1 the TreeFs stream.
+/// Returns the exit code (`serve::End::code`). A start failure writes one
+/// short line on fd 2 (never folder content).
+pub(crate) fn run_inherited() -> io::Result<i32> {
     let take = |fd| -> io::Result<UnixStream> {
         // SAFETY: fresh exec; the manager placed fds 0 and 1 for this mode
         // and nothing else in this process owns them.
@@ -91,11 +96,11 @@ pub(crate) fn run_inherited() -> io::Result<()> {
     if let Err(e) = &result {
         let _ = writeln!(io::stderr(), "iii folder proxy: {e}");
     }
-    result
+    result.map(serve::End::code)
 }
 
-/// Start, confine, report `READY`, serve until the revoke, drain.
-pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
+/// Start, confine, report `READY`, serve until the stream ends, drain.
+pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<serve::End> {
     control.set_read_timeout(Some(START_LIMIT))?;
     // Before the roots arrive: a soft limit below their count makes
     // recvmsg cut the fds (MSG_CTRUNC).
@@ -119,6 +124,6 @@ mod kernel_tests; // D
 mod tests;
 /// The in-process proxy of the tests: `(view stream, manager, server)`.
 #[cfg(test)]
-pub(crate) use serve::tests::proxy as test_proxy;
+pub(crate) use serve::tests::test_proxy;
 #[cfg(test)]
 mod view_tests;

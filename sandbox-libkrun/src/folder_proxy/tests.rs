@@ -25,7 +25,7 @@ fn child() {
     let fd = |n: RawFd| unsafe { OwnedFd::from_raw_fd(n) };
     let code = match mode.to_str() {
         Some("run") => match run(UnixStream::from(fd(3)), UnixStream::from(fd(4))) {
-            Ok(()) => 0,
+            Ok(end) => end.code(),
             Err(e) => {
                 eprintln!("proxy: {e}");
                 1
@@ -513,4 +513,35 @@ fn more_roots_than_the_soft_descriptor_limit_still_arrive() {
     );
     manager.write_all(&[REVOKE]).unwrap();
     assert!(child.wait().unwrap().success());
+}
+
+/// Rev 3.5 exit codes of the process: 3 when the proxy ends the stream
+/// itself (here a second HELLO, and the view's ABORT), 0 when the view
+/// closes it or the manager revokes.
+#[test]
+fn the_proxy_exits_3_on_a_stream_fault_and_0_on_an_orderly_end() {
+    let d = tempfile::tempdir().unwrap();
+    let rw = d.path().join("rw");
+    std::fs::create_dir(&rw).unwrap();
+    let ends: [(&str, i32); 4] = [
+        ("second HELLO", 3),
+        ("ABORT", 3),
+        ("view close", 0),
+        ("revoke", 0),
+    ];
+    for (end, code) in ends {
+        let (mut manager, mut view, mut child) = confined_rw(&[&rw]);
+        match end {
+            "second HELLO" => {
+                let hello = Request::Hello { version: VERSION };
+                tree_proto::write_request(&mut view, 1, &hello).unwrap();
+            }
+            "ABORT" => tree_proto::write_request(&mut view, 1, &Request::Abort).unwrap(),
+            "view close" => view.shutdown(std::net::Shutdown::Both).unwrap(),
+            _ => manager.write_all(&[REVOKE]).unwrap(),
+        }
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(code), "{end}");
+        drop(manager);
+    }
 }
