@@ -240,7 +240,6 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         m.pin_grants(
             BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
             &f.root.join("src"),
-            Some(SealBoundary::Vm),
             !mounts.is_empty(),
             &Process::new().0,
         )
@@ -271,7 +270,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     let mut grants = LaunchGrants {
         pins: Pins::Exact(set),
         exact: Some(Arc::new(owner)),
-        folder: None,
+        folders: Vec::new(),
     };
     assert!(grants.drain().await);
     assert!(admit(&manager).is_err());

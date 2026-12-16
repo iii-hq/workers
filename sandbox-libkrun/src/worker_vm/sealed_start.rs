@@ -68,6 +68,44 @@ fn jail_mediates(mounts: &[crate::wire::SealMount]) -> bool {
             .all(|m| m.kind == crate::wire::SealMountKind::File)
 }
 
+/// The run's folders and exact files. Folders are every directory mount,
+/// only when all are read-only and `provider` can lease them; otherwise every
+/// mount stays a file grant, and the file-grant check refuses the directories
+/// as before (a writable folder is S305).
+fn admitted_mounts(
+    mounts: &[crate::wire::SealMount],
+    provider: bool,
+) -> (Vec<&crate::wire::SealMount>, Vec<crate::wire::SealMount>) {
+    use crate::wire::SealMountKind::Directory;
+    let folders: Vec<_> = mounts.iter().filter(|m| m.kind == Directory).collect();
+    if folders.is_empty() || !provider || folders.iter().any(|m| !m.read_only) {
+        return (vec![], mounts.to_vec());
+    }
+    let files = mounts
+        .iter()
+        .filter(|m| m.kind != Directory)
+        .cloned()
+        .collect();
+    (folders, files)
+}
+/// The VM mediates every exact host file; the jail mediates regular files,
+/// read-only or read-write, through the same lane. Defense in depth: the
+/// file-grant check already refused the rest. Never fall back.
+fn takes_files(
+    selected: SealBoundary,
+    files: &[crate::wire::SealMount],
+) -> Result<(), SandboxError> {
+    if files.is_empty()
+        || selected == SealBoundary::Vm
+        || (selected == SealBoundary::Jail && jail_mediates(files))
+    {
+        return Ok(());
+    }
+    Err(SandboxError::BoundaryUnavailable(
+        EXACT_FILES_NEED_VM.into(),
+    ))
+}
+
 fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
 }
@@ -122,8 +160,9 @@ struct LaunchGrants {
     pins: Pins,
     #[cfg(target_os = "linux")]
     exact: Option<Arc<crate::sealed::exact_file::Owner>>,
+    /// Every folder lease, in plan order.
     #[cfg(target_os = "linux")]
-    folder: Option<folder::VerifiedFolder>,
+    folders: Vec<folder::VerifiedFolder>,
 }
 #[cfg(target_os = "linux")]
 impl Drop for LaunchGrants {
@@ -141,40 +180,151 @@ impl Drop for LaunchGrants {
         }
     }
 }
+
+/// One mediated grant of a run, as its revoke order sees it.
+#[cfg(target_os = "linux")]
+trait RunGrant {
+    /// Unordered: end it at once, without waiting.
+    fn end_now(&self);
+    /// Ordered: revoke it and wait for its service. `true` once drained.
+    fn revoke_and_wait(&mut self) -> impl Future<Output = bool> + Send;
+}
+#[cfg(target_os = "linux")]
+impl RunGrant for Arc<crate::sealed::exact_file::Owner> {
+    fn end_now(&self) {
+        let _ = self.revoke();
+    }
+    async fn revoke_and_wait(&mut self) -> bool {
+        let owner = self.clone();
+        tokio::task::spawn_blocking(move || owner.revoke().and(owner.drain()))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+}
+#[cfg(target_os = "linux")]
+impl RunGrant for folder::VerifiedFolder {
+    fn end_now(&self) {
+        let _ = folder::VerifiedFolder::invalidate(self);
+    }
+    async fn revoke_and_wait(&mut self) -> bool {
+        folder::VerifiedFolder::drain(self).await.is_ok()
+    }
+}
+/// After the guest ended: the exact owner, then each folder lease in index
+/// order. Every step is attempted; drained only if all are. A drained owner
+/// is released, so a retained set never drains it twice.
+#[cfg(target_os = "linux")]
+async fn drain_in_order<E: RunGrant + Send, F: RunGrant + Send>(
+    exact: &mut Option<E>,
+    folders: &mut [F],
+) -> bool {
+    let mut drained = true;
+    if let Some(owner) = exact.as_mut() {
+        if owner.revoke_and_wait().await {
+            exact.take();
+        } else {
+            drained = false;
+        }
+    }
+    for folder in folders {
+        drained &= folder.revoke_and_wait().await;
+    }
+    drained
+}
+/// Provider loss, escalation or a VM stop: every grant ends at once.
+#[cfg(target_os = "linux")]
+fn invalidate_all<E: RunGrant, F: RunGrant>(exact: Option<&E>, folders: &[F]) {
+    if let Some(owner) = exact {
+        owner.end_now();
+    }
+    for folder in folders {
+        folder.end_now();
+    }
+}
+
+/// A grant that records each step in a shared log, for order tests.
+#[cfg(all(test, target_os = "linux"))]
+struct LoggedGrant {
+    name: String,
+    drains: bool,
+    log: Arc<Mutex<Vec<String>>>,
+}
+#[cfg(all(test, target_os = "linux"))]
+impl LoggedGrant {
+    fn new(name: impl Into<String>, drains: bool, log: &Arc<Mutex<Vec<String>>>) -> Self {
+        Self {
+            name: name.into(),
+            drains,
+            log: log.clone(),
+        }
+    }
+    fn record(&self, step: &str) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("{step} {}", self.name));
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+impl RunGrant for LoggedGrant {
+    fn end_now(&self) {
+        self.record("end");
+    }
+    async fn revoke_and_wait(&mut self) -> bool {
+        self.record("drain");
+        self.drains
+    }
+}
+
 impl LaunchGrants {
     async fn drain(&mut self) -> bool {
         #[cfg(target_os = "linux")]
-        {
-            if let Some(owner) = self.exact.clone() {
-                let drained =
-                    tokio::task::spawn_blocking(move || owner.revoke().and(owner.drain()))
-                        .await
-                        .is_ok_and(|r| r.is_ok());
-                if drained {
-                    self.exact.take();
-                }
-                return drained;
-            }
-            if let Some(folder) = self.folder.as_mut() {
-                return folder.drain().await.is_ok();
-            }
-        }
+        return drain_in_order(&mut self.exact, &mut self.folders).await;
+        #[cfg(not(target_os = "linux"))]
         true
+    }
+    #[cfg(target_os = "linux")]
+    fn invalidate(&self) {
+        invalidate_all(self.exact.as_ref(), &self.folders);
     }
     fn folder_slots(&self) -> Vec<crate::sealed::boot_plan::FolderSlot> {
         #[cfg(target_os = "linux")]
-        if let Some(folder) = &self.folder {
-            return vec![crate::sealed::boot_plan::FolderSlot {
-                guest_path: folder.guest_path.clone(),
-            }];
-        }
+        return self
+            .folders
+            .iter()
+            .map(|f| crate::sealed::boot_plan::FolderSlot {
+                guest_path: f.guest_path.clone(),
+            })
+            .collect();
+        #[cfg(not(target_os = "linux"))]
         vec![]
     }
-    fn send(&self, socket: std::os::unix::net::UnixDatagram, _run: &SealRun) -> io::Result<()> {
+    /// F6, on one fresh socket: `FRV2` with every folder, then `EFM1` with
+    /// the exact files. A run with neither sends `MFD1` alone.
+    fn send(
+        &self,
+        socket: std::os::unix::net::UnixDatagram,
+        run: &SealRun,
+        exact: Option<(
+            &[crate::sealed::boot_plan::ExactSlot],
+            &handoff::exact::Channels,
+        )>,
+    ) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        if let Some(folder) = &self.folder {
-            return folder.send(socket, _run);
+        if !self.folders.is_empty() || exact.is_some() {
+            match &self.folders[..] {
+                [] => (),
+                // TODO(integration): `send_all` for any K.
+                [one] => one.send(socket.try_clone()?, run)?,
+                all => folder::VerifiedFolder::send_all(all, &socket, run)?,
+            }
+            if let Some((slots, channels)) = exact {
+                handoff::exact::send(&socket, run, slots, channels)?;
+            }
+            return Ok(());
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (run, exact);
         handoff::send_mounts(socket, &self.pins)
     }
 }
@@ -305,23 +455,20 @@ impl WorkerVms {
             MountAuthority::Project
         };
         let mounts = req.seal.mounts.as_slice();
-        #[cfg(target_os = "linux")]
-        let folder = match mounts {
-            [m] if m.kind == crate::wire::SealMountKind::Directory
-                && m.read_only
-                && self.folder_provider.is_some() =>
-            {
-                Some(m)
-            }
-            _ => None,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let folder: Option<&crate::wire::SealMount> = None;
-        // A read lease reserves the key, never a host write footprint. All other
-        // mount profiles must pass the unchanged file-grant checks.
-        let files = if folder.is_some() { &[][..] } else { mounts };
+        // Before any pin, reservation or process: a second check after Compose.
         attempting!(FileGrant);
-        let grants = BootFileGrants::check(files, authority).map_err(|e| match e {
+        if !crate::sealed::caps::within(mounts) {
+            return Err(SandboxError::BoundaryUnavailable(
+                crate::sealed::caps::SEAL_MOUNT_CAPS.into(),
+            ));
+        }
+        // Folders are every directory mount, only when all are read-only and
+        // a provider can lease them. Any other directory set goes to the
+        // unchanged file-grant checks, which refuse it (S305).
+        let (folders, files) = admitted_mounts(mounts, self.has_folder_provider());
+        // A read lease reserves the key, never a host write footprint. The
+        // exact files pass the unchanged file-grant checks.
+        let grants = BootFileGrants::check(&files, authority).map_err(|e| match e {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
@@ -335,28 +482,18 @@ impl WorkerVms {
         if req.build.is_some() && !crate::cli::overlay::overlay_active() {
             return Err(boot_error(LEGACY_NO_BUILD));
         }
+        // With folders, the boundary is selected only after every lease.
         let mut selector = Some(select);
-        let selected = if folder.is_none() {
+        let selected = if folders.is_empty() {
             attempting!(BoundarySelection);
-            Some(selector.take().unwrap()()?)
+            let selected = selector.take().unwrap()()?;
+            takes_files(selected, &files)?;
+            Some(selected)
         } else {
             None
         };
-        // The VM mediates every exact host file; the jail mediates regular
-        // files, read-only or read-write, through the same lane. Defense in
-        // depth: the file-grant check above already refused the rest. Never
-        // fall back.
-        if !files.is_empty()
-            && selected != Some(SealBoundary::Vm)
-            && !(selected == Some(SealBoundary::Jail) && jail_mediates(files))
-        {
-            return Err(SandboxError::BoundaryUnavailable(
-                EXACT_FILES_NEED_VM.into(),
-            ));
-        }
         attempting!(SourceAdmission);
-        let (source_fd, pins) =
-            self.pin_grants(grants, &dir, selected, !mounts.is_empty(), &process)?;
+        let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
@@ -385,7 +522,7 @@ impl WorkerVms {
             #[cfg(target_os = "linux")]
             exact: None,
             #[cfg(target_os = "linux")]
-            folder: None,
+            folders: Vec::new(),
         };
         // An abandoned task is not evidence that staging stopped writing.
         let mut scratch = PathBuf::new();
@@ -396,21 +533,26 @@ impl WorkerVms {
         let prepared = async {
             process.check_start()?;
             #[cfg(target_os = "linux")]
-            if let Some(m) = folder {
+            if !folders.is_empty() {
                 attempting!(FolderEnrollment);
-                grants.folder = Some(
-                    self.verify_read_folder(run.clone(), m, &mut admission_uncertain, &process)
-                        .await?,
-                );
+                grants.folders = self
+                    .verify_folders(run.clone(), &folders, &mut admission_uncertain, &process)
+                    .await?;
                 admission_uncertain = false;
-                let health = grants.folder.as_mut().unwrap().watch(&run)?;
-                process.watch_folder(&health)?;
+                let healths = grants
+                    .folders
+                    .iter_mut()
+                    .map(|f| f.watch(&run))
+                    .collect::<Result<Vec<_>, _>>()?;
+                process.watch_folders(&healths)?;
             }
             let selected = match selected {
                 Some(b) => b,
                 None => {
                     attempting!(BoundarySelection);
-                    selector.take().unwrap()()?
+                    let selected = selector.take().unwrap()()?;
+                    takes_files(selected, &files)?;
+                    selected
                 }
             };
             process.check_start()?;
@@ -463,7 +605,7 @@ impl WorkerVms {
             #[cfg(target_os = "linux")]
             waiter.arm_filtered_jail(
                 selected,
-                grants.folder.is_some() || matches!(grants.pins, Pins::Exact(_)),
+                !grants.folders.is_empty() || matches!(grants.pins, Pins::Exact(_)),
                 &workload.scratch,
                 &run,
             )?;
@@ -509,17 +651,19 @@ impl WorkerVms {
             let (parent, ends) = handoff::private_pair().map_err(boot_error)?;
             let mut cmd = command(ends).map_err(boot_error)?;
             cmd.kill_on_drop(true);
-            // One bounded packet on a fresh empty socket. Queue it before spawn, never
-            // let a child pick a label/fd, and keep the admission evidence until reap.
+            // Bounded packets on a fresh empty socket, in the plan's order. Queue them
+            // before spawn, never let a child pick a label/fd, and keep the admission
+            // evidence until reap.
             parent.mounts.set_nonblocking(true).map_err(boot_error)?;
             #[cfg(target_os = "linux")]
-            match exact_channels {
-                Some(ch) => handoff::exact::send(&parent.mounts, &run, &plan.mediated_files, &ch),
-                None => grants.send(parent.mounts, &run),
-            }
-            .map_err(boot_error)?;
+            let exact = exact_channels
+                .as_ref()
+                .map(|ch| (&plan.mediated_files[..], ch));
             #[cfg(not(target_os = "linux"))]
-            grants.send(parent.mounts, &run).map_err(boot_error)?;
+            let exact = None;
+            grants
+                .send(parent.mounts, &run, exact)
+                .map_err(boot_error)?;
             parent.control.set_nonblocking(true).map_err(boot_error)?;
             let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
             process.check_start()?;
@@ -612,11 +756,36 @@ impl WorkerVms {
         result
     }
 
+    fn has_folder_provider(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.folder_provider.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Every folder lease of the run, in plan order. None is watched yet.
+    #[cfg(target_os = "linux")]
+    async fn verify_folders(
+        &self,
+        run: SealRun,
+        folders: &[&crate::wire::SealMount],
+        uncertain: &mut bool,
+        process: &Process,
+    ) -> Result<Vec<folder::VerifiedFolder>, SandboxError> {
+        match folders {
+            // TODO(integration): `verify_read_folders` for any K.
+            [one] => Ok(vec![
+                self.verify_read_folder(run, one, uncertain, process)
+                    .await?,
+            ]),
+            all => self.verify_read_folders(run, all, uncertain, process).await,
+        }
+    }
+
     fn pin_grants(
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
-        selected: Option<SealBoundary>,
         has_mounts: bool,
         _process: &Process,
     ) -> Result<(PinnedSource, Pins), SandboxError> {
@@ -628,15 +797,22 @@ impl WorkerVms {
         let state = File::open(base).map_err(boot_error)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;
         let root = roots.selected();
-        #[cfg(not(target_os = "linux"))]
-        let _ = selected; // No mediated exact-file lane here.
         #[cfg(target_os = "linux")]
         let (files, authority) = {
             _process.mark_start(crate::sealed::start_failure::StartCode::FileGrant);
             grants.declarations()
         };
+        // Both sealed boundaries mediate every exact file, also when a run
+        // with folders selects its boundary later.
         #[cfg(target_os = "linux")]
-        if matches!(selected, Some(SealBoundary::Vm | SealBoundary::Jail)) && !files.is_empty() {
+        if !files.is_empty() {
+            // F10b: the exact files' own project, never the source root.
+            let exact_root = self
+                .exact_root
+                .as_deref()
+                .or(self.roots.first().map(PathBuf::as_path))
+                .ok_or_else(|| denied(MountError::OutsideRoot))?;
+            let root = ProjectMountRoot::open(exact_root).map_err(denied)?;
             let placement = self
                 .project_placement
                 .as_ref()
@@ -654,8 +830,11 @@ impl WorkerVms {
             for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
                 other.push(File::open(dir).map_err(boot_error)?);
             }
+            // TODO(integration): A's descriptor budget (a pin and an owner copy per file):
+            // crate::sealed::exact_file::reserve_descriptors(files.len())
+            //     .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
             let eligible = crate::sealed::mounts::mediated::EligibleFiles::admit(
-                root,
+                &root,
                 Some(placement),
                 files,
                 authority,
