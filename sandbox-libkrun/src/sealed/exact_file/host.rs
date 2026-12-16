@@ -467,7 +467,22 @@ async fn serve(
                 handles.remove(&handle);
                 Ok(0)
             }
-            1..=5 => Err(ERR(libc::EINVAL)),
+            // A mode change (SETATTR): checked against the host file now. A
+            // set-ID bit it lacks is EPERM (rev 3.5); else ENOSYS, as an
+            // exact file keeps its host mode.
+            6 if (handle, offset, size) == (0, 0, 0) && flags & !0o7777 == 0 => {
+                use std::os::unix::fs::MetadataExt;
+                let set_id = u64::from(libc::S_ISUID | libc::S_ISGID);
+                file.metadata().and_then(|m| {
+                    let added = flags & !u64::from(m.mode()) & set_id;
+                    Err(ERR(if added != 0 {
+                        libc::EPERM
+                    } else {
+                        libc::ENOSYS
+                    }))
+                })
+            }
+            1..=6 => Err(ERR(libc::EINVAL)),
             _ => Err(ERR(libc::EOPNOTSUPP)),
         };
         reply(&mut ctrl, &g, seq, result)?;
