@@ -189,11 +189,11 @@ fn operations_of_the_writable_part_never_end_the_proxy() {
     served.join().unwrap().unwrap();
 }
 
-/// Rev 3.3: the reader stops queueing at the revoke. Unread 1 MiB replies
-/// block every worker, so the queue fills and later requests wait in the
-/// socket; after `R`, none of those may run on the host.
+/// Rev 3.3: at the revoke only the requests already started finish. Unread
+/// 1 MiB replies hold every worker; MKDIRs wait in the queue and in the
+/// socket buffer. After `R`, none of them may run on the host.
 #[test]
-fn requests_still_buffered_at_a_revoke_never_run() {
+fn requests_queued_or_buffered_at_a_revoke_never_run() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
     let (mut view, mut manager, served) = proxy(&[(d.path(), false)]);
@@ -215,8 +215,7 @@ fn requests_still_buffered_at_a_revoke_never_run() {
             flags: 0,
         },
     ));
-    let reads = (WORKERS + QUEUE + 40) as u64;
-    for i in 0..reads {
+    for i in 0..WORKERS as u64 {
         let read = Request::Read {
             handle: h,
             offset: 0,
@@ -224,7 +223,8 @@ fn requests_still_buffered_at_a_revoke_never_run() {
         };
         tree_proto::write_request(&mut view, 100 + i, &read).unwrap();
     }
-    for i in 0..10u64 {
+    // More than the queue holds: the rest stays in the socket buffer.
+    for i in 0..(QUEUE + 20) as u64 {
         let mkdir = Request::Mkdir {
             parent: root,
             mode: 0o755,
@@ -247,11 +247,58 @@ fn requests_still_buffered_at_a_revoke_never_run() {
         answered.push(id);
     }
     served.join().unwrap().unwrap();
-    assert!(answered.iter().all(|id| *id < 10_000), "{answered:?}");
+    answered.sort();
+    let started: Vec<u64> = (100..100 + WORKERS as u64).collect();
+    assert_eq!(answered, started, "only the started reads answer");
     let made: Vec<_> = std::fs::read_dir(d.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .filter(|n| n != "big")
         .collect();
     assert!(made.is_empty(), "ran after the revoke: {made:?}");
+}
+
+/// A reply write already blocked when `R` comes ends `DRAIN_WRITE` later:
+/// the view never reads it, and the drain still ends.
+#[test]
+fn a_reply_write_blocked_at_the_revoke_ends_after_the_drain_bound() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
+    let (mut view, mut manager, served) = proxy(&[(d.path(), true)]);
+    assert_eq!(hello(&mut view), 1);
+    let big = node(call(
+        &mut view,
+        1,
+        &Request::Lookup {
+            parent: 2,
+            name: b"big".to_vec(),
+        },
+    ));
+    let h = handle(call(
+        &mut view,
+        2,
+        &Request::Open {
+            node: big,
+            flags: 0,
+        },
+    ));
+    let read = Request::Read {
+        handle: h,
+        offset: 0,
+        size: tree_proto::MAX_DATA as u32,
+    };
+    tree_proto::write_request(&mut view, 3, &read).unwrap();
+    thread::sleep(std::time::Duration::from_millis(200));
+    let revoked = std::time::Instant::now();
+    manager.write_all(&[crate::folder_proxy::REVOKE]).unwrap();
+    while !served.is_finished() {
+        assert!(
+            revoked.elapsed() < DRAIN_WRITE * 3,
+            "the drain waits on the blocked reply"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(revoked.elapsed() >= DRAIN_WRITE / 2);
+    served.join().unwrap().unwrap();
+    drop(view);
 }

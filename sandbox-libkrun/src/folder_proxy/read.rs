@@ -54,8 +54,16 @@ pub(super) fn getattr(t: &Tree, node: u64) -> Result<Reply, Errno> {
     if node == TOP {
         return Ok(Reply::Attr(top()));
     }
-    let w = t.walk(node)?;
-    Ok(Reply::Attr(t.attr(node, w.folder, &w.object)?))
+    match t.walk(node) {
+        Ok(w) => Ok(Reply::Attr(t.attr(node, w.folder, &w.object)?)),
+        // Unlinked or renamed over by the worker, still open: its fd (the
+        // view sends no handle).
+        Err(errno::STALE) => {
+            let (folder, fd) = t.detached(node, false).ok_or(errno::STALE)?;
+            Ok(Reply::Attr(t.attr(node, folder, &fd)?))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The file of `node` by its name in its parent, checked against the walk:

@@ -11,15 +11,17 @@
 //! A node's record stays while the worker holds a lookup of it or of a
 //! child. A name the worker removed or renamed over keeps its node until
 //! FORGET; its walk is then `errno::STALE`, but its open handles stay
-//! usable by fd (detached: no walk). The worker's own RENAME, UNLINK and
-//! RMDIR change the host and the records under one lock that every walk
-//! also takes: a walk never sees one without the other. A host move is
-//! still `errno::STALE` at the next op.
+//! usable by fd (detached: no walk) once the object has no link left.
+//! GETATTR and SETATTR of such a node use a detached fd (the view sends
+//! no handle). The worker's own RENAME, UNLINK and RMDIR change the host
+//! and the records under one lock that every walk also takes: a walk never
+//! sees one without the other. A host move is still `errno::STALE` at the
+//! next op.
 use super::sys::{self, Stat};
 use iii_filesystem::tree_proto::{Attr, TOP, Time, errno};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -72,7 +74,9 @@ struct Handle {
     file: Arc<File>,
     id: Id,
     folder: Folder,
-    /// The worker removed or renamed over its name: used by fd, no walk.
+    writable: bool,
+    /// The worker removed or renamed over its last name: used by fd, no
+    /// walk.
     detached: bool,
 }
 
@@ -375,37 +379,41 @@ impl Tree {
         }
     }
 
-    /// RENAME: `host` renames on the host, then the node of `old` is `new`
-    /// (RENAME_EXCHANGE: both swap), with no walk between. The open handles
-    /// of a replaced target (`replaced`: its identity) are detached.
+    /// RENAME: `host` renames on the host and returns the identities it
+    /// saw at both names just before (source, target if any); then the node
+    /// of `old` is `new` (RENAME_EXCHANGE: both swap), with no walk between.
+    /// The open handles of a replaced target are detached. Two links of
+    /// one file: the host changes nothing, nor do the records.
     pub(super) fn rename(
         &self,
         old: (u64, &[u8]),
         new: (u64, &[u8]),
         exchange: bool,
-        replaced: Option<Id>,
-        host: impl FnOnce() -> Result<(), Errno>,
+        host: impl FnOnce() -> Result<(Id, Option<Id>), Errno>,
     ) -> Result<(), Errno> {
         let _moving = write(&self.moves);
-        host()?;
+        let (source, target) = host()?;
+        if !exchange && target == Some(source) {
+            return Ok(());
+        }
         let gone = self.renamed(old, new, exchange);
-        if let (Some(node), Some(id), false) = (gone, replaced, exchange) {
+        if let (Some(node), Some(id), false) = (gone, target, exchange) {
             self.detach(node, id);
         }
         Ok(())
     }
 
-    /// UNLINK or RMDIR: `host` removes `name` (identity `id`) on the host,
-    /// then the record, with no walk between. Its open handles are detached.
+    /// UNLINK or RMDIR: `host` removes `name` on the host and returns the
+    /// identity it saw there just before; then the record goes, with no
+    /// walk between. Its open handles are detached.
     pub(super) fn remove(
         &self,
         parent: u64,
         name: &[u8],
-        id: Id,
-        host: impl FnOnce() -> Result<(), Errno>,
+        host: impl FnOnce() -> Result<Id, Errno>,
     ) -> Result<(), Errno> {
         let _moving = write(&self.moves);
-        host()?;
+        let id = host()?;
         if let Some(node) = self.removed(parent, name) {
             self.detach(node, id);
         }
@@ -413,15 +421,44 @@ impl Tree {
     }
 
     /// The handles and directories of `node` on the object `id` stop
-    /// walking: they keep their fd.
+    /// walking, if the object has no link left: they keep their fd. A file
+    /// with another link (outside the folder, perhaps) keeps walking and is
+    /// `errno::STALE`.
     fn detach(&self, node: u64, id: Id) {
-        let ours = |n: u64, i: Id| n == node && i == id;
+        let gone = |fd: BorrowedFd<'_>| sys::stat(fd).is_ok_and(|st| st.nlink == 0);
         for h in lock(&self.handles).values_mut() {
-            h.detached |= ours(h.node, h.id);
+            if h.node == node && h.id == id && gone(h.file.as_fd()) {
+                h.detached = true;
+            }
         }
         for d in lock(&self.dirs).values_mut() {
-            d.detached |= ours(d.node, d.id);
+            if d.node == node && d.id == id && gone(lock(&d.dir).as_fd()) {
+                d.detached = true;
+            }
         }
+    }
+
+    /// For GETATTR and SETATTR of a node whose walk is stale: the fd of one
+    /// of its detached handles (`writable`: opened for write) or, without
+    /// `writable`, directories.
+    pub(super) fn detached(&self, node: u64, writable: bool) -> Option<(Folder, OwnedFd)> {
+        let file = lock(&self.handles)
+            .values()
+            .find(|h| h.node == node && h.detached && (h.writable || !writable))
+            .map(|h| (h.folder, h.file.clone()));
+        if let Some((folder, file)) = file {
+            return Some((folder, sys::dup(file.as_fd()).ok()?));
+        }
+        if writable {
+            return None;
+        }
+        let dir = lock(&self.dirs)
+            .values()
+            .find(|d| d.node == node && d.detached)
+            .map(|d| (d.folder, d.dir.clone()));
+        let (folder, dir) = dir?;
+        let fd = sys::dup(lock(&dir).as_fd()).ok()?;
+        Some((folder, fd))
     }
 
     /// After a host rename: the node of `old` now is `new` (RENAME_EXCHANGE:
@@ -501,7 +538,7 @@ impl Tree {
     }
 
     /// A new handle for an open regular file of `node`.
-    pub(super) fn open_handle(&self, node: u64, file: File, _writable: bool) -> Result<u64, Errno> {
+    pub(super) fn open_handle(&self, node: u64, file: File, writable: bool) -> Result<u64, Errno> {
         let id = sys::stat(file.as_fd())?.id;
         let folder = self.folder_of(node)?;
         let h = self.next_handle.fetch_add(1, Ordering::Relaxed);
@@ -512,6 +549,7 @@ impl Tree {
                 file: Arc::new(file),
                 id,
                 folder,
+                writable,
                 detached: false,
             },
         );
