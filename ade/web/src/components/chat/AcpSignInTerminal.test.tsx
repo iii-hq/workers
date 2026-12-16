@@ -331,6 +331,16 @@ describe('the sign-in terminal', () => {
     })
   })
 
+  it('drops a size that waits when another window takes the terminal', async () => {
+    const update = await render()
+    await type('a')
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    await act(async () => resized?.())
+    await update({ owner: 'w2' })
+    await answerInput()
+    expect(inputs()).toEqual([{ data: 'a' }])
+  })
+
   // Back from a phone, the desktop has its grid again without a key.
   it.each([
     ['focus', () => box().dispatchEvent(new FocusEvent('focusin'))],

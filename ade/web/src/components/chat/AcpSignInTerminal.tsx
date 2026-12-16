@@ -13,6 +13,7 @@ import {
   webLink,
 } from '@/lib/backend/acp-sign-in'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { mintId } from '@/lib/session-id'
 
 export interface TerminalReader {
   /** The position after the last byte shown. */
@@ -36,11 +37,13 @@ const same = (a: Size | null | undefined, b: Size) =>
 /**
  * The form of what xterm answers to a query in what it writes: CSI ending in
  * c, n, R or $y (DA, status, cursor position, DECRQM), DCS (DECRQSS) and OSC
- * (colours). Modified F3 has the form of a cursor position report.
+ * (colours). Also CSI I and CSI O, its focus reports: a program that asks for
+ * them would else give the terminal to the window the person leaves. Modified
+ * F3 has the form of a cursor position report.
  */
 const ANSWER =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences
-  /^(?:\x1b\[[?>]?[\d;]*(?:[cnR]|\$y)|\x1bP[\s\S]*?\x1b\\|\x1b\][\s\S]*?(?:\x07|\x1b\\))+$/
+  /^(?:\x1b\[[?>]?[\d;]*(?:[cnRIO]|\$y)|\x1bP[\s\S]*?\x1b\\|\x1b\][\s\S]*?(?:\x07|\x1b\\))+$/
 
 /**
  * The terminal of a sign-in's command, in the sign-in window. It draws at
@@ -120,7 +123,7 @@ export default function AcpSignInTerminal({
     region?.setAttribute('aria-live', 'off')
 
     /** This window, as the worker's `owner` names it. */
-    const me = crypto.randomUUID()
+    const me = mintId('')
     let offset = 0
     let sending = false
     let typed = ''
@@ -197,8 +200,11 @@ export default function AcpSignInTerminal({
       if (same(asked, grid)) asked = null
       if (grid.owner !== owner) {
         owner = grid.owner
-        // The other window sets the size now.
-        if (!mine()) asked = null
+        // The other window sets the size now, also in place of one that waits here.
+        if (!mine() && !taking) {
+          if (size && same(asked, size)) size = null
+          asked = null
+        }
       }
       // It became the owner, or its box differs from what the worker has.
       if (mine()) ask()

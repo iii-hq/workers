@@ -155,6 +155,21 @@ describe('the sign-in terminal with xterm', () => {
     expect(sent.inputs.slice(2)).toEqual([{ data: '\x1b[1;2R' }])
   })
 
+  // A program can ask (DECSET 1004) to be told when the focus comes and goes.
+  it('only the owner reports its focus, and a report takes nothing', async () => {
+    await render(true)
+    const textarea = document.querySelector('textarea')
+    textarea?.focus()
+    await take(0, '\x1b[?1004h', 'w1')
+    expect(typed()).toEqual(['\x1b[I'])
+    const before = sent.inputs.length
+    await take(8, 'x', 'w2')
+    await take(9, '\x1b[?1004h', 'w2')
+    textarea?.blur()
+    await take(17, 'y', 'w2')
+    expect(sent.inputs).toHaveLength(before)
+  })
+
   it('answers nothing in the kept output a reset writes again', async () => {
     await render(true)
     await take(0, 'a')
