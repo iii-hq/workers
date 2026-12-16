@@ -20,7 +20,7 @@ pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// Requests from the agent that reach the receiver; any other method is
 /// answered `-32601` by the reader task, and a question outside any session
-/// `cancel`.
+/// `cancel`, but a link on a connection that `take_links`.
 pub const HANDLED_REQUESTS: [&str; 2] = ["session/request_permission", elicitation::METHOD];
 
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -151,6 +151,8 @@ struct Shared {
     v2: Mutex<Option<Normalizer>>,
     /// An offer of ACP v2 was answered with version 1 or an error.
     refused_v2: AtomicBool,
+    /// A link question outside any session reaches the receiver; only a sign-in's connection sets it.
+    links: AtomicBool,
     /// The requests whose answer puts an `Inbound::Fence` in the receiver.
     fenced: Mutex<HashSet<u64>>,
     /// `None` after `close_input`.
@@ -241,7 +243,8 @@ impl Shared {
                 // session-less wait (`initialize`, `auth/status`,
                 // `session/new`) may be reading nothing. A question with a
                 // sessionId goes on and is read once the current wait ends.
-                if method == elicitation::METHOD && !params["sessionId"].is_string() {
+                let link = self.links.load(Ordering::Relaxed) && params["mode"] == "url";
+                if method == elicitation::METHOD && !params["sessionId"].is_string() && !link {
                     let answer = elicitation::cancel();
                     let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));
                     return;
@@ -327,6 +330,7 @@ impl RpcClient {
             pending: Mutex::new(Some(HashMap::new())),
             v2: Mutex::new(None),
             refused_v2: AtomicBool::new(false),
+            links: AtomicBool::new(false),
             fenced: Mutex::new(HashSet::new()),
             outbox: Mutex::new(Some(outbox)),
             eof: watch::Sender::new(false),
@@ -485,6 +489,12 @@ impl RpcClient {
     /// The writer is dropped once the queue drains: the agent sees EOF on stdin.
     pub fn close_input(&self) {
         self.shared.outbox.lock().unwrap().take();
+    }
+
+    /// From now on a question with `mode: "url"` outside any session reaches
+    /// the receiver; any other one is still answered `cancel`.
+    pub fn take_links(&self) {
+        self.shared.links.store(true, Ordering::Relaxed);
     }
 
     /// True once the agent's stdout hit EOF.
@@ -845,6 +855,37 @@ mod tests {
                 method: "session/update".into(),
                 params: json!({}),
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_question_without_a_session_is_cancelled_until_the_connection_takes_links() {
+        let (client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        let link = |id: &str| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create",
+                "params": {"mode": "url", "url": "https://example.com/device", "message": "m"}})
+        };
+        agent.send(link("e0")).await;
+        assert_eq!(
+            agent.next().await,
+            json!({"jsonrpc": "2.0", "id": "e0", "result": {"action": "cancel"}})
+        );
+        client.take_links();
+        agent.send(link("e1")).await;
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::Request {
+                id: json!("e1"),
+                method: "elicitation/create".into(),
+                params: link("e1")["params"].clone(),
+            })
+        );
+        agent
+            .send(json!({"jsonrpc": "2.0", "id": "e2", "method": "elicitation/create", "params": {"mode": "form"}}))
+            .await;
+        assert_eq!(
+            agent.next().await,
+            json!({"jsonrpc": "2.0", "id": "e2", "result": {"action": "cancel"}})
         );
     }
 

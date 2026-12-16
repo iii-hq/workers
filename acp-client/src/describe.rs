@@ -268,7 +268,10 @@ mod tests {
         assert_eq!(sign_in["detail"], "Run `agy login` in the terminal");
         // A sign-in the runtime recorded without a detail still says how.
         let bare = describe(&entry(), Some(&with(ProbeStatus::SignIn, None)));
-        assert_eq!(bare["detail"], "Run `agy login` in the terminal");
+        assert_eq!(
+            bare["detail"],
+            "Sign in from Settings › Harnesses in the ADE (Run `agy login` in the terminal)"
+        );
 
         let failed = describe(&entry(), Some(&with(ProbeStatus::Failed, Some("boom"))));
         assert_eq!(failed["state"], "soon");
