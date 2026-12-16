@@ -549,7 +549,9 @@ fn base_path(stored: &Value) -> Vec<Value> {
 }
 
 /// `session::messages` over `path` as a session-manager serving `start_at`:
-/// `roles`, `include_custom`, `custom_types`, `limit` and `cursor` too.
+/// `roles`, `include_custom`, `custom_types`, `limit`, `cursor` and
+/// `after_entry_id` too. As there, a cursor wins over a watermark, and
+/// `start_at` places only a first page that has neither.
 fn serve_path(path: &[Value], data: &Value) -> Value {
     let roles = data["roles"].as_array();
     let types = data["custom_types"].as_array();
@@ -568,7 +570,7 @@ fn serve_path(path: &[Value], data: &Value) -> Value {
     let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
     let offset = data
         .get("start_at")
-        .filter(|s| s.is_object() && data["cursor"].is_null())
+        .filter(|s| s.is_object() && data["cursor"].is_null() && data["after_entry_id"].is_null())
         .map(|s| {
             if let Some(t) = s.get("latest_custom_type") {
                 path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
@@ -580,14 +582,18 @@ fn serve_path(path: &[Value], data: &Value) -> Value {
                     .unwrap_or(0)
             }
         });
+    // Just after `id` among the entries the filters keep; a test that asks
+    // past an entry the path lacks fails here.
+    let after = |id: &Value| {
+        filtered
+            .iter()
+            .position(|(_, e)| e["entry_id"] == *id)
+            .unwrap()
+            + 1
+    };
     let start = match data["cursor"].as_str() {
-        Some(cursor) => {
-            filtered
-                .iter()
-                .position(|(_, e)| e["entry_id"] == cursor)
-                .unwrap()
-                + 1
-        }
+        Some(cursor) => after(&json!(cursor)),
+        None if !data["after_entry_id"].is_null() => after(&data["after_entry_id"]),
         None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
     };
     let end = (start + data["limit"].as_u64().unwrap_or(50) as usize).min(filtered.len());
@@ -987,7 +993,8 @@ async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
     serving["serves_start_at"] = json!(true);
     // (e) The result before the record: the same read and notice.
     let (result, calls, _) = run(compacted.clone(), serving.clone()).await;
-    result.unwrap();
+    // Nothing follows the watermark, so the step completes the turn.
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
     assert!(
         calls.iter().any(|(f, data)| f == "session::messages"
             && data["start_at"]["latest_custom_type"] == "compaction"),
@@ -1000,7 +1007,7 @@ async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
     let mut no_result = compacted.as_array().unwrap().clone();
     no_result.remove(1);
     let (result, calls, _) = run(json!(no_result), serving).await;
-    result.unwrap();
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
     assert_eq!(result_lookups(&calls), 1, "{calls:?}");
     assert_eq!(todo_notices(&calls), 0, "{calls:?}");
 }
