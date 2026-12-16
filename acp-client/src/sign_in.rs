@@ -106,10 +106,13 @@ impl Default for SignInTimings {
 pub const OVER: &str = "This sign-in is over. Start a new one.";
 
 const MAX_TEXT_CHARS: usize = 300;
+/// A link's message: well above a device-code text, still a bound.
+const MAX_MESSAGE_CHARS: usize = 2_000;
 const NO_METHOD: &str = "The agent has no such sign-in method.";
 const CHANGED: &str = "The agent's settings changed. Start again.";
 const GONE: &str = "The agent was removed or turned off.";
 const NOT_ACP: &str = "The agent wrote output that is not ACP.";
+const STOPPED: &str = "acp-client stopped.";
 
 /// How a sign-in ends from outside its work.
 type End = (Phase, Option<&'static str>);
@@ -313,9 +316,10 @@ impl Manager {
         self.sign_ins.end(Some(key), (Phase::Failed, Some(why)));
     }
 
-    /// Ends every sign-in and waits until each stopped its process.
+    /// Ends every sign-in and waits until each ended: one past `checking`
+    /// leaves the stop of its process to its own task.
     pub(crate) async fn end_all_sign_ins(&self) {
-        for state in self.sign_ins.end(None, (Phase::Cancelled, None)) {
+        for state in self.sign_ins.end(None, (Phase::Failed, Some(STOPPED))) {
             ended(state).await;
         }
     }
@@ -357,7 +361,12 @@ async fn run(
     });
     drop(tx);
     let kept = timings.kept;
-    let manager = Arc::downgrade(&manager);
+    // Let the strong one go: a shadow would hold the manager for `kept`.
+    let manager = {
+        let weak = Arc::downgrade(&manager);
+        drop(manager);
+        weak
+    };
     tokio::time::sleep(kept).await;
     if let Some(manager) = manager.upgrade() {
         manager.sign_ins.records().remove(&id);
@@ -441,14 +450,14 @@ async fn work(
                             let _ = rpc.respond(id, Ok(elicitation::decline()));
                             return Err("The agent sent a link that is not a web address.".into());
                         }
-                        let message = params["message"].as_str().map(|m| single_line(m, MAX_TEXT_CHARS));
+                        let text = params["message"].as_str();
                         to(tx, Phase::Waiting, |s| {
                             s.no_display = no_display;
                             s.other_ways = methods.len() > 1;
                             s.secret = Some(Secret {
                                 url: Some(url.to_string()),
-                                code: message.as_deref().and_then(code),
-                                message,
+                                code: text.and_then(code),
+                                message: text.map(|m| single_line(m, MAX_MESSAGE_CHARS)),
                             });
                         });
                         // After the state: the agent may wait for this before it listens.
@@ -479,11 +488,12 @@ async fn work(
     let (done, folder) = (agent.take(), tmp.take());
     let (manager, key) = (manager.clone(), key.clone());
     let row = tokio::spawn(async move {
+        // Before the stop: a turn that starts meanwhile must not reuse a process from before.
+        manager.sign_ins.raise(&key);
         if let Some(done) = done {
             done.stop(grace).await;
         }
         drop(folder);
-        manager.sign_ins.raise(&key);
         manager.probe(&key).await
     })
     .await
@@ -569,13 +579,14 @@ pub(crate) fn signs_out(cache: &AgentCache) -> bool {
 impl Manager {
     /// Signs the agent out, then probes it; under its probe lock throughout.
     pub async fn sign_out(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
-        if self.is_closing() {
-            return Err("acp-client is stopping.".into());
-        }
         let (entry, _) = self.snapshot(key)?;
         let name = &entry.name;
         let one = self.probe_lock(key);
         let _one = one.lock().await;
+        // After the lock, as a probe checks: a shutdown may have come while it waited.
+        if self.is_closing() {
+            return Err("acp-client is stopping.".into());
+        }
         let Some(signing_out) = self.sign_ins.sign_out(key) else {
             return Err(format!("A sign-in to {name} is running. Cancel it first."));
         };
@@ -584,6 +595,8 @@ impl Manager {
         let tmp = probe::temp_folder().map_err(|_| did_not())?;
         let mut agent = None;
         let started = start(self, &entry, tmp.path(), false, &mut agent).await;
+        // `unsure`: the agent may have signed out without saying so.
+        let mut unsure = false;
         let outcome = match started {
             Err(_) => {
                 tracing::warn!(agent = %key, "the agent did not start for the sign-out");
@@ -615,6 +628,7 @@ impl Manager {
                         }
                         Ok(Err(RpcError::Closed)) | Err(_) => {
                             tracing::warn!(agent = %key, "the agent did not sign out");
+                            unsure = true;
                             Err(did_not())
                         }
                     }
@@ -623,15 +637,21 @@ impl Manager {
                 }
             }
         };
+        // Before the stop: a turn that starts meanwhile must not reuse a process from before.
+        if outcome.is_ok() || unsure {
+            self.sign_ins.raise(key);
+        }
         if let Some(agent) = agent.take() {
             agent.stop(grace).await;
         }
         // After the stop: the agent may still write in it.
         drop(tmp);
         drop(signing_out);
+        if unsure {
+            let _ = self.probe_row(key).await;
+        }
         outcome?;
         tracing::info!(agent = %key, "the agent signed out");
-        self.sign_ins.raise(key);
         self.probe_row(key).await
     }
 }

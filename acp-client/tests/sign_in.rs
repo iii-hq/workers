@@ -252,6 +252,25 @@ async fn a_second_link_replaces_the_first() {
 }
 
 #[tokio::test]
+async fn a_long_message_keeps_its_code() {
+    let message = format!(
+        "{}Then enter WXYZ-2345 there.",
+        "Open the page on any device you like. ".repeat(9)
+    );
+    let script = json!({
+        "ask_before": {"authenticate": link_question(LINK, &message)},
+        "answers": {"authenticate": {"hang": true}},
+    });
+    let OnAccount { s, _dir, .. } = signed_out(script, false).await;
+    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let waiting = until(&s, started, |st| st.secret.is_some()).await;
+    let secret = waiting.secret.unwrap();
+    assert_eq!(secret.code.as_deref(), Some("WXYZ-2345"));
+    assert_eq!(secret.message, Some(message));
+    s.manager.sign_in_cancel(&waiting.id).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_link_that_is_not_http_fails_the_sign_in() {
     for url in ["javascript:alert(1)", "file:///etc/passwd"] {
         let script = json!({"ask_before": {"authenticate": link_question(url, MESSAGE)}});
@@ -494,7 +513,8 @@ async fn shutdown_ends_it() {
     let first = waiting(&s).await;
     s.manager.shutdown().await;
     let end = s.manager.sign_in_status(&first.id, 0).await.unwrap();
-    assert_eq!(end.state, Phase::Cancelled);
+    // Not cancelled: nobody cancelled it.
+    assert_eq!(failure(&end), "acp-client stopped.");
     #[cfg(target_os = "linux")]
     assert!(!agent_running(&s.agent));
     assert!(s.manager.sign_in_start("fake").await.is_err());
@@ -652,16 +672,38 @@ async fn an_agent_that_cannot_sign_out_is_not_asked_to() {
 async fn a_failed_sign_out_says_only_our_words() {
     let error = json!({"error": {"code": -32603, "message": "the keyring said no"}});
     for answer in [error, json!({"exit": 3}), json!({"hang": true})] {
+        let refused = answer.get("error").is_some();
         let script = json!({"logout": true, "stderr": ["the keyring said no"],
-            "answers": {"logout": answer}});
+            "answers": {"logout": answer.clone()}});
         let OnAccount { s, _dir, .. } = signed_in(script, false).await;
         assert_eq!(
             s.manager.sign_out("fake").await.unwrap_err(),
             format!("{NAME} did not sign out.")
         );
         assert_eq!(row_state(&s).await, "ready");
-        assert_eq!(s.manager.sign_in_count("fake"), 0);
+        // An exit or no answer leaves it unknown, so it counts.
+        let count = if refused { 0 } else { 1 };
+        assert_eq!(s.manager.sign_in_count("fake"), count, "{answer}");
     }
+}
+
+#[tokio::test]
+async fn a_sign_out_with_no_answer_still_probes() {
+    let script = json!({"logout": true, "answers": {"logout": {"hang": true}}});
+    let OnAccount { s, account, _dir } = signed_in(script, false).await;
+    let manager = s.manager.clone();
+    let out = tokio::spawn(async move { manager.sign_out("fake").await });
+    eventually("the logout went out", || async {
+        !logged(&s, "logout").is_empty()
+    })
+    .await;
+    // The agent signed out but never said so.
+    std::fs::remove_file(&account).unwrap();
+    assert_eq!(
+        out.await.unwrap().unwrap_err(),
+        format!("{NAME} did not sign out.")
+    );
+    assert_eq!(row_state(&s).await, "sign_in");
 }
 
 /// A prompt that answers after `delay_ms`, with `error` when it has one.
