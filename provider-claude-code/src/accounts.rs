@@ -835,6 +835,7 @@ pub(crate) mod testing {
     //! A fake engine for the account code: answers by function id, records
     //! every call.
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Arc;
 
     type Answer = Box<dyn Fn(&str, &Value) -> Result<Value, Error> + Send + Sync>;
@@ -843,6 +844,7 @@ pub(crate) mod testing {
     pub struct FakeEngine {
         pub calls: Arc<Mutex<Vec<(String, Value)>>>,
         answer: Arc<Answer>,
+        pauses: Arc<Mutex<VecDeque<BoxFuture<'static, ()>>>>,
     }
 
     impl FakeEngine {
@@ -852,7 +854,16 @@ pub(crate) mod testing {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 answer: Arc::new(Box::new(answer)),
+                pauses: Arc::new(Mutex::new(VecDeque::new())),
             }
+        }
+
+        /// Has the next call not answered yet wait for `pause` first (a
+        /// sleep, a gate the test opens): one per call, in order. Taken
+        /// before the call's answer is made, so an answer may pause the
+        /// call after it.
+        pub fn pause_next(&self, pause: impl std::future::Future<Output = ()> + Send + 'static) {
+            self.pauses.lock().unwrap().push_back(Box::pin(pause));
         }
 
         /// How many times `function_id` was called.
@@ -886,8 +897,14 @@ pub(crate) mod testing {
                 .lock()
                 .unwrap()
                 .push((function_id.to_string(), payload.clone()));
+            let pause = self.pauses.lock().unwrap().pop_front();
             let answer = (self.answer)(function_id, &payload);
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if let Some(pause) = pause {
+                    pause.await;
+                }
+                answer
+            })
         }
 
         fn worker_namespace(&self) -> String {

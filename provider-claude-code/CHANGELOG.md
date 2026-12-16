@@ -234,10 +234,21 @@
   (`harness.unknown_account`, "Choose another account"), not as one to sign
   in. A conversation in a `harness.config_dir` of its own is not restarted
   on `~/.claude`'s sign-in, which it does not read: it fails saying which
-  folder's sign-in was refused. The reply of a Claude Code `Agent`
+  folder's sign-in was refused, and to point `harness.config_dir` at a
+  signed-in Claude Code folder or remove it (never to sign in by hand). The reply of a Claude Code `Agent`
   sub-agent that did not fail keeps its text: only lines of Claude Code's
   own sign-in errors are left out, with a line that claims nothing failed,
-  and one that only mentions "/login" (a page) stays.
+  and one that only mentions "/login" (a page) stays. The launch looks
+  again at Claude Code while the 10-second wait lasts (each listing
+  bounded by what is left of it, never less than 3 seconds), so one still
+  ending the refused turn as it looks restarts once idle instead of
+  failing the turn. tmux not answering the restart's question in time is
+  asked once more. A Stop while the launch decides or tmux is asked ends
+  the turn cancelled, not failed. Claude Code's error lines are those its
+  error opens, or follows a label that ends in ": " ("Step 2 · Please run
+  /login first" is not one), and a failed `Agent` result in Claude Code
+  2.1.348's words ("Agent terminated early due to an API error: Failed to
+  authenticate. API Error: 401 …") says its sign-in was refused.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

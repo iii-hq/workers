@@ -308,10 +308,9 @@ const CLAUDE_CODES_PHRASING: [&str; 5] = [
 
 /// Whether `text` carries Claude Code's own sign-in phrasing
 /// (`CLAUDE_CODES_PHRASING`): what is rewritten in notices, a command's
-/// output, a wake, a start that failed or a sub-agent's failed result. A
-/// turn's error entry from Claude Code (`isApiErrorMessage`) is read by
-/// [`sign_in_error`] instead, and a sub-agent's result that did not fail
-/// by [`is_claude_codes_sign_in_line`].
+/// output, a wake or a start that failed. A turn's error entry from Claude
+/// Code (`isApiErrorMessage`) is read by [`sign_in_error`] instead, and a
+/// sub-agent's result by [`is_claude_codes_sign_in_line`].
 pub fn says_claude_codes_sign_in(text: &str) -> bool {
     let text = text.to_lowercase();
     CLAUDE_CODES_PHRASING
@@ -319,37 +318,63 @@ pub fn says_claude_codes_sign_in(text: &str) -> bool {
         .any(|words| text.contains(words))
 }
 
-/// Claude Code's sign-in errors as it writes them, lowercase: an error and
-/// its "·" hint ("Not logged in · Please run /login").
-const CLAUDE_CODES_ERROR_LINES: [&str; 6] = [
-    "· please run /login",
+/// How Claude Code's sign-in errors open, lowercase: an error and its "·"
+/// hint ("Not logged in · Please run /login"), the hint first ("Please run
+/// /login · API Error: 401 …"), or a 401 it could not get past ("Failed to
+/// authenticate. API Error: 401 …"). Each opens what it is
+/// ([`is_claude_codes_sign_in_line`]).
+const CLAUDE_CODES_ERROR_LINES: [&str; 8] = [
     "not logged in ·",
     "invalid api key ·",
     "oauth token revoked ·",
     "oauth token has been revoked ·",
     "login expired ·",
+    "session expired. please run /login",
+    "please run /login · api error: 401",
+    "failed to authenticate. api error: 401",
 ];
 
-/// Whether `line` is one of Claude Code's own sign-in error lines: an error
-/// with its "·" hint, a 401 API error about the sign-in ("API Error: 401
-/// … authentication_error", "… Invalid bearer token", "… OAuth token …"),
-/// or a sub-agent that ended on one ("error type authentication_failed").
-/// What a text that did not fail (a sub-agent's reply) has removed: a line
-/// that only mentions "/login" (a route, a page) is not one.
+/// How Claude Code opens a sub-agent's end on an API error, lowercase
+/// ("Agent terminated early due to an API error: …").
+const SUBAGENT_API_ERROR: &str = "agent terminated early";
+
+/// Whether `line` is one of Claude Code's own sign-in error lines: one of
+/// its errors (`CLAUDE_CODES_ERROR_LINES`, or "API Error: 401" about the
+/// sign-in) opens the line, or follows a label that ends in ": " ("Agent
+/// terminated early due to an API error: Not logged in · …", "Could not
+/// start Claude Code: …"), or a sub-agent ended on one ("Agent terminated
+/// early … (error type authentication_failed)"). Quoted (a block quote, a
+/// list item, code), it is the same line. A line that only mentions
+/// "/login" ("Step 2 · Please run /login first", a route, a page) or names
+/// a sign-in of something else ("gh: not logged in") is not one.
 pub fn is_claude_codes_sign_in_line(line: &str) -> bool {
-    let line = line.to_lowercase();
+    let line = line
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '>' | '`' | '"' | '\'' | '-' | '*')
+        })
+        .to_lowercase();
+    if line.starts_with(SUBAGENT_API_ERROR) && line.contains("error type authentication_failed") {
+        return true;
+    }
+    opens_with_a_sign_in_error(&line)
+        || line
+            .match_indices(": ")
+            .any(|(at, _)| opens_with_a_sign_in_error(&line[at + 2..]))
+}
+
+/// Whether lowercase `text` opens with one of Claude Code's sign-in errors.
+fn opens_with_a_sign_in_error(text: &str) -> bool {
     CLAUDE_CODES_ERROR_LINES
         .iter()
-        .any(|words| line.contains(words))
-        || (line.contains("api error: 401")
+        .any(|words| text.starts_with(words))
+        || (text.starts_with("api error: 401")
             && [
                 "authentication_error",
                 "invalid bearer token",
                 "oauth token",
             ]
             .iter()
-            .any(|words| line.contains(words)))
-        || line.contains("error type authentication_failed")
+            .any(|words| text.contains(words)))
 }
 
 /// What stands in for a line of Claude Code's own sign-in error in a text
@@ -398,10 +423,11 @@ pub fn global_signed_out(label: Option<&str>) -> String {
 /// A turn's end when Claude Code refused the sign-in in `dir`, the folder
 /// `harness.config_dir` names, where the conversations on the global
 /// account run: tmux's accounts do not hold that folder's sign-in, so none
-/// of them can be checked or restarted on for it.
+/// of them can be checked or restarted on for it. What it says to do is
+/// the worker's configuration, never a sign-in by hand.
 pub fn own_folder_refused(dir: &Path) -> String {
     format!(
-        "Claude Code refused the sign-in in {}, the Claude Code folder the worker's harness.config_dir names, where this conversation runs. Claude Code accounts in the iii app or the ADE do not manage that folder's sign-in: put a valid sign-in there, or remove harness.config_dir so the conversation runs on the global account's sign-in, then retry this conversation.",
+        "Claude Code refused the sign-in in {}, the folder the worker's harness.config_dir names, where this conversation runs. Point harness.config_dir at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry this conversation.",
         dir.display()
     )
 }
@@ -571,25 +597,44 @@ impl Worker {
         &self,
         pinned: Option<&str>,
     ) -> Result<crate::accounts::SignInPlace, SignInEnd> {
-        let asked = tokio::time::timeout(SIGNED_IN_CHECK, self.accounts.sign_in(pinned)).await;
-        let place = match asked {
-            Err(_) => {
-                return Err(SignInEnd::Fail(accounts_unchecked(&format!(
-                    "tmux did not answer within {} s",
-                    SIGNED_IN_CHECK.as_secs()
-                ))));
+        self.sign_in_now_asking(pinned, 1).await
+    }
+
+    /// [`Self::sign_in_now`], with tmux asked up to `times` times while it
+    /// does not answer within [`SIGNED_IN_CHECK`].
+    pub(crate) async fn sign_in_now_asking(
+        &self,
+        pinned: Option<&str>,
+        times: u32,
+    ) -> Result<crate::accounts::SignInPlace, SignInEnd> {
+        let mut left = times.max(1);
+        let asked = loop {
+            match tokio::time::timeout(SIGNED_IN_CHECK, self.accounts.sign_in(pinned)).await {
+                Ok(asked) => break asked,
+                Err(_) if left > 1 => {
+                    left -= 1;
+                    tracing::info!(account = ?pinned, "tmux did not answer in time about the sign-in: asked once more");
+                }
+                Err(_) => {
+                    return Err(SignInEnd::Fail(accounts_unchecked(&format!(
+                        "tmux did not answer within {} s",
+                        SIGNED_IN_CHECK.as_secs()
+                    ))));
+                }
             }
-            Ok(Err(AccountError::UnknownAccount(id))) => return Err(SignInEnd::NoSuchAccount(id)),
-            Ok(Err(AccountError::NotSignedIn(_))) => {
+        };
+        let place = match asked {
+            Err(AccountError::UnknownAccount(id)) => return Err(SignInEnd::NoSuchAccount(id)),
+            Err(AccountError::NotSignedIn(_)) => {
                 return Err(SignInEnd::Fail(match pinned {
                     Some(id) => signed_out(id),
                     None => global_signed_out(None),
                 }));
             }
-            Ok(Err(error)) => {
+            Err(error) => {
                 return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
             }
-            Ok(Ok(place)) => place,
+            Ok(place) => place,
         };
         if !place.signed_in {
             return Err(SignInEnd::Fail(if place.global {
@@ -957,6 +1002,17 @@ mod tests {
         assert_eq!(sign_in_error(text), None, "{text}");
     }
 
+    // Prevents: a turn that failed on the sign-in of the folder
+    // harness.config_dir names telling the person to put a sign-in there by
+    // hand: it says what to change in the worker's configuration.
+    #[test]
+    fn a_refused_sign_in_in_the_folder_harness_config_dir_names_says_what_to_configure() {
+        assert_eq!(
+            own_folder_refused(Path::new("/srv/claude")),
+            "Claude Code refused the sign-in in /srv/claude, the folder the worker's harness.config_dir names, where this conversation runs. Point harness.config_dir at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry this conversation."
+        );
+    }
+
     // Prevents: a sign-in error Claude Code words some way read as another
     // API error (its words kept), or an error that is not one taken for it.
     #[test]
@@ -1051,6 +1107,16 @@ mod tests {
             "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid bearer token\"}}",
             "Failed to authenticate. API Error: 401 Invalid bearer token",
             "Agent terminated early due to an API error (error type authentication_failed)",
+            // As Claude Code 2.1.348 wrote them, live.
+            "Please run /login · API Error: 401 Invalid bearer token",
+            "Please run /login · API Error: 401 OAuth token has been revoked. Please obtain a new token or refresh your existing token.",
+            "Agent terminated early due to an API error: Failed to authenticate. API Error: 401 Invalid bearer token (error type authentication_failed, HTTP 401, model sent to the API: claude-opus-5-5)",
+            "Agent terminated early due to an API error: Not logged in · Please run /login (error type authentication_failed)",
+            "Session expired. Please run /login.",
+            "Could not start Claude Code: Not logged in · Please run /login",
+            // Quoted.
+            "> Invalid API key · Please run /login",
+            "  - `Not logged in · Please run /login`",
         ] {
             assert!(is_claude_codes_sign_in_line(line), "{line}");
             assert_eq!(without_sign_in_lines(line), SIGN_IN_LINE_LEFT_OUT, "{line}");
@@ -1062,6 +1128,11 @@ mod tests {
             "The handler returns authentication_error for a bad key.",
             "API Error: 401 from the weather service",
             "Invalid API key for the weather service",
+            // A "·" and "/login" of a page's own, a sign-in of another tool.
+            "Step 2 · Please run /login first",
+            "Status · not logged in · retry later",
+            "gh: not logged in (HTTP 500)",
+            "Agent terminated early due to an API error: Overloaded (error type overloaded_error)",
             SIGN_IN_LINE_LEFT_OUT,
             SIGN_IN_REFUSED,
         ] {
@@ -1571,6 +1642,8 @@ mod tests {
             s.calls.insert("call_c".into(), "claude-code::Task".into());
             s.calls.insert("call_d".into(), "claude-code::Agent".into());
             s.calls.insert("call_e".into(), "claude-code::Agent".into());
+            s.calls.insert("call_f".into(), "claude-code::Agent".into());
+            s.calls.insert("call_g".into(), "claude-code::Agent".into());
         });
         w.on_tool_results(
             "c1",
@@ -1586,6 +1659,13 @@ mod tests {
                   "content": [{ "type": "text", "text": "Users who are not logged in now go to /login." }] },
                 { "type": "tool_result", "tool_use_id": "call_e",
                   "content": [{ "type": "text", "text": "Run /login to access the test site.\nThe log said: Invalid API key · Please run /login\nDone." }] },
+                // A foreground sub-agent whose sign-in failed, as Claude
+                // Code 2.1.348 ended it (live), and one that failed on
+                // another API error.
+                { "type": "tool_result", "tool_use_id": "call_f", "is_error": true,
+                  "content": "Agent terminated early due to an API error: Failed to authenticate. API Error: 401 Invalid bearer token (error type authentication_failed, HTTP 401, model sent to the API: claude-opus-5-5)" },
+                { "type": "tool_result", "tool_use_id": "call_g", "is_error": true,
+                  "content": "Agent terminated early due to an API error: Overloaded (error type overloaded_error)" },
             ]),
         )
         .await;
@@ -1593,6 +1673,7 @@ mod tests {
         assert!(!written.contains("Please run /login"), "{written}");
         assert!(!written.contains("Not logged in ·"), "{written}");
         assert!(!written.contains("Invalid API key ·"), "{written}");
+        assert!(!written.contains("Failed to authenticate"), "{written}");
         assert_eq!(
             crate::cli::worker::tests_support::notices(&w),
             [
@@ -1616,6 +1697,8 @@ mod tests {
                 json!([{ "type": "text", "text": format!("Checked the page.\n{SIGN_IN_LINE_LEFT_OUT}") }]),
                 json!([{ "type": "text", "text": "Users who are not logged in now go to /login." }]),
                 json!([{ "type": "text", "text": format!("Run /login to access the test site.\n{SIGN_IN_LINE_LEFT_OUT}\nDone.") }]),
+                json!([{ "type": "text", "text": SIGN_IN_REFUSED }]),
+                json!([{ "type": "text", "text": "Agent terminated early due to an API error: Overloaded (error type overloaded_error)" }]),
             ]
         );
     }
@@ -1624,7 +1707,8 @@ mod tests {
     /// session (each start kept in `out/starts`), `agents` lists it idle,
     /// and `attach` shows the prompt and adds every byte typed into it to
     /// `out/typed`. Under `out`: `status` and `waiting` are what `agents`
-    /// lists; `then_<file>` becomes `<file>` once a listing is printed;
+    /// lists; `then_<file>` becomes `<file>` once a listing is printed (and
+    /// `then2_<file>` becomes `then_<file>`);
     /// `hold` holds the next listing (it writes `held`) until `go` exists;
     /// `slow` makes every listing take 30 seconds.
     fn fake_claude(root: &Path) {
@@ -1655,6 +1739,7 @@ case "$1" in
     echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]"
     for next in hold status waiting; do
       [ -e "$OUT/then_$next" ] && mv "$OUT/then_$next" "$OUT/$next"
+      [ -e "$OUT/then2_$next" ] && mv "$OUT/then2_$next" "$OUT/then_$next"
     done
     exit 0 ;;
   attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
@@ -1796,6 +1881,8 @@ esac
         _dir: tempfile::TempDir,
         root: PathBuf,
         w: Arc<Worker>,
+        /// tmux, as the worker reaches it.
+        tmux: FakeEngine,
     }
 
     impl Live {
@@ -1813,9 +1900,19 @@ esac
             let root = dir.path().canonicalize().unwrap();
             std::fs::create_dir_all(root.join("work")).unwrap();
             fake_claude(&root);
-            let (w, _) = sign_in_worker_with(&root, listing, None, during);
+            let (w, tmux) = sign_in_worker_with(&root, listing, None, during);
             record_calls(&w);
-            Self { _dir: dir, root, w }
+            Self {
+                _dir: dir,
+                root,
+                w,
+                tmux,
+            }
+        }
+
+        /// How many times tmux was asked for its accounts.
+        fn asked_tmux(&self) -> usize {
+            self.tmux.count(crate::accounts::ACCOUNTS_LIST_FN)
         }
 
         fn exists(&self, file: &str) -> bool {
@@ -1862,10 +1959,12 @@ esac
         /// Turn `t1` of `c1`, its message typed into a running Claude Code,
         /// which refuses the sign-in and ends the turn.
         async fn refused(&self, text: &str) {
-            assert_eq!(
-                self.w.on_turn(self.turn("c1", "t1", text)).await,
-                json!({ "accepted": true })
-            );
+            self.refused_on(self.turn("c1", "t1", text), text).await;
+        }
+
+        /// [`Live::refused`] for the harness's turn `turn` (`t1` of `c1`).
+        async fn refused_on(&self, turn: Value, text: &str) {
+            assert_eq!(self.w.on_turn(turn).await, json!({ "accepted": true }));
             eventually("the message is typed", || self.typed() == pasted(text)).await;
             self.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
         }
@@ -2116,6 +2215,32 @@ esac
         assert_eq!(live.typed(), pasted("Fix the login page."));
     }
 
+    // Prevents: a Claude Code still ending the refused turn as the launch
+    // looks (listed idle by the wait, at work a moment later, idle again)
+    // taken for one at work on that one listing: the turn failed when a
+    // look a moment later would have restarted it. The launch looks again
+    // while the wait lasts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_at_work_for_a_moment_as_the_launch_looks_still_restarts() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // Idle for the wait, at work for the launch's first look, then idle.
+        live.set("then_status", "busy");
+        live.set("then2_status", "idle");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        assert_eq!(live.starts(), 2, "restarted");
+        assert!(live.reports().is_empty());
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "completed".to_string())]
+        );
+    }
+
     // Prevents: a conversation on the global account restarted on the
     // account a switch made global after its turn's end asked tmux, under
     // a notice naming the old one, or on one with no sign-in: the launch
@@ -2166,6 +2291,114 @@ esac
             );
             assert!(!sends_into_a_session(&everything_written(&live.w)));
         }
+    }
+
+    // Prevents: a conversation with no account at all (one that follows
+    // the global account) restarted on the account its turn's end found,
+    // under a notice naming it, when a switch came before the restart: the
+    // launch asks tmux again for it too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conversation_with_no_account_restarts_on_the_global_account_of_the_restart() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing.clone(), during.clone());
+        let mut turn = live.turn("c1", "t1", "Fix the login page.");
+        turn.as_object_mut().unwrap().remove("account");
+        live.refused_on(turn, "Fix the login page.").await;
+        assert!(live.w.with("c1", |s| s.account.is_none()).unwrap());
+        // Personal made global once the turn's end asked.
+        *during.lock().unwrap() = Some(Box::new(move || {
+            *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+        }));
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        assert_eq!(
+            live.asked_tmux(),
+            2,
+            "asked at the turn's end and at the restart"
+        );
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            notices.contains(&running_again("Personal", false)),
+            "{notices:?}"
+        );
+        assert!(
+            !notices.contains(&running_again("Work", false)),
+            "{notices:?}"
+        );
+    }
+
+    // Prevents: a restart on the global account's sign-in failing the turn
+    // ("could not check", to be retried) because tmux did not answer the
+    // launch's question once in time: it is asked once more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tmux_slow_once_as_the_restart_asks_is_asked_again() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing, during.clone());
+        live.refused("Fix the login page.").await;
+        // The launch's question (after the turn's end's) answers late.
+        let tmux = live.tmux.clone();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            tmux.pause_next(tokio::time::sleep(SIGNED_IN_CHECK * 2));
+        }));
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        assert_eq!(live.asked_tmux(), 3, "the late question asked once more");
+        assert_eq!(live.starts(), 2, "restarted");
+        assert!(live.reports().is_empty());
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "completed".to_string())]
+        );
+    }
+
+    // Prevents: a turn stopped while its launch asked tmux about the global
+    // account's sign-in (a restart that then has none) ending failed, with
+    // words about the sign-in, instead of cancelled as a Stop ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_the_restart_asks_tmux_ends_cancelled() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing.clone(), during.clone());
+        live.refused("Fix the login page.").await;
+        // Once the turn's end asked: the global account signed out, and the
+        // launch's questions held until the Stop.
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let tmux = live.tmux.clone();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            *listing.lock().unwrap() = Some((Some("work"), vec![]));
+            for _ in 0..2 {
+                let mut gate = gate.clone();
+                tmux.pause_next(async move {
+                    let _ = gate.wait_for(|open| *open).await;
+                });
+            }
+        }));
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the launch asks tmux", || live.asked_tmux() == 2).await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        open.send(true).unwrap();
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(live.report("t1").get("reason"), None);
+        assert_eq!(live.starts(), 1, "nothing restarted");
+        assert!(!live.typed().contains(RETRY_PROMPT));
     }
 
     // Prevents: a conversation pinned to an account tmux no longer lists

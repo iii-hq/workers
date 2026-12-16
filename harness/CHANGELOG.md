@@ -98,15 +98,17 @@
   "Not logged in · Please run /login" in its child's failure and told the person to run
   `claude` with `CLAUDE_CONFIG_DIR` and `/login`. The parent's `[notification] child ended`
   (and the wake's `child_report`) for a child of the `claude-code` harness now says, in place
-  of an error with Claude Code's sign-in words ("Not logged in", "Invalid API key", a revoked
-  OAuth token, `authentication_failed` or `authentication_error`, "Invalid bearer token", "run
-  /login"), that its sign-in was refused, that the accounts are signed in from the apps, not in
-  a Claude Code session, and that a `harness::spawn` into the same `session_id` runs it again
-  once that is done. Only a failed child's error says so: its quoted reply, failed or not, is
-  the child's, and keeps every line but those of Claude Code's own sign-in errors as Claude
-  Code writes them ("… · Please run /login", "Not logged in ·", "Invalid API key ·", a 401
-  "API Error" about the sign-in, "error type authentication_failed"), each left out with a
-  line that says so and claims nothing failed; a line that only mentions "/login" or
+  of an error with a line of Claude Code's own sign-in errors, that its sign-in was refused,
+  that the accounts are signed in from the apps, not in a Claude Code session, and that a
+  `harness::spawn` into the same `session_id` runs it again once that is done. A line is one
+  when Claude Code's error opens it, or follows a label that ends in ": ", as Claude Code
+  writes it ("Not logged in ·", "Invalid API key ·", "OAuth token revoked ·", "Login
+  expired ·", "Please run /login · API Error: 401 …", "Failed to authenticate. API Error:
+  401 …", a 401 "API Error" about the sign-in, "Agent terminated early … error type
+  authentication_failed"); "Step 2 · Please run /login first" or "gh: not logged in (HTTP
+  500)" is not, even in a failed child's error. Only a failed child's error says so: its
+  quoted reply, failed or not, is the child's, and keeps every line but those, each left out
+  with a line that says so and claims nothing failed; a line that only mentions "/login" or
   `authentication_error` (a page, a handler it wrote about) stays. `harness::status` (so what
   an agent reads after `harness::observe` wakes it) hands out a `claude-code` session's
   `result_error` and `stop_reason`, and those of an iii turn on the `claude-code` provider,

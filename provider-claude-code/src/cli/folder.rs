@@ -587,7 +587,23 @@ impl Worker {
     /// row's `cwd`: a worktree it entered, say), for what a restart forgets
     /// afterwards (`bg::rm_safely`): one listing, asked now.
     pub async fn restart_look(&self, config: &Config, bg: &str) -> RestartLook {
-        match bg::find_strict(config, bg).await {
+        self.restart_look_within(config, bg, None).await
+    }
+
+    /// [`Self::restart_look`] with the listing bounded by `limit` (`None`:
+    /// as long as one `claude agents` may take): one that does not answer
+    /// in time reads as busy.
+    pub async fn restart_look_within(
+        &self,
+        config: &Config,
+        bg: &str,
+        limit: Option<std::time::Duration>,
+    ) -> RestartLook {
+        let listed = match limit {
+            Some(limit) => bg::find_strict_within(config, bg, limit).await,
+            None => bg::find_strict(config, bg).await,
+        };
+        match listed {
             Ok(Some(row)) => RestartLook {
                 busy: row.busy(),
                 only_waits: row.only_waits(),

@@ -692,24 +692,31 @@ one notice in the Chat, written once Claude Code restarted and naming the
 account it restarted on. This covers a sign-in that moved with a switch of
 the global account and a token swapped under a running Claude Code. For a
 conversation that follows the global account, the restart asks tmux again
-which account is global and that it is signed in, so a switch while the
-turn waited restarts it on the new global account (or, signed out, fails
-the turn saying so) and never names the old one. A conversation that runs
+which account is global and that it is signed in (once more when tmux does
+not answer in time; a conversation with no account at all follows the
+global one), so a switch while the turn waited restarts it on the new
+global account (or, signed out, fails the turn saying so) and never names
+the old one. A conversation that runs
 in a `harness.config_dir` of its own (not `~/.claude`) is not restarted on
 `~/.claude`'s sign-in, which it does not read: the turn fails saying which
-folder's sign-in was refused, that the accounts in the apps do not manage
-it, and that removing `harness.config_dir` runs it on the global account's.
+folder's sign-in was refused, and to point `harness.config_dir` at a
+signed-in Claude Code folder or remove it so conversations follow Claude
+Code accounts in the iii app or the ADE.
 Nothing is ever typed into the Claude Code that refused the sign-in: the
 worker waits up to 10 seconds for its daemon to list the session idle (each
 `claude agents` bounded by what is left of them; one that does not answer
 in time counts as still at work), and one that only waits on a dialog or a
 prompt (`waitingFor`) restarts all the same, as long as its daemon still
-lists it so when the restart is decided, under the launch's lock. One
-still at work then (a running sub-agent, a turn of its own, back at work
-after its dialog) is never cut: the turn fails, retryable, saying so
+lists it so when the restart is decided, under the launch's lock. The
+launch looks again while those 10 seconds last (each listing bounded by
+what is left of them, and never less than 3 seconds), so a Claude Code
+still ending the refused turn as it looks is not taken for one at work.
+One still at work at the end (a running sub-agent, a turn of its own, back
+at work after its dialog) is never cut: the turn fails, retryable, saying so
 ("…could not restart on the account's sign-in yet: retry this conversation
 once it finishes."). A Stop meanwhile, even one that comes just before the
-restart, ends the turn cancelled and restarts nothing; a new message
+restart or while tmux is asked, ends the turn cancelled and restarts
+nothing; a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
 meanwhile waits in the harness's queue. A usage limit or an account
@@ -729,12 +736,19 @@ own words never reach the Chat, the harness or an agent: not the turn's
 report or row, and, where they appear in Claude Code's own phrasing (a
 "/login" suggestion, "Not logged in ·", "Invalid API key ·", "OAuth token
 revoked ·"), not a notice, a command's output, a wake or any text of an
-`Agent` sub-agent's failed result. The reply of an `Agent` sub-agent that
-did not fail keeps every line but Claude Code's own sign-in error lines
-("… · Please run /login", a 401 "API Error" about the sign-in, "error type
-authentication_failed"), each left out with a line that says so and
-claims nothing failed; a line that only mentions "/login" (a page, a
-route) stays. Other text that names a sign-in ("gh: not logged in (HTTP
+`Agent` sub-agent's failed result. An `Agent` sub-agent's result keeps
+every line but Claude Code's own sign-in error lines: one of its errors
+opens the line, or follows a label that ends in ": " ("Not logged in ·",
+"Invalid API key ·", "OAuth token revoked ·", "Login expired ·", "Please
+run /login · API Error: 401 …", "Failed to authenticate. API Error: 401
+…", a 401 "API Error" about the sign-in, "Agent terminated early … error
+type authentication_failed"). A failed one (`is_error`, as Claude Code
+2.1.348 ends a foreground sub-agent whose sign-in failed: "Agent
+terminated early due to an API error: Failed to authenticate. API Error:
+401 …") with such a line says its sign-in was refused; otherwise each such
+line is left out with a line that says so and claims nothing failed. A
+line that only mentions "/login" (a page, a route, "Step 2 · Please run
+/login first") stays. Other text that names a sign-in ("gh: not logged in (HTTP
 500)" from a background task) stays as it is. An iii agent's sub-agent
 gets the same; the agent retries it, once its account is signed in, with a
 `harness::spawn` into the same `session_id`.
@@ -854,7 +868,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or `The sign-in of the Claude Code account "…" has expired …`) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |
 | a conversation pinned to an account fails with `There is no Claude Code account "…". Choose another account …` (`harness.unknown_account`) | tmux no longer lists the account (it was removed) | choose an account that exists for the conversation or its project, then try again; there is nothing to sign in |
 | a turn fails with `The Claude Code account … is signed out …` or `Claude Code refused the sign-in of the Claude Code account … again …` | Claude Code refused its sign-in, and the account has none where it runs (or refused it again after a restart on it) | sign the account in from Claude Code accounts in the iii app or the ADE, then retry the conversation |
-| a turn fails with `Claude Code refused the sign-in in …, the Claude Code folder the worker's harness.config_dir names …` | `harness.config_dir` names a folder of its own, where the conversations on the global account run; its sign-in is not one of tmux's accounts, and Claude Code refused it | put a valid sign-in in that folder, or remove `harness.config_dir` so those conversations run on the global account's sign-in, then retry |
+| a turn fails with `Claude Code refused the sign-in in …, the folder the worker's harness.config_dir names …` | `harness.config_dir` names a folder of its own, where the conversations on the global account run; its sign-in is not one of tmux's accounts, and Claude Code refused it | point `harness.config_dir` at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
 | a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
 | a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |

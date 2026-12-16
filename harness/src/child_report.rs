@@ -326,30 +326,25 @@ pub(crate) const CLAUDE_CODE_SIGN_IN: &str = "Claude Code's sign-in was refused.
      Claude Code session: once its account is signed in there, a harness::spawn into the same \
      session_id runs this sub-agent again.";
 
-/// Claude Code's sign-in errors, lowercase: "Not logged in", "Invalid API
-/// key", a revoked OAuth token, an `authentication_failed` or
-/// `authentication_error`, a 401 "Invalid bearer token", "Please run /login".
-const SIGN_IN_ERRORS: &[&str] = &[
-    "not logged in",
-    "invalid api key",
-    "oauth token revoked",
-    "oauth token has been revoked",
-    "authentication_failed",
-    "authentication_error",
-    "invalid bearer token",
-    "run /login",
-];
-
-/// Claude Code's sign-in errors as it writes them, lowercase: an error and
-/// its "·" hint ("Not logged in · Please run /login").
+/// How Claude Code's sign-in errors open, lowercase: an error and its "·"
+/// hint ("Not logged in · Please run /login"), the hint first ("Please run
+/// /login · API Error: 401 …"), or a 401 it could not get past ("Failed to
+/// authenticate. API Error: 401 …"). Each opens what it is
+/// ([`is_sign_in_error_line`]).
 const SIGN_IN_ERROR_LINES: &[&str] = &[
-    "· please run /login",
     "not logged in ·",
     "invalid api key ·",
     "oauth token revoked ·",
     "oauth token has been revoked ·",
     "login expired ·",
+    "session expired. please run /login",
+    "please run /login · api error: 401",
+    "failed to authenticate. api error: 401",
 ];
+
+/// How Claude Code opens a sub-agent's end on an API error, lowercase
+/// ("Agent terminated early due to an API error: …").
+const SUBAGENT_API_ERROR: &str = "agent terminated early";
 
 /// What stands in for a line of Claude Code's own sign-in error in a
 /// reply or a text that does not say the turn failed on it: it says
@@ -358,29 +353,43 @@ pub(crate) const CLAUDE_CODE_SIGN_IN_LEFT_OUT: &str = "(A Claude Code sign-in me
      out here: Claude Code's sign-ins are managed from Claude Code accounts in the iii app or \
      the ADE.)";
 
-fn says_sign_in(text: &str, words: &[&str]) -> bool {
-    let text = text.to_lowercase();
-    words.iter().any(|w| text.contains(w))
+/// Whether `line` is one of Claude Code's own sign-in error lines: one of
+/// its errors (`SIGN_IN_ERROR_LINES`, or "API Error: 401" about the
+/// sign-in) opens the line, or follows a label that ends in ": " ("Agent
+/// terminated early due to an API error: Not logged in · …", "Claude Code
+/// said: …"), or a sub-agent ended on one ("Agent terminated early …
+/// (error type authentication_failed)"). Quoted (a block quote, a list
+/// item, code), it is the same line. A line that only mentions "/login"
+/// ("Step 2 · Please run /login first", a route, a page) or names a
+/// sign-in of something else ("gh: not logged in") is not one.
+fn is_sign_in_error_line(line: &str) -> bool {
+    let line = line
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '>' | '`' | '"' | '\'' | '-' | '*')
+        })
+        .to_lowercase();
+    if line.starts_with(SUBAGENT_API_ERROR) && line.contains("error type authentication_failed") {
+        return true;
+    }
+    opens_with_a_sign_in_error(&line)
+        || line
+            .match_indices(": ")
+            .any(|(at, _)| opens_with_a_sign_in_error(&line[at + 2..]))
 }
 
-/// Whether `line` is one of Claude Code's own sign-in error lines: an error
-/// with its "·" hint, a 401 API error about the sign-in ("API Error: 401
-/// … authentication_error", "… Invalid bearer token", "… OAuth token …"),
-/// or a sub-agent that ended on one ("error type authentication_failed").
-/// A line that only mentions "/login" (a route, a page) is not one.
-fn is_sign_in_error_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    says_sign_in(&lower, SIGN_IN_ERROR_LINES)
-        || (lower.contains("api error: 401")
-            && says_sign_in(
-                &lower,
-                &[
-                    "authentication_error",
-                    "invalid bearer token",
-                    "oauth token",
-                ],
-            ))
-        || lower.contains("error type authentication_failed")
+/// Whether lowercase `text` opens with one of Claude Code's sign-in errors.
+fn opens_with_a_sign_in_error(text: &str) -> bool {
+    SIGN_IN_ERROR_LINES
+        .iter()
+        .any(|words| text.starts_with(words))
+        || (text.starts_with("api error: 401")
+            && [
+                "authentication_error",
+                "invalid bearer token",
+                "oauth token",
+            ]
+            .iter()
+            .any(|words| text.contains(words)))
 }
 
 /// Whether the claude-code harness ran `record`.
@@ -389,11 +398,13 @@ pub(crate) fn ran_claude_code(record: &ExtTurnRecord) -> bool {
 }
 
 /// A Claude Code turn's error or reason, as an agent may read it: a failed
-/// turn's Claude Code sign-in error (`failed`) in words that say where its
-/// sign-ins are managed and how to run it again; any other text with each
-/// line of Claude Code's own sign-in error left out, saying nothing failed.
+/// turn's (`failed`) with a line of Claude Code's own sign-in error, in
+/// words that say where its sign-ins are managed and how to run it again;
+/// any other text with each such line left out, saying nothing failed. A
+/// failed turn's error about another sign-in ("gh: not logged in (HTTP
+/// 500)") stays as it is.
 pub(crate) fn without_claude_code_sign_in(text: &str, failed: bool) -> String {
-    if failed && says_sign_in(text, SIGN_IN_ERRORS) {
+    if failed && text.lines().any(is_sign_in_error_line) {
         return CLAUDE_CODE_SIGN_IN.to_string();
     }
     without_sign_in_lines(text)
@@ -1825,7 +1836,10 @@ pub(crate) mod tests {
     // Prevents: a Claude Code turn that did not fail read as one that failed
     // on its sign-in because its text says "run /login" in words of its own
     // (a page to sign in to), or a line of Claude Code's own error in it
-    // read as a diagnosis that tells the agent to spawn the child again.
+    // read as a diagnosis that tells the agent to spawn the child again; a
+    // turn that failed on another tool's sign-in ("gh: not logged in") or
+    // whose text has a "· Please run /login" of its own ("Step 2 · …")
+    // read as Claude Code's sign-in refused.
     #[test]
     fn only_a_failed_turn_says_its_claude_code_sign_in_was_refused() {
         let error = "Not logged in · Please run /login";
@@ -1843,8 +1857,36 @@ pub(crate) mod tests {
             "users who are not logged in are sent to /login now.",
             "The handler returns authentication_error for a bad key.",
             "API Error: 401 from the weather service",
+            // A "·" and "/login" of a page's own, a sign-in of another tool.
+            "Step 2 · Please run /login first",
+            "Status · not logged in · retry later",
+            "gh: not logged in (HTTP 500)",
+            "Agent terminated early due to an API error: Overloaded (error type overloaded_error)",
         ] {
             assert_eq!(without_claude_code_sign_in(text, false), text, "{text}");
+            // Failed on it, the error is not Claude Code's sign-in's.
+            assert_eq!(without_claude_code_sign_in(text, true), text, "{text}");
+        }
+        // Claude Code's own, as it writes them (2.1.348, live), quoted or
+        // after a label.
+        for error in [
+            "Please run /login · API Error: 401 Invalid bearer token",
+            "Agent terminated early due to an API error: Failed to authenticate. API Error: 401 Invalid bearer token (error type authentication_failed, HTTP 401, model sent to the API: claude-opus-5-5)",
+            "Agent terminated early due to an API error: Not logged in · Please run /login (error type authentication_failed)",
+            "Session expired. Please run /login.",
+            "Claude Code said: Invalid API key · Please run /login",
+            "> OAuth token revoked · Please run /login",
+        ] {
+            assert_eq!(
+                without_claude_code_sign_in(error, true),
+                CLAUDE_CODE_SIGN_IN,
+                "{error}"
+            );
+            assert_eq!(
+                without_claude_code_sign_in(error, false),
+                CLAUDE_CODE_SIGN_IN_LEFT_OUT,
+                "{error}"
+            );
         }
         assert_eq!(
             without_claude_code_sign_in(
