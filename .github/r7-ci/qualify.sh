@@ -9,6 +9,8 @@ plan() {
   case "$1:$2" in
     x86_64:live-folder|aarch64:live-folder) echo worker_vm::sealed_start::platform_tests::selected_managed_live_folder;;
     x86_64:exact-files) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_files;;
+    # Read-only exact files on the jail (RW stays VM only).
+    aarch64:exact-ro) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_ro;;
     *) return 1;;
   esac
 }
@@ -17,7 +19,7 @@ image_packages() {
   case "$1" in
     # fusermount3 for the publisher mount; the product serves FUSE itself.
     live-folder) packages+=(fuse3);;
-    exact-files) ;;
+    exact-files|exact-ro) ;;
     *) return 1;;
   esac
   printf '%s\n' "${packages[@]}"
@@ -169,7 +171,10 @@ accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax
 [[ $arch == x86_64 ]] || accept_props+=(-p ProtectKernelTunables=no -p ProtectProc=default)
 devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
-if [[ $scenario == live-folder ]]; then
+# live-folder: the product's publisher (x86_64) and the jail launcher's read
+# view (aarch64). exact-ro: the jail launcher's read-only stage per file. The
+# VM's exact files go through the guest kernel instead.
+if [[ $scenario == live-folder || $scenario == exact-ro ]]; then
   devices+=(/dev/fuse)
 fi
 device_props=()

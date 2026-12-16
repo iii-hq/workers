@@ -17,7 +17,7 @@
 
 /* The exact-files step in progress. If it fails, the verifier gets one fixed
  * 16-byte frame "r7-peer-failed" + two digits (this order), never text. */
-enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE };
+enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B };
 static int peer = -1, step = NO_STEP;
 static void need(int ok) {
     if (ok) return;
@@ -112,6 +112,20 @@ static void exact(int sock) {
     while(at<size){ssize_t n=pread(fd,body+at,size-at,(off_t)(7+at)); if(n<0 && errno==EINTR)continue; need(n>0); at+=(size_t)n;}
     need(close(fd)==0); step = NO_STEP; putbytes(sock,body,size); free(body);
 }
+/* Read-only A and B (the jail lane): no write to either; after the host
+ * replaces B by name, B still reads the granted object. */
+static void exact_ro(int sock) {
+    peer = sock;
+    step = READ_A; file_reply(sock,"/data/a");
+    step = READ_B; file_reply(sock,"/data/b");
+    step = REFUSE_WRITE_A; refused("/data/a",O_WRONLY);
+    step = REFUSE_WRITE_B; refused("/data/b",O_RDWR);
+    need(truncate("/data/b",0) == -1 && (errno == EROFS || errno == EACCES || errno == EPERM));
+    step = HIDE_SIBLING; hidden("/data/sibling");
+    step = REREAD_REQUEST; char event; getbytes(sock,&event,1); need(event=='R');
+    step = REREAD_B; file_reply(sock,"/data/b");
+    step = NO_STEP;
+}
 int main(void) {
     int sock=dial("ALLOW_PORT"); need(sock>=0);
     struct timeval io_limit = { .tv_sec = 45 }; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&io_limit,sizeof(io_limit))==0);
@@ -119,7 +133,9 @@ int main(void) {
     unsigned char challenge[16]; getbytes(sock,challenge,sizeof(challenge)); need(dial("DENY_PORT")==-1);
     putbytes(sock,challenge,sizeof(challenge));
     const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES");
-    if(label && !files) live(sock,label); else {need(!label && files && !strcmp(files,"1")); exact(sock);}
+    if(label && !files) live(sock,label);
+    else if(!label && files && !strcmp(files,"ro")) exact_ro(sock);
+    else {need(!label && files && !strcmp(files,"1")); exact(sock);}
     /* Stay live until the supervisor stops this exact instance; no successful timeout. */
     struct timeval no_limit = {0}; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&no_limit,sizeof(no_limit))==0);
     char end; ssize_t n; do {n=read(sock,&end,1);} while(n<0 && errno==EINTR);
