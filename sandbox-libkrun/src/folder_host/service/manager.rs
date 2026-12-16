@@ -54,6 +54,21 @@ fn request_bound(req: &WorkerStartSealedRequest) -> usize {
         .saturating_add(frame::LIMIT)
 }
 
+/// The bound the header alone can check: each mount holds at least one
+/// descriptor, so a request has at most the hard `RLIMIT_NOFILE` mounts.
+fn request_ceiling() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid out pointer for the call.
+    let hard = match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } {
+        0 => usize::try_from(limit.rlim_max).unwrap_or(usize::MAX),
+        _ => 0,
+    };
+    hard.saturating_mul(MOUNT_ROW).saturating_add(frame::LIMIT)
+}
+
 /// The exact project's descriptor: one `P` packet on `admin`.
 fn project(admin: &UnixStream) -> io::Result<std::fs::File> {
     admin.set_read_timeout(Some(HANDSHAKE))?;
@@ -117,8 +132,12 @@ pub(super) fn run(start: Start, admin: UnixStream, delivery: UnixStream) -> io::
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let (manager, grants) = place(WorkerVms::from_env(), start, &admin, &delivery)?;
-    let req: WorkerStartSealedRequest =
-        frame::read_derived(&admin, Instant::now() + 6 * HANDSHAKE, request_bound)?;
+    let req: WorkerStartSealedRequest = frame::read_derived(
+        &admin,
+        Instant::now() + 6 * HANDSHAKE,
+        request_ceiling(),
+        request_bound,
+    )?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

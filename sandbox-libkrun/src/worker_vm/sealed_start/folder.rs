@@ -146,14 +146,32 @@ pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBu
     })
 }
 
-/// `linux/magic.h`; nix has no constant for it.
-const EXFAT_SUPER_MAGIC: FsType = FsType(0x2011_BAB0);
+/// Rev 3.2 and 3.3: file systems whose names or identities are not stable,
+/// by their `statfs` magic (`linux/magic.h`). vfat and msdos (both
+/// `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and keep no stable inode
+/// numbers; cifs, smb, smb2, ntfs and ntfs3 alias names (8.3 short names,
+/// upcase tables); FUSE can do any of these. Fail closed.
+const UNSTABLE: [(FsType, &str); 8] = [
+    (MSDOS_SUPER_MAGIC, "vfat/msdos"),
+    (FsType(0x2011_BAB0), "exfat"),
+    (FsType(0xFF53_4D42), "cifs"),
+    (FsType(0x517B), "smb"),
+    (FsType(0xFE53_4D42), "smb2"),
+    (FsType(0x5346_544E), "ntfs"),
+    (FsType(0x7366_746E), "ntfs3"),
+    (FsType(0x6573_5546), "fuse"),
+];
 
-/// Rev 3.2: whether a filesystem keeps one identity per object. vfat and
-/// msdos (both `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and do not
-/// keep inode numbers stable, so identity checks fail on them.
-pub(super) fn stable_identities(kind: FsType) -> bool {
-    kind != MSDOS_SUPER_MAGIC && kind != EXFAT_SUPER_MAGIC
+/// Refuses a folder on an `UNSTABLE` file system. The text names the guest
+/// path and the file system, never the host path.
+pub(super) fn check_filesystem(guest_path: &str, kind: FsType) -> Result<(), SandboxError> {
+    match UNSTABLE.iter().find(|(magic, _)| *magic == kind) {
+        None => Ok(()),
+        Some((_, name)) => Err(SandboxError::BoundaryUnavailable(format!(
+            "folder {guest_path}: filesystem {name} is not supported \
+             (names and identities are not stable)"
+        ))),
+    }
 }
 
 /// The identity of `dir` and of each directory above it, walking up with
@@ -253,12 +271,22 @@ pub(super) fn admit_folder(
     let mut id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
     let mut under = policy.roots.contains(&id);
     for name in names {
-        dir = openat2(&dir, name, how).map_err(Refusal::of)?.into();
-        id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
-        if policy.reserved.contains(&id) {
-            return Err(Refusal::Reserved);
-        }
+        // Rev 3.3: no existence oracle. Until the walk is under a host root,
+        // every failure is `OutsideRoots`.
+        let inside = under;
+        let outside = move |r| if inside { r } else { Refusal::OutsideRoots };
+        dir = openat2(&dir, name, how)
+            .map_err(|e| outside(Refusal::of(e)))?
+            .into();
+        id = identity(&dir).map_err(|_| outside(Refusal::Unavailable))?;
         under |= policy.roots.contains(&id);
+        if policy.reserved.contains(&id) {
+            return Err(if under {
+                Refusal::Reserved
+            } else {
+                Refusal::OutsideRoots
+            });
+        }
     }
     if !under {
         return Err(Refusal::OutsideRoots);
@@ -404,20 +432,7 @@ impl WorkerVms {
                 let kind = nix::sys::statfs::fstatfs(&pin)
                     .map_err(boot_error)?
                     .filesystem_type();
-                if !stable_identities(kind) {
-                    return Err(SandboxError::BoundaryUnavailable(format!(
-                        "folder {}: folder filesystem has no stable identities",
-                        m.host_path
-                    )));
-                }
-                if !m.read_only && holds_open_reserved(identity, &policy.reserved_paths) {
-                    return Err(SandboxError::BoundaryUnavailable(format!(
-                        "folder {}: a writable folder must not contain iii state \
-                         (the adapter's or Compose's state, or the exact files' project) \
-                         outside a `.iii` folder",
-                        m.host_path
-                    )));
-                }
+                check_filesystem(&m.guest_path, kind)?;
                 Ok(AdmittedFolder {
                     pin,
                     identity,
@@ -425,7 +440,19 @@ impl WorkerVms {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // Rev 3.2 before rev 3.1: the exact project is also reserved, and the
+        // grant overlap names it more exactly.
         self.refuse_writable_overlap(mounts, &folders)?;
+        for (m, folder) in mounts.iter().zip(&folders) {
+            if !m.read_only && holds_open_reserved(folder.identity, &policy.reserved_paths) {
+                return Err(SandboxError::BoundaryUnavailable(format!(
+                    "folder {}: a writable folder must not contain iii state \
+                     (the adapter's or Compose's state, or the exact files' project) \
+                     outside a `.iii` folder",
+                    m.host_path
+                )));
+            }
+        }
         Ok((folders, policy.reserved))
     }
 

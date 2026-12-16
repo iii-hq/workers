@@ -127,13 +127,13 @@ fn the_start_request_bound_grows_with_its_mounts() {
     let big = serde_json::to_vec(&request(300, 2000)).unwrap();
     assert!(big.len() > 1 << 20);
     let got: WorkerStartSealedRequest =
-        frame::read_derived(&sent(big), end(), request_bound).unwrap();
+        frame::read_derived(&sent(big), end(), request_ceiling(), request_bound).unwrap();
     assert_eq!(got.seal.mounts.len(), 300);
     // The same bytes padded past the bound of its mounts are refused.
     let mut padded = serde_json::to_vec(&request(1, 10)).unwrap();
     let bound = request_bound(&request(1, 10));
     padded.resize(bound + 1, b' ');
-    let refused = frame::read_derived(&sent(padded), end(), request_bound);
+    let refused = frame::read_derived(&sent(padded), end(), request_ceiling(), request_bound);
     assert_eq!(
         refused.err().map(|e: io::Error| e.kind()),
         Some(io::ErrorKind::InvalidData)
