@@ -11,6 +11,7 @@ use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -18,12 +19,10 @@ use serde_json::Value;
 /// Derive the models endpoint from the configured messages endpoint
 /// (`…/v1/messages` → `…/v1/models`). The page size covers Anthropic's
 /// full model list in one request.
-pub fn models_url(api_url: &str) -> String {
-    let base = match api_url.strip_suffix("/messages") {
-        Some(base) => base.to_string(),
-        None => "https://api.anthropic.com/v1".to_string(),
-    };
-    format!("{base}/models?limit=1000")
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
+    sibling_url(api_url, &["/messages"], "models").map(|url| format!("{url}?limit=1000"))
 }
 
 /// `capabilities.<path...>.supported` from a live row; absent stays None so
@@ -190,7 +189,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     };
     let (credential_value, auth_mode) = credential_parts(&credential);
 
-    let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
+    let api_url = resolved
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_API_URL);
+    let Some(url) = models_url(api_url) else {
+        return Err(upstream_unavailable(
+            "no models endpoint for the configured api_url: it must end in /messages",
+        ));
+    };
     match fetch_live_models(http, &url, credential_value, auth_mode).await {
         FetchOutcome::Ok(models) => {
             let count = models.len();
@@ -231,17 +240,30 @@ mod tests {
     fn models_url_derives_from_messages_endpoint() {
         assert_eq!(
             models_url("https://api.anthropic.com/v1/messages"),
-            "https://api.anthropic.com/v1/models?limit=1000"
+            Some("https://api.anthropic.com/v1/models?limit=1000".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/messages"),
-            "http://127.0.0.1:9999/v1/models?limit=1000"
+            Some("http://127.0.0.1:9999/v1/models?limit=1000".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.anthropic.com/v1/models?limit=1000"
+            models_url("https://proxy.example/v1/messages/"),
+            Some("https://proxy.example/v1/models?limit=1000".into())
         );
+        assert_eq!(
+            models_url("https://proxy.example/v1/messages?beta=true"),
+            Some("https://proxy.example/v1/models?limit=1000".into())
+        );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/custom#/messages",
+            "https://proxy.example/v1",
+            "https://messages",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]

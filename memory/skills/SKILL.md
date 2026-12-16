@@ -3,8 +3,9 @@ name: memory
 tags: memory, banks, rules, recall, cross-session, pinning
 description: >-
   Durable cross-session memory: named banks of always-injected markdown rules
-  and auto-extracted memories with hybrid recall. Reach for it when the user
-  asks you to remember, forget, or inspect what is remembered.
+  and auto-extracted memories with hybrid recall, and search of past
+  conversations. Reach for it when the user asks you to remember, forget, or
+  inspect what is remembered, or points at something said in an earlier chat.
 ---
 
 # memory

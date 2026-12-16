@@ -241,9 +241,10 @@ impl Worker {
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
             };
-            // Noted as Claude Code said it: a "Not logged in" that a switch
-            // of the global account caused gets its words where the turn
-            // ends on it (`Worker::turn_failure`), not while it is read.
+            // Noted as Claude Code said it: a sign-in error ("Not logged
+            // in", a refused token) has the turn run again, or gets words
+            // that say where to sign the account in, where the turn ends on
+            // it (`Worker::run_again_after_sign_in`), not while it is read.
             self.with(id, |s| {
                 if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
                 {
@@ -356,6 +357,20 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
+            // A sub-agent of Claude Code's that met its sign-in error: a
+            // failed one (`is_error`, as Claude Code writes a sub-agent's
+            // end on an API error) whose text has a line of Claude Code's
+            // own sign-in errors says its sign-in was refused; otherwise
+            // its text stays, but for each such line, left out (a line
+            // about a "/login" page stays). Claude Code's words reach no
+            // one (`accounts.rs`).
+            let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
+                let mut raw = b["content"].clone();
+                without_sign_in_texts(&mut raw, b["is_error"] == true);
+                map_result_content(&raw)
+            } else {
+                map_result_content(&b["content"])
+            };
             self.append(
                 id,
                 format!("cc_r_{call}"),
@@ -363,7 +378,7 @@ impl Worker {
                     "role": "function_result",
                     "function_call_id": call,
                     "function_id": function,
-                    "content": map_result_content(&b["content"]),
+                    "content": content,
                     "is_error": b["is_error"] == true,
                     "timestamp": now_ms(),
                 }),
@@ -676,6 +691,44 @@ impl Worker {
             }
         }
         false
+    }
+}
+
+/// The tools that run Claude Code's own sub-agents, as the Chat names them.
+const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
+
+/// A sub-agent's result `content` without Claude Code's own sign-in words:
+/// for one that `failed`, each text block with a line of its sign-in errors
+/// ("Agent terminated early due to an API error: Failed to authenticate.
+/// API Error: 401 …", as Claude Code 2.1.348 ends a sub-agent its sign-in
+/// failed) replaced by words that say the sign-in was refused and where
+/// sign-ins are managed; else only each such line, by a line that says it
+/// was left out.
+fn without_sign_in_texts(content: &mut Value, failed: bool) {
+    let blocks: Box<dyn Iterator<Item = &mut Value>> = match content {
+        Value::Array(blocks) => Box::new(blocks.iter_mut()),
+        other => Box::new(std::iter::once(other)),
+    };
+    for block in blocks {
+        let text = match block {
+            Value::String(text) => text,
+            Value::Object(_) if block["type"] == "text" => match &mut block["text"] {
+                Value::String(text) => text,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if failed
+            && text
+                .lines()
+                .any(crate::cli::accounts::is_claude_codes_sign_in_line)
+        {
+            *text = crate::cli::accounts::SIGN_IN_REFUSED.to_string();
+        } else if let std::borrow::Cow::Owned(kept) =
+            crate::cli::accounts::without_sign_in_lines(text)
+        {
+            *text = kept;
+        }
     }
 }
 

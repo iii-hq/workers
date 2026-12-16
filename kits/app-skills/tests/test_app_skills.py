@@ -289,6 +289,19 @@ class AgentProfileTests(unittest.TestCase):
         self.assertIn("Replacing a tool, product or service the user named", refuse)
 
 
+    def test_claude_codes_sign_in_is_managed_outside_any_session(self):
+        # 0.2.3: an agent read Claude Code's "Not logged in · Please run /login" in its child's failure and told the
+        # person to open a Claude Code session and sign in. The sign-ins are tmux's, managed from the apps.
+        lifecycle = " ".join(self.body.split("\n## Lifecycle\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Claude Code's own sign-in is managed by iii",
+                       "Claude Code accounts in the iii app or the ADE",
+                       "Never tell the person to run `claude` or `/login`, or to set `CLAUDE_CONFIG_DIR`",
+                       "retry it with a `harness::spawn` into the same `session_id`",
+                       "agents cannot call `harness::retry`"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, lifecycle)
+
+
 class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""
 
