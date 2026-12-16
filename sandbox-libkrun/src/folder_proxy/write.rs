@@ -4,8 +4,9 @@
 //! Refused: `.iii` names, symlinks, hard links, device files and FIFOs (not
 //! in the protocol), and a write or a SETATTR on a regular file with more
 //! than one link (`errno::SHARED_FILE`): each would change the same file
-//! outside the folder. Set-user-ID and set-group-ID are cleared on create,
-//! mkdir and setattr. Writes are write-through: the reply follows the host
+//! outside the folder. Create and mkdir clear set-user-ID and
+//! set-group-ID; a setattr can keep or clear the object's own set-ID bits,
+//! never add one. Writes are write-through: the reply follows the host
 //! `pwrite`.
 use super::sys::{self, Stat};
 use super::tree::{Errno, Folder, Tree, Walked};
@@ -295,11 +296,14 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
     Ok(Reply::Written(done as u32))
 }
 
+const SET_ID: u32 = libc::S_ISUID | libc::S_ISGID;
+
 /// SIZE, MODE, then ATIME and MTIME (a truncation sets mtime; a chmod
 /// could refuse the open for write). No owner or group. Any change to a
-/// regular file with more than one link is `errno::SHARED_FILE`; a MODE
-/// with a set-ID bit is EPERM before any change (rev 3.5; CREATE and MKDIR
-/// strip those bits instead); `valid` 0 is a GETATTR.
+/// regular file with more than one link is `errno::SHARED_FILE`. A MODE
+/// that adds a set-ID bit the object does not have now is EPERM before any
+/// change; one that keeps or clears them is set as asked (rev 3.5; CREATE
+/// and MKDIR strip those bits instead). `valid` 0 is a GETATTR.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setattr(
     t: &Tree,
@@ -333,14 +337,14 @@ pub(super) fn setattr(
         writable(folder)?;
         let st = stat(fd)?;
         unshared(&st)?;
-        if valid & set::MODE != 0 && mode & (libc::S_ISUID | libc::S_ISGID) != 0 {
+        if valid & set::MODE != 0 && mode & SET_ID & !st.mode != 0 {
             return Err(libc::EPERM);
         }
         if valid & set::SIZE != 0 {
             truncate(&target, &st, size)?;
         }
         if valid & set::MODE != 0 {
-            chmod(fd.as_fd(), mode & 0o1777)?;
+            chmod(fd.as_fd(), mode & 0o7777)?;
         }
         if valid & SET_TIMES != 0 {
             utimes(fd.as_fd(), valid, atime, mtime)?;
