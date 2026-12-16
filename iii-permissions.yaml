@@ -307,9 +307,17 @@ rules:
   - '!harness::autocompact::models'
   - '!harness::autocompact::log'
   # A workflow run's shared budget ledger (MOT-6023): the workflow worker
-  # reads and deletes it; agents never do, whatever run it belongs to.
+  # reads, raises and deletes it; agents never do, whatever run it belongs to.
   - '!harness::budget::get'
+  - '!harness::budget::raise'
   - '!harness::budget::delete'
+  # `workflow::objective::raise` lifts a limit a person set on an objective's
+  # budget (MOT-6192), so an agent's call must wait for that person. These
+  # rules can only allow or deny, and a call no rule matches is held: no rule
+  # here, nor a glob such as `workflow::*`, may match it
+  # (workflow/src/functions/objective.rs pins this). `full` mode allows any
+  # call the gate's `never` and `always_ask` lists leave out; to hold it there
+  # too, list it in `always_ask`.
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is
@@ -705,6 +713,7 @@ rules:
   - fp::uniq
   - fp::uniqBy
   - fp::differenceBy
+  - fp::coverage
   - fp::size
   - fp::compact
   - fp::nth

@@ -178,6 +178,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         // MOT-6023
         spec::<budget::BudgetLedgerRequest, Option<budget::BudgetReport>>(budget::GET_ID),
+        spec::<budget::BudgetRaiseRequest, Option<budget::BudgetReport>>(budget::RAISE_ID),
         spec::<budget::BudgetLedgerRequest, budget::DeleteAck>(budget::DELETE_ID),
         // chat harnesses
         spec::<harnesses::HarnessesListRequest, harnesses::HarnessesListResponse>(

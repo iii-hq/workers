@@ -458,7 +458,16 @@ pub(crate) async fn handle_ask(
             "internal ask delivery requires an ask: or ask-expiry: idempotency key".into(),
         ));
     }
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true, false).await
+    // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
+    Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        true,
+        false,
+    ))
+    .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is

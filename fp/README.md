@@ -49,8 +49,9 @@ harness registers the hook function. The worker also observes
 | `fp::split` | `_.split` | `{ value, separator }` |
 | `fp::join` | `_.join` | `{ value, separator? }` (default `,`) |
 | `fp::uniq` | `_.uniq` | `{ value }` — dedupe, first occurrences win |
-| `fp::uniqBy` | `_.uniqBy` | `{ value, path }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index |
-| `fp::differenceBy` | `_.differenceBy` | `{ value, path }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array |
+| `fp::uniqBy` | `_.uniqBy` | `{ value, path, fold? }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index. `fold: true` compares a string key trimmed, lowercased and with each run of whitespace made one space; the element kept is unchanged |
+| `fp::differenceBy` | `_.differenceBy` | `{ value, path, fold? }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array. `fold` as for `uniqBy` |
+| `fp::coverage` | — | `{ value, path, ordered?, fold? }` — `value` is `[expected, got]`: reconcile by the key at `path` (`""` = the element itself), compared as strings like `groupBy`. Returns `{ expected, got, missing, unknown, duplicate, null, unkeyed, misplaced?, complete, exact }`: counts of both lists; expected keys absent from got; got keys absent from expected; got keys seen more than once; got elements that are null / have no string, number or boolean key; with `ordered: true`, got keys at another index than in expected. `complete` = nothing missing or unknown and no null or unkeyed element; `exact` = `complete` with no duplicate or misplaced key. An expected element with no key or a repeated one errors naming its index. `fold` as for `uniqBy`; keys are reported as written |
 | `fp::size` | `_.size` | `{ value }` — array length / string chars / object key count |
 | `fp::compact` | `_.compact` | `{ value }` — remove `null` elements (`0`/`false`/`""` are kept) |
 | `fp::nth` | `_.nth` | `{ value, n }` — element at index; negative counts from the end |
