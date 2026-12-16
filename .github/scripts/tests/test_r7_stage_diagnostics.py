@@ -216,6 +216,8 @@ class StageDiagnostics(unittest.TestCase):
                                          (OBS.Check('a process of the unit could not be inspected'), note + ' #x', None),
                                          (OBS.Check('a process of the unit could not be inspected'), 'pid=1', None),
                                          (OBS.Check('a process of the unit could not be inspected'), note * 3, None),
+                                         (OBS.Check('a process of the unit could not be inspected'),
+                                          note + ' x=' + 'a' * 800, None),
                                          (ValueError('x'), note, None)]:
                 with self.subTest(text=text[:40], error=type(error).__name__):
                     error.note = text
@@ -236,7 +238,11 @@ class StageDiagnostics(unittest.TestCase):
                                  f'R7 accept note (unit process facts, not evidence): {note}\n', ''))
             for raw in [record + '\n' + note + ' x=##[group]\n', record + '\n' + note + '\nextra\n',
                         record + '\n' + note.replace('drain', 'drained') + '\n', 'x' + record + '\n' + note + '\n',
-                        record + '\n' + note + ' x=' + 'a' * 800 + '\n', record + '\n::error::x\n']:
+                        record + '\n' + note + ' x=' + 'a' * 800 + '\n', record + '\n::error::x\n',
+                        record + '\n' + note + '\nX',
+                        record.replace('step=drain', 'step=none') + '\n' + note + '\n',
+                        record.replace('a-process-of-the-unit-could-not-be-inspected', 'wrong-stop-receipt') + '\n'
+                        + note + '\n']:
                 with self.subTest(raw=raw[-40:]):
                     path.write_text(raw)
                     self.assertEqual(detail(path, 76).stdout, 'R7 accept detail: unavailable\n')

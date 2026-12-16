@@ -647,10 +647,14 @@ class Guest:
         self.done('rw-rmdir')
         self.at('rw-setid')
         created = rw / 'created.txt'
-        if t in ('setid-refused', 'setid-refused-changed'):
+        if t in ('setid-refused', 'setid-refused-changed', 'setid-refused-forged', 'setid-sticky'):
             mode = stat.S_IMODE(created.stat().st_mode)  # EPERM: the mode stays
             if t == 'setid-refused-changed':
                 os.chmod(created, 0o755)
+            if t in ('setid-refused-forged', 'setid-sticky'):
+                # A line that names the changed mode: the host still compares with ten.bin.
+                mode = 0o1777 if t == 'setid-sticky' else 0o777
+                os.chmod(created, mode)
             self.line(check='rw-setid', setid='refused', mode=mode)
         else:
             # Transitional (until workers#2316): done, and the product drops the set-ID bits.
@@ -922,9 +926,13 @@ class Lanes(unittest.TestCase):
     def test_set_id_is_refused_or_cleared_never_kept(self):
         # EPERM with the mode unchanged passes; so does, until workers#2316
         # merges, success with the bits cleared (the default flow).
-        self.flow('tree-rw', 'aarch64', tamper='setid-refused')
+        for machine in w.BOTH:
+            with self.subTest(machine=machine):
+                self.flow('tree-rw', machine, tamper='setid-refused')
         for tamper, message, step, phase in [
             ('setid-refused-changed', 'host tree differs from the peer view', 'host-tree', 76),
+            ('setid-refused-forged', 'host tree differs from the peer view', 'host-tree', 76),
+            ('setid-sticky', 'unexpected peer result', 'rw-setid', 74),
             ('setid-bits', 'unexpected peer result', 'rw-setid', 74),
             ('setid-mode', 'unexpected peer result', 'rw-setid', 74),
             ('setid-bool', 'unexpected peer result', 'rw-setid', 74),
@@ -1113,13 +1121,15 @@ class Lanes(unittest.TestCase):
             # A listed process that /proc does not show fails closed, and so
             # does a part of the cgroup tree the verifier cannot read.
             listed(2 ** 22 + 1)
-            check('a process of the unit could not be inspected')
-            with self.assertRaises(obs.Check) as caught:
+            with self.assertRaisesRegex(obs.Check, '^a process of the unit could not be inspected$') as caught:
                 w.drained(cg, [str(tree)], None, time.monotonic() + 10)
             self.assertEqual(caught.exception.note, 'drain pid=4194305 errno=ENOENT ' + ' '.join(
                 f'{k}=unreadable(ENOENT)' for k in ('name', 'state', 'uid', 'nspid', 'ppid', 'cmdline')))
             # A live process that stays hidden: its pid, errno and facts, the cmdline escaped and bounded.
-            proc = run([sys.executable, '-c', 'import time; time.sleep(30)', 'a b#\\' + 'x' * 400])
+            # An empty name (prctl PR_SET_NAME) is a fact too.
+            proc = run([sys.executable, '-c', 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"", 0, 0, 0); '
+                        'print(flush=True); time.sleep(30)', 'a b#\\' + 'x' * 400], stdout=subprocess.PIPE)
+            proc.stdout.readline()
             listed(proc.pid)
             with patch.object(w, 'hold', side_effect=PermissionError(13, 'x')), \
                     self.assertRaises(obs.Check) as caught:
@@ -1128,12 +1138,15 @@ class Lanes(unittest.TestCase):
             note = caught.exception.note
             head, _, cmdline = note.partition(' cmdline=')
             uid = '\\x09'.join([str(os.getuid())] * 4)
-            self.assertRegex(head, rf'^drain pid={proc.pid} errno=EACCES name=[!-"$-~]+ state=[RS]\\x20\((running|sleeping)\) '
+            self.assertRegex(head, rf'^drain pid={proc.pid} errno=EACCES name=empty state=[RSD]\\x20\((running|sleeping|disk\\x20sleep)\) '
                                    rf'uid={re.escape(uid)} nspid={proc.pid}(\\x09\d+)* ppid={os.getpid()}$')
-            self.assertTrue(cmdline.startswith(w.escape(sys.executable.encode()) + '\\x00-c\\x00import\\x20time;'))
+            self.assertTrue(cmdline.startswith(w.escape(sys.executable.encode()) + '\\x00-c\\x00import\\x20ctypes,'))
             self.assertIn('\\x00a\\x20b\\x23\\x5cxxx', cmdline)
             self.assertLessEqual(len(cmdline), w.CMDLINE)
             self.assertRegex(note, r'^[!-"$-~]+( [!-"$-~]+)*$')
+            # The real note passes the summary's own grammar.
+            with patch.dict(sys.modules, observations=obs):
+                self.assertEqual(load('execute').note(caught.exception), note)
             proc.kill()
             proc.wait()
             # The cgroup tree: its errno only.

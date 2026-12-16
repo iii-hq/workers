@@ -363,7 +363,7 @@ class Lines:
         mode = message['mode']
         # Transitional: 'cleared' is today's VM answer. Remove it after
         # workers#2316 (EPERM on the VM and the jail) merges.
-        if not (type(mode) is int and 0 <= mode <= 0o7777 and not mode & 0o6000 and
+        if not (type(mode) is int and 0 <= mode <= 0o777 and
                 (message['setid'] == 'refused' or message['setid'] == 'cleared' and mode == 0o755)):
             self.named(name)
             raise Check('unexpected peer result')
@@ -627,10 +627,25 @@ def escape(raw):
     return ''.join(chr(b) if 0x21 <= b <= 0x7e and b not in b'#\\' else f'\\x{b:02x}' for b in raw)
 
 
+def bounded(raw, limit):
+    """escape(raw), cut at a whole escape to at most limit characters; 'empty'
+    for no bytes."""
+    text = ''
+    for b in raw:
+        part = escape(bytes([b]))
+        if len(text) + len(part) > limit:
+            break
+        text += part
+    return text or 'empty'
+
+
 def unseen(pid, error):
     """Best-effort facts on a unit process that stayed uninspectable, for the
     failure summary only (accept.detail); never part of a verdict. A fact
-    that cannot be read is unreadable(<errno>)."""
+    that cannot be read is unreadable(<errno>). The pid may have been reused
+    since the failed read. Reading cmdline can wait on the process's memory
+    lock; the unit's RuntimeMaxSec bounds that wait (the run fails either
+    way)."""
     def name(number):
         return errno.errorcode.get(number, str(number))
     if pid is None:
@@ -641,18 +656,12 @@ def unseen(pid, error):
             status = dict(line.partition(b':')[::2] for line in f.read(16384).splitlines())
         for key in ('Name', 'State', 'Uid', 'NSpid', 'PPid'):
             value = status.get(key.encode())
-            facts.append(f'{key.lower()}=' + ('absent' if value is None else escape(value.strip())[:64]))
+            facts.append(f'{key.lower()}=' + ('absent' if value is None else bounded(value.strip(), 64)))
     except OSError as e:
         facts += [f'{key}=unreadable({name(e.errno)})' for key in ('name', 'state', 'uid', 'nspid', 'ppid')]
     try:
         with open(f'/proc/{pid}/cmdline', 'rb') as f:
-            text = ''
-            for b in f.read(CMDLINE):
-                part = escape(bytes([b]))
-                if len(text) + len(part) > CMDLINE:
-                    break
-                text += part
-        facts.append(f'cmdline={text or "empty"}')
+            facts.append('cmdline=' + bounded(f.read(CMDLINE), CMDLINE))
     except OSError as e:
         facts.append(f'cmdline=unreadable({name(e.errno)})')
     return ' '.join(facts)
@@ -755,7 +764,10 @@ def tree_rw(peer, trees, seed, step):
 def tree_rw_after(trees, seed, expected, step):
     host = trees.after('rw')
     clean(host)
-    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == trees.setid_mode,
+    # created.txt: 0755 after a cleared chmod 4755; after EPERM, the mode it
+    # was made with, as ten.bin (both made 0644 by the peer, through the product).
+    want = 0o755 if trees.setid_mode == 0o755 else stat.S_IMODE(host['m1/m2/m3/m4/ten.bin'][2])
+    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == trees.setid_mode == want,
             'host tree differs from the peer view')
     # Outside: the victim, and the moved folder with at most ONE write of
     # 1 MiB or less into f after the move (the peer's one attempt, at 0).

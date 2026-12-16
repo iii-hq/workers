@@ -110,7 +110,9 @@ r7_accept_detail() {
   if [[ -f $1 && ! -L $1 ]]; then
     size=$(stat -c %s -- "$1")
     if (( size > 0 && size <= 930 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 && $(wc -l < "$1") -le 2 ]]; then
-      { IFS= read -r record; IFS= read -r note; } < "$1" || true
+      local extra=''
+      { IFS= read -r record; IFS= read -r note; IFS= read -r extra; } < "$1" || true
+      [[ -z $extra ]] || record=''
       (( ${#record} <= 160 )) || record=''
       # A second line that is not a note makes the whole file unavailable.
       [[ -z $note || ( ${#note} -le 768 && $note =~ $note_re && $note != *'#'* ) ]] || record=''
@@ -126,6 +128,8 @@ r7_accept_detail() {
   for item in "${r7_accept_steps[@]}"; do
     [[ $item != "$step" ]] || named=yes
   done
+  # A note belongs to the drain check only.
+  [[ -z $note || ( $check == a-process-of-the-unit-could-not-be-inspected && $step == drain ) ]] || known=no
   if [[ $known == yes && $named == yes && $phase == "$2" ]]; then
     printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
     [[ -z $note ]] || printf 'R7 accept note (unit process facts, not evidence): %s\n' "$note"
