@@ -8,6 +8,8 @@
 //! Event propagation rides the same connection (see
 //! `events::RemotePublisher` / `events::attach_bridge_relay`).
 
+use std::cell::RefCell;
+use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -35,6 +37,48 @@ impl Remote for IIIClient {
     async fn call(&self, request: CallRequest) -> Result<Value, iii_sdk::errors::Error> {
         IIIClient::call(self, request).await
     }
+}
+
+tokio::task_local! {
+    /// The transcript an older main's `list-entries` returned for the
+    /// fallback during the current request, by session id. Only the request
+    /// that downloaded it reads it, so it is never staler than a read that
+    /// request already made.
+    static FALLBACK_TRANSCRIPT: RefCell<Option<(String, Arc<Vec<SessionEntry>>)>>;
+}
+
+/// Run one request so that, against an older main, its summary read and
+/// the body reads after it share one `list-entries` download instead of
+/// making one each. Outside a scope every fallback downloads again.
+pub async fn request_scope<F: Future>(request: F) -> F::Output {
+    FALLBACK_TRANSCRIPT.scope(RefCell::new(None), request).await
+}
+
+fn remember_transcript(session_id: &str, entries: Arc<Vec<SessionEntry>>) {
+    let _ = FALLBACK_TRANSCRIPT.try_with(|slot| {
+        *slot.borrow_mut() = Some((session_id.to_string(), entries));
+    });
+}
+
+fn remembered_transcript(session_id: &str) -> Option<Arc<Vec<SessionEntry>>> {
+    FALLBACK_TRANSCRIPT
+        .try_with(|slot| match &*slot.borrow() {
+            Some((id, entries)) if id == session_id => Some(entries.clone()),
+            _ => None,
+        })
+        .ok()
+        .flatten()
+}
+
+/// Called by every write to a session's entries, so a request never reads
+/// back a transcript from before its own write.
+fn forget_transcript(session_id: &str) {
+    let _ = FALLBACK_TRANSCRIPT.try_with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|(id, _)| id == session_id) {
+            *slot = None;
+        }
+    });
 }
 
 pub struct BridgeStore {
@@ -148,6 +192,7 @@ impl SessionStore for BridgeStore {
     }
 
     async fn put_entry(&self, session_id: &str, entry: &SessionEntry) -> Result<(), StoreError> {
+        forget_transcript(session_id);
         self.call(
             store_protocol::PUT_ENTRY,
             json!({ "session_id": session_id, "entry": entry }),
@@ -162,6 +207,7 @@ impl SessionStore for BridgeStore {
         entry: &SessionEntry,
         parent_explicit: bool,
     ) -> Result<CommitAppendResult, StoreError> {
+        forget_transcript(session_id);
         let value = self
             .call(
                 store_protocol::COMMIT_APPEND,
@@ -190,8 +236,9 @@ impl SessionStore for BridgeStore {
     }
 
     /// Summaries only, so a page read never downloads the whole
-    /// transcript; an older main without the function is asked for every
-    /// entry instead.
+    /// transcript. An older main without the function is asked for every
+    /// entry instead, kept for the rest of the request (see
+    /// [`request_scope`]).
     async fn list_entry_summaries(
         &self,
         session_id: &str,
@@ -203,7 +250,10 @@ impl SessionStore for BridgeStore {
             )
             .await?
         else {
-            return Ok(summaries_of(&self.list_entries(session_id).await?));
+            let entries = Arc::new(self.list_entries(session_id).await?);
+            let summaries = summaries_of(&entries);
+            remember_transcript(session_id, entries);
+            return Ok(summaries);
         };
         let summaries = v.get("summaries").cloned().ok_or_else(|| {
             StoreError("bridge list_entry_summaries response missing `summaries`".into())
@@ -213,13 +263,20 @@ impl SessionStore for BridgeStore {
         Ok(summaries.into_iter().map(EntrySummary::from).collect())
     }
 
-    /// Only the entries asked for; an older main without the function is
-    /// asked for every entry instead.
+    /// Only the entries asked for. With an older main, the transcript this
+    /// request already downloaded when it holds them all, else every entry
+    /// again.
     async fn get_entries(
         &self,
         session_id: &str,
         entry_ids: &[String],
     ) -> Result<Vec<SessionEntry>, StoreError> {
+        if let Some(entries) = remembered_transcript(session_id) {
+            let picked = pick_entries(&entries, entry_ids);
+            if picked.len() == entry_ids.len() {
+                return Ok(picked);
+            }
+        }
         let Some(v) = self
             .call_if_served(
                 store_protocol::GET_ENTRIES,
@@ -227,10 +284,10 @@ impl SessionStore for BridgeStore {
             )
             .await?
         else {
-            return Ok(pick_entries(
-                &self.list_entries(session_id).await?,
-                entry_ids,
-            ));
+            let entries = Arc::new(self.list_entries(session_id).await?);
+            let picked = pick_entries(&entries, entry_ids);
+            remember_transcript(session_id, entries);
+            return Ok(picked);
         };
         let entries = v
             .get("entries")
@@ -240,6 +297,7 @@ impl SessionStore for BridgeStore {
     }
 
     async fn delete_entries(&self, session_id: &str) -> Result<(), StoreError> {
+        forget_transcript(session_id);
         self.call(
             store_protocol::DELETE_ENTRIES,
             json!({ "session_id": session_id }),
@@ -421,6 +479,15 @@ mod tests {
                 store_protocol::LIST_ENTRIES => json!({
                     "entries": self.store.list_entries(&session_id).await.map_err(failed)?
                 }),
+                store_protocol::PUT_ENTRY => {
+                    let entry: SessionEntry =
+                        serde_json::from_value(request.payload["entry"].clone()).unwrap();
+                    self.store
+                        .put_entry(&session_id, &entry)
+                        .await
+                        .map_err(failed)?;
+                    Value::Null
+                }
                 store_protocol::LIST_ENTRY_SUMMARIES if !self.legacy => serde_json::to_value(
                     store_protocol::entry_summaries(&self.store, &session_id)
                         .await
@@ -489,9 +556,12 @@ mod tests {
                 remote: main.clone(),
                 timeout_ms: 1_000,
             };
-            let mut summaries = bridge.list_entry_summaries("s_1").await.unwrap();
+            let (mut summaries, bodies) = request_scope(async {
+                let summaries = bridge.list_entry_summaries("s_1").await.unwrap();
+                (summaries, bridge.get_entries("s_1", &page).await.unwrap())
+            })
+            .await;
             summaries.sort_by(|a, b| a.id.cmp(&b.id));
-            let bodies = bridge.get_entries("s_1", &page).await.unwrap();
 
             let ids: Vec<&str> = summaries.iter().map(|s| &*s.id).collect();
             assert_eq!(ids, ["e_1", "e_2", "e_3"], "legacy: {legacy}");
@@ -506,11 +576,88 @@ mod tests {
                 .filter(|c| c.as_str() == store_protocol::LIST_ENTRIES)
                 .count();
             if legacy {
+                // The page names an id the downloaded transcript lacks, so
+                // the main is asked again in case it was written since; a
+                // page the transcript holds is read once (see the next test).
                 assert_eq!(full_reads, 2, "{calls:?}");
             } else {
                 assert_eq!(full_reads, 0, "{calls:?}");
                 assert_eq!(summaries, expected_summaries, "sizes come from the main");
             }
         }
+    }
+
+    fn message(id: &str, parent: Option<&str>) -> SessionEntry {
+        serde_json::from_value(json!({
+            "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": id }] }
+        }))
+        .unwrap()
+    }
+
+    /// Against an older main, a request's body reads reuse the transcript
+    /// its summary read downloaded, until the request writes an entry of
+    /// that session; another request downloads its own.
+    #[tokio::test]
+    async fn an_older_main_is_read_once_per_request_until_it_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = Arc::new(FakeMain {
+            store: crate::store::FsStore::new(dir.path()).unwrap(),
+            legacy: true,
+            calls: Default::default(),
+        });
+        main.store
+            .put_entry("s_1", &message("e_1", None))
+            .await
+            .unwrap();
+        let bridge = BridgeStore {
+            remote: main.clone(),
+            timeout_ms: 1_000,
+        };
+        let full_reads = || {
+            main.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.as_str() == store_protocol::LIST_ENTRIES)
+                .count()
+        };
+        let ids = |entries: Vec<SessionEntry>| -> Vec<String> {
+            entries.iter().map(|e| e.id().to_string()).collect()
+        };
+        let both = vec!["e_1".to_string(), "e_2".to_string()];
+
+        request_scope(async {
+            bridge.list_entry_summaries("s_1").await.unwrap();
+            let first = ["e_1".to_string()];
+            assert_eq!(
+                ids(bridge.get_entries("s_1", &first).await.unwrap()),
+                ["e_1"]
+            );
+            assert_eq!(
+                ids(bridge.get_entries("s_1", &first).await.unwrap()),
+                ["e_1"]
+            );
+            assert_eq!(full_reads(), 1);
+
+            bridge
+                .put_entry("s_1", &message("e_2", Some("e_1")))
+                .await
+                .unwrap();
+            assert_eq!(
+                ids(bridge.get_entries("s_1", &both).await.unwrap()),
+                ["e_1", "e_2"],
+                "a request reads its own write"
+            );
+            assert_eq!(full_reads(), 2);
+        })
+        .await;
+
+        request_scope(async {
+            bridge.get_entries("s_1", &both).await.unwrap();
+        })
+        .await;
+        assert_eq!(full_reads(), 3, "a new request downloads again");
     }
 }
