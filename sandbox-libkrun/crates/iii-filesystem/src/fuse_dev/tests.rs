@@ -1,5 +1,6 @@
 use super::*;
-use crate::{Context, Entry, FlatRead, LiveViewFs, OpenOptions, SetattrValid, stat64};
+use crate::tree_proto::{self, Reply, Request, TOP};
+use crate::{Context, Entry, OpenOptions, SetattrValid, TreeViewFs, stat64};
 use msb_krun_devices::virtio::fs::fuse::{
     AttrOut, CreateIn, Dirent, EntryOut, ForgetIn, GetattrIn, InHeader, InitInCompat, InitOut,
     Kstatfs, Opcode, OpenIn, OpenOut, OutHeader, ReadIn, ReleaseIn, SetattrIn, WriteIn, WriteOut,
@@ -92,30 +93,98 @@ fn serving(fs: Arc<dyn DynFileSystem>) -> (Kernel, thread::JoinHandle<io::Result
     (kernel, thread::spawn(move || serve(&device, fs)))
 }
 
-struct Notes;
-impl FlatRead for Notes {
-    fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
-        Ok(vec![(3, b"second".to_vec())])
-    }
-    fn lookup(&mut self, name: &[u8]) -> io::Result<(u64, u64)> {
-        match name {
-            b"second" => Ok((3, 5)),
-            _ => Err(io::ErrorKind::NotFound.into()),
+type Peer = thread::JoinHandle<io::Result<()>>;
+
+/// A `TreeViewFs` and its TreeFs peer. The peer answers `HELLO`, then each
+/// request with `answer` (`FORGET` gets no reply). It ends when the view
+/// closes the stream.
+fn tree_view(
+    mut answer: impl FnMut(Request) -> Result<Reply, i32> + Send + 'static,
+) -> (Arc<dyn DynFileSystem>, Peer) {
+    let (view, mut stream) = UnixStream::pair().unwrap();
+    let peer = thread::spawn(move || {
+        while let Some((id, req)) = tree_proto::read_request(&mut stream)? {
+            let reply = match req {
+                Request::Hello { .. } => Ok(Reply::Hello { folders: 1 }),
+                Request::Forget { .. } => {
+                    answer(req).ok();
+                    continue;
+                }
+                req => answer(req),
+            };
+            tree_proto::write_reply(&mut stream, id, reply.as_ref().map_err(|&e| e))?;
         }
+        Ok(())
+    });
+    (Arc::new(TreeViewFs::new(view).unwrap()), peer)
+}
+
+fn proto_attr(node: u64, mode: u32, size: u64) -> tree_proto::Attr {
+    tree_proto::Attr {
+        node,
+        size,
+        mode,
+        nlink: 1,
+        ..Default::default()
     }
-    fn size(&mut self, node: u64) -> io::Result<u64> {
-        match node {
-            1 => Ok(0),
-            3 => Ok(5),
-            _ => Err(io::ErrorKind::NotFound.into()),
+}
+
+/// One file under `TOP`: `second`, node 3, "hello". Not the proxy's layout
+/// (a folder root per entry): only what the loop must carry. Node 3 is
+/// known from its first `LOOKUP` to its last `FORGET`.
+fn notes(req: Request, looked_up: &mut u64) -> Result<Reply, i32> {
+    let file = proto_attr(3, libc::S_IFREG | 0o444, 5);
+    Ok(match req {
+        Request::Lookup { parent: TOP, name } if name == b"second" => {
+            *looked_up += 1;
+            Reply::Entry(file)
         }
-    }
-    fn bytes(&mut self, node: u64, off: u64, count: u32) -> io::Result<Vec<u8>> {
-        assert_eq!(node, 3);
-        let data = b"hello";
-        let start = (off as usize).min(data.len());
-        Ok(data[start..][..(count as usize).min(data.len() - start)].to_vec())
-    }
+        Request::Lookup { .. } => return Err(libc::ENOENT),
+        Request::Forget { node: 3, count } => {
+            *looked_up = looked_up.saturating_sub(count);
+            Reply::Empty
+        }
+        Request::Getattr { node: TOP } => Reply::Attr(proto_attr(TOP, libc::S_IFDIR | 0o555, 0)),
+        Request::Getattr { node: 3 } if *looked_up > 0 => Reply::Attr(file),
+        Request::Getattr { .. } => return Err(libc::ENOENT),
+        Request::Open { node: 3, flags } if flags & libc::O_ACCMODE as u32 == 0 => Reply::Handle(7),
+        Request::Open { .. } => return Err(libc::EROFS),
+        Request::Read {
+            handle: 7,
+            offset,
+            size,
+        } => {
+            let data = b"hello";
+            let start = (offset as usize).min(data.len());
+            Reply::Data(data[start..][..(size as usize).min(data.len() - start)].to_vec())
+        }
+        Request::Opendir { node: TOP } => Reply::Handle(8),
+        Request::Readdir {
+            handle: 8, cookie, ..
+        } => Reply::Dir(if cookie < 3 {
+            vec![tree_proto::DirEntry {
+                ino: 3,
+                next: 3,
+                kind: libc::DT_REG,
+                name: b"second".to_vec(),
+            }]
+        } else {
+            Vec::new()
+        }),
+        Request::Release { handle: 7 } | Request::Releasedir { handle: 8 } => Reply::Empty,
+        Request::Statfs { .. } => Reply::Statfs(tree_proto::Statfs {
+            bsize: 4096,
+            frsize: 4096,
+            namelen: 255,
+            ..Default::default()
+        }),
+        _ => return Err(libc::ENOSYS),
+    })
+}
+
+fn notes_view() -> (Arc<dyn DynFileSystem>, Peer) {
+    let mut looked_up = 0;
+    tree_view(move |req| notes(req, &mut looked_up))
 }
 
 fn name(s: &CStr) -> &[u8] {
@@ -123,11 +192,9 @@ fn name(s: &CStr) -> &[u8] {
 }
 
 #[test]
-fn the_live_view_answers_a_kernel_through_the_device_loop() {
-    let (host, peer) = UnixStream::pair().unwrap();
-    let issuer = thread::spawn(move || crate::serve_flat_read(host, Notes));
-    let fs = LiveViewFs::connect(peer).unwrap();
-    let (mut kernel, server) = serving(Arc::new(fs));
+fn the_tree_view_answers_a_kernel_through_the_device_loop() {
+    let (fs, peer) = notes_view();
+    let (mut kernel, server) = serving(fs);
 
     let init = kernel.init();
     assert_eq!((init.major, init.minor), (7, 27));
@@ -137,8 +204,7 @@ fn the_live_view_answers_a_kernel_through_the_device_loop() {
     assert_eq!((entry.nodeid, entry.attr.size), (3, 5));
     assert_eq!(entry.attr.mode, libc::S_IFREG | 0o444);
     assert_eq!((entry.entry_valid, entry.attr_valid), (0, 0));
-    // A reserved or absent name is not asked for and not found.
-    let (error, _) = kernel.call(Opcode::Lookup, 1, name(c".III"));
+    let (error, _) = kernel.call(Opcode::Lookup, 1, name(c"absent"));
     assert_eq!(error, -libc::ENOENT);
 
     let attr: AttrOut = kernel.ok(Opcode::Getattr, 3, GetattrIn::default().as_slice());
@@ -157,7 +223,7 @@ fn the_live_view_answers_a_kernel_through_the_device_loop() {
     );
     assert_eq!(error, -libc::EROFS);
     let open: OpenOut = kernel.ok(Opcode::Open, 3, OpenIn::default().as_slice());
-    assert_eq!(open.open_flags, 1, "FOPEN_DIRECT_IO only");
+    assert_eq!((open.fh, open.open_flags), (7, 0), "no FOPEN_DIRECT_IO");
 
     let read = ReadIn {
         fh: open.fh,
@@ -217,121 +283,72 @@ fn the_live_view_answers_a_kernel_through_the_device_loop() {
     // A closed device is not an unmount: only ENODEV ends the loop cleanly.
     drop(kernel);
     assert!(server.join().unwrap().is_err());
-    issuer.join().unwrap().unwrap();
+    // The loop dropped the view: it ended the stream.
+    peer.join().unwrap().unwrap();
 }
 
-fn take(s: &mut UnixStream, n: usize) -> io::Result<Vec<u8>> {
-    let mut b = vec![0; n];
-    s.read_exact(&mut b).map(|()| b)
-}
-/// An issuer that answers the live-read protocol as the test says, including
-/// replies a correct issuer never sends. `None` is a correct reply.
-fn raw_issuer(mut s: UnixStream, mut statuses: Vec<Option<u8>>) -> thread::JoinHandle<()> {
-    statuses.reverse();
-    thread::spawn(move || {
-        let mut op = [0];
-        while s.read_exact(&mut op).is_ok() {
-            let answer = (|| -> io::Result<Vec<u8>> {
-                Ok(match op[0] {
-                    // LIST: a count over the 1024-entry limit.
-                    1 => vec![0, 0x04, 0x01],
-                    // LOOKUP: any name is node 2, five bytes.
-                    2 => {
-                        let n = take(&mut s, 1)?[0] as usize;
-                        take(&mut s, n)?;
-                        [&[0u8][..], &2u64.to_be_bytes(), &5u64.to_be_bytes()].concat()
-                    }
-                    3 => {
-                        let node = u64::from_be_bytes(take(&mut s, 8)?.try_into().unwrap());
-                        match statuses.pop().flatten() {
-                            Some(status) => vec![status],
-                            None => [&[0u8][..], &u64::from(node != 1).to_be_bytes()].concat(),
-                        }
-                    }
-                    // READ: one byte more than requested.
-                    4 => {
-                        take(&mut s, 16)?;
-                        let count = u32::from_be_bytes(take(&mut s, 4)?.try_into().unwrap());
-                        let data = vec![b'x'; count as usize + 1];
-                        [&[0u8][..], &(count + 1).to_be_bytes(), &data].concat()
-                    }
-                    _ => return Err(io::ErrorKind::InvalidData.into()),
-                })
-            })();
-            match answer {
-                Ok(answer) if s.write_all(&answer).is_ok() => (),
-                _ => return,
-            }
-        }
-    })
-}
-
-/// The Python view's error edges, now the VM backend's, through the loop.
+/// Every errno of the backend reaches the kernel unchanged: the proxy's
+/// fixed ones (`tree_proto::errno`) and a host call's own.
 #[test]
-fn issuer_failures_reach_the_kernel_as_the_python_view_mapped_them() {
-    let getattr = GetattrIn::default();
-    let (host, peer) = UnixStream::pair().unwrap();
-    // Status 1..5 of the probe after the root probe.
-    let statuses = [None, Some(1), Some(2), Some(3), Some(4), Some(5)];
-    let issuer = raw_issuer(host, statuses.to_vec());
-    let (mut kernel, server) = serving(Arc::new(LiveViewFs::connect(peer).unwrap()));
+fn proxy_errnos_reach_the_kernel_unchanged() {
+    use tree_proto::errno::*;
+    let fixed = [
+        HIDDEN,
+        RESERVED,
+        READ_ONLY,
+        STALE,
+        SHARED_FILE,
+        CROSS_FOLDER,
+        ROOT,
+        NODES,
+    ];
+    let own = [libc::ENOTDIR, libc::EISDIR, libc::EOVERFLOW, libc::EBADF];
+    // Each request gets the next reply, whatever it asks.
+    let mut script: VecDeque<Result<Reply, i32>> =
+        fixed.iter().chain(&own).map(|&e| Err(e)).collect();
+    // No attributes for a GETATTR: the reply does not decode.
+    script.push_back(Ok(Reply::Empty));
+    let (fs, peer) = tree_view(move |_| script.pop_front().expect("no more replies"));
+    let (mut kernel, server) = serving(fs);
     kernel.init();
-    for errno in [
-        libc::ENOENT,
-        libc::EACCES,
-        libc::EFBIG,
-        libc::ENOSPC,
-        libc::EIO,
-    ] {
+    let getattr = GetattrIn::default();
+    for errno in fixed {
         assert_eq!(
             kernel.call(Opcode::Getattr, 1, getattr.as_slice()).0,
             -errno
         );
     }
-    // A reserved name is refused here; the issuer would have answered node 2.
-    assert_eq!(
-        kernel.call(Opcode::Lookup, 1, name(c".iIi")).0,
-        -libc::ENOENT
-    );
-    assert_eq!(kernel.call(Opcode::Lookup, 3, name(c"n")).0, -libc::ENOTDIR);
-    let entry: EntryOut = kernel.ok(Opcode::Lookup, 1, name(c"n"));
-    assert_eq!(entry.nodeid, 2);
-    let (error, _) = kernel.call(Opcode::Opendir, 2, OpenIn::default().as_slice());
-    assert_eq!(error, -libc::ENOTDIR);
-    let (error, _) = kernel.call(Opcode::Open, 1, OpenIn::default().as_slice());
-    assert_eq!(error, -libc::EISDIR);
-    let open: OpenOut = kernel.ok(Opcode::Open, 2, OpenIn::default().as_slice());
     let read = ReadIn {
-        fh: open.fh,
+        fh: 7,
         size: 3,
         ..Default::default()
     };
-    // A longer reply than requested loses the lane: EIO now and after.
-    assert_eq!(kernel.call(Opcode::Read, 2, read.as_slice()).0, -libc::EIO);
+    let list = ReadIn {
+        fh: 8,
+        size: 4096,
+        ..Default::default()
+    };
+    let open = OpenIn::default();
+    let calls: [(Opcode, u64, &[u8]); 4] = [
+        (Opcode::Lookup, 3, name(c"n")),
+        (Opcode::Open, 1, open.as_slice()),
+        (Opcode::Read, 3, read.as_slice()),
+        (Opcode::Readdir, 1, list.as_slice()),
+    ];
+    for ((opcode, node, body), errno) in calls.into_iter().zip(own) {
+        assert_eq!(kernel.call(opcode, node, body).0, -errno, "{opcode:?}");
+    }
+    // A reply that does not decode ends the stream: EIO now and after,
+    // and the peer is not asked again.
     assert_eq!(
         kernel.call(Opcode::Getattr, 1, getattr.as_slice()).0,
         -libc::EIO
     );
-    issuer.join().unwrap();
-    drop(kernel);
-    assert!(server.join().unwrap().is_err());
-
-    // A listing over 1024 entries.
-    let (host, peer) = UnixStream::pair().unwrap();
-    let issuer = raw_issuer(host, Vec::new());
-    let (mut kernel, server) = serving(Arc::new(LiveViewFs::connect(peer).unwrap()));
-    kernel.init();
-    let dir: OpenOut = kernel.ok(Opcode::Opendir, 1, OpenIn::default().as_slice());
-    let list = ReadIn {
-        fh: dir.fh,
-        size: 4096,
-        ..Default::default()
-    };
     assert_eq!(
-        kernel.call(Opcode::Readdir, 1, list.as_slice()).0,
+        kernel.call(Opcode::Getattr, 1, getattr.as_slice()).0,
         -libc::EIO
     );
-    issuer.join().unwrap();
+    peer.join().unwrap().unwrap();
     drop(kernel);
     assert!(server.join().unwrap().is_err());
 }
@@ -613,19 +630,17 @@ fn fusermount(mnt: &std::path::Path, options: &str) -> File {
     unsafe { File::from_raw_fd(fd) }
 }
 
-/// The host kernel against the protocol 7.27 server, as the jail mounts the
-/// view: read-only, no set-ID, devices or exec. Needs /dev/fuse and
+/// The host kernel against the protocol 7.27 server and `TreeViewFs`, on a
+/// read-only mount: no set-ID, devices or exec. Needs /dev/fuse and
 /// fusermount3: run with `--ignored`.
 #[test]
 #[ignore]
-fn kernel_fuse_mount_serves_the_live_view() {
+fn kernel_fuse_mount_serves_the_tree_view() {
     let dir = tempfile::tempdir().unwrap();
     let mnt = dir.path();
     let device = fusermount(mnt, "ro,nosuid,nodev,noexec,default_permissions");
-    let (host, peer) = UnixStream::pair().unwrap();
-    let issuer = thread::spawn(move || crate::serve_flat_read(host, Notes));
-    let fs = LiveViewFs::connect(peer).unwrap();
-    let served = thread::spawn(move || serve(&device, Arc::new(fs)));
+    let (fs, peer) = notes_view();
+    let served = thread::spawn(move || serve(&device, fs));
 
     // The jail launcher's `verify_root`: fstatfs and the restricted flags.
     let root = File::open(mnt).unwrap();
@@ -674,7 +689,7 @@ fn kernel_fuse_mount_serves_the_live_view() {
     assert!(status.success());
     // Unmount ends the connection with ENODEV: the only clean end.
     served.join().unwrap().unwrap();
-    issuer.join().unwrap().unwrap();
+    peer.join().unwrap().unwrap();
 }
 fn errno<T>(result: io::Result<T>) -> Option<i32> {
     result.err().and_then(|e| e.raw_os_error())
@@ -699,17 +714,11 @@ impl AsRawFd for Ending {
     }
 }
 
-fn live_view() -> (Arc<dyn DynFileSystem>, thread::JoinHandle<io::Result<()>>) {
-    let (host, peer) = UnixStream::pair().unwrap();
-    let issuer = thread::spawn(move || crate::serve_flat_read(host, Notes));
-    (Arc::new(LiveViewFs::connect(peer).unwrap()), issuer)
-}
-
 #[test]
 fn one_thread_serves_every_device_until_each_ends() {
     let (mut first, a) = device_pair();
     let (mut second, b) = device_pair();
-    let ((fs_a, issuer_a), (fs_b, issuer_b)) = (live_view(), live_view());
+    let ((fs_a, peer_a), (fs_b, peer_b)) = (notes_view(), notes_view());
     let server = thread::spawn(move || serve_all(vec![(Ending(a), fs_a), (Ending(b), fs_b)]));
     first.init();
     second.init();
@@ -729,8 +738,8 @@ fn one_thread_serves_every_device_until_each_ends() {
     assert!(!server.is_finished());
     drop(second);
     server.join().unwrap().unwrap();
-    for issuer in [issuer_a, issuer_b] {
-        issuer.join().unwrap().unwrap();
+    for peer in [peer_a, peer_b] {
+        peer.join().unwrap().unwrap();
     }
 }
 
@@ -759,7 +768,7 @@ impl AsRawFd for Withdrawn {
 fn a_withdrawn_request_stops_no_device() {
     let (mut first, a) = device_pair();
     let (mut second, b) = device_pair();
-    let ((fs_a, issuer_a), (fs_b, issuer_b)) = (live_view(), live_view());
+    let ((fs_a, peer_a), (fs_b, peer_b)) = (notes_view(), notes_view());
     let a = Withdrawn(Ending(a), Default::default());
     let b = Withdrawn(Ending(b), 2.into()); // never withdraws
     let server = thread::spawn(move || serve_all(vec![(a, fs_a), (b, fs_b)]));
@@ -780,8 +789,8 @@ fn a_withdrawn_request_stops_no_device() {
     );
     drop((first, second));
     server.join().unwrap().unwrap();
-    for issuer in [issuer_a, issuer_b] {
-        issuer.join().unwrap().unwrap();
+    for peer in [peer_a, peer_b] {
+        peer.join().unwrap().unwrap();
     }
 }
 
@@ -789,7 +798,7 @@ fn a_withdrawn_request_stops_no_device() {
 fn a_failed_device_stops_the_whole_loop() {
     let (mut first, a) = device_pair();
     let (second, b) = device_pair();
-    let ((fs_a, _issuer_a), (fs_b, _issuer_b)) = (live_view(), live_view());
+    let ((fs_a, _peer_a), (fs_b, _peer_b)) = (notes_view(), notes_view());
     let server = thread::spawn(move || serve_all(vec![(Ending(a), fs_a), (Ending(b), fs_b)]));
     first.init();
     // A request shorter than its header is no FUSE request.
