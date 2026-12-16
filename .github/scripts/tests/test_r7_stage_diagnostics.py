@@ -25,7 +25,7 @@ FAILED = (b'running 1 test\ntest x ... FAILED\n\nfailures:\n\n---- x stdout ----
           b'5 filtered out; finished in 0.10s\n')
 
 
-CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_live_folder'
+CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_tree_ro'
 PANICKED = (b'running 1 test\ntest ' + CASE.encode() + b' ... FAILED\n\nfailures:\n\n---- ' + CASE.encode() + b' stdout ----\n'
             b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x \x1b[31mred\x00\rcr\n"
             b'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    ' + CASE.encode() +
@@ -192,7 +192,7 @@ class StageDiagnostics(unittest.TestCase):
                     facts.output.append(FAILED)
                     raise OBS.Check('wrong stop receipt')
                 with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
-                    self.assertEqual(EXEC.exit_status('live-folder', 'x', detail_fd=out.fileno()), 75)
+                    self.assertEqual(EXEC.exit_status('tree-ro', 'x', detail_fd=out.fileno()), 75)
             r = detail(path, 75)
             self.assertEqual((r.returncode, r.stdout), (0, 'R7 accept detail (diagnostic, not evidence): phase=75 '
                              f'check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes={len(FAILED)}\n'))
@@ -228,15 +228,19 @@ class StageDiagnostics(unittest.TestCase):
         source = (INFRA / 'witness.py').read_text()
         keys, variable = {'none', 'other'}, []
         for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'step':
+            if isinstance(node, ast.Call) and 'step' in (getattr(node.func, 'id', None), getattr(node.func, 'attr', None)):
                 if isinstance(node.args[0], ast.Constant):
                     keys.add(node.args[0].value)
                 else:
                     variable.append(ast.unparse(node))
             if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == 'PEER_STEPS':
                 keys |= {v.value for v in node.value.values}
-        # Only the peer's frame code is not a literal, and it maps through PEER_STEPS.
-        self.assertEqual(variable, ["step(PEER_STEPS.get(head[len(PEER_FAILED):], 'other'))"])
+        # Only the peer's frame code or check name is not a literal, and each
+        # maps through PEER_STEPS (its codes, or its names) or to other.
+        self.assertEqual(variable, ["step(PEER_STEPS.get(head[len(PEER_FAILED):], 'other'))",
+                                    "self.step(name if name in PEER_NAMES else 'other')",
+                                    "self.step(PEER_STEPS.get(frame[len(PEER_FAILED):], 'other'))"])
+        self.assertIn('PEER_NAMES = frozenset(PEER_STEPS.values())', source)
         self.assertEqual(sorted(listed), sorted(keys))
         self.assertEqual(len(listed), len(set(listed)))
         for key in listed:
@@ -279,13 +283,13 @@ class StageDiagnostics(unittest.TestCase):
             self.assertIn(b' step=none ', out.read())
         # main() hands the verifier the one step callback that sets this field.
         runner = (INFRA / 'execute.py').read_text()
-        self.assertIn('verify(scenario, observer, placement, until, mark=mark, step=step)', runner)
+        self.assertIn('verify(scenario, observer, placement, trees, until, mark=mark, step=step)', runner)
 
     def test_a_forged_or_malformed_record_is_never_printed(self):
         valid = b'phase=75 check=wrong-stop-receipt step=none harness=exit:101 transcript=failed bytes=812\n'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'accept.detail'
-            for raw in [b'::error::x\n', b'R7 reference passed: live-folder on x86_64.\n', valid + b'::error::x\n',
+            for raw in [b'::error::x\n', b'R7 reference passed: tree-ro on x86_64.\n', valid + b'::error::x\n',
                         valid.replace(b'812', b'8\x0012'), valid.replace(b'wrong', b'Wrong'),
                         valid.replace(b'check=wrong-stop-receipt', b'check=' + b'a' * 65),
                         valid.replace(b'812', b'812 ::warning::x'), valid.replace(b'exit:101', b'exit:101\r'),
@@ -364,7 +368,7 @@ class StageDiagnostics(unittest.TestCase):
                     facts.output.append(PANICKED)
                     raise OBS.Check('wrong stop receipt')
                 with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
-                    self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=d.fileno(), panic_fd=p.fileno()), 75)
+                    self.assertEqual(EXEC.exit_status('tree-ro', CASE, detail_fd=d.fileno(), panic_fd=p.fileno()), 75)
             self.assertIn('check=wrong-stop-receipt step=none harness=exit:101 transcript=failed', detail(out, 75).stdout)
             r = panic(lines)
             self.assertEqual((r.returncode, r.stderr), (0, ''))
@@ -428,7 +432,7 @@ class StageDiagnostics(unittest.TestCase):
         def refuse():
             raise OSError(22, 'PR_SET_DUMPABLE')
         with patch.object(EXEC, 'main') as main, tempfile.TemporaryFile() as out:
-            self.assertEqual(EXEC.exit_status('live-folder', CASE, detail_fd=out.fileno(), harden=refuse), 70)
+            self.assertEqual(EXEC.exit_status('tree-ro', CASE, detail_fd=out.fileno(), harden=refuse), 70)
             main.assert_not_called()
             out.seek(0)
             self.assertEqual(out.read(), b'phase=70 check=exception-oserror step=none harness=none transcript=absent bytes=0\n')
