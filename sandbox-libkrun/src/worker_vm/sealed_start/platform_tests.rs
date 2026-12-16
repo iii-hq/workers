@@ -19,13 +19,12 @@ use tokio::net::UnixStream as AsyncStream;
 use tokio::time::{Instant as Clock, timeout_at};
 
 const GATEWAY: &str = "100.96.0.1";
-/// The live project: the publishers and, on a folder lane, the workspace.
-const LIVE_PROJECT: &str = "/iii-note-project";
-/// The start request can carry 1024 mounts; every other frame stays small.
-const REQUEST_LIMIT: usize = 1 << 20;
 /// `many-files`: `f<i>` at `/data/f<i>`, read-write when `i % RW_EVERY == 0`.
-const MANY_FILES: usize = 1024;
+const MANY_FILES: usize = 5000;
 const RW_EVERY: usize = 64;
+/// `many-folders`: `f<jj>` at `/data/f<jj>`, read-write when `j % 4 == 0`.
+const MANY_FOLDERS: usize = 40;
+const BIG_WRITE_MIB: u32 = 256;
 
 // An actual content-addressed EROFS build of a one-file binary package. No
 // host shell, cache, extracted OCI image, or synthetic readiness record.
@@ -95,7 +94,7 @@ fn request(root: &Path, prep: &Prepare, token: &str) -> Result<WorkerStartSealed
 async fn send_frame(s: &mut tokio::net::UnixStream, msg: &impl serde::Serialize) -> Result<()> {
     let body = serde_json::to_vec(msg)?;
     ensure!(
-        (1..=REQUEST_LIMIT).contains(&body.len()),
+        !body.is_empty() && u32::try_from(body.len()).is_ok(),
         "private request too large"
     );
     s.write_all(b"FHR1").await?;
@@ -115,16 +114,6 @@ async fn read_frame<T: serde::de::DeserializeOwned>(s: &mut tokio::net::UnixStre
     let mut body = vec![0; len];
     s.read_exact(&mut body).await?;
     Ok(serde_json::from_slice(&body)?)
-}
-
-#[cfg(any(
-    all(target_arch = "x86_64", feature = "integration-vm"),
-    all(target_arch = "aarch64", feature = "integration-jail")
-))]
-#[tokio::test]
-#[ignore = "requires base-owned R7 live verifier"]
-async fn selected_managed_live_folder() -> Result<()> {
-    drive(Scenario::LiveFolder).await
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "integration-vm"))]
@@ -150,29 +139,40 @@ async fn selected_managed_exact_rw() -> Result<()> {
     drive(Scenario::ExactRw).await
 }
 
-/// Two live folders, A read-only and B read-write, in one run.
+/// One read-only host tree with hidden links, `.iii` and an inner mount.
 #[cfg(any(
     all(target_arch = "x86_64", feature = "integration-vm"),
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
 #[ignore = "requires base-owned R7 N-mounts verifier"]
-async fn selected_managed_mixed() -> Result<()> {
-    drive(Scenario::Mixed).await
+async fn selected_managed_tree_ro() -> Result<()> {
+    drive(Scenario::TreeRo).await
 }
 
-/// 32 live folders (the cap), each with its own notes.
+/// One writable host tree, its refusals and a move-out during the run.
 #[cfg(any(
     all(target_arch = "x86_64", feature = "integration-vm"),
     all(target_arch = "aarch64", feature = "integration-jail")
 ))]
 #[tokio::test]
 #[ignore = "requires base-owned R7 N-mounts verifier"]
-async fn selected_managed_multi_folder() -> Result<()> {
-    drive(Scenario::MultiFolder).await
+async fn selected_managed_tree_rw() -> Result<()> {
+    drive(Scenario::TreeRw).await
 }
 
-/// 1024 exact files (the cap), every 64th read-write.
+/// A big read-only file and a 256 MiB write.
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "integration-vm"),
+    all(target_arch = "aarch64", feature = "integration-jail")
+))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 N-mounts verifier"]
+async fn selected_managed_big_file() -> Result<()> {
+    drive(Scenario::BigFile).await
+}
+
+/// 5000 exact files, every 64th read-write.
 #[cfg(any(
     all(target_arch = "x86_64", feature = "integration-vm"),
     all(target_arch = "aarch64", feature = "integration-jail")
@@ -181,6 +181,28 @@ async fn selected_managed_multi_folder() -> Result<()> {
 #[ignore = "requires base-owned R7 N-mounts verifier"]
 async fn selected_managed_many_files() -> Result<()> {
     drive(Scenario::ManyFiles).await
+}
+
+/// 40 host folders, every 4th read-write.
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "integration-vm"),
+    all(target_arch = "aarch64", feature = "integration-jail")
+))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 N-mounts verifier"]
+async fn selected_managed_many_folders() -> Result<()> {
+    drive(Scenario::ManyFolders).await
+}
+
+/// A read-only and a writable folder, and exact files A (RO) and B (RW).
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "integration-vm"),
+    all(target_arch = "aarch64", feature = "integration-jail")
+))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 N-mounts verifier"]
+async fn selected_managed_mixed() -> Result<()> {
+    drive(Scenario::Mixed).await
 }
 
 fn file_mount(root: &Path, name: &str, guest_path: String, read_only: bool) -> Result<SealMount> {
@@ -192,53 +214,79 @@ fn file_mount(root: &Path, name: &str, guest_path: String, read_only: bool) -> R
     })
 }
 
-/// The publisher placements the manager reports, in guest order, as the
-/// verifier's `names`. Each is a distinct direct child of the live project.
-fn folder_mounts(
-    req: &mut WorkerStartSealedRequest,
-    placements: &[PathBuf],
-) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for (i, notes) in placements.iter().enumerate() {
-        ensure!(notes.parent() == Some(Path::new(LIVE_PROJECT)));
-        let name = notes
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("invalid publisher name")?;
-        ensure!(hex_label(name, "notes-", 32) && !names.iter().any(|n| n == name));
-        let guest_path = if placements.len() == 1 && i == 0 {
-            "/notas".into()
-        } else {
-            format!("/notas/{i}")
-        };
-        req.seal.mounts.push(SealMount {
-            host_path: notes.to_str().context("invalid publisher")?.into(),
-            guest_path,
-            kind: SealMountKind::Directory,
-            read_only: true,
-        });
-        names.push(name.to_string());
+fn folder_mount(tree: &Path, name: &str, read_only: bool) -> Result<SealMount> {
+    let host = tree.join(name);
+    ensure!(
+        fs::symlink_metadata(&host)?.is_dir(),
+        "missing host folder {name}"
+    );
+    Ok(SealMount {
+        host_path: host.to_str().context("invalid tree")?.into(),
+        guest_path: format!("/data/{name}"),
+        kind: SealMountKind::Directory,
+        read_only,
+    })
+}
+
+/// The folder mounts and peer environment of a folder lane.
+fn folder_lane(scenario: Scenario, tree: &Path, req: &mut WorkerStartSealedRequest) -> Result<()> {
+    let mut env = |k: &str, v: String| req.env.insert(k.into(), v);
+    let mut mounts = Vec::new();
+    match scenario {
+        Scenario::TreeRo => {
+            mounts.push(folder_mount(tree, "ro", true)?);
+            env("TREE_RO", "/data/ro".into());
+        }
+        Scenario::TreeRw => {
+            mounts.push(folder_mount(tree, "rw", false)?);
+            env("TREE_RW", "/data/rw".into());
+            env("MOVE_STEP", "1".into());
+        }
+        Scenario::BigFile => {
+            mounts.push(folder_mount(tree, "big", true)?);
+            mounts.push(folder_mount(tree, "bigw", false)?);
+            let sha = std::env::var("R7_BIG_FILE_SHA256")?;
+            ensure!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+            env("BIG_FILE", "/data/big/big.bin".into());
+            env("BIG_FILE_SHA256", sha);
+            env("BIG_WRITE_MIB", BIG_WRITE_MIB.to_string());
+        }
+        Scenario::ManyFolders => {
+            for j in 0..MANY_FOLDERS {
+                mounts.push(folder_mount(tree, &format!("f{j:02}"), j % 4 != 0)?);
+            }
+            env("MANY_FOLDERS", MANY_FOLDERS.to_string());
+        }
+        Scenario::Mixed => {
+            mounts.push(folder_mount(tree, "ro", true)?);
+            mounts.push(folder_mount(tree, "rw", false)?);
+            env("TREE_RO", "/data/ro".into());
+            env("TREE_RW", "/data/rw".into());
+        }
+        _ => anyhow::bail!("not a folder lane"),
     }
-    Ok(names)
+    req.seal.mounts.extend(mounts);
+    Ok(())
 }
 
 async fn drive(scenario: Scenario) -> Result<()> {
-    let folders = scenario.folders();
     let (mut ctrl, exact) = inherited(scenario.exact())?;
+    let tree = tree_root(scenario)?;
     let prep: Prepare = receive(&mut ctrl).await?;
     prep.validate(scenario)?;
-    // The workspace is in the live project when the run has a folder.
-    let project = match &exact {
-        Some((root, _)) if folders == 0 => root.clone(),
-        _ => PathBuf::from(LIVE_PROJECT),
+    // The workspace is in the tree when the run has a folder.
+    let project = match (&tree, &exact) {
+        (Some(tree), _) => tree.clone(),
+        (None, Some((root, _))) => root.clone(),
+        (None, None) => anyhow::bail!("no project for this lane"),
     };
     let workspace = project.join(&prep.label);
     ensure!(workspace.canonicalize()? == workspace && fs::symlink_metadata(&workspace)?.is_dir());
-    let home = if exact.is_some() {
-        tempfile::tempdir_in("/iii-note-state")?
-    } else {
-        tempfile::tempdir()?
+    let home = match std::env::var_os("RUNNER_TEMP") {
+        Some(dir) => tempfile::tempdir_in(dir)?,
+        None => tempfile::tempdir()?,
     };
+    ensure!(!home.path().starts_with(&project));
     let token = uuid::Uuid::new_v4().to_string();
     let mut req = request(&workspace, &prep, &token)?;
     let (admin, input) = UnixStream::pair()?;
@@ -278,23 +326,16 @@ async fn drive(scenario: Scenario) -> Result<()> {
             }
         })
     });
+    // The verifier allows 120 s, or 300 s on the big-data lanes.
+    let budget = match scenario {
+        Scenario::BigFile | Scenario::ManyFiles => 285,
+        _ => 105,
+    };
     let start = Clock::now();
-    let deadline = start + Duration::from_secs(105);
+    let deadline = start + Duration::from_secs(budget);
     let mut pending = None;
-    let session = timeout_at(start + Duration::from_secs(90), async {
+    let session = timeout_at(start + Duration::from_secs(budget - 15), async {
         match scenario {
-            Scenario::LiveFolder => {
-                send_frame(&mut admin, &json!({"mode":"private-mounted-manager-v1"})).await?;
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Placement {
-                    managed_folder: PathBuf,
-                }
-                let notes = read_frame::<Placement>(&mut delivery).await?.managed_folder;
-                let [name] = <[_; 1]>::try_from(folder_mounts(&mut req, &[notes])?).unwrap();
-                req.env.insert("LIVE_NOTES".into(), prep.label.clone());
-                transmit(&mut ctrl, json!({"stage":"placement","name":name})).await?;
-            }
             Scenario::ExactFiles | Scenario::ExactRo | Scenario::ExactRw | Scenario::ManyFiles => {
                 let (root, fd) = exact.as_ref().context("missing exact project")?;
                 send_frame(&mut admin, &json!({"mode":"private-exact-manager-v1"})).await?;
@@ -320,27 +361,23 @@ async fn drive(scenario: Scenario) -> Result<()> {
                     };
                     req.env.insert("EXACT_FILES".into(), peer.into());
                 }
-                transmit(&mut ctrl, json!({"stage":"placement"})).await?;
             }
-            Scenario::Mixed | Scenario::MultiFolder => {
+            _ => {
+                let tree = tree.as_ref().context("missing tree")?;
                 let exact_root = exact.as_ref().map(|(root, _)| root);
                 send_frame(
                     &mut admin,
-                    &json!({"mode":"private-grants-manager-v1","folders":folders,"exact_root":exact_root}),
+                    &json!({"mode":"private-grants-manager-v2","exact_root":exact_root}),
                 )
                 .await?;
                 if let Some((_, fd)) = &exact {
                     handoff::packet::send(&admin, b"P", &[fd.as_raw_fd()])?;
                 }
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Granted {
-                    managed_folders: Vec<PathBuf>,
-                    exact_project: bool,
-                }
-                let granted = read_frame::<Granted>(&mut delivery).await?;
-                ensure!(granted.exact_project == exact.is_some() && granted.managed_folders.len() == folders);
-                let names = folder_mounts(&mut req, &granted.managed_folders)?;
+                ensure!(
+                    read_frame::<serde_json::Value>(&mut delivery).await?
+                        == json!({"exact_project": exact.is_some()})
+                );
+                folder_lane(scenario, tree, &mut req)?;
                 if let Some((root, _)) = &exact {
                     for (name, read_only) in [("a", true), ("b", false)] {
                         req.seal.mounts.push(file_mount(root, name, format!("/data/{name}"), read_only)?);
@@ -349,11 +386,9 @@ async fn drive(scenario: Scenario) -> Result<()> {
                     let peer = if cfg!(target_arch = "x86_64") { "1" } else { "rw" };
                     req.env.insert("EXACT_FILES".into(), peer.into());
                 }
-                req.env.insert("LIVE_NOTES".into(), prep.label.clone());
-                req.env.insert("LIVE_FOLDERS".into(), folders.to_string());
-                transmit(&mut ctrl, json!({"stage":"placement","names":names})).await?;
             }
         }
+        transmit(&mut ctrl, json!({"stage":"placement"})).await?;
         expect(&mut ctrl,json!({"stage":"start"})).await?;
         let r = forward_start(&mut ctrl, &mut admin, &mut delivery, &req, &mut pending).await?;
         let run = r.run;

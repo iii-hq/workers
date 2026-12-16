@@ -28,38 +28,47 @@ pub(super) fn hex_label(value: &str, prefix: &str, n: usize) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Each platform builds the tests of its own lanes.
 pub(super) enum Scenario {
-    LiveFolder,
     ExactFiles,
     ExactRo,
     ExactRw,
-    Mixed,
-    MultiFolder,
+    TreeRo,
+    TreeRw,
+    BigFile,
     ManyFiles,
+    ManyFolders,
+    Mixed,
 }
 impl Scenario {
     fn name(self) -> &'static str {
         match self {
-            Self::LiveFolder => "live-folder",
             Self::ExactFiles => "exact-files",
             Self::ExactRo => "exact-ro",
             Self::ExactRw => "exact-rw",
-            Self::Mixed => "mixed",
-            Self::MultiFolder => "multi-folder",
+            Self::TreeRo => "tree-ro",
+            Self::TreeRw => "tree-rw",
+            Self::BigFile => "big-file",
             Self::ManyFiles => "many-files",
+            Self::ManyFolders => "many-folders",
+            Self::Mixed => "mixed",
         }
     }
-    /// Live folders in the run, each a publisher in `/iii-note-project`.
-    pub(super) fn folders(self) -> usize {
-        match self {
-            Self::LiveFolder => 1,
-            Self::Mixed => 2,
-            Self::MultiFolder => 32,
-            _ => 0,
-        }
+    /// Whether the run has host folders (under `R7_TREE`).
+    pub(super) fn tree(self) -> bool {
+        matches!(
+            self,
+            Self::TreeRo | Self::TreeRw | Self::BigFile | Self::ManyFolders | Self::Mixed
+        )
     }
     /// Whether the base hands over an exact project.
     pub(super) fn exact(self) -> bool {
-        !matches!(self, Self::LiveFolder | Self::MultiFolder)
+        matches!(
+            self,
+            Self::ExactFiles | Self::ExactRo | Self::ExactRw | Self::ManyFiles | Self::Mixed
+        )
+    }
+    /// Whether the base names a never-granted sibling of the tree.
+    pub(super) fn outside(self) -> bool {
+        matches!(self, Self::TreeRo | Self::TreeRw)
     }
 }
 impl Prepare {
@@ -109,7 +118,6 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, Fi
                 && a.mode() & 0o7777 == 0o700
                 && a.uid() == unsafe { libc::geteuid() }
                 && (a.dev(), a.ino()) == (b.dev(), b.ino())
-                && a.dev() != fs::metadata("/iii-note-state")?.dev()
         );
         Some((root, file))
     } else {
@@ -135,6 +143,32 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, Fi
             && kind == libc::SOCK_STREAM
     );
     Ok((asynchronous(ctrl)?, pin))
+}
+/// `R7_TREE`: the canonical host root of every folder of the run, not in
+/// `/dev/shm`. With `outside`, `R7_OUTSIDE` must be a sibling that the run
+/// never names.
+pub(super) fn tree_root(scenario: Scenario) -> Result<Option<PathBuf>> {
+    if !scenario.tree() {
+        ensure!(std::env::var_os("R7_TREE").is_none());
+        return Ok(None);
+    }
+    let root = PathBuf::from(std::env::var("R7_TREE")?);
+    ensure!(
+        root.is_absolute()
+            && root.canonicalize()? == root
+            && fs::symlink_metadata(&root)?.is_dir()
+            && !root.starts_with("/dev/shm")
+    );
+    if scenario.outside() {
+        let outside = PathBuf::from(std::env::var("R7_OUTSIDE")?);
+        ensure!(
+            outside.canonicalize()? == outside
+                && outside.parent() == root.parent()
+                && outside != root
+                && fs::metadata(&outside)?.dev() == fs::metadata(&root)?.dev()
+        );
+    }
+    Ok(Some(root))
 }
 pub(super) async fn receive<T: serde::de::DeserializeOwned>(s: &mut AsyncStream) -> Result<T> {
     let n = s.read_u32().await? as usize;

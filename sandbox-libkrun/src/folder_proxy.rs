@@ -9,8 +9,11 @@
 //! (`RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV | NO_MAGICLINKS`).
 //!
 //! Start (fd 0, a Unix stream from the manager): one `ProxyStart` frame
-//! (u32 length, JSON), then the root fds in order, at most
-//! `FDS_PER_MESSAGE` per SCM_RIGHTS message. fd 1 is the TreeFs stream.
+//! (u32 LE length, JSON; no fds), then `ceil(N / FDS_PER_MESSAGE)` messages,
+//! each the one data byte `ROOTS_BYTE` with at most `FDS_PER_MESSAGE` root
+//! fds, in folder order. Read the frame with exact-size reads: a read that
+//! takes a `ROOTS_BYTE` drops its fds. fd 1 is the TreeFs stream; fd 2 is
+//! the manager's stderr. No environment; no_new_privs; own process group.
 //! After the roots check, the proxy writes `K` on fd 0 (ready). An `R` byte
 //! or a hang-up on fd 0 revokes: no new op is admitted, the ops in flight
 //! end, every handle closes, and the process exits 0 (the drain receipt).
@@ -27,6 +30,11 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MODE: &str = "__folder-proxy";
 /// Below the kernel's SCM_MAX_FD (253).
 pub(crate) const FDS_PER_MESSAGE: usize = 250;
+/// The data byte of each message that carries root fds.
+pub(crate) const ROOTS_BYTE: u8 = b'F';
+/// Control bytes: the proxy is ready; the manager revokes.
+pub(crate) const READY: u8 = b'K';
+pub(crate) const REVOKE: u8 = b'R';
 /// Metadata only: nodes the worker holds. Not a limit on folder contents.
 pub(crate) const MAX_NODES: usize = 1 << 20;
 
