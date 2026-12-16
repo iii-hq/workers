@@ -25,6 +25,7 @@ use crate::permission::single_line;
 use crate::probe::{self, Failure};
 use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcError};
+use crate::terminal::KEPT;
 use crate::terminal::Screen;
 #[cfg(unix)]
 use crate::terminal::Terminal;
@@ -334,6 +335,7 @@ impl Manager {
         });
         let (screen_tx, screen) = watch::channel(Screen::default());
         let (end, ends) = mpsc::unbounded_channel();
+        // shortcut: typed input waits here without a limit while the command does not read, bound it (answer TOO_MUCH past a byte count) if a sign-in is ever fed more than a person pastes.
         let (input, typed) = mpsc::unbounded_channel();
         let (choice, chosen) = oneshot::channel();
         let first = rx.borrow().clone();
@@ -793,7 +795,13 @@ async fn by_command(
         tokio::select! {
             code = terminal.wait() => break code,
             chunk = output.recv(), if open => match chunk {
-                Some(chunk) => printed.extend(chunk),
+                Some(chunk) => {
+                    printed.extend(chunk);
+                    // A command that prints without end must not grow the buffers by a whole tick.
+                    if printed.len() >= KEPT {
+                        publish(&pty.screen, &mut printed);
+                    }
+                }
                 None => open = false,
             },
             _ = tick.tick(), if !printed.is_empty() => publish(&pty.screen, &mut printed),

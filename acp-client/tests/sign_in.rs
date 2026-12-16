@@ -885,10 +885,11 @@ async fn a_size_is_kept_and_the_same_size_repaints() {
     assert_eq!(sized.version, terminal.version + 1);
     assert_eq!(sized.other_ways, terminal.other_ways);
 
-    // Not `29 100` too: the shell may join the two signals.
+    // At least one more `30 100`, not always `29 100` too: the shell may join the two
+    // signals, and dash runs its trap once more for a signal that came during the trap.
     resize(&s, id, 100, 30).await;
-    let text = printed(&s, id, |t| count(t) == 2).await;
-    assert_eq!(count(&text), 2, "{text}");
+    let text = printed(&s, id, |t| count(t) >= 2).await;
+    assert!(count(&text) >= 2, "{text}");
     let same = s.manager.sign_in_status(id, 0, None).await.unwrap();
     assert_eq!(
         (same.cols, same.rows, same.version),
