@@ -64,7 +64,7 @@ fn state(file: &File, expected: &[u8]) -> io::Result<u8> {
 const COMPLETE: u8 = 1;
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     LauncherWait = 2,
     Unmount,
     HelperWait,
@@ -119,7 +119,7 @@ impl FilteredDrain {
         }
     }
 }
-pub(super) struct Pending(File, Option<Box<dyn Send>>);
+pub(crate) struct Pending(File, Option<Box<dyn Send>>);
 impl Pending {
     pub fn take(scratch: &File, run: &SealRun) -> io::Result<Self> {
         let f = open(scratch, OFlag::O_RDWR).map_err(|e| {

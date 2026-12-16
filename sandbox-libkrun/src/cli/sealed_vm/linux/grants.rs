@@ -71,6 +71,21 @@ impl GrantPlan {
     }
 }
 
+/// The boot owner's own copy of the exact lanes (close-on-exec, never in
+/// `keep`), held with its end proof: the VMM's exit does not end the lanes.
+pub(super) fn exact_lanes(
+    received: &ReceivedGrants,
+) -> io::Result<Option<(UnixStream, UnixStream)>> {
+    let ReceivedGrants::Mediated(grants) = received else {
+        return Ok(None);
+    };
+    grants
+        .files
+        .as_ref()
+        .map(|view| Ok((view.channels.0.try_clone()?, view.channels.1.try_clone()?)))
+        .transpose()
+}
+
 pub(super) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
 /// Called after confinement. The view greets the proxy (`HELLO`) first: a

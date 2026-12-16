@@ -426,3 +426,32 @@ fn the_vmm_frame_bound_comes_from_the_file_count() {
         assert!(Config::decode(len, &frame[..]).is_err());
     }
 }
+
+/// The boot owner's own copy of the exact lanes, held with its end proof,
+/// is close-on-exec and none of the VMM's descriptors: the VMM (and the
+/// guest behind it) never holds it. A run without exact files has none.
+#[test]
+fn the_boot_owners_copy_of_the_lanes_is_never_the_vmms() {
+    let slots = exact_slots(2);
+    let (channels, owner) = lanes();
+    let received = receive_tree(None, Some((&slots, &channels)));
+    let (control, bytes) = super::grants::exact_lanes(&received).unwrap().unwrap();
+    let plan = GrantPlan::prepare(&[], &slots, received).unwrap();
+    let kept: Vec<RawFd> = plan.keep.iter().map(AsRawFd::as_raw_fd).collect();
+    assert_eq!(&kept[..], &plan.exact.as_ref().unwrap().channels);
+    for lane in [&control, &bytes] {
+        // SAFETY: F_GETFD only inspects a live descriptor.
+        let flags = unsafe { libc::fcntl(lane.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+        assert!(!kept.contains(&lane.as_raw_fd()));
+    }
+    // The same lanes: the owner's byte arrives on the copy.
+    (&owner[0]).write_all(&[9]).unwrap();
+    let mut b = [0];
+    (&control).read_exact(&mut b).unwrap();
+    assert_eq!(b, [9]);
+    let (_proxy, stream) = UnixStream::pair().unwrap();
+    let folders = folder("/notas");
+    let received = receive_tree(Some((&folders, &stream)), None);
+    assert!(super::grants::exact_lanes(&received).unwrap().is_none());
+}
