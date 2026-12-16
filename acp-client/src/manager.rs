@@ -938,8 +938,13 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         (text("state").unwrap_or_default(), text("detail"))
     };
     let info = cache.and_then(|c| c.agent_info.as_ref());
+    // A terminal runs on unix only.
     let can_sign_in = state == "sign_in"
-        && cache.is_some_and(|c| c.auth_methods.iter().any(|m| m["type"] != "terminal"));
+        && cache.is_some_and(|c| {
+            c.auth_methods
+                .iter()
+                .any(|m| cfg!(unix) || m["type"] != "terminal")
+        });
     let can_sign_out = state == "ready" && cache.is_some_and(crate::sign_in::signs_out);
     AgentRow {
         agent: entry.key.clone(),
@@ -1046,7 +1051,14 @@ mod tests {
         // (status, protocol, methods, logout) -> (can_sign_in, can_sign_out)
         let table = [
             (SignIn, 1, vec![login.clone()], false, (true, false)),
-            (SignIn, 1, vec![terminal.clone()], false, (false, false)),
+            // The app runs a terminal on unix only.
+            (
+                SignIn,
+                1,
+                vec![terminal.clone()],
+                false,
+                (cfg!(unix), false),
+            ),
             (
                 SignIn,
                 1,

@@ -1,0 +1,219 @@
+//! An agent's sign-in command in a pseudo-terminal of its own (unix only),
+//! and the end of what it printed. The sign-in's task owns the terminal: it
+//! alone reaps, signals, writes and resizes, so no lock guards a reused pid.
+
+use std::collections::VecDeque;
+
+#[cfg(unix)]
+pub use pty::Terminal;
+
+/// How much of what a command printed is kept.
+pub const KEPT: usize = 256 * 1024;
+
+/// The last 256 KiB a command printed, and where they start in all of it.
+#[derive(Default)]
+pub struct Screen {
+    bytes: VecDeque<u8>,
+    start: u64,
+}
+
+impl Screen {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.bytes.extend(bytes);
+        let over = self.bytes.len().saturating_sub(KEPT);
+        self.bytes.drain(..over);
+        self.start += over as u64;
+    }
+
+    pub fn end(&self) -> u64 {
+        self.start + self.bytes.len() as u64
+    }
+
+    /// What came after `offset`, with its position; from the start of what is
+    /// kept when `offset` is older than that or past the end. `None`: nothing new.
+    pub fn since(&self, offset: u64) -> Option<(u64, Vec<u8>)> {
+        let from = if (self.start..=self.end()).contains(&offset) {
+            offset
+        } else {
+            self.start
+        };
+        let skip = (from - self.start) as usize;
+        (from < self.end()).then(|| (from, self.bytes.range(skip..).copied().collect()))
+    }
+}
+
+#[cfg(unix)]
+mod pty {
+    use std::io::{ErrorKind, Read, Write};
+    use std::time::Duration;
+
+    use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+    use tokio::sync::mpsc;
+
+    use crate::process::{SpawnSpec, env_of};
+
+    const REAP_EVERY: Duration = Duration::from_millis(50);
+    /// Our own words for any failure: the crate's errors name the whole PATH.
+    const DID_NOT_START: &str = "The sign-in command did not start.";
+
+    pub struct Terminal {
+        child: Box<dyn Child + Send + Sync>,
+        master: Box<dyn MasterPty + Send>,
+        input: std::sync::mpsc::Sender<String>,
+        /// The command leads a session and a group of its own, under this id.
+        pid: libc::pid_t,
+        /// Its exit code once it was reaped; `None` inside when a signal ended it.
+        exit: Option<Option<u32>>,
+    }
+
+    fn size(cols: u16, rows: u16) -> PtySize {
+        PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    impl Terminal {
+        /// The receiver ends when no process holds the terminal any more.
+        pub fn open(
+            spec: &SpawnSpec,
+            cols: u16,
+            rows: u16,
+        ) -> Result<(Terminal, mpsc::Receiver<Vec<u8>>), String> {
+            let failed = |_| DID_NOT_START.to_string();
+            let pair = native_pty_system()
+                .openpty(size(cols, rows))
+                .map_err(failed)?;
+            let mut reader = pair.master.try_clone_reader().map_err(failed)?;
+            let mut writer = pair.master.take_writer().map_err(failed)?;
+            let (printed, output) = mpsc::channel(16);
+            std::thread::Builder::new()
+                .name("acp-sign-in-output".into())
+                .spawn(move || {
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        match reader.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) if printed.blocking_send(chunk[..n].to_vec()).is_err() => break,
+                            Ok(_) => {}
+                            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .map_err(|_| DID_NOT_START.to_string())?;
+            let (input, typed) = std::sync::mpsc::channel::<String>();
+            std::thread::Builder::new()
+                .name("acp-sign-in-input".into())
+                .spawn(move || {
+                    // A thread: a write blocks while the program does not read.
+                    for data in typed {
+                        let wrote = writer.write_all(data.as_bytes());
+                        if wrote.and_then(|()| writer.flush()).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|_| DID_NOT_START.to_string())?;
+            let mut command = CommandBuilder::new(spec.command);
+            command.args(spec.args);
+            // `new` copies the worker's whole environment.
+            command.env_clear();
+            for (key, value) in env_of(spec) {
+                command.env(key, value);
+            }
+            command.cwd(spec.cwd);
+            let child = pair.slave.spawn_command(command).map_err(failed)?;
+            // Else the output would not end with the command's last process.
+            drop(pair.slave);
+            let pid = child.process_id().expect("a started process has an id") as libc::pid_t;
+            let terminal = Terminal {
+                child,
+                master: pair.master,
+                input,
+                pid,
+                exit: None,
+            };
+            Ok((terminal, output))
+        }
+
+        pub fn write(&self, data: String) {
+            let _ = self.input.send(data);
+        }
+
+        pub fn resize(&self, cols: u16, rows: u16) {
+            let _ = self.master.resize(size(cols, rows));
+        }
+
+        /// The exit code, `None` when a signal ended it; kills what is left of its group.
+        pub async fn wait(&mut self) -> Option<u32> {
+            loop {
+                if let Some(exit) = self.reap() {
+                    return exit;
+                }
+                tokio::time::sleep(REAP_EVERY).await;
+            }
+        }
+
+        fn reap(&mut self) -> Option<Option<u32>> {
+            if self.exit.is_none() {
+                let exit = match self.child.try_wait() {
+                    Ok(None) => return None,
+                    Ok(Some(status)) => status.signal().is_none().then(|| status.exit_code()),
+                    Err(_) => None,
+                };
+                // SAFETY: the leader is reaped, but the number stays the
+                // group's while the group has a member, as for `ChildGuard`.
+                unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+                self.exit = Some(exit);
+            }
+            self.exit
+        }
+
+        /// SIGTERM to the group, `grace` to exit, then SIGKILL to the group.
+        pub async fn stop(mut self, grace: Duration) {
+            self.signal(libc::SIGTERM);
+            if tokio::time::timeout(grace, self.wait()).await.is_err() {
+                self.signal(libc::SIGKILL);
+                self.wait().await;
+            }
+        }
+
+        /// To the whole group: the crate's `kill` is one SIGHUP to one process.
+        fn signal(&self, signal: libc::c_int) {
+            if self.exit.is_none() {
+                // SAFETY: the group the command leads; its leader is not reaped,
+                // so the number is not another process's.
+                unsafe { libc::kill(-self.pid, signal) };
+            }
+        }
+    }
+
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            self.signal(libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_gives_what_is_new_and_where_it_starts() {
+        let mut screen = Screen::default();
+        screen.push(b"abc");
+        screen.push(b"def");
+        assert_eq!(screen.since(0), Some((0, b"abcdef".to_vec())));
+        assert_eq!(screen.since(4), Some((4, b"ef".to_vec())));
+        assert_eq!(screen.since(6), None);
+        assert_eq!(screen.since(99), Some((0, b"abcdef".to_vec())));
+        screen.push(&vec![b'x'; KEPT + 10]);
+        let (start, bytes) = screen.since(0).unwrap();
+        assert_eq!((start, bytes.len()), (16, KEPT));
+        assert_eq!(screen.end(), 16 + KEPT as u64);
+    }
+}

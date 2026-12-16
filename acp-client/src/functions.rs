@@ -27,6 +27,7 @@ pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
 pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
 pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
 pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
+pub const SIGN_IN_INPUT: &str = "acp-client::sign_in::input";
 pub const SIGN_IN_CANCEL: &str = "acp-client::sign_in::cancel";
 pub const SIGN_OUT: &str = "acp-client::sign_out";
 
@@ -59,6 +60,19 @@ pub struct StatusRequest {
     pub id: String,
     /// The version of the state the caller holds.
     pub version: u64,
+    /// The position after the last byte of output the caller holds; asks for what comes after it.
+    pub output_offset: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InputRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// What the person typed, at most 65 536 bytes of UTF-8.
+    pub secret_data: Option<String>,
+    /// The terminal's size: columns and rows, only both together.
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
 }
 
 /// The harness finds these in its registry snapshot's internal ids, so they
@@ -307,7 +321,7 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.sign_in_start(&request.agent).await.map_err(Error::Handler) }
         })
         .description(
-            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, secret?: {url?, message?, code?}}. It ends after 15 minutes.",
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows; its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
         )
         .metadata(internal())
         .observable(false),
@@ -332,12 +346,30 @@ fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: StatusRequest| {
             let m = m.clone();
             async move {
-                let state = m.sign_in_status(&request.id, request.version).await;
+                let (id, version) = (&request.id, request.version);
+                let state = m.sign_in_status(id, version, request.output_offset).await;
                 state.map_err(Error::Handler)
             }
         })
         .description(
-            "A sign-in's state once its version is newer than the one given, or after 25 s.",
+            "A sign-in's state once its version is newer than the one given, or there is output after output_offset, or after 25 s. With output_offset, the output after it (from the oldest kept, the last 256 KiB, when it is older) is in secret.output, base64, starting at secret.output_start.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_INPUT,
+        RegisterFunction::new_async(move |request: InputRequest| {
+            let m = m.clone();
+            async move {
+                let size = request.cols.zip(request.rows);
+                let state = m.sign_in_input(&request.id, request.secret_data, size);
+                state.await.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "Type secret_data (UTF-8, at most 65 536 bytes) into the terminal of a sign-in in state terminal, and set its size with cols (2 to 500) and rows (2 to 300) together; the same size again makes the program repaint. Answers its state at once.",
         )
         .metadata(internal())
         .observable(false),
@@ -382,6 +414,7 @@ mod tests {
             SIGN_IN_START,
             SIGN_IN_CHOOSE,
             SIGN_IN_STATUS,
+            SIGN_IN_INPUT,
             SIGN_IN_CANCEL,
             SIGN_OUT,
         ] {

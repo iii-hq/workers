@@ -1,12 +1,14 @@
 //! An agent's own sign-in, run for the app: one at a time per agent, as a
-//! task that publishes its state through a `watch` channel. Its process is
-//! the only one told that links can be shown and given the display.
+//! task that publishes its state through a `watch` channel, and what its
+//! command prints in a terminal through a second one. Its process is the
+//! only one told that links can be shown and given the display.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -23,6 +25,9 @@ use crate::permission::single_line;
 use crate::probe::{self, Failure};
 use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcError};
+use crate::terminal::Screen;
+#[cfg(unix)]
+use crate::terminal::Terminal;
 use crate::wire::{self, Wire};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -31,6 +36,8 @@ pub enum Phase {
     Starting,
     Choose,
     Waiting,
+    /// The method's own command runs in a terminal.
+    Terminal,
     Checking,
     Done,
     Failed,
@@ -48,6 +55,16 @@ pub struct Method {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// Set for a `terminal` method.
+    #[serde(skip)]
+    pub login: Option<Login>,
+}
+
+/// A method's own command line and environment, added to the entry's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Login {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 /// What the agent wrote, under the key the SDK masks in traces.
@@ -59,6 +76,12 @@ pub struct Secret {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// What the command printed, base64; only `status` gives it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Where `output` starts in all the command printed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_start: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -75,10 +98,15 @@ pub struct SignInState {
     /// Only in `waiting`: a browser page cannot open on the worker's computer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_display: bool,
-    /// Only in `waiting`: the agent offered more than one way.
+    /// Only in `waiting` and `terminal`: the agent offered more than one way.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub other_ways: bool,
-    /// In `waiting` and `failed`.
+    /// The terminal's size, from `terminal` to the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+    /// In `waiting` and `failed`, and any output `status` was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<Secret>,
 }
@@ -113,18 +141,63 @@ const CHANGED: &str = "The agent's settings changed. Start again.";
 const GONE: &str = "The agent was removed or turned off.";
 const NOT_ACP: &str = "The agent wrote output that is not ACP.";
 const STOPPED: &str = "acp-client stopped.";
+const NO_TERMINAL: &str = "This sign-in has no terminal open.";
+const TOO_MUCH: &str = "That is too much to send at once.";
+/// The most one `input` carries, in bytes.
+const MAX_INPUT_BYTES: usize = 65_536;
+
+/// The terminal's size until the app says.
+#[cfg(unix)]
+const COLS: u16 = 80;
+#[cfg(unix)]
+const ROWS: u16 = 24;
+#[cfg(unix)]
+const MAX_COLS: u16 = 500;
+#[cfg(unix)]
+const MAX_ROWS: u16 = 300;
+/// Each answer with output is a recorded call.
+#[cfg(unix)]
+const PUBLISH_EVERY: Duration = Duration::from_millis(50);
+/// After its exit: a process the command left may hold the terminal.
+#[cfg(unix)]
+const DRAIN: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const REPAINT_AFTER: Duration = Duration::from_millis(50);
 
 /// How a sign-in ends from outside its work.
 type End = (Phase, Option<&'static str>);
+
+/// What was typed, and the terminal's size.
+type Input = (Option<String>, Option<(u16, u16)>);
 
 struct Record {
     agent: String,
     /// Of the entry it started with.
     fingerprint: String,
     state: watch::Receiver<SignInState>,
+    screen: watch::Receiver<Screen>,
     end: mpsc::UnboundedSender<End>,
+    input: mpsc::UnboundedSender<Input>,
     /// Taken by the first valid `choose`.
     choice: Option<oneshot::Sender<String>>,
+}
+
+/// The task's ends of the terminal's channels.
+struct Pty {
+    screen: watch::Sender<Screen>,
+    typed: mpsc::UnboundedReceiver<Input>,
+}
+
+/// What the work started, which its task stops at every end.
+#[derive(Default)]
+struct Held {
+    agent: Option<AgentProcess>,
+    #[cfg(unix)]
+    terminal: Option<Terminal>,
+    /// The working folder of both.
+    tmp: Option<TempDir>,
+    /// The login may have gone out, or the command run, and its answer is not in.
+    unanswered: bool,
 }
 
 /// The sign-ins by id, and how many sign-ins each agent saw end in a probe.
@@ -173,9 +246,13 @@ impl SignIns {
         *counts.entry(key.to_string()).or_default() += 1;
     }
 
-    fn watch(&self, id: &str) -> Result<watch::Receiver<SignInState>, String> {
+    fn watch(
+        &self,
+        id: &str,
+    ) -> Result<(watch::Receiver<SignInState>, watch::Receiver<Screen>), String> {
         let records = self.records();
-        records.get(id).map(|r| r.state.clone()).ok_or(OVER.into())
+        let record = records.get(id).ok_or(OVER)?;
+        Ok((record.state.clone(), record.screen.clone()))
     }
 
     /// Ends the running sign-ins of `key`, or of every agent, but those the
@@ -206,7 +283,7 @@ async fn ended(mut state: watch::Receiver<SignInState>) -> SignInState {
     state.borrow().clone()
 }
 
-/// Moves to `phase` with only the fields `fill` sets.
+/// Moves to `phase` with only the fields `fill` sets; the terminal's size stays.
 fn to(tx: &watch::Sender<SignInState>, phase: Phase, fill: impl FnOnce(&mut SignInState)) {
     tx.send_modify(|s| {
         s.state = phase;
@@ -250,9 +327,13 @@ impl Manager {
             methods: vec![],
             no_display: false,
             other_ways: false,
+            cols: None,
+            rows: None,
             secret: None,
         });
+        let (screen_tx, screen) = watch::channel(Screen::default());
         let (end, ends) = mpsc::unbounded_channel();
+        let (input, typed) = mpsc::unbounded_channel();
         let (choice, chosen) = oneshot::channel();
         let first = rx.borrow().clone();
         records.insert(
@@ -261,12 +342,18 @@ impl Manager {
                 agent: key.to_string(),
                 fingerprint: entry.fingerprint(),
                 state: rx,
+                screen,
                 end,
+                input,
                 choice: Some(choice),
             },
         );
         drop(records);
-        tokio::spawn(run(self.clone(), entry, id, tx, ends, chosen));
+        let pty = Pty {
+            screen: screen_tx,
+            typed,
+        };
+        tokio::spawn(run(self.clone(), entry, id, tx, pty, ends, chosen));
         Ok(first)
     }
 
@@ -291,12 +378,65 @@ impl Manager {
         Ok(state)
     }
 
-    /// The state once it is newer than `version`, or after `status_wait`.
-    pub async fn sign_in_status(&self, id: &str, version: u64) -> Result<SignInState, String> {
-        let mut state = self.sign_ins.watch(id)?;
-        let wait = self.options.sign_in.status_wait;
-        let _ = timeout(wait, state.wait_for(|s| s.version > version)).await;
-        let state = state.borrow().clone();
+    /// The state once it is newer than `version`, or once the command
+    /// printed after `output_offset`, or after `status_wait`. With an
+    /// `output_offset`, what was printed after it comes along.
+    pub async fn sign_in_status(
+        &self,
+        id: &str,
+        version: u64,
+        output_offset: Option<u64>,
+    ) -> Result<SignInState, String> {
+        let (mut state, mut screen) = self.sign_ins.watch(id)?;
+        let unread = |screen: &Screen| output_offset.is_some_and(|o| screen.since(o).is_some());
+        let wait = async {
+            let mut printing = true;
+            loop {
+                if state.borrow_and_update().version > version
+                    || unread(&screen.borrow_and_update())
+                {
+                    return;
+                }
+                tokio::select! {
+                    changed = state.changed() => if changed.is_err() {
+                        return;
+                    },
+                    // Closed: nothing new, else every window would ask in a tight loop.
+                    changed = screen.changed(), if printing => printing = changed.is_ok(),
+                }
+            }
+        };
+        let _ = timeout(self.options.sign_in.status_wait, wait).await;
+        let mut answer = state.borrow().clone();
+        if let Some((start, bytes)) = output_offset.and_then(|o| screen.borrow().since(o)) {
+            let secret = answer.secret.get_or_insert_with(Secret::default);
+            secret.output = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+            secret.output_start = Some(start);
+        }
+        Ok(answer)
+    }
+
+    /// Types `data` into the sign-in's terminal and sets its size (columns,
+    /// rows); gives its state as it was.
+    pub async fn sign_in_input(
+        &self,
+        id: &str,
+        data: Option<String>,
+        size: Option<(u16, u16)>,
+    ) -> Result<SignInState, String> {
+        let records = self.sign_ins.records();
+        let record = records.get(id).ok_or(OVER)?;
+        let state = record.state.borrow().clone();
+        if state.state.ended() {
+            return Err(OVER.into());
+        }
+        if state.state != Phase::Terminal {
+            return Err(NO_TERMINAL.into());
+        }
+        if data.as_ref().is_some_and(|d| d.len() > MAX_INPUT_BYTES) {
+            return Err(TOO_MUCH.into());
+        }
+        let _ = record.input.send((data, size));
         Ok(state)
     }
 
@@ -349,21 +489,15 @@ async fn run(
     entry: AgentEntry,
     id: String,
     tx: watch::Sender<SignInState>,
+    mut pty: Pty,
     mut ends: mpsc::UnboundedReceiver<End>,
     chosen: oneshot::Receiver<String>,
 ) {
     let timings = &manager.options.sign_in;
-    let (mut agent, mut tmp, mut unanswered) = (None, None, false);
+    let grace = manager.options.probe.stop_grace;
+    let mut held = Held::default();
     let (phase, why) = {
-        let work = work(
-            &manager,
-            &entry,
-            &tx,
-            &mut agent,
-            &mut tmp,
-            &mut unanswered,
-            chosen,
-        );
+        let work = work(&manager, &entry, &tx, &mut pty, &mut held, chosen);
         tokio::pin!(work);
         let late = tokio::time::sleep(timings.whole);
         tokio::pin!(late);
@@ -390,18 +524,23 @@ async fn run(
             }
         }
     };
-    // The login went out and got no answer: it may have worked. Before the
-    // stop: a turn that starts meanwhile must not reuse a process from before.
-    if unanswered {
+    // The login went out, or the command ran, and got no answer: it may have
+    // worked. Before the stop: a turn that starts meanwhile must not reuse a
+    // process from before.
+    if held.unanswered {
         manager.sign_ins.raise(&entry.key);
     }
-    if let Some(agent) = agent.take() {
-        agent.stop(manager.options.probe.stop_grace).await;
+    #[cfg(unix)]
+    if let Some(terminal) = held.terminal.take() {
+        terminal.stop(grace).await;
+    }
+    if let Some(agent) = held.agent.take() {
+        agent.stop(grace).await;
     }
     // After the stop: the agent may still write in it.
-    drop(tmp);
+    drop(held.tmp.take());
     // Not awaited: a cancel answers once the agent stopped.
-    if unanswered {
+    if held.unanswered {
         let (manager, key) = (manager.clone(), entry.key.clone());
         tokio::spawn(async move { manager.probe(&key).await });
     }
@@ -412,7 +551,8 @@ async fn run(
             ..Secret::default()
         });
     });
-    drop(tx);
+    // With the screen's: `status` takes a closed one as nothing new.
+    drop((tx, pty));
     let kept = timings.kept;
     // Let the strong one go: a shadow would hold the manager for `kept`.
     let manager = {
@@ -435,25 +575,21 @@ fn span(whole: Duration) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-/// From the start to the probe's verdict; `agent` holds the process while
-/// it runs, and `tmp` its working folder. `unanswered`: the login may have
-/// gone out and its answer is not in.
+/// From the start to the probe's verdict; `held` keeps what it started.
 async fn work(
     manager: &Arc<Manager>,
     entry: &AgentEntry,
     tx: &watch::Sender<SignInState>,
-    agent: &mut Option<AgentProcess>,
-    tmp: &mut Option<TempDir>,
-    unanswered: &mut bool,
+    pty: &mut Pty,
+    held: &mut Held,
     chosen: oneshot::Receiver<String>,
 ) -> Result<(), String> {
     let key = &entry.key;
     let grace = manager.options.probe.stop_grace;
     let folder =
         probe::temp_folder().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
-    let tmp_path = tmp.insert(folder).path().to_path_buf();
-    let (init, mut inbound) = start(manager, entry, &tmp_path, true, agent).await?;
-    let process = agent.as_mut().expect("the process started");
+    let tmp_path = held.tmp.insert(folder).path().to_path_buf();
+    let (init, inbound) = start(manager, entry, &tmp_path, true, &mut held.agent).await?;
     let offered =
         crate::cache::field(&init, "authMethods", "auth_methods").and_then(Value::as_array);
     let known: Vec<String> = manager
@@ -468,26 +604,82 @@ async fn work(
             let text = "This agent has no sign-in that works from here.";
             return Err(detail.map_or(text.to_string(), |d| format!("{text} {d}")));
         }
-        [one] => one.id.clone(),
+        [one] => one.clone(),
         _ => {
             to(tx, Phase::Choose, |s| s.methods = methods.clone());
             // Its sender lives as long as the record, which outlives this task.
-            chosen.await.map_err(|_| OVER.to_string())?
+            let id = chosen.await.map_err(|_| OVER.to_string())?;
+            let chosen = methods.iter().find(|m| m.id == id);
+            chosen.cloned().ok_or(NO_METHOD.to_string())?
         }
     };
-    tracing::info!(agent = %key, method = %method, "the sign-in asks the agent to sign in");
+    let other_ways = methods.len() > 1;
+    // An exit without an answer may follow a sign-in: the probe tells.
+    let exited = match &method.login {
+        #[cfg(unix)]
+        Some(login) => {
+            tracing::info!(agent = %key, method = %method.id, "the sign-in runs the agent's command");
+            by_command(manager, entry, login, tx, pty, held, other_ways).await?;
+            None
+        }
+        _ => {
+            tracing::info!(agent = %key, method = %method.id, "the sign-in asks the agent to sign in");
+            by_link(entry, tx, &method.id, other_ways, inbound, held, grace).await?
+        }
+    };
+
+    // From here the task below counts and probes.
+    held.unanswered = false;
+    to(tx, Phase::Checking, |_| {});
+    // On a task of its own: an end from outside here must not lose the count or what the probe finds.
+    let (done, folder) = (held.agent.take(), held.tmp.take());
+    let (manager, key) = (manager.clone(), key.clone());
+    let row = tokio::spawn(async move {
+        // Before the stop: a turn that starts meanwhile must not reuse a process from before.
+        manager.sign_ins.raise(&key);
+        if let Some(done) = done {
+            done.stop(grace).await;
+        }
+        drop(folder);
+        manager.probe(&key).await
+    })
+    .await
+    .map_err(|_| GONE.to_string())?
+    .map_err(|e| if e == STOPPING { STOPPED } else { GONE }.to_string())?;
+    match (row.state.as_str(), exited) {
+        ("ready", _) => Ok(()),
+        (_, Some(exited)) => Err(exited),
+        ("sign_in", None) => Err("The agent still asks for a sign-in.".into()),
+        _ => Err(row
+            .detail
+            .unwrap_or_else(|| format!("The agent is {}.", row.state))),
+    }
+}
+
+/// Asks the agent to sign in with `method` and shows the link it sends,
+/// until it answers; gives why when it exited without an answer.
+async fn by_link(
+    entry: &AgentEntry,
+    tx: &watch::Sender<SignInState>,
+    method: &str,
+    other_ways: bool,
+    mut inbound: mpsc::UnboundedReceiver<Inbound>,
+    held: &mut Held,
+    grace: Duration,
+) -> Result<Option<String>, String> {
     let no_display = cfg!(target_os = "linux") && !has_display(entry);
     to(tx, Phase::Waiting, |s| {
         s.no_display = no_display;
-        s.other_ways = methods.len() > 1;
+        s.other_ways = other_ways;
     });
+    let process = held.agent.as_mut().expect("the process started");
     let login = match process.rpc.wire() {
         Wire::V1 => "authenticate",
         Wire::V2 => "auth/login",
     };
     let dropped = process.rpc.dropped_frames();
     let rpc = &process.rpc;
-    *unanswered = true;
+    held.unanswered = true;
     // In a block: the request borrows the process, which a failure below reads.
     let answer = {
         let answer = rpc.request(login, json!({"methodId": method}));
@@ -511,11 +703,12 @@ async fn work(
                         let text = params["message"].as_str();
                         to(tx, Phase::Waiting, |s| {
                             s.no_display = no_display;
-                            s.other_ways = methods.len() > 1;
+                            s.other_ways = other_ways;
                             s.secret = Some(Secret {
                                 url: Some(url.to_string()),
                                 code: text.and_then(code),
                                 message: text.map(|m| single_line(m, MAX_MESSAGE_CHARS)),
+                                ..Secret::default()
                             });
                         });
                         // After the state: the agent may wait for this before it listens.
@@ -532,44 +725,127 @@ async fn work(
             }
         }
     };
-    // An exit without an answer may follow a sign-in: the probe tells.
-    let exited = match answer {
-        Ok(_) => None,
+    match answer {
+        Ok(_) => Ok(None),
         Err(RpcError::Remote { message, .. }) => {
-            *unanswered = false;
-            return Err(message);
+            held.unanswered = false;
+            Err(message)
         }
         Err(RpcError::Closed) => {
             let error = "The agent exited".to_string();
-            Some(probe::with_stderr(process, error, grace).await)
+            Ok(Some(probe::with_stderr(process, error, grace).await))
+        }
+    }
+}
+
+/// Runs the method's own command in a terminal of its own, after the
+/// agent's process stopped, until it exits: `Ok` on exit 0. All it printed
+/// is published before this returns.
+#[cfg(unix)]
+async fn by_command(
+    manager: &Manager,
+    entry: &AgentEntry,
+    login: &Login,
+    tx: &watch::Sender<SignInState>,
+    pty: &mut Pty,
+    held: &mut Held,
+    other_ways: bool,
+) -> Result<(), String> {
+    if let Some(agent) = held.agent.take() {
+        agent.stop(manager.options.probe.stop_grace).await;
+    }
+    let args: Vec<String> = entry.args.iter().chain(&login.args).cloned().collect();
+    let mut env = BTreeMap::from([("TERM".to_string(), "xterm-256color".to_string())]);
+    env.extend(entry.env.clone());
+    env.extend(login.env.clone());
+    let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
+    let cwd = held.tmp.as_ref().expect("the folder was made").path();
+    let spec = SpawnSpec {
+        command: &entry.command,
+        args: &args,
+        env: &env,
+        engine_url: engine_url.as_deref(),
+        iii_env: iii_cli_env(manager.options.builtins, entry),
+        session: None,
+        path: path.as_deref(),
+        cwd,
+        also: DISPLAY_ENV,
+    };
+    let (terminal, mut output) = Terminal::open(&spec, COLS, ROWS)?;
+    held.unanswered = true;
+    let terminal = held.terminal.insert(terminal);
+    to(tx, Phase::Terminal, |s| {
+        (s.cols, s.rows) = (Some(COLS), Some(ROWS));
+        s.other_ways = other_ways;
+    });
+    let mut printed = Vec::new();
+    let mut tick = tokio::time::interval(PUBLISH_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let repaint = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(repaint);
+    let (mut open, mut repainting) = (true, false);
+    let size = || {
+        let state = tx.borrow();
+        (state.cols.unwrap_or(COLS), state.rows.unwrap_or(ROWS))
+    };
+    let code = loop {
+        tokio::select! {
+            code = terminal.wait() => break code,
+            chunk = output.recv(), if open => match chunk {
+                Some(chunk) => printed.extend(chunk),
+                None => open = false,
+            },
+            _ = tick.tick(), if !printed.is_empty() => publish(&pty.screen, &mut printed),
+            Some((data, asked)) = pty.typed.recv() => {
+                if let Some((cols, rows)) = asked {
+                    let asked = (cols.clamp(2, MAX_COLS), rows.clamp(2, MAX_ROWS));
+                    if asked == size() {
+                        // The kernel signals only a change, and programs compare sizes.
+                        terminal.resize(asked.0, asked.1 - 1);
+                        repaint.as_mut().reset(tokio::time::Instant::now() + REPAINT_AFTER);
+                        repainting = true;
+                    } else {
+                        terminal.resize(asked.0, asked.1);
+                        // Not `to`: that would clear `other_ways`.
+                        tx.send_modify(|s| {
+                            (s.cols, s.rows) = (Some(asked.0), Some(asked.1));
+                            s.version += 1;
+                        });
+                    }
+                }
+                if let Some(data) = data.filter(|d| !d.is_empty()) {
+                    terminal.write(data);
+                }
+            }
+            () = &mut repaint, if repainting => {
+                repainting = false;
+                let (cols, rows) = size();
+                terminal.resize(cols, rows);
+            }
         }
     };
-
-    // From here the task below counts and probes.
-    *unanswered = false;
-    to(tx, Phase::Checking, |_| {});
-    // On a task of its own: an end from outside here must not lose the count or what the probe finds.
-    let (done, folder) = (agent.take(), tmp.take());
-    let (manager, key) = (manager.clone(), key.clone());
-    let row = tokio::spawn(async move {
-        // Before the stop: a turn that starts meanwhile must not reuse a process from before.
-        manager.sign_ins.raise(&key);
-        if let Some(done) = done {
-            done.stop(grace).await;
+    // `wait` killed what was left of its group: the rest of its output is on its way.
+    let rest = async {
+        while let Some(chunk) = output.recv().await {
+            printed.extend(chunk);
         }
-        drop(folder);
-        manager.probe(&key).await
-    })
-    .await
-    .map_err(|_| GONE.to_string())?
-    .map_err(|e| if e == STOPPING { STOPPED } else { GONE }.to_string())?;
-    match (row.state.as_str(), exited) {
-        ("ready", _) => Ok(()),
-        (_, Some(exited)) => Err(exited),
-        ("sign_in", None) => Err("The agent still asks for a sign-in.".into()),
-        _ => Err(row
-            .detail
-            .unwrap_or_else(|| format!("The agent is {}.", row.state))),
+    };
+    let _ = timeout(DRAIN, rest).await;
+    publish(&pty.screen, &mut printed);
+    held.terminal = None;
+    match code {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("The sign-in command ended with code {code}.")),
+        None => Err("The sign-in command was stopped.".into()),
+    }
+}
+
+/// Moves what was printed since the last time to the screen.
+#[cfg(unix)]
+fn publish(screen: &watch::Sender<Screen>, printed: &mut Vec<u8>) {
+    if !printed.is_empty() {
+        screen.send_modify(|s| s.push(printed));
+        printed.clear();
     }
 }
 
@@ -743,21 +1019,27 @@ fn method_id(method: &Value) -> Option<String> {
     id.and_then(Value::as_str).map(str::to_string)
 }
 
-/// The methods a sign-in from here can run: no `type` or `agent`, and no key
-/// asked of us. Those not in `known` (listed only because links can be
-/// shown) first; each group in the agent's order.
+/// The methods a sign-in from here can run: no `type`, `agent`, or on unix
+/// `terminal`, and no key asked of us. Those not in `known` (listed only
+/// because links can be shown) first; each group in the agent's order.
 pub(crate) fn usable(offered: &[Value], known: &[String]) -> Vec<Method> {
     let mut methods: Vec<(bool, Method)> = offered
         .iter()
-        .filter(|m| m.get("type").is_none_or(|t| t.is_null() || t == "agent"))
         .filter(|m| m.pointer("/_meta/api-key").is_none())
         .filter_map(|m| {
+            let login = match m.get("type") {
+                None | Some(Value::Null) => None,
+                Some(t) if t == "agent" => None,
+                Some(t) if t == "terminal" && cfg!(unix) => Some(login_of(m)?),
+                Some(_) => return None,
+            };
             let id = method_id(m).filter(|id| !id.is_empty())?;
             let text = |key: &str| m[key].as_str().map(str::to_string);
             let method = Method {
                 name: text("name").unwrap_or_else(|| id.clone()),
                 description: text("description").unwrap_or_default(),
                 id,
+                login,
             };
             Some((known.contains(&method.id), method))
         })
@@ -765,6 +1047,36 @@ pub(crate) fn usable(offered: &[Value], known: &[String]) -> Vec<Method> {
     // Stable: the agent's order holds within each group.
     methods.sort_by_key(|(known, _)| *known);
     methods.into_iter().map(|(_, m)| m).collect()
+}
+
+/// A terminal method's `args` (absent, or strings) and `env`: absent, a map
+/// of strings (version 1), or a list of `{name, value}` (version 2) where
+/// the last of a name wins. `None` for anything else.
+fn login_of(method: &Value) -> Option<Login> {
+    let args = match method.get("args") {
+        None => vec![],
+        Some(args) => args
+            .as_array()?
+            .iter()
+            .map(|a| a.as_str().map(str::to_string))
+            .collect::<Option<_>>()?,
+    };
+    let env = match method.get("env") {
+        None => BTreeMap::new(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect::<Option<_>>()?,
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|pair| {
+                let text = |key: &str| pair.get(key)?.as_str().map(str::to_string);
+                Some((text("name")?, text("value")?))
+            })
+            .collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
+    Some(Login { args, env })
 }
 
 fn is_web(url: &str) -> bool {
@@ -833,8 +1145,66 @@ mod tests {
         ];
         let methods = usable(&offered, &["login".to_string()]);
         let ids: Vec<&str> = methods.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["device", "login"]);
-        assert_eq!(methods[0].description, "d");
+        if cfg!(unix) {
+            assert_eq!(ids, ["t", "device", "login"]);
+        } else {
+            assert_eq!(ids, ["device", "login"]);
+        }
+        let device = methods.iter().find(|m| m.id == "device").unwrap();
+        assert_eq!(device.description, "d");
+        assert_eq!(device.login, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_methods_carry_their_args_and_env() {
+        let terminal = |id: &str, extra: Value| {
+            let mut method = json!({"id": id, "type": "terminal"});
+            for (key, value) in extra.as_object().unwrap() {
+                method[key] = value.clone();
+            }
+            method
+        };
+        let offered = [
+            terminal("map", json!({"args": ["--login"], "env": {"A": "1"}})),
+            terminal(
+                "list",
+                json!({"env": [{"name": "A", "value": "1"}, {"name": "B", "value": "2"}, {"name": "A", "value": "3"}]}),
+            ),
+            terminal("bare", json!({})),
+            terminal("number", json!({"args": ["--login", 1]})),
+            terminal("string", json!({"env": "A=1"})),
+            terminal("key", json!({"_meta": {"api-key": {}}})),
+        ];
+        let methods = usable(&offered, &[]);
+        let logins: Vec<(&str, Login)> = methods
+            .iter()
+            .map(|m| (m.id.as_str(), m.login.clone().unwrap()))
+            .collect();
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let expected = [
+            (
+                "map",
+                Login {
+                    args: vec!["--login".into()],
+                    env: env(&[("A", "1")]),
+                },
+            ),
+            (
+                "list",
+                Login {
+                    args: vec![],
+                    env: env(&[("A", "3"), ("B", "2")]),
+                },
+            ),
+            ("bare", Login::default()),
+        ];
+        assert_eq!(logins, expected);
     }
 
     #[test]
@@ -857,27 +1227,45 @@ mod tests {
             methods: vec![],
             no_display: false,
             other_ways: false,
+            cols: None,
+            rows: None,
             secret: Some(secret),
         };
         let waiting = Secret {
             url: Some(url.into()),
             message: Some(message.into()),
             code: Some(code.into()),
+            ..Secret::default()
         };
         let failed = Secret {
             message: Some(message.into()),
             ..Secret::default()
         };
-        for state in [state(Phase::Waiting, waiting), state(Phase::Failed, failed)] {
+        let printed = Secret {
+            output: Some("RW50ZXIgdGhlIGtleTo=".into()),
+            output_start: Some(0),
+            ..Secret::default()
+        };
+        let mut terminal = state(Phase::Terminal, printed);
+        (terminal.cols, terminal.rows) = (Some(80), Some(24));
+        for state in [
+            state(Phase::Waiting, waiting),
+            state(Phase::Failed, failed),
+            terminal,
+        ] {
             let value = serde_json::to_value(&state).unwrap();
             let (traced, _) = iii_helpers::observability::redact_and_truncate(&value, None);
-            for secret in ["example.com", "ABCD", "Enter"] {
+            for secret in ["example.com", "ABCD", "Enter", "RW50ZXIg"] {
                 assert!(!traced.contains(secret), "{secret} in {traced}");
             }
             assert!(traced.contains("the-id"), "{traced}");
             let phase = serde_json::to_value(state.state).unwrap();
             assert!(traced.contains(phase.as_str().unwrap()), "{traced}");
         }
+        let input = json!({"id": "the-id", "secret_data": "hunter2", "cols": 80, "rows": 24});
+        let (traced, _) = iii_helpers::observability::redact_and_truncate(&input, None);
+        assert!(!traced.contains("hunter2"), "{traced}");
+        assert!(traced.contains("the-id"), "{traced}");
     }
 
     #[test]
@@ -893,6 +1281,8 @@ mod tests {
                 methods: vec![],
                 no_display: false,
                 other_ways: false,
+                cols: None,
+                rows: None,
                 secret: None,
             });
             let (end, ended) = mpsc::unbounded_channel();
@@ -900,7 +1290,9 @@ mod tests {
                 agent: "a".into(),
                 fingerprint: fingerprint.into(),
                 state,
+                screen: watch::channel(Screen::default()).1,
                 end,
+                input: mpsc::unbounded_channel().0,
                 choice: None,
             };
             sign_ins.records().insert(id.into(), record);
@@ -921,6 +1313,8 @@ mod tests {
             methods: vec![],
             no_display: false,
             other_ways: false,
+            cols: None,
+            rows: None,
             secret: Some(Secret {
                 message: Some("m".into()),
                 ..Secret::default()

@@ -144,8 +144,10 @@ fn advertised(v: Option<&Value>) -> bool {
     v.is_some_and(|v| v != &Value::Bool(false))
 }
 
-/// "Run `<line>` in a terminal" for a terminal sign-in method, or None when
-/// it is not one or its command cannot be shown on one line. Neither the
+/// What to do for a terminal sign-in method: on unix sign in from Settings,
+/// where the app runs it, or run its command; elsewhere only the command.
+/// The command stays named: a chat can be read outside the ADE. None when it
+/// is not one or its command cannot be shown on one line. Neither the
 /// method's `env` nor the entry's is shown: they may hold keys.
 fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<String> {
     if method.get("type").and_then(Value::as_str) != Some("terminal") {
@@ -171,7 +173,11 @@ fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<St
     if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
         return None;
     }
-    let mut text = format!("Run `{line}` in a terminal");
+    let mut text = if cfg!(unix) {
+        format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+    } else {
+        format!("Run `{line}` in a terminal")
+    };
     let description = method
         .get("description")
         .and_then(Value::as_str)
@@ -1082,6 +1088,15 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// What a signed-out agent says of a terminal method that runs `line`.
+    fn run(line: &str) -> String {
+        if cfg!(unix) {
+            format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+        } else {
+            format!("Run `{line}` in a terminal")
+        }
+    }
+
     #[test]
     fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
         let cache = with_methods(json!([
@@ -1092,7 +1107,7 @@ mod tests {
         let args = strings(&["-y", "@example/agent-acp"]);
         assert_eq!(
             cache.sign_in_detail("npx", &args),
-            "Run `npx -y @example/agent-acp --cli auth login --subscription` in a terminal"
+            run("npx -y @example/agent-acp --cli auth login --subscription")
         );
     }
 
@@ -1101,7 +1116,7 @@ mod tests {
         let cache = with_methods(json!([{"id": "t", "type": "terminal", "args": ["it's", ""]}]));
         assert_eq!(
             cache.sign_in_detail("/opt/my agent/acp", &[]),
-            r"Run `'/opt/my agent/acp' 'it'\''s' ''` in a terminal"
+            run(r"'/opt/my agent/acp' 'it'\''s' ''")
         );
     }
 
@@ -1113,16 +1128,19 @@ mod tests {
         };
         assert_eq!(
             method("Run `example /login` in the terminal"),
-            "Run `example-agent-acp --cli` in a terminal (Run `example /login` in the terminal)"
+            format!(
+                "{} (Run `example /login` in the terminal)",
+                run("example-agent-acp --cli")
+            )
         );
-        assert_eq!(method("  "), "Run `example-agent-acp --cli` in a terminal");
+        assert_eq!(method("  "), run("example-agent-acp --cli"));
 
         let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
         let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
         assert_eq!(shown.chars().count(), 200);
         assert_eq!(
             method(&long),
-            format!("Run `example-agent-acp --cli` in a terminal ({shown})")
+            format!("{} ({shown})", run("example-agent-acp --cli"))
         );
     }
 
@@ -1145,7 +1163,8 @@ mod tests {
         }
         // 300 characters is still shown.
         let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
-        assert!(cache.sign_in_detail("fake", &[]).starts_with("Run `fake x"));
+        let shown = run(&format!("fake {}", "x".repeat(295)));
+        assert_eq!(cache.sign_in_detail("fake", &[]), shown);
     }
 
     #[test]
