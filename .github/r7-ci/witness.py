@@ -503,17 +503,22 @@ class Trees:
         inode), then live-new.txt and live.done appear. The RO view must show
         them: no copy of the tree taken at start."""
         step('live-update')
-        ro = self.dirs['ro']
-        with ExitStack() as stack:
-            fd = open_at(stack, ro, 'live.txt', os.O_WRONLY | os.O_TRUNC)
-            write_all(fd, LIVE[1])
-            os.fsync(fd)
-        self.put(ro, 'live-new.txt', secrets.token_bytes(64))
-        self.put(ro, 'live.done', b'')
+        ro, new = self.dirs['ro'], secrets.token_bytes(64)
+        try:
+            with ExitStack() as stack:
+                fd = open_at(stack, ro, 'live.txt', os.O_WRONLY | os.O_TRUNC)
+                write_all(fd, LIVE[1])
+                os.fsync(fd)
+            self.put(ro, 'live-new.txt', new)
+            self.put(ro, 'live.done', b'')
+        except OSError:
+            raise Check('host tree changed') from None
         # Nothing else changed; this is the RO tree the host checks after stop.
+        want = dict(self.before['ro'], **{'live.txt': ('file', sha(LIVE[1])) + self.before['ro']['live.txt'][2:],
+                                          'live-new.txt': ('file', sha(new), 0o600, False),
+                                          'live.done': ('file', sha(b''), 0o600, False)})
         now = host_tree(ro)
-        want = dict(self.before['ro'], **{'live.txt': ('file', sha(LIVE[1])) + self.before['ro']['live.txt'][2:]})
-        require({k: v for k, v in now.items() if k not in ('live-new.txt', 'live.done')} == want, 'host tree changed')
+        require(now == want, 'host tree changed')
         self.before['ro'] = now
 
     def move_out(self, step):
@@ -536,69 +541,92 @@ class Trees:
 
 def unit_processes(parent, me):
     """Every process of the unit's cgroup tree but the verifier, from the
-    kernel's lists: a process that /proc hides is still listed here."""
-    pids = set()
-    for directory, _, files in os.walk(parent):
-        if 'cgroup.procs' in files:
+    kernel's lists: a process that /proc hides is still listed here. None
+    when a part of the tree cannot be read."""
+    pids, todo = set(), [str(parent)]
+    while todo:
+        directory = todo.pop()
+        try:
+            with os.scandir(directory) as entries:
+                todo.extend(e.path for e in entries if e.is_dir(follow_symlinks=False))
             with open(os.path.join(directory, 'cgroup.procs'), encoding='ascii') as f:
                 pids.update(int(word) for word in f.read().split())
+        except FileNotFoundError:
+            continue  # Removed while we read: no process in it.
+        except (OSError, ValueError):
+            return None
     pids.discard(me)
     return sorted(pids)
 
 
-def hold(pid, roots):
-    """How one process still holds a path at or below a root: 'fd', 'cwd',
-    'root' or 'map'; 'hidden' when /proc does not show it; else None. A
-    descriptor of a root itself is allowed (the exact project's, by contract)."""
-    def below(path, at_root):
+def mount_ns():
+    return os.readlink('/proc/self/ns/mnt')
+
+
+def hold(pid, roots, allowed, mine):
+    """How one process still holds a path at or below a root, for each of its
+    live threads: 'mount' (another mount namespace, where paths differ),
+    'fd', 'cwd', 'root' or 'map'; 'hidden' when /proc does not show it; else
+    None. Only the exact project's own descriptor (allowed) is the harness's
+    by contract."""
+    def below(path):
         path = path.removesuffix(' (deleted)')
-        return any(path.startswith(r + '/') or (at_root and path == r) for r in roots)
+        return any(path == r or path.startswith(r + '/') for r in roots)
     try:
-        with open(f'/proc/{pid}/stat', 'rb') as f:
-            if f.read().rpartition(b')')[2].split()[:1] == [b'Z']:
-                return None  # Exited: no files, directories or mappings.
         tasks = os.listdir(f'/proc/{pid}/task')
-    except (FileNotFoundError, ProcessLookupError, PermissionError):
-        return 'hidden'  # Gone (the next listing drops it), or not visible to the verifier.
-    try:
-        for tid in tasks:
-            task = f'/proc/{pid}/task/{tid}'
-            try:
-                for n in os.listdir(task + '/fd'):
-                    try:
-                        if below(os.readlink(f'{task}/fd/{n}'), False):
-                            return 'fd'
-                    except FileNotFoundError:
-                        pass  # Closed while we read.
-                if below(os.readlink(task + '/cwd'), True):
-                    return 'cwd'
-                if below(os.readlink(task + '/root'), True):
-                    return 'root'
-            except FileNotFoundError:
-                pass  # A thread that ended while we read.
-        with open(f'/proc/{pid}/maps', encoding='utf-8', errors='replace') as f:
-            for line in f:
-                fields = line.rstrip('\n').split(None, 5)
-                if len(fields) == 6 and below(fields[5], False):
-                    return 'map'
-    except (FileNotFoundError, ProcessLookupError, PermissionError):
-        return 'hidden'  # Gone (the next listing drops it), or not visible to the verifier.
+    except OSError:
+        return 'hidden'  # Gone (the next listing drops it), or hidden from the verifier.
+    for tid in tasks:
+        task = f'/proc/{pid}/task/{tid}'
+        try:
+            with open(task + '/stat', 'rb') as f:
+                if f.read().rpartition(b')')[2].split()[:1] in ([b'Z'], [b'X']):
+                    continue  # An ended thread holds nothing; a live one may outlive the leader.
+            if os.readlink(task + '/ns/mnt') != mine:
+                return 'mount'
+            for n in os.listdir(task + '/fd'):
+                try:
+                    target = os.readlink(f'{task}/fd/{n}')
+                except FileNotFoundError:
+                    continue  # Closed while we read.
+                if below(target) and target != allowed:
+                    return 'fd'
+            if below(os.readlink(task + '/cwd')):
+                return 'cwd'
+            if below(os.readlink(task + '/root')):
+                return 'root'
+            with open(task + '/maps', encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    fields = line.rstrip('\n').split(None, 5)
+                    if len(fields) == 6 and below(fields[5]):
+                        return 'map'
+        except FileNotFoundError:
+            continue  # The thread ended while we read.
+        except OSError:
+            return 'hidden'
     return None
 
 
-def drained(parent, roots, until):
+def drained(parent, roots, allowed, until):
     """After stop, no other process of the unit (the folder proxy, the exact
     owner, the harness) holds a host file of the run: no descriptor, working
-    or root directory or mapping at or below a root. A short bounded wait."""
+    or root directory or mapping at or below a root, and no process in
+    another mount namespace. A short bounded wait. Evidence against a leak,
+    not proof against a hostile candidate (a descriptor in flight on a
+    socket, for example, is in no table)."""
+    mine = mount_ns()
     end = min(until, time.monotonic() + DRAIN)
     while True:
-        found = [kind for pid in unit_processes(parent, os.getpid()) if (kind := hold(pid, roots))]
+        pids = unit_processes(parent, os.getpid())
+        found = ['hidden'] if pids is None else [k for pid in pids if (k := hold(pid, roots, allowed, mine))]
         if not found:
             return
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
     kind = found[0]
+    if kind == 'mount':
+        raise Check('a process runs in another mount namespace after stop')
     if kind == 'fd':
         raise Check('a process holds a host file open after stop')
     if kind == 'cwd':
@@ -943,7 +971,8 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         # The other processes (folder proxy, exact owner) let go of the files
         # before the host checks.
         step('drain')
-        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []), until)
+        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []),
+                placement[0] if exact else None, until)
         # Nothing the run left behind may change the host files after stop.
         step('unchanged-after-stop')
         for fd, value in kept + [(guard, guard_value)]:

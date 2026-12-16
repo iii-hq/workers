@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import struct
@@ -969,13 +970,13 @@ class Lanes(unittest.TestCase):
             def listed(*pids):
                 (cg / 'owner/cgroup.procs').write_text(''.join(f'{p}\n' for p in (os.getpid(), *pids)))
 
-            def check(message):
+            def check(message, allowed=None):
                 until = time.monotonic() + 10
                 if message is None:
-                    w.drained(cg, [str(tree)], until)
+                    w.drained(cg, [str(tree)], allowed, until)
                 else:
                     with self.assertRaisesRegex(obs.Check, f'^{message}$'):
-                        w.drained(cg, [str(tree)], until)
+                        w.drained(cg, [str(tree)], allowed, until)
             # Python's mmap keeps a copy of the descriptor: map with libc, then close it.
             mapper = ('import ctypes, os, sys, time\n'
                       'libc = ctypes.CDLL(None, use_errno=True)\n'
@@ -985,6 +986,12 @@ class Lanes(unittest.TestCase):
                       'fd = os.open(sys.argv[1], os.O_RDONLY)\n'
                       'assert libc.mmap(None, 4096, 1, 2, fd, 0) not in (None, ctypes.c_void_p(-1).value)\n'
                       'os.close(fd); print(flush=True); time.sleep(30)\n')
+            # The leader ends (SYS_exit), a thread lives on with the file open.
+            leaderless = ('import ctypes, os, sys, threading, time\n'
+                          'f = open(sys.argv[1], "rb")\n'
+                          'threading.Thread(target=time.sleep, args=(30,)).start()\n'
+                          'print(flush=True)\n'
+                          'ctypes.CDLL(None).syscall(%d, 0)\n' % {'x86_64': 60, 'aarch64': 93}[os.uname().machine])
             root = os.open(tree, os.O_RDONLY | os.O_DIRECTORY)
             stack.callback(os.close, root)
             with (tree / 'gone').open('rb') as deleted:
@@ -998,23 +1005,48 @@ class Lanes(unittest.TestCase):
                      'a process holds a host file open after stop'),
                     ('map', lambda: run([sys.executable, '-c', mapper, str(tree / 'a/file')], stdout=subprocess.PIPE),
                      'a process maps a host file after stop'),
-                    # The exact project's descriptor itself is the harness's by contract.
-                    ('the root itself', lambda: run(['sleep', '30'], pass_fds=(root,)), None),
+                    ('no leader', lambda: run([sys.executable, '-c', leaderless, str(tree / 'a/file')],
+                                              stdout=subprocess.PIPE),
+                     'a process holds a host file open after stop'),
+                    # Only the exact project's own descriptor is the harness's, by contract.
+                    ('a root itself', lambda: run(['sleep', '30'], pass_fds=(root,)),
+                     'a process holds a host file open after stop'),
                     ('exits in time', lambda: run(['sleep', '0.2'], cwd=tree / 'a'), None),
                     ('elsewhere', lambda: run(['sleep', '30'], cwd=base), None),
                 ]
                 for label, start, message in cases:
                     with self.subTest(label=label):
                         proc = start()
-                        if label == 'map':
-                            proc.stdout.readline()  # Mapped and closed.
+                        if label in ('map', 'no leader'):
+                            proc.stdout.readline()  # Mapped and closed; or about to end the leader.
+                            time.sleep(0.2)
                         listed(proc.pid)
                         check(message)
                         proc.kill()
                         proc.wait()
-            # A listed process that /proc does not show fails closed.
+                with self.subTest(label='the exact project itself'):
+                    proc = run(['sleep', '30'], pass_fds=(root,))
+                    listed(proc.pid)
+                    check(None, allowed=str(tree))
+                    # A process in another mount namespace shows other paths: it fails.
+                    with patch.object(w, 'mount_ns', return_value='mnt:[0]'):
+                        check('a process runs in another mount namespace after stop', allowed=str(tree))
+                    proc.kill()
+                    proc.wait()
+            # A listed process that /proc does not show fails closed, and so
+            # does a part of the cgroup tree the verifier cannot read.
             listed(2 ** 22 + 1)
             check('a process of the unit could not be inspected')
+            listed()
+            if os.geteuid() != 0:
+                (cg / 'owner/sub').mkdir()
+                (cg / 'owner/sub/cgroup.procs').write_text('')
+                os.chmod(cg / 'owner/sub', 0)
+                try:
+                    check('a process of the unit could not be inspected')
+                finally:
+                    os.chmod(cg / 'owner/sub', 0o700)
+                    shutil.rmtree(cg / 'owner/sub')
             # The verifier itself is never a hold.
             with (tree / 'a/file').open('rb'):
                 os.chdir(tree / 'a')
@@ -1029,7 +1061,8 @@ class Lanes(unittest.TestCase):
         # The other processes (folder proxy, exact owner) let go of the files
         # before the host checks.
         step('drain')
-        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []), until)
+        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []),
+                placement[0] if exact else None, until)
         # Nothing the run left behind may change the host files after stop.
         step('unchanged-after-stop')""", source)
 

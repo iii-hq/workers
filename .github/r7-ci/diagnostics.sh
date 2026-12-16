@@ -44,6 +44,7 @@ r7_failure_label() {
 r7_accept_checks=(
   a-process-has-its-root-in-a-host-folder-after-stop a-process-holds-a-host-file-open-after-stop
   a-process-maps-a-host-file-after-stop a-process-of-the-unit-could-not-be-inspected
+  a-process-runs-in-another-mount-namespace-after-stop
   a-process-works-in-a-host-folder-after-stop
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
