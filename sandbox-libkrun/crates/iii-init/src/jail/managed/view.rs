@@ -308,9 +308,7 @@ impl Stage {
             unmount(&path)?;
             let now = pin(&path)?;
             if mnt(&now)? != mnt(&under)? || identity(&now)? != identity(&under)? {
-                return Err(unsupported(
-                    "stage did not uncover its pinned underlay",
-                ));
+                return Err(unsupported("stage did not uncover its pinned underlay"));
             }
         }
         unmount(&dir)?;
