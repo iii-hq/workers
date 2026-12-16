@@ -8,7 +8,10 @@ use super::{
 use crate::jail::sys;
 use nix::{
     fcntl::{OFlag, OpenHow, ResolveFlag, openat2},
-    sys::statvfs::{FsFlags, fstatvfs},
+    sys::{
+        stat::Mode,
+        statvfs::{FsFlags, fstatvfs},
+    },
 };
 use std::{
     ffi::CString,
@@ -26,11 +29,15 @@ use std::{
 
 pub(super) const FLAGS: libc::c_ulong =
     libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+/// A path-only open. Not std's `custom_flags` with `O_PATH`: musl's
+/// `O_ACCMODE` includes `O_PATH`, so std masks it out there and the call is
+/// a read open (on a FUSE root, an OPENDIR, which the exact-file export
+/// refuses).
+fn path_only(p: &Path, flags: OFlag) -> io::Result<File> {
+    Ok(nix::fcntl::open(p, OFlag::O_PATH | OFlag::O_CLOEXEC | flags, Mode::empty())?.into())
+}
 fn pin(p: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(p)
+    path_only(p, OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY)
 }
 fn identity(f: &File) -> io::Result<(u64, u64)> {
     let m = f.metadata()?;
@@ -44,13 +51,8 @@ fn mnt(f: &File) -> io::Result<u64> {
 }
 // A proc magic link keeps the *old* vfsmount across unshare. Reopen only a
 // trusted staging directory in the cloned namespace; corroborate the held pin.
-// Path-only: a read open of a FUSE root is an OPENDIR, which the exact-file
-// export refuses.
 fn local_dir(fd: RawFd) -> io::Result<File> {
-    let old = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(descriptor(fd))?;
+    let old = path_only(Path::new(&descriptor(fd)), OFlag::O_DIRECTORY)?;
     let name = fs::read_link(descriptor(fd))?;
     let local: File = openat2(
         &File::open("/")?,
@@ -79,44 +81,6 @@ fn unmount(p: &Path) -> io::Result<()> {
 /// The failing step's name in the launcher's one error line.
 pub(super) fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
-}
-/// For a stage root that does not open: what a statfs, a stat and a second
-/// path-only open of the same path say, so one failed start names the
-/// failing FUSE request.
-fn probed(path: &Path, e: io::Error) -> io::Error {
-    let errno = |ok: bool| {
-        if ok {
-            0
-        } else {
-            io::Error::last_os_error().raw_os_error().unwrap_or(-1)
-        }
-    };
-    let c = CString::new(path.as_os_str().as_bytes()).unwrap_or_default();
-    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: a valid C path and writable outputs.
-    let statfs = errno(unsafe { libc::statfs(c.as_ptr(), fs.as_mut_ptr()) } == 0);
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: as above.
-    let stat = errno(unsafe { libc::stat(c.as_ptr(), st.as_mut_ptr()) } == 0);
-    let again = pin(path).err().and_then(|e| e.raw_os_error()).unwrap_or(0);
-    // The same open as a raw syscall, path-only and as a directory read.
-    let raw = |flags: libc::c_int| {
-        // SAFETY: a valid C path; a returned descriptor is closed at once.
-        let fd = unsafe { libc::syscall(libc::SYS_openat, libc::AT_FDCWD, c.as_ptr(), flags, 0) };
-        if fd >= 0 {
-            // SAFETY: the descriptor this call just returned.
-            unsafe { libc::close(fd as RawFd) };
-        }
-        errno(fd >= 0)
-    };
-    let path_only = raw(libc::O_PATH | libc::O_CLOEXEC);
-    let read = raw(libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC);
-    io::Error::new(
-        e.kind(),
-        format!(
-            "{e} (statfs {statfs}, stat {stat}, again {again}, raw O_PATH {path_only}, raw read {read})"
-        ),
-    )
 }
 /// A FUSE mount with every `FLAGS` restriction.
 fn restricted_fuse(f: &File) -> io::Result<bool> {
@@ -216,10 +180,7 @@ impl Stage {
             .into_iter()
             .enumerate()
             .map(|(i, (path, under))| {
-                let root = at(
-                    format_args!("stage {i} root open"),
-                    pin(&path).map_err(|e| probed(&path, e)),
-                )?;
+                let root = at(format_args!("stage {i} root open"), pin(&path))?;
                 at(format_args!("stage {i} root"), verify_root(&root))?;
                 if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
@@ -328,13 +289,7 @@ pub(super) fn leaf(root: &File) -> io::Result<File> {
 /// As the VM guest: the target shows the leaf's inode on a new, restricted
 /// read-only FUSE mount.
 pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path) -> io::Result<()> {
-    let actual = at(
-        "exact file target",
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(dst),
-    )?;
+    let actual = at("exact file target", path_only(dst, OFlag::O_NOFOLLOW))?;
     if !restricted_fuse(&actual)?
         || !actual.metadata()?.is_file()
         || identity(leaf)? != identity(&actual)?
@@ -374,6 +329,34 @@ mod tests {
                 identity(&File::open(d.path()).unwrap()).unwrap()
             );
         }
+    }
+    /// This crate runs on musl, whose `O_ACCMODE` includes `O_PATH`: std's
+    /// `custom_flags` drops it there. The host tests use glibc, so a source
+    /// check stands in for a musl run.
+    #[test]
+    fn no_path_only_open_goes_through_std_custom_flags() {
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut checked = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = fs::read_to_string(&path).unwrap();
+                for call in text.split("custom_flags(").skip(1) {
+                    let args = &call[..call.find(')').unwrap_or(call.len())];
+                    assert!(
+                        !args.contains("O_PATH"),
+                        "{}: custom_flags({args})",
+                        path.display()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 10);
     }
     /// A stage root is never opened for reading: here a directory nobody
     /// may read (unless the tests run with CAP_DAC_OVERRIDE).
