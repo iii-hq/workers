@@ -464,9 +464,10 @@ a PDF or Office answer on the HTTP tier comes back as markdown, as on `fetch`.
 When Chromium fails or its page is no better, you get the HTTP page and a
 `warnings` entry saying why. It takes only `url` and the output options
 `fetch` takes; any other key is ignored, so each tier uses its own timeout and
-no cookies or headers are sent. HTTP errors and timeouts come back as errors,
-as on `fetch`. A call takes at most about 2 minutes: 90 s for HTTP, then one
-30 s Chromium load.
+no cookies or headers are sent. A refused connection or a timeout fails the
+call, as on `fetch`; a 4xx or 5xx answer comes back as a page with its
+`status`. A call takes at most about 2 minutes: 90 s for HTTP, then one 30 s
+Chromium load.
 
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,
