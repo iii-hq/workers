@@ -20,7 +20,7 @@ fn run() -> SealRun {
     }
 }
 
-fn fake(mode: &str) -> std::process::Command {
+pub(super) fn fake(mode: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",

@@ -77,11 +77,14 @@ async fn mixed_admission_matrix() {
     }
 }
 
-/// Needs E's `start_folder_proxy`: folders alone, read-only and writable,
-/// reach the boot child with one stream. Un-ignore at integration.
+/// Folders alone, read-only and writable, reach the boot child with one
+/// stream. The unit tests' `start_folder_proxy` runs the fake proxy; staging
+/// uses the isolated synthetic artifact.
 #[tokio::test]
-#[ignore = "integration: start_folder_proxy (E)"]
 async fn folders_alone_start_one_proxy_and_reach_the_boot_child() {
+    if !isolated("mixed::folders_alone_start_one_proxy_and_reach_the_boot_child") {
+        return;
+    }
     let f = Fixture::new();
     let vms = f.manager();
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {

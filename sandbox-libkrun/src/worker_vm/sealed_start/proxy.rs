@@ -14,13 +14,10 @@
 //!   REVOKE or EOF ─ fd 0 ──────>  finish ops in flight, close every handle
 //!   drain: exit 0 within 5 s      else SIGKILL the group: "not drained"
 //! ```
-#![allow(dead_code)] // TODO(B): call it from the start.
 
 use super::folder::{AdmittedFolder, Health};
 use super::*;
-use crate::folder_proxy::{
-    FDS_PER_MESSAGE, MODE, ProxyRoot, ProxyStart, READY, REVOKE, ROOTS_BYTE,
-};
+use crate::folder_proxy::{FDS_PER_MESSAGE, ProxyRoot, ProxyStart, READY, REVOKE, ROOTS_BYTE};
 use crate::sealed::handoff::packet;
 use crate::sealed::mounts::ObjectIdentity;
 use crate::wire::SealMount;
@@ -62,11 +59,21 @@ impl WorkerVms {
             return Err(boot_error("a folder proxy needs at least one folder"));
         }
         let (admitted, reserved) = self.admit_folders(folders)?;
-        // This exact build, even if the file on disk was replaced (K6).
-        let mut cmd = std::process::Command::new("/proc/self/exe");
-        cmd.arg(MODE);
-        spawn_proxy(cmd, run, admitted, reserved, PROXY_LIMIT).await
+        spawn_proxy(proxy_command(), run, admitted, reserved, PROXY_LIMIT).await
     }
+}
+
+/// This exact build in `__folder-proxy` mode, even if the file on disk was
+/// replaced (K6). The unit tests start the fake proxy instead.
+fn proxy_command() -> std::process::Command {
+    #[cfg(not(test))]
+    {
+        let mut cmd = std::process::Command::new("/proc/self/exe");
+        cmd.arg(crate::folder_proxy::MODE);
+        cmd
+    }
+    #[cfg(test)]
+    tests::fake("ready")
 }
 
 /// Spawns `cmd` as the folder proxy and hands it the run's roots. The child
