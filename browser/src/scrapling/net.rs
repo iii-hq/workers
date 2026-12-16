@@ -374,8 +374,10 @@ async fn fetch_robots(
     let Ok(target) = parse_target(&url) else {
         return Ok(None);
     };
-    if check_target(&target, policy).await.is_err() {
-        return Ok(None);
+    match check_target(&target, policy).await {
+        Ok(_) => {}
+        Err(reject) if reject.code == "dns_failed" => return Err(reject.message),
+        Err(_) => return Ok(None),
     }
     fetch::fetch_page(&url, opts, policy).await.map(Some)
 }
@@ -983,5 +985,10 @@ mod tests {
         };
         let dead = format!("http://127.0.0.1:{port}/robots.txt");
         assert!(fetch_robots(dead, &opts, &allowed).await.is_err());
+
+        // A label over 63 bytes fails the lookup without asking a DNS server.
+        let unresolved = format!("http://{}.invalid/robots.txt", "a".repeat(64));
+        let error = fetch_robots(unresolved, &opts, &refused).await.unwrap_err();
+        assert!(error.contains("dns lookup failed"), "{error}");
     }
 }
