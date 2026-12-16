@@ -8,7 +8,10 @@
 use super::*;
 use crate::sealed::mounts::ObjectIdentity;
 use crate::wire::{SealMount, SealMountKind};
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat, openat2};
+use nix::sys::stat::Mode;
+use nix::sys::statfs::{FsType, MSDOS_SUPER_MAGIC};
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
@@ -141,6 +144,62 @@ pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBu
                 })
         })
     })
+}
+
+/// `linux/magic.h`; nix has no constant for it.
+const EXFAT_SUPER_MAGIC: FsType = FsType(0x2011_BAB0);
+
+/// Rev 3.2: whether a filesystem keeps one identity per object. vfat and
+/// msdos (both `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and do not
+/// keep inode numbers stable, so identity checks fail on them.
+pub(super) fn stable_identities(kind: FsType) -> bool {
+    kind != MSDOS_SUPER_MAGIC && kind != EXFAT_SUPER_MAGIC
+}
+
+/// The identity of `dir` and of each directory above it, walking up with
+/// `..` (mounts are crossed) until `..` is the directory itself.
+pub(super) fn lineage(dir: &File) -> io::Result<Vec<ObjectIdentity>> {
+    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+    let mut chain = vec![identity(dir)?];
+    let mut here = openat(dir, ".", flags, Mode::empty()).map(File::from)?;
+    // A path holds at most PATH_MAX / 2 parts.
+    for _ in 0..libc::PATH_MAX / 2 {
+        let up = openat(&here, "..", flags, Mode::empty()).map(File::from)?;
+        let id = identity(&up)?;
+        if chain.last() == Some(&id) {
+            return Ok(chain);
+        }
+        chain.push(id);
+        here = up;
+    }
+    Err(io::Error::other("no top directory above the folder"))
+}
+
+/// Rev 3.2: the first pair `(outer, inner)` where a writable folder is
+/// equal to or holds another folder of the run; `inner` is `None` for the
+/// exact files' project, whose identity chain is `exact`. Read-only folders
+/// may overlap.
+pub(super) fn writable_overlap(
+    lineages: &[Vec<ObjectIdentity>],
+    writable: &[bool],
+    exact: Option<&[ObjectIdentity]>,
+) -> Option<(usize, Option<usize>)> {
+    let outer: HashMap<_, _> = lineages
+        .iter()
+        .zip(writable)
+        .enumerate()
+        .filter(|(_, (_, rw))| **rw)
+        .map(|(i, (line, _))| (line[0], i))
+        .collect();
+    let holder = |line: &[ObjectIdentity], inner: Option<usize>| {
+        line.iter()
+            .find_map(|id| outer.get(id).copied().filter(|&o| Some(o) != inner))
+    };
+    lineages
+        .iter()
+        .enumerate()
+        .find_map(|(i, line)| Some((holder(line, Some(i))?, Some(i))))
+        .or_else(|| Some((holder(exact?, None)?, None)))
 }
 
 /// One admitted host folder: its pin (`O_PATH | O_DIRECTORY`) and identity.
@@ -342,6 +401,15 @@ impl WorkerVms {
                 }
                 let (pin, identity) =
                     admit_folder(&m.host_path, &policy).map_err(|r| r.error(&m.host_path))?;
+                let kind = nix::sys::statfs::fstatfs(&pin)
+                    .map_err(boot_error)?
+                    .filesystem_type();
+                if !stable_identities(kind) {
+                    return Err(SandboxError::BoundaryUnavailable(format!(
+                        "folder {}: folder filesystem has no stable identities",
+                        m.host_path
+                    )));
+                }
                 if !m.read_only && holds_open_reserved(identity, &policy.reserved_paths) {
                     return Err(SandboxError::BoundaryUnavailable(format!(
                         "folder {}: a writable folder must not contain iii state \
@@ -356,8 +424,40 @@ impl WorkerVms {
                     read_only: m.read_only,
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        self.refuse_writable_overlap(mounts, &folders)?;
         Ok((folders, policy.reserved))
+    }
+
+    /// Rev 3.2: a writable folder must not be equal to or hold another
+    /// grant of the run. Every exact file is a direct child of the exact
+    /// project, so a folder that holds the project holds the files; this
+    /// holds whenever the manager has an exact project.
+    fn refuse_writable_overlap(
+        &self,
+        mounts: &[&SealMount],
+        folders: &[AdmittedFolder],
+    ) -> Result<(), SandboxError> {
+        let lineages = folders
+            .iter()
+            .map(|f| lineage(&f.pin))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(boot_error)?;
+        let exact = self
+            .project_placement
+            .as_ref()
+            .map(lineage)
+            .transpose()
+            .map_err(boot_error)?;
+        let writable: Vec<_> = folders.iter().map(|f| !f.read_only).collect();
+        match writable_overlap(&lineages, &writable, exact.as_deref()) {
+            None => Ok(()),
+            Some((outer, inner)) => Err(SandboxError::BoundaryUnavailable(format!(
+                "folder {}: a writable folder must not contain another grant ({})",
+                mounts[outer].host_path,
+                inner.map_or("the exact files", |i| mounts[i].host_path.as_str())
+            ))),
+        }
     }
 
     /// F12 v2: one run with host folders (any mode, plain host paths) and

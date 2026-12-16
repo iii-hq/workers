@@ -43,7 +43,7 @@ fn an_existing_directory_under_a_root_is_pinned() {
     }
     // A root that holds a reserved object is admitted: the proxy hides it.
     assert!(admit(&h.root, &policy).is_ok());
-    // Overlapping roots are both admitted.
+    // Nested folders pass one by one; `admit_folders` checks a run's overlap.
     assert!(
         admit(&h.root.join("a"), &policy).is_ok() && admit(&h.root.join("a/b"), &policy).is_ok()
     );
@@ -194,6 +194,101 @@ fn an_open_reserved_object_is_found_by_the_identity_of_its_ancestors() {
     // A `.iii` part, the object's own name included, protects it.
     assert!(!holds_open_reserved(root, &[h.root.join(".iii/x")]));
     assert!(!holds_open_reserved(root, &[h.root.join(".iii")]));
+}
+
+/// Rev 3.2: only a writable outer folder refuses an overlap.
+#[test]
+fn a_writable_folder_must_not_contain_another_grant() {
+    let h = host();
+    std::fs::create_dir(h.root.join("c")).unwrap();
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let mount = |p: &str, read_only| SealMount {
+        host_path: h.root.join(p).to_string_lossy().into_owned(),
+        guest_path: format!("/in/{p}"),
+        kind: SealMountKind::Directory,
+        read_only,
+    };
+    let (rw, ro) = (|p| mount(p, false), |p| mount(p, true));
+    let refused = [
+        [rw("a"), ro("a/b")],
+        [ro("a/b"), rw("a")],
+        [rw("a"), rw("a/b")],
+        [rw("a"), ro("a")],
+        [ro("a"), rw("a")],
+        [rw("a"), rw("a")],
+    ];
+    for run in &refused {
+        let error = vms.admit_folders(&[&run[0], &run[1]]).err().unwrap();
+        assert!(
+            matches!(&error, SandboxError::BoundaryUnavailable(m) if m.contains("must not contain another grant")),
+            "{error}"
+        );
+    }
+    let allowed = [
+        [ro("a"), ro("a/b")],
+        [ro("a"), rw("a/b")],
+        [ro("a"), ro("a")],
+        [rw("a"), rw("c")],
+        [ro("a/b"), rw("c")],
+    ];
+    for run in &allowed {
+        assert!(vms.admit_folders(&[&run[0], &run[1]]).is_ok());
+    }
+}
+
+/// Rev 3.2: the exact files are direct children of the exact project, so a
+/// writable folder that holds the project holds an exact file.
+#[test]
+fn a_writable_folder_must_not_contain_an_exact_file() {
+    let h = host();
+    let project = h.root.join("a/b");
+    let pin = |p: &Path| File::open(p).unwrap();
+    let line = |p: &Path| lineage(&pin(p)).unwrap();
+    let (exact, outer) = (line(&project), vec![line(&h.root.join("a"))]);
+    assert_eq!(
+        exact[..3],
+        [id(&project), id(&h.root.join("a")), id(&h.root)]
+    );
+    assert_eq!(exact.last(), Some(&id(Path::new("/"))));
+    assert_eq!(
+        writable_overlap(&outer, &[true], Some(&exact)),
+        Some((0, None))
+    );
+    assert_eq!(writable_overlap(&outer, &[false], Some(&exact)), None);
+    let sibling = vec![line(&h.root.join("state"))];
+    assert_eq!(writable_overlap(&sibling, &[true], Some(&exact)), None);
+    // Through the manager: the writable folder is refused, the read-only one
+    // is admitted.
+    let vms = WorkerVms::new(h.root.join("x/.iii/base"), None, vec![h.root.clone()])
+        .with_exact_placement(pin(&project), project.clone())
+        .unwrap();
+    let mount = |read_only| SealMount {
+        host_path: h.root.join("a").to_string_lossy().into_owned(),
+        guest_path: "/in".into(),
+        kind: SealMountKind::Directory,
+        read_only,
+    };
+    assert!(matches!(
+        vms.admit_folders(&[&mount(false)]),
+        Err(SandboxError::BoundaryUnavailable(_))
+    ));
+    assert!(vms.admit_folders(&[&mount(true)]).is_ok());
+}
+
+#[test]
+fn vfat_msdos_and_exfat_have_no_stable_identities() {
+    use nix::sys::statfs::{EXT4_SUPER_MAGIC, TMPFS_MAGIC};
+    assert!(!stable_identities(MSDOS_SUPER_MAGIC));
+    assert!(!stable_identities(FsType(0x4d44)));
+    assert!(!stable_identities(FsType(0x2011_BAB0)));
+    assert!(stable_identities(EXT4_SUPER_MAGIC));
+    assert!(stable_identities(TMPFS_MAGIC));
+    // The pin of an admitted folder reports its filesystem.
+    let h = host();
+    let kind = nix::sys::statfs::fstatfs(File::open(&h.root).unwrap())
+        .unwrap()
+        .filesystem_type();
+    assert!(stable_identities(kind));
 }
 
 #[test]
