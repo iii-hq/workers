@@ -20,15 +20,19 @@ plan() {
     x86_64:many-files|aarch64:many-files) echo worker_vm::sealed_start::platform_tests::selected_managed_many_files;;
     x86_64:many-folders|aarch64:many-folders) echo worker_vm::sealed_start::platform_tests::selected_managed_many_folders;;
     x86_64:mixed|aarch64:mixed) echo worker_vm::sealed_start::platform_tests::selected_managed_mixed;;
+    # The exact-ro run on an image that worker::build made in a jail (no
+    # KVM), from the host's busybox-static as an offline base image.
+    aarch64:jail-build) echo worker_vm::sealed_start::platform_tests::selected_managed_jail_build;;
     *) return 1;;
   esac
 }
 # One package set for every lane: the product serves FUSE itself (the jail
 # opens /dev/fuse; the VM's views go through the guest kernel), so no fuse3.
+# busybox-static is the jail-build lane's base image (no network there).
 image_packages() {
-  local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve)
+  local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve busybox-static)
   case "$1" in
-    exact-files|exact-ro|exact-rw|tree-ro|tree-rw|big-file|many-files|many-folders|mixed) ;;
+    exact-files|exact-ro|exact-rw|tree-ro|tree-rw|big-file|many-files|many-folders|mixed|jail-build) ;;
     *) return 1;;
   esac
   printf '%s\n' "${packages[@]}"
@@ -168,7 +172,7 @@ install -m 0555 "$base/deps/peer" "$r/infra/peer"
 install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
 install -m 0555 "$base/deps/ns-reference" "$r$neutral"
 stage=device-setup
-# The verifier's deadline is 120 s, or 300 s for big-file and many-files,
+# The verifier's deadline is 120 s, or 300 s for big-file, many-files and jail-build,
 # after the host folders exist. The manager raises its own soft file limit
 # for the exact files (two descriptors each).
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=420s -p LimitNOFILE=1024:524288)

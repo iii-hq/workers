@@ -76,7 +76,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   operation opens the real path again from the pinned root, beneath it, with
   no symlinks, mount crossings or magic links, and checks the object's
   identity. In a folder, symlinks, special files, inner mounts and any `.iii`
-  entry are hidden; hard links read. The worker cannot create links, device
+  entry are hidden; hard links read. Every object shows the worker as its
+  owner (uid and gid 65534 in a VM, 0 in a jail), never the host's owner; a
+  chown to another id is EPERM. The worker cannot create links, device
   files, FIFOs or `.iii` names; set-user-ID and set-group-ID bits are
   cleared; an open for write or an attribute change of a file with more than
   one link is EPERM. Writes are write-through and `fsync` reaches the host.

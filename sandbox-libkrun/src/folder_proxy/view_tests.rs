@@ -227,6 +227,10 @@ fn writable_folders_take_every_change_on_the_host() {
         .unwrap();
     assert_eq!((s.st_size, s.st_mode & 0o7777), (5, 0o600));
     assert_eq!(fs::read(&host).unwrap(), b"hello");
+    // A chown to the reported owner (0 here) changes nothing; another is EPERM.
+    a.st_uid = 0;
+    v.setattr(CTX, e.inode, a, None, SetattrValid::UID).unwrap();
+    a.st_uid = 1000;
     let chown = v.setattr(CTX, e.inode, a, None, SetattrValid::UID);
     assert_eq!(errno(chown), libc::EPERM);
 

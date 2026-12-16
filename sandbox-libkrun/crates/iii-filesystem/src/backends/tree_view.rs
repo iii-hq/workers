@@ -124,6 +124,9 @@ pub struct TreeViewFs {
     shared: Arc<Shared>,
     reader: Option<JoinHandle<()>>,
     folders: u64,
+    /// The uid and gid every object reports: the boundary's worker, never
+    /// the host's owner.
+    owner: (u32, u32),
 }
 
 impl TreeViewFs {
@@ -145,6 +148,7 @@ impl TreeViewFs {
             shared,
             reader: Some(thread),
             folders: 0,
+            owner: (0, 0),
         };
         match view.shared.call(&Request::Hello { version: VERSION }) {
             Ok(Reply::Hello { folders }) => view.folders = folders,
@@ -157,6 +161,14 @@ impl TreeViewFs {
             }
         }
         Ok(view)
+    }
+
+    /// Every object reports `uid` and `gid` as its owner (default 0). A
+    /// guest kernel that checks modes (virtiofs forces `default_permissions`)
+    /// then applies the owner bits to the worker with these ids.
+    pub fn owned_by(mut self, uid: u32, gid: u32) -> Self {
+        self.owner = (uid, gid);
+        self
     }
 
     /// The folder count from `HELLO`.
@@ -192,10 +204,12 @@ fn name(name: &CStr) -> io::Result<Vec<u8>> {
     Ok(name.to_vec())
 }
 
-fn stat(a: &Attr) -> io::Result<stat64> {
-    // SAFETY: stat64 is plain integers; uid and gid stay 0.
+fn stat(a: &Attr, (uid, gid): (u32, u32)) -> io::Result<stat64> {
+    // SAFETY: stat64 is plain integers.
     let mut s: stat64 = unsafe { std::mem::zeroed() };
     s.st_ino = a.node;
+    s.st_uid = uid;
+    s.st_gid = gid;
     s.st_mode = a.mode;
     s.st_nlink = a.nlink as _;
     s.st_size = a.size.try_into().map_err(|_| err(libc::EOVERFLOW))?;
@@ -210,11 +224,11 @@ fn stat(a: &Attr) -> io::Result<stat64> {
     Ok(s)
 }
 
-fn entry(a: &Attr) -> io::Result<Entry> {
+fn entry(a: &Attr, owner: (u32, u32)) -> io::Result<Entry> {
     Ok(Entry {
         inode: a.node,
         generation: 0,
-        attr: stat(a)?,
+        attr: stat(a, owner)?,
         attr_flags: 0,
         attr_timeout: ZERO,
         entry_timeout: ZERO,
@@ -283,7 +297,7 @@ impl DynFileSystem for TreeViewFs {
             parent,
             name: name(n)?,
         })? {
-            Reply::Entry(a) => entry(&a),
+            Reply::Entry(a) => entry(&a, self.owner),
             _ => Err(wrong()),
         }
     }
@@ -304,21 +318,25 @@ impl DynFileSystem for TreeViewFs {
 
     fn getattr(&self, _: Context, node: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
         match self.call(Request::Getattr { node })? {
-            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            Reply::Attr(a) => Ok((stat(&a, self.owner)?, ZERO)),
             _ => Err(wrong()),
         }
     }
 
     fn setattr(
         &self,
-        _: Context,
+        ctx: Context,
         node: u64,
         attr: stat64,
         _: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
         use tree_proto::set;
-        if valid.intersects(SetattrValid::UID | SetattrValid::GID) {
+        // No owner change reaches the host: a chown to the reported owner
+        // changes nothing, any other is EPERM.
+        if valid.contains(SetattrValid::UID) && attr.st_uid != self.owner.0
+            || valid.contains(SetattrValid::GID) && attr.st_gid != self.owner.1
+        {
             return Err(err(libc::EPERM));
         }
         let mut bits = 0;
@@ -334,6 +352,9 @@ impl DynFileSystem for TreeViewFs {
                 bits |= ours;
             }
         }
+        if bits == 0 {
+            return self.getattr(ctx, node, None);
+        }
         let req = Request::Setattr {
             node,
             valid: bits,
@@ -347,7 +368,7 @@ impl DynFileSystem for TreeViewFs {
             mtime: time(attr.st_mtime, attr.st_mtime_nsec),
         };
         match self.call(req)? {
-            Reply::Attr(a) => Ok((stat(&a)?, ZERO)),
+            Reply::Attr(a) => Ok((stat(&a, self.owner)?, ZERO)),
             _ => Err(wrong()),
         }
     }
@@ -388,7 +409,7 @@ impl DynFileSystem for TreeViewFs {
             mode: mode & !umask & 0o7777,
             name: name(n)?,
         })? {
-            Reply::Entry(a) => entry(&a),
+            Reply::Entry(a) => entry(&a, self.owner),
             _ => Err(wrong()),
         }
     }
@@ -474,7 +495,7 @@ impl DynFileSystem for TreeViewFs {
             flags: flags & CREATE_FLAGS,
             name: name(n)?,
         })? {
-            Reply::Created(a, h) => Ok((entry(&a)?, Some(h), OpenOptions::empty())),
+            Reply::Created(a, h) => Ok((entry(&a, self.owner)?, Some(h), OpenOptions::empty())),
             _ => Err(wrong()),
         }
     }

@@ -113,20 +113,31 @@ impl Waiter {
         }
         Ok(())
     }
-    /// A jail's exact files end in order: the boot owner closes the lanes
-    /// only after its drain proof, and a stop revokes only after the
-    /// launcher's unmount receipt. `None` for any other run.
+    /// Exact files end in order only with the trusted boot owner's proof (the
+    /// jail's drain witness), written before it closes its own copy of the
+    /// lanes. The jail: its drain proof, and a stop revokes only after the
+    /// launcher's unmount receipt (`true`). The VM: the same witness, armed
+    /// here and written for the VMM's own exit 0 or a refusal before the VMM;
+    /// a stop revokes at once (`false`).
     pub(super) fn order_exact(
         &self,
         owner: &crate::sealed::exact_file::Owner,
+        scratch: &Path,
+        run: &SealRun,
     ) -> Result<bool, SandboxError> {
-        let Some(drain) = &self.jail_drain else {
-            return Ok(false);
+        let armed;
+        let (witness, ordered) = match &self.jail_drain {
+            Some(drain) => (drain, true),
+            None => {
+                armed = crate::cli::sealed_jail::drain::FilteredDrain::arm(scratch, run)
+                    .map_err(boot_error)?;
+                (&armed, false)
+            }
         };
         owner
-            .end_when(drain.completion().map_err(boot_error)?)
+            .end_when(witness.completion().map_err(boot_error)?)
             .map_err(boot_error)?;
-        Ok(true)
+        Ok(ordered)
     }
 }
 
@@ -889,17 +900,23 @@ time.sleep(float(sys.argv[2]))
         assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
     }
 
-    /// The jail's view ends (and with it the mediated lanes) in every orderly
-    /// end: a worker that exits by itself or an ordered stop. The boot owner
-    /// closes its last lanes only after its drain proof; that is no provider
-    /// loss. A close before the proof (a crashed boot owner) still is one.
-    /// A read-write file has every acknowledged write before the lanes end.
+    /// The view ends (and with it the mediated lanes) in every orderly end:
+    /// the jail's view helper, or the VMM that exits 0. The boot owner closes
+    /// its last copy of the lanes only after its proof (the jail's drain
+    /// witness, on both boundaries); that is no provider loss. A close before
+    /// the proof (a crashed peer or boot owner) still is one. A read-write
+    /// file has every acknowledged write before the lanes end.
     #[tokio::test]
-    async fn exact_lanes_closed_after_the_jail_drain_proof_are_no_provider_loss() {
+    async fn exact_lanes_closed_after_the_boot_owners_proof_are_no_provider_loss() {
         use crate::sealed::exact_file::Client;
         use iii_filesystem::GrantMode::ReadWrite;
         use std::os::unix::fs::{FileExt, PermissionsExt};
-        for proven in [true, false] {
+        for (boundary, proven) in [
+            (SealBoundary::Jail, true),
+            (SealBoundary::Jail, false),
+            (SealBoundary::Vm, true),
+            (SealBoundary::Vm, false),
+        ] {
             let scratch = tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
@@ -911,17 +928,19 @@ time.sleep(float(sys.argv[2]))
             };
             let (process, mut waiter) = Process::new();
             waiter
-                .arm_filtered_jail(SealBoundary::Jail, true, scratch.path(), &run)
+                .arm_filtered_jail(boundary, true, scratch.path(), &run)
                 .unwrap();
-            // The boot owner's side of the ticket.
-            let proof =
-                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let file = tempfile::tempfile().unwrap();
             let slots = vec![(file.try_clone().unwrap(), ReadWrite)];
             let (owner, lanes) = crate::sealed::exact_file::Owner::new([0; 32], slots).unwrap();
-            assert!(waiter.order_exact(&owner).unwrap());
+            // Only the jail's stop waits for the unmount receipt.
+            let ordered = waiter.order_exact(&owner, scratch.path(), &run).unwrap();
+            assert_eq!(ordered, boundary == SealBoundary::Jail);
+            // The boot owner's side of the ticket.
+            let proof =
+                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let owner = Arc::new(owner);
-            process.watch_exact(&owner, true).unwrap();
+            process.watch_exact(&owner, ordered).unwrap();
             // The view's last write, acknowledged before the drain proof.
             let client = tokio::task::spawn_blocking(move || {
                 let client = Client::new([0; 32], lanes, vec![ReadWrite])?;
@@ -949,10 +968,6 @@ time.sleep(float(sys.argv[2]))
             assert_eq!(process.provider_live(), proven);
             let lost = tokio::time::timeout(Duration::from_millis(100), process.provider_lost());
             assert_eq!(lost.await.is_ok(), !proven);
-            // No jail drain (the VM), no ordered end: every close is a loss.
-            let (_, vm) = Process::new();
-            let (other, _lanes) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
-            assert!(!vm.order_exact(&other).unwrap());
         }
     }
 

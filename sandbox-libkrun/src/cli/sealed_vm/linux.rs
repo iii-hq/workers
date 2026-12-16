@@ -38,6 +38,7 @@ mod grant_tests;
 mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
+use crate::cli::sealed_jail::drain::Pending;
 use crate::sealed::{cgroup, root_step};
 use grants::GrantPlan;
 const DEADLINE: Duration = Duration::from_secs(45);
@@ -311,11 +312,80 @@ impl InstalledBackend for Owner {
     }
 }
 
+/// The exact files' end proof (the jail's drain witness), on this trusted
+/// boot owner's own copy of the lanes, taken before any refusal. The proof
+/// is written before that copy closes, and only for a refusal before the
+/// VMM exists (here) or the VMM's own exit 0 (`end_exact`). Nothing the
+/// guest controls holds the witness or this copy. Any other end of the
+/// lanes is a provider loss.
 pub(super) async fn install(
     plan: BootPlan,
     received: ReceivedGrants,
     journal: Arc<SealJournal>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
+    let mut end = match grants::exact_lanes(&received)? {
+        Some(lanes) => {
+            let scratch = plan.workload.scratch.strip_prefix("/");
+            let scratch = pin(
+                &File::open("/")?,
+                scratch.map_err(io::Error::other)?,
+                true,
+                false,
+            )?;
+            Some(Pending::take(&scratch, &plan.run)?.hold(lanes))
+        }
+        None => None,
+    };
+    let result = boot(plan, received, journal, &mut end).await;
+    if result.is_err()
+        && let Some(proof) = end.take()
+    {
+        let _ = proof.finish(Ok(()));
+    }
+    result
+}
+
+/// `proof` and the lanes it holds: the proof only for the VMM's exit 0,
+/// then the lanes close. A signal or a non-zero code writes none.
+fn end_exact(proof: Option<Pending>, vmm: &io::Result<std::process::ExitStatus>) {
+    if let Some(proof) = proof
+        && matches!(vmm, Ok(status) if status.success())
+    {
+        let _ = proof.finish(Ok(()));
+    }
+}
+
+/// The VMM's end, as `Owner::wait` reads it. `kill` stops a VMM that still
+/// runs. The packet relay ends as the VMM exits (its EOF), most often before
+/// the reap: then the VMM's own exit 0 is still an orderly end.
+async fn vmm_end(
+    mut stopped: oneshot::Receiver<()>,
+    mut reaped: tokio::task::JoinHandle<io::Result<()>>,
+    relay: impl Future<Output = io::Result<()>>,
+    kill: impl FnOnce(),
+) -> io::Result<()> {
+    let flat = |r: Result<io::Result<()>, tokio::task::JoinError>| r.map_err(io::Error::other)?;
+    let (result, relay_ended) = tokio::select! {
+        biased;
+        _ = &mut stopped => (Err(io::Error::other("sealed VMM cancelled")), false),
+        r = &mut reaped => return flat(r),
+        r = relay => (r.and(Err(io::Error::other("sealed packet relay ended"))), true),
+    };
+    kill();
+    let reaped = flat(reaped.await);
+    if relay_ended && reaped.is_ok() {
+        return reaped;
+    }
+    result
+}
+
+async fn boot(
+    plan: BootPlan,
+    received: ReceivedGrants,
+    journal: Arc<SealJournal>,
+    end: &mut Option<Pending>,
+) -> io::Result<Box<dyn InstalledBackend>> {
+    prerequisites()?;
     // Before any resource or exec: the root step's VMM copy, or its refusal.
     let helper = root_step::required(root_step::VMM_HELPER, iii_filesystem::init::JAIL_BYTES)?;
     attempting(VmStage::Image);
@@ -510,6 +580,8 @@ pub(super) async fn install(
     attempting(VmStage::ChildExecEnrollment);
     let mut child = cmd.spawn()?;
     drop(cmd);
+    // From here the VMM's own end decides the exact files' proof.
+    let end = end.take();
     let pid = child.id();
     // The waiter doesn't own the child until pidfd_open succeeds, so its pid
     // cannot be reclaimed in between. Reap synchronously on this error path.
@@ -518,7 +590,7 @@ pub(super) async fn install(
     if raw < 0 {
         let e = io::Error::last_os_error();
         let _ = child.kill();
-        let _ = child.wait();
+        end_exact(end, &child.wait());
         return Err(unsupported(format!("sealed VMM requires pidfd_open: {e}")));
     }
     let process = Arc::new(Stop(
@@ -539,7 +611,7 @@ pub(super) async fn install(
     {
         group.kill();
         let _ = child.kill();
-        let _ = child.wait();
+        end_exact(end, &child.wait());
         return Err(unsupported("sealed VMM requires pidfd_send_signal"));
     }
     let enrolled = group.verify(pid);
@@ -547,8 +619,10 @@ pub(super) async fn install(
     let status = child.stdout.take();
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
     // outer future cannot cancel wait(2) or release/remove the cgroup early.
-    let mut reaped = tokio::task::spawn_blocking(move || {
-        let result = child.wait().and_then(|s| {
+    let reaped = tokio::task::spawn_blocking(move || {
+        let status = child.wait();
+        end_exact(end, &status);
+        let result = status.and_then(|s| {
             if s.success() {
                 Ok(())
             } else {
@@ -558,22 +632,11 @@ pub(super) async fn install(
         group.retire()?;
         result
     });
-    let (stop, mut stopped) = oneshot::channel();
+    let (stop, stopped) = oneshot::channel();
     let (finish, done) = oneshot::channel();
     let for_relay = RelayGuard(process.clone());
     tokio::spawn(async move {
-        let result = tokio::select! {
-            biased;
-            _ = &mut stopped => Err(io::Error::other("sealed VMM cancelled")),
-            r = &mut reaped => {
-                let _ = finish.send(r.map_err(io::Error::other).and_then(|v|v));
-                return;
-            }
-            r = relay => r.and(Err(io::Error::other("sealed packet relay ended"))),
-        };
-        drop(for_relay);
-        let _ = reaped.await;
-        let _ = finish.send(result);
+        let _ = finish.send(vmm_end(stopped, reaped, relay, move || drop(for_relay)).await);
     });
     let mut owner = Owner {
         process,
@@ -667,6 +730,200 @@ mod tests {
             hidden: vec![],
         }
     }
+    /// The VM's exact files end in order only with this boot owner's proof
+    /// (the jail's witness): never from the stand-in VMM, which holds the
+    /// lanes and writes on them; only for its own exit 0, never a signal or a
+    /// non-zero code; and always before this owner's copy of the lanes closes.
+    #[test]
+    fn only_the_vmms_exit_0_proves_the_exact_end_before_the_lanes_close() {
+        use crate::cli::sealed_jail::drain::FilteredDrain;
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        /// The witness as the lanes close: a field dropped before them.
+        struct Seen(Box<dyn Fn() -> bool + Send>, Arc<AtomicBool>);
+        impl Drop for Seen {
+            fn drop(&mut self) {
+                self.1.store((self.0)(), SeqCst);
+            }
+        }
+        let run: crate::wire::SealRun = serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
+        )
+        .unwrap();
+        for (vmm, proven) in [
+            ("exit 0", true),
+            ("exit 3", false),
+            ("kill -KILL $$", false),
+        ] {
+            let scratch = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let witness = FilteredDrain::arm(scratch.path(), &run).unwrap();
+            let (owner, (ctrl, bytes)) =
+                crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            owner.end_when(witness.completion().unwrap()).unwrap();
+            let failure = owner.failure_signal();
+            let seen = Arc::new(AtomicBool::new(!proven));
+            let held = (
+                Seen(Box::new(witness.completion().unwrap()), seen.clone()),
+                ctrl.try_clone().unwrap(),
+                bytes.try_clone().unwrap(),
+            );
+            let proof = Pending::take(&File::open(scratch.path()).unwrap(), &run)
+                .unwrap()
+                .hold(held);
+            // The stand-in VMM gets its own lanes (fds 3 and 4), never the
+            // witness, and writes on the control lane before it ends.
+            let (c, b) = (ctrl.as_raw_fd(), bytes.as_raw_fd());
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("printf '\\001' >&3; {vmm}")]);
+            // SAFETY: only async-signal-safe dup2 on descriptors held across spawn.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::dup2(c, 3) < 0 || libc::dup2(b, 4) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let status = cmd.status();
+            drop((ctrl, bytes));
+            assert!(
+                !owner.ended_by_itself(),
+                "{vmm}: the boot owner's copy holds"
+            );
+            end_exact(Some(proof), &status);
+            assert_eq!(
+                seen.load(SeqCst),
+                proven,
+                "{vmm}: the witness as the lanes close"
+            );
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !owner.ended_by_itself() {
+                assert!(std::time::Instant::now() < until, "{vmm}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(*failure.borrow(), !proven, "{vmm}");
+        }
+        // A failed wait is no exit 0 either.
+        let scratch = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let witness = FilteredDrain::arm(scratch.path(), &run).unwrap();
+        let proof = Pending::take(&File::open(scratch.path()).unwrap(), &run).unwrap();
+        end_exact(Some(proof), &Err(io::Error::other("wait")));
+        assert!(!witness.completion().unwrap()());
+    }
+
+    /// A refusal before the VMM (a prerequisite, or here at the latest the
+    /// lower image): `install` writes the proof before its copy of the lanes
+    /// closes, so the manager's owner ends with no loss.
+    #[tokio::test]
+    async fn a_refusal_before_the_vmm_proves_the_exact_end() {
+        use crate::cli::sealed_jail::drain::FilteredDrain;
+        use crate::sealed::{
+            boot_plan::{ExactSlot, Workload},
+            handoff,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let run: crate::wire::SealRun = serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
+        )
+        .unwrap();
+        let slots = vec![ExactSlot {
+            guest_path: "/data/a".into(),
+            read_only: true,
+        }];
+        let generation = handoff::exact::generation(&run, &slots).unwrap();
+        let file = (
+            tempfile::tempfile().unwrap(),
+            iii_filesystem::GrantMode::ReadOnly,
+        );
+        let (owner, channels) =
+            crate::sealed::exact_file::Owner::new(generation, vec![file]).unwrap();
+        let witness = FilteredDrain::arm(scratch.path(), &run).unwrap();
+        owner.end_when(witness.completion().unwrap()).unwrap();
+        let failure = owner.failure_signal();
+        // EFM1, as the boot child gets it; only the boot owner holds the lanes.
+        let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        handoff::exact::send(&tx, &run, &slots, &channels).unwrap();
+        drop(channels);
+        let view = handoff::exact::receive(&rx, &run, slots.clone()).unwrap();
+        let received = ReceivedGrants::Mediated(handoff::MediatedGrants {
+            folders: None,
+            files: Some(view),
+        });
+        let plan = BootPlan {
+            run: run.clone(),
+            selected: SealBoundary::Vm,
+            network: vec![],
+            workload: Workload {
+                scratch: scratch.path().into(),
+                lower: Lower::Directory(scratch.path().into()),
+                workspace: None,
+                argv: vec!["true".into()],
+                workdir: "/".into(),
+                env: Default::default(),
+                memory_mib: 256,
+                vcpus: 1,
+            },
+            hidden_dirs: vec![],
+            folders: vec![],
+            mediated_files: slots,
+        };
+        let journal = Arc::new(SealJournal::new((&run).try_into().unwrap(), 16).unwrap());
+        assert!(install(plan, received, journal).await.is_err());
+        assert!(witness.completion().unwrap()());
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !owner.ended_by_itself() {
+            assert!(std::time::Instant::now() < until);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            !*failure.borrow(),
+            "the refusal closed the lanes before the proof"
+        );
+    }
+
+    /// The relay ends with the VMM: its own exit decides. A stop never is an
+    /// orderly end, and a relay that ends while the VMM runs is killed.
+    #[tokio::test]
+    async fn a_relay_that_ends_with_the_vmm_leaves_its_exit() {
+        for (by, vmm_exit_0, ok) in [
+            ("relay", true, true),
+            ("relay", false, false),
+            ("stop", true, false),
+        ] {
+            let (stop, stopped) = oneshot::channel();
+            let (kill, killed) = std::sync::mpsc::channel();
+            let reaped = tokio::task::spawn_blocking(move || {
+                // The reap comes after the relay's EOF, and after a kill.
+                killed.recv().unwrap();
+                if vmm_exit_0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("sealed VMM failed"))
+                }
+            });
+            let relay = async move {
+                if by == "relay" {
+                    Err(io::ErrorKind::UnexpectedEof.into())
+                } else {
+                    drop(stop);
+                    std::future::pending().await
+                }
+            };
+            let end = vmm_end(stopped, reaped, relay, move || kill.send(()).unwrap()).await;
+            assert_eq!(end.is_ok(), ok, "{by} {vmm_exit_0}");
+        }
+    }
+
     #[test]
     fn setup_frame_cannot_alias_ports_disks_or_stdio() {
         let mut cfg = fixture();

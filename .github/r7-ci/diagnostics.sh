@@ -50,8 +50,9 @@ r7_accept_checks=(
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
   host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
   ineligible-disposable-exact-project ineligible-host-tree invalid-evidence-metadata invalid-evidence-metadata-length
-  invalid-peer-result invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
-  more-than-one-write-after-the-move no-definite-child-exit
+  invalid-peer-result invalid-startup-refusal jail-build-leaf-left-at-placement
+  missing-exact-successful-test missing-expected-boundary-receipt
+  more-than-one-write-after-the-move no-definite-child-exit no-jail-build-before-placement
   no-live-observation-before-stop open-file-limit-below-the-file-cap
   original-processes-or-sealed-leaf-survived-stop outside-tree-changed
   peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
@@ -89,6 +90,7 @@ r7_accept_steps=(
   folders-tree folder-rw folder-ro cross-rename contract-b write-b live-read live-wait live-reread live-new
   held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
   unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree live-update drain
+  build-leaf
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on

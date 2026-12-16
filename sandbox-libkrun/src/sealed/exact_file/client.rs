@@ -26,6 +26,14 @@ struct Wire {
     seq: u64,
 }
 impl Wire {
+    /// A broken client ends both lanes for every copy, not only its own: the
+    /// boot owner's copy (held until its end proof) must not hide the break.
+    fn break_off(self) {
+        for lane in [&self.control, &self.data] {
+            // SAFETY: shutdown only changes the state of a live socket.
+            unsafe { libc::shutdown(lane.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+    }
     /// The owner's hello (`host::HELLO`): every slot's mode. Another
     /// generation is a protocol error; another slot count is no grant of
     /// this view (EACCES).
@@ -175,6 +183,9 @@ impl Client {
         if granted != modes {
             return Err(errno(libc::EACCES));
         }
+        // The owner says nothing more until the first request: anything
+        // queued after its hello, or a hang-up, is no lane.
+        iii_filesystem::require_idle(wire.control.as_raw_fd())?;
         Ok(Self::with(generation, wire, modes))
     }
     /// `count` slots, each in the mode the owner's hello states: the jail's
@@ -238,7 +249,9 @@ impl Slot {
         finish: impl FnOnce(&mut Wire, u64) -> io::Result<T>,
     ) -> io::Result<T> {
         let mut guard = self.client.wire.lock().map_err(|p| {
-            p.into_inner().take();
+            if let Some(wire) = p.into_inner().take() {
+                wire.break_off();
+            }
             errno(libc::EIO)
         })?;
         let wire = guard.as_mut().ok_or_else(|| errno(libc::EIO))?;
@@ -262,7 +275,9 @@ impl Slot {
             }
         })();
         if result.is_err() {
-            guard.take();
+            if let Some(wire) = guard.take() {
+                wire.break_off();
+            }
             return Err(errno(libc::EIO));
         }
         result?

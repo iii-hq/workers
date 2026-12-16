@@ -16,12 +16,12 @@ use crate::InitError;
 use iii_supervisor::{
     env_channel::{ENV_PORT_ENV, ENV_PORT_NAME},
     sealed_gate::{
-        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, decode_argv,
+        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, VM_WORKER_ID,
+        decode_argv,
     },
 };
 
 pub(crate) use mounts::prepare_workspace;
-const VM_WORKER_ID: u32 = 65534;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn refused(reason: &'static str) -> InitError {
