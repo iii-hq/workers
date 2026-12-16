@@ -392,6 +392,36 @@ fn the_confined_proxy_serves_every_rw_op() {
         };
         ok(try_call(v, 4, &req), what);
     }
+    // An existing file: CREATE and OPEN with O_TRUNC, then the read side.
+    let trunc = (libc::O_RDWR | libc::O_TRUNC) as u32;
+    let again = Request::Create {
+        parent: root,
+        mode: 0o644,
+        flags: trunc,
+        name: b"f".to_vec(),
+    };
+    assert!(matches!(
+        ok(try_call(v, 15, &again), "create existing"),
+        Reply::Created(..)
+    ));
+    let open = Request::Open {
+        node: f.node,
+        flags: trunc,
+    };
+    assert!(matches!(
+        ok(try_call(v, 16, &open), "open trunc"),
+        Reply::Handle(_)
+    ));
+    let lookup = Request::Lookup {
+        parent: root,
+        name: b"f".to_vec(),
+    };
+    assert_eq!(entry(try_call(v, 17, &lookup), "lookup"), f.node);
+    ok(
+        try_call(v, 18, &Request::Getattr { node: f.node }),
+        "getattr",
+    );
+    ok(try_call(v, 19, &Request::Statfs { node: root }), "statfs");
     let mkdir = |name: &[u8], parent| Request::Mkdir {
         parent,
         mode: 0o755,
@@ -419,6 +449,15 @@ fn the_confined_proxy_serves_every_rw_op() {
     ok(
         try_call(v, 9, &rename(dir, b"g", dir, b"g2", noreplace)),
         "rename noreplace",
+    );
+    let exchange = tree_proto::RENAME_EXCHANGE;
+    ok(
+        try_call(v, 20, &rename(dir, b"g2", dir, b"e2", exchange)),
+        "rename exchange",
+    );
+    ok(
+        try_call(v, 21, &rename(dir, b"e2", dir, b"g2", exchange)),
+        "rename exchange back",
     );
     let Reply::Handle(dh) = ok(try_call(v, 10, &Request::Opendir { node: dir }), "opendir") else {
         panic!()
