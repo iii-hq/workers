@@ -111,7 +111,9 @@ process starts.
   the host modes, and every write in it is EROFS. The worker
   cannot create links, device files, FIFOs or `.iii` names; a new file or
   folder never gets set-user-ID or set-group-ID bits, and a chmod that sets
-  one is EPERM. A file with more than one hard link reads,
+  one is EPERM. A writable folder grant lets the worker change the mode and
+  times of every object in it, its root included; set-ID additions and owner
+  changes are refused. A file with more than one hard link reads,
   but an open for write or an attribute change of it is EPERM. Writes are
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
