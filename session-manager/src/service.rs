@@ -60,11 +60,12 @@ use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
-use crate::search::{self as text_search, SearchDoc, Tier};
-use crate::store::SessionStore;
+use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
-    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
-    SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches, validate_harness_id,
+    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
+    validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -110,9 +111,101 @@ impl Clock for SystemClock {
     }
 }
 
-/// A session's search text, keyed by what it was built from: the session's
-/// `(updated_at, message_count)` and this instance's write generation for it.
-type CachedSearchDoc = ((i64, u64), u64, Arc<SearchDoc>);
+/// One session's search text in [`SearchCache`], with what it was built
+/// from: the session's `(updated_at, message_count)` and this instance's
+/// write generation for it.
+struct CachedSearchDoc {
+    stamp: (i64, u64),
+    generation: u64,
+    doc: Arc<SearchDoc>,
+    bytes: u64,
+    /// [`SearchCache::clock`] at the last use; the smallest goes first.
+    used: u64,
+}
+
+/// `session::search`'s per-session text, bounded by `search_cache_mb`.
+/// Past it the least recently searched sessions are dropped and rebuilt
+/// from their transcripts when next searched. The doc just built always
+/// stays, so one session larger than the cap is still searchable.
+#[derive(Default)]
+struct SearchCache {
+    docs: HashMap<String, CachedSearchDoc>,
+    bytes: u64,
+    clock: u64,
+}
+
+impl SearchCache {
+    /// The cached doc, if it was built from this stamp and generation.
+    fn get(
+        &mut self,
+        session_id: &str,
+        stamp: (i64, u64),
+        generation: u64,
+    ) -> Option<Arc<SearchDoc>> {
+        self.clock += 1;
+        let cached = self.docs.get_mut(session_id)?;
+        if cached.stamp != stamp || cached.generation != generation {
+            return None;
+        }
+        cached.used = self.clock;
+        Some(cached.doc.clone())
+    }
+
+    fn insert(
+        &mut self,
+        session_id: &str,
+        stamp: (i64, u64),
+        generation: u64,
+        doc: Arc<SearchDoc>,
+        cap: u64,
+    ) {
+        self.clock += 1;
+        let bytes = doc.heap_bytes();
+        let cached = CachedSearchDoc {
+            stamp,
+            generation,
+            doc,
+            bytes,
+            used: self.clock,
+        };
+        if let Some(old) = self.docs.insert(session_id.to_string(), cached) {
+            self.bytes -= old.bytes;
+        }
+        self.bytes += bytes;
+        self.trim(cap);
+    }
+
+    /// Drop the least recently used docs until `cap` holds, never the most
+    /// recently used one (the doc just built or searched). Run on every
+    /// insert and after every search pass, so a lowered cap applies on the
+    /// next search even when every doc was a cache hit.
+    fn trim(&mut self, cap: u64) {
+        // ponytail: linear scan per eviction, fine for thousands of sessions.
+        while self.bytes > cap && self.docs.len() > 1 {
+            let victim = self
+                .docs
+                .iter()
+                .min_by_key(|(_, cached)| cached.used)
+                .map(|(id, _)| id.clone())
+                .expect("more than one doc is cached");
+            let gone = self.docs.remove(&victim).expect("victim is cached");
+            self.bytes -= gone.bytes;
+        }
+    }
+
+    /// Keep only the sessions `keep` accepts.
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let mut dropped = 0;
+        self.docs.retain(|id, cached| {
+            let kept = keep(id);
+            if !kept {
+                dropped += cached.bytes;
+            }
+            kept
+        });
+        self.bytes -= dropped;
+    }
+}
 
 /// Bumps a session's search generation when dropped, so every exit from a
 /// transcript write (success or error, after any partial write) leaves the
@@ -159,7 +252,7 @@ pub struct SessionService {
     /// `session::search`'s per-session text, keyed by session id and
     /// stamped with the `(updated_at, message_count)` it was built from: a
     /// search re-reads only the sessions that changed since the last one.
-    search_docs: Mutex<HashMap<String, CachedSearchDoc>>,
+    search_docs: Mutex<SearchCache>,
     /// Per-session count of transcript writes on this instance. The stamp
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
@@ -201,7 +294,7 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
-            search_docs: Mutex::new(HashMap::new()),
+            search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
     }
@@ -389,9 +482,12 @@ impl SessionService {
 
         let by_id: HashMap<&str, &SessionMeta> =
             all.iter().map(|m| (m.session_id.as_str(), m)).collect();
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        let mut built = false;
         let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
         for meta in metas {
-            let doc = self.search_doc(meta).await?;
+            let (doc, rebuilt) = self.search_doc(meta, cache_cap).await?;
+            built |= rebuilt;
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
                 None => text_search::match_doc(&query, &meta.title, &doc),
@@ -426,11 +522,22 @@ impl SessionService {
             ));
         }
         // Forget sessions that are gone, so a deleted chat's text does not
-        // linger in memory.
-        self.search_docs
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .retain(|id, _| all_ids.contains(id.as_str()));
+        // linger in memory, and apply a cap lowered since the docs were
+        // cached (a pass of cache hits inserts nothing).
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        {
+            let mut docs = self
+                .search_docs
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            docs.retain(|id| all_ids.contains(id));
+            docs.trim(cache_cap);
+        }
+        if built {
+            // Building text read whole transcripts: hand the memory that
+            // reading freed back to the OS instead of keeping it.
+            crate::memory::release_free_memory();
+        }
         hits.sort_by(|(a_tier, a), (b_tier, b)| {
             a_tier
                 .cmp(b_tier)
@@ -444,29 +551,67 @@ impl SessionService {
     }
 
     /// The searchable text of one session, rebuilt only when the session
-    /// changed since it was last read.
-    async fn search_doc(&self, meta: &SessionMeta) -> Result<Arc<SearchDoc>, SessionError> {
+    /// changed since it was last read or the cache dropped it; `true` with
+    /// it when it was built now. Building reads the transcript a chunk at a
+    /// time (see [`Self::for_each_entry`]), so it never holds a whole large
+    /// session's bodies at once.
+    async fn search_doc(
+        &self,
+        meta: &SessionMeta,
+        cache_cap: u64,
+    ) -> Result<(Arc<SearchDoc>, bool), SessionError> {
         let stamp = (meta.updated_at, meta.message_count);
         // Read before the entries: a write that lands while they load bumps
         // past this value, so the doc built from them is never reused.
         let generation = self.search_generation(&meta.session_id);
-        if let Some((cached, cached_generation, doc)) = self
+        if let Some(doc) = self
             .search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .get(&meta.session_id)
-            && *cached == stamp
-            && *cached_generation == generation
+            .get(&meta.session_id, stamp, generation)
         {
-            return Ok(doc.clone());
+            return Ok((doc, false));
         }
-        let entries = self.store.list_entries(&meta.session_id).await?;
-        let doc = Arc::new(SearchDoc::from_entries(&entries));
+        let ids: Vec<(String, u64)> = self
+            .store
+            .list_entry_summaries(&meta.session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect();
+        let mut builder = SearchDocBuilder::default();
+        self.for_each_entry(&meta.session_id, &ids, |entry| {
+            builder.add(&entry);
+            true
+        })
+        .await?;
+        let doc = Arc::new(builder.finish());
         self.search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .insert(meta.session_id.clone(), (stamp, generation, doc.clone()));
-        Ok(doc)
+            .insert(&meta.session_id, stamp, generation, doc.clone(), cache_cap);
+        Ok((doc, true))
+    }
+
+    /// Read the entries `ids` names, in that order, a chunk at a time (as
+    /// the store reads best; see `SessionStore::entry_read_chunk_bytes`), handing
+    /// each to `f` until it returns `false`. A pass over a whole session
+    /// then holds one chunk of bodies, not the session. Entries deleted
+    /// meanwhile are skipped.
+    async fn for_each_entry(
+        &self,
+        session_id: &str,
+        ids: &[(String, u64)],
+        mut f: impl FnMut(SessionEntry) -> bool + Send,
+    ) -> Result<(), SessionError> {
+        for chunk in size_chunks(ids, self.store.entry_read_chunk_bytes()) {
+            for entry in self.store.get_entries(session_id, &chunk).await? {
+                if !f(entry) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn search_generation(&self, session_id: &str) -> u64 {
@@ -476,6 +621,24 @@ impl SessionService {
             .get(session_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The full entries of `wanted` (summaries off a path), in that order:
+    /// the readers walk the path over summaries and read only the page
+    /// they return. `None` when an entry the path named is gone (a delete
+    /// raced this read): the reader then chooses its page again, from
+    /// summaries that no longer hold it.
+    async fn read_page(
+        &self,
+        session_id: &str,
+        wanted: &[&EntrySummary],
+    ) -> Result<Option<Vec<SessionEntry>>, SessionError> {
+        if wanted.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let ids: Vec<String> = wanted.iter().map(|e| e.id.to_string()).collect();
+        let entries = self.store.get_entries(session_id, &ids).await?;
+        Ok((entries.len() == ids.len()).then_some(entries))
     }
 
     /// Declare right after taking the session lock in every method that
@@ -1006,8 +1169,11 @@ impl SessionService {
             return Ok((DeleteResponse { deleted: false }, vec![]));
         };
 
-        self.store.delete_entries(&req.session_id).await?;
+        // The leaf goes first: the readers do not take the session lock, and
+        // one landing between the two steps then sees no transcript rather
+        // than a leaf whose entries are gone.
         self.store.delete_active_leaf(&req.session_id).await?;
+        self.store.delete_entries(&req.session_id).await?;
         self.store.delete_attachments(&req.session_id).await?;
         self.store.delete_meta(&req.session_id).await?;
 
@@ -1337,6 +1503,8 @@ impl SessionService {
             )));
         }
         if let Some(new_details) = req.details {
+            let new_details = RawJson::from_value(&new_details)
+                .map_err(|e| SessionError::InvalidRequest(format!("`details`: {e}")))?;
             match message.as_mut() {
                 AgentMessage::FunctionResult { details, .. } => *details = new_details,
                 AgentMessage::Custom { details, .. } => *details = Some(new_details),
@@ -1393,9 +1561,24 @@ impl SessionService {
 
     pub async fn messages(&self, req: MessagesRequest) -> ServiceResult<MessagesResponse> {
         self.meta_or_not_found(&req.session_id).await?;
+        for _ in 1..PAGE_ATTEMPTS {
+            if let Some(response) = self.messages_attempt(&req).await? {
+                return Ok((response, vec![]));
+            }
+        }
+        match self.messages_attempt(&req).await? {
+            Some(response) => Ok((response, vec![])),
+            None => Err(page_raced(&req.session_id)),
+        }
+    }
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
+    /// One [`Self::messages`] read; `None` when a delete raced its page.
+    async fn messages_attempt(
+        &self,
+        req: &MessagesRequest,
+    ) -> Result<Option<MessagesResponse>, SessionError> {
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
 
         let leaf = match &req.from_entry_id {
             Some(from) => {
@@ -1411,34 +1594,30 @@ impl SessionService {
         };
 
         let Some(leaf) = leaf else {
-            return Ok((
-                MessagesResponse {
-                    messages: vec![],
-                    next_cursor: None,
-                },
-                vec![],
-            ));
+            return Ok(Some(MessagesResponse {
+                messages: vec![],
+                next_cursor: None,
+            }));
         };
 
         let path = active_path(&by_id, &leaf)?;
 
         let include_custom = req.include_custom.unwrap_or(false);
-        let filtered: Vec<&SessionEntry> = path
+        let filtered: Vec<&EntrySummary> = path
             .into_iter()
-            .filter(|entry| match entry {
-                SessionEntry::Message { message, .. } => match &req.roles {
-                    Some(roles) => roles.contains(&message.role()),
+            .filter(|entry| match (&entry.role, &entry.custom_type) {
+                (Some(role), _) => match &req.roles {
+                    Some(roles) => roles.contains(role),
                     None => true,
                 },
                 // A `roles` filter is an explicit narrowing to message
                 // roles, so it also drops custom entries.
-                SessionEntry::Custom { custom_type, .. } => {
+                (None, custom_type) => {
                     include_custom
                         && req.roles.is_none()
-                        && req
-                            .custom_types
-                            .as_ref()
-                            .is_none_or(|types| types.contains(custom_type))
+                        && req.custom_types.as_ref().is_none_or(|types| {
+                            custom_type.as_ref().is_some_and(|t| types.contains(t))
+                        })
                 }
             })
             .collect();
@@ -1450,14 +1629,15 @@ impl SessionService {
             None => match &req.after_entry_id {
                 None => 0,
                 Some(after) => {
-                    let position = filtered
-                        .iter()
-                        .position(|e| e.id() == after.as_str())
-                        .ok_or_else(|| {
-                            SessionError::InvalidCursor(format!(
-                                "after_entry_id {after} is not on the requested path"
-                            ))
-                        })?;
+                    let position =
+                        filtered
+                            .iter()
+                            .position(|e| *e.id == **after)
+                            .ok_or_else(|| {
+                                SessionError::InvalidCursor(format!(
+                                    "after_entry_id {after} is not on the requested path"
+                                ))
+                            })?;
                     position + 1
                 }
             },
@@ -1465,7 +1645,7 @@ impl SessionService {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
                 let position = filtered
                     .iter()
-                    .position(|e| e.id() == cursor.id)
+                    .position(|e| *e.id == *cursor.id)
                     .ok_or_else(|| {
                         SessionError::InvalidCursor(format!(
                             "cursor entry {} is not on the requested path",
@@ -1478,7 +1658,12 @@ impl SessionService {
 
         let limit = self.clamp_limit(req.limit).await;
         let end = (start + limit).min(filtered.len());
-        let page = &filtered[start..end];
+        let Some(page) = self
+            .read_page(&req.session_id, &filtered[start..end])
+            .await?
+        else {
+            return Ok(None);
+        };
         let next_cursor = if end < filtered.len() {
             page.last().map(|e| {
                 encode_cursor(&MessagesCursor {
@@ -1534,13 +1719,10 @@ impl SessionService {
             })
             .collect();
 
-        Ok((
-            MessagesResponse {
-                messages: items,
-                next_cursor,
-            },
-            vec![],
-        ))
+        Ok(Some(MessagesResponse {
+            messages: items,
+            next_cursor,
+        }))
     }
 
     pub async fn get_message(
@@ -1569,71 +1751,109 @@ impl SessionService {
         req: MessagesTailRequest,
     ) -> Result<MessagesTailResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
-        let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
-            return Ok(MessagesTailResponse {
-                messages: vec![],
-                has_more: false,
-                oldest_entry_id: None,
-            });
-        };
-        // Custom entries default to included here: a transcript reader wants
-        // compaction markers and wake records in place, and dropping them
-        // after blocking would leave a page whose blocks no longer match
-        // what the caller sees.
-        let include_custom = req.include_custom.unwrap_or(true);
-        let path: Vec<&SessionEntry> = active_path(&by_id, &leaf)?
-            .into_iter()
-            .filter(|e| include_custom || e.is_message())
-            .collect();
-        let blocks = pagination::activity_blocks(&path);
-
-        // Both anchors name an entry the caller already holds, so "not on
-        // the path" means the path changed under it (fork, leaf switch):
-        // the same signal `session::messages` gives, so callers share one
-        // reload-from-the-top fallback.
-        let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
-            let idx = path
-                .iter()
-                .position(|e| e.id() == entry_id)
-                .ok_or_else(|| {
-                    SessionError::InvalidCursor(format!(
-                        "{what} {entry_id} is not on the active path"
-                    ))
-                })?;
-            Ok(pagination::block_index_of(&blocks, idx).expect("every path index lies in a block"))
-        };
-
-        let end = match &req.before_entry_id {
-            Some(id) => block_of(id, "before_entry_id")?,
-            None => blocks.len(),
-        };
-        let limit = self.clamp_limit(req.limit).await;
-        let mut start = end.saturating_sub(limit);
-        if let Some(until) = &req.until_entry_id {
-            // Only ever widens the page: a target inside or newer than the
-            // page is already covered.
-            start = start.min(block_of(until, "until_entry_id")?);
-        }
-
-        let elide_images = !req.include_image_data.unwrap_or(true);
-        let mut messages = Vec::new();
-        for block in &blocks[start..end] {
-            let run = &path[block.start..block.end];
-            let kept = match block.kind {
-                BlockKind::ActivityRun => pagination::kept_in_collapsed_run(run),
-                BlockKind::Single => vec![true; run.len()],
+        // The page is chosen from summaries, then its bodies are read. An
+        // update in between (a streamed reply gaining or losing its function
+        // calls) can change which entries form an activity run, and with it
+        // the page's blocks and boundaries: such a read starts over from the
+        // summaries. If entries keep changing, the last attempt keeps every
+        // entry whole rather than collapse one by a stale classification.
+        const ATTEMPTS: usize = 3;
+        for attempt in 1..=ATTEMPTS {
+            let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+            let by_id: HashMap<&str, &EntrySummary> =
+                summaries.iter().map(|e| (&*e.id, e)).collect();
+            let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
+                return Ok(MessagesTailResponse {
+                    messages: vec![],
+                    has_more: false,
+                    oldest_entry_id: None,
+                });
             };
-            for (entry, keep) in run.iter().zip(kept) {
-                messages.push(tail_item(entry, !keep, elide_images));
+            // Custom entries default to included here: a transcript reader wants
+            // compaction markers and wake records in place, and dropping them
+            // after blocking would leave a page whose blocks no longer match
+            // what the caller sees.
+            let include_custom = req.include_custom.unwrap_or(true);
+            let path: Vec<&EntrySummary> = active_path(&by_id, &leaf)?
+                .into_iter()
+                .filter(|e| include_custom || e.is_message())
+                .collect();
+            let members: Vec<bool> = path.iter().map(|e| e.run_member).collect();
+            let blocks = pagination::blocks_of(&members);
+
+            // Both anchors name an entry the caller already holds, so "not on
+            // the path" means the path changed under it (fork, leaf switch):
+            // the same signal `session::messages` gives, so callers share one
+            // reload-from-the-top fallback.
+            let block_of = |entry_id: &str, what: &str| -> Result<usize, SessionError> {
+                let idx = path
+                    .iter()
+                    .position(|e| &*e.id == entry_id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidCursor(format!(
+                            "{what} {entry_id} is not on the active path"
+                        ))
+                    })?;
+                Ok(pagination::block_index_of(&blocks, idx)
+                    .expect("every path index lies in a block"))
+            };
+
+            let end = match &req.before_entry_id {
+                Some(id) => block_of(id, "before_entry_id")?,
+                None => blocks.len(),
+            };
+            let limit = self.clamp_limit(req.limit).await;
+            let mut start = end.saturating_sub(limit);
+            if let Some(until) = &req.until_entry_id {
+                // Only ever widens the page: a target inside or newer than the
+                // page is already covered.
+                start = start.min(block_of(until, "until_entry_id")?);
             }
+
+            let elide_images = !req.include_image_data.unwrap_or(true);
+            let page_start = blocks.get(start).map_or(0, |b| b.start);
+            let page_end = blocks.get(end.wrapping_sub(1)).map_or(0, |b| b.end);
+            let page = if start < end {
+                match self
+                    .read_page(&req.session_id, &path[page_start..page_end])
+                    .await?
+                {
+                    Some(page) => page,
+                    None if attempt < ATTEMPTS => continue,
+                    None => return Err(page_raced(&req.session_id)),
+                }
+            } else {
+                Vec::new()
+            };
+            let consistent = page
+                .iter()
+                .zip(&path[page_start..page_end])
+                .all(|(entry, summary)| pagination::is_run_member(entry) == summary.run_member);
+            if !consistent && attempt < ATTEMPTS {
+                continue;
+            }
+            let mut messages = Vec::new();
+            for block in &blocks[start..end] {
+                let run: Vec<&SessionEntry> = page
+                    [block.start - page_start..block.end - page_start]
+                    .iter()
+                    .collect();
+                let run = run.as_slice();
+                let kept = match block.kind {
+                    BlockKind::ActivityRun if consistent => pagination::kept_in_collapsed_run(run),
+                    _ => vec![true; run.len()],
+                };
+                for (entry, keep) in run.iter().zip(kept) {
+                    messages.push(tail_item(entry, !keep, elide_images));
+                }
+            }
+            return Ok(MessagesTailResponse {
+                has_more: start > 0,
+                oldest_entry_id: messages.first().map(|m| m.entry_id.clone()),
+                messages,
+            });
         }
-        Ok(MessagesTailResponse {
-            has_more: start > 0,
-            oldest_entry_id: messages.first().map(|m| m.entry_id.clone()),
-            messages,
-        })
+        unreachable!("the last attempt always returns")
     }
 
     pub async fn messages_range(
@@ -1641,9 +1861,24 @@ impl SessionService {
         req: MessagesRangeRequest,
     ) -> Result<MessagesRangeResponse, SessionError> {
         self.meta_or_not_found(&req.session_id).await?;
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
-        let path: Vec<&SessionEntry> = match self.store.get_active_leaf(&req.session_id).await? {
+        for _ in 1..PAGE_ATTEMPTS {
+            if let Some(response) = self.messages_range_attempt(&req).await? {
+                return Ok(response);
+            }
+        }
+        self.messages_range_attempt(&req)
+            .await?
+            .ok_or_else(|| page_raced(&req.session_id))
+    }
+
+    /// One [`Self::messages_range`] read; `None` when a delete raced its page.
+    async fn messages_range_attempt(
+        &self,
+        req: &MessagesRangeRequest,
+    ) -> Result<Option<MessagesRangeResponse>, SessionError> {
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
+        let path: Vec<&EntrySummary> = match self.store.get_active_leaf(&req.session_id).await? {
             Some(leaf) => active_path(&by_id, &leaf)?,
             None => Vec::new(),
         };
@@ -1657,7 +1892,7 @@ impl SessionService {
                     req.session_id
                 )));
             }
-            path.iter().position(|e| e.id() == entry_id).ok_or_else(|| {
+            path.iter().position(|e| &*e.id == entry_id).ok_or_else(|| {
                 SessionError::InvalidCursor(format!("entry {entry_id} is not on the active path"))
             })
         };
@@ -1696,7 +1931,7 @@ impl SessionService {
                 let cursor: MessagesCursor = decode_cursor(raw)?;
                 let pos = selected
                     .iter()
-                    .position(|&i| path[i].id() == cursor.id)
+                    .position(|&i| *path[i].id == *cursor.id)
                     .ok_or_else(|| {
                         SessionError::InvalidCursor(format!(
                             "cursor entry {} is not in the selection",
@@ -1709,9 +1944,13 @@ impl SessionService {
         let limit = self.clamp_limit(req.limit).await;
         let end = (start + limit).min(selected.len());
         let elide_images = !req.include_image_data.unwrap_or(true);
-        let messages: Vec<TailItem> = selected[start..end]
+        let wanted: Vec<&EntrySummary> = selected[start..end].iter().map(|&i| path[i]).collect();
+        let Some(page) = self.read_page(&req.session_id, &wanted).await? else {
+            return Ok(None);
+        };
+        let messages: Vec<TailItem> = page
             .iter()
-            .map(|&i| tail_item(path[i], false, elide_images))
+            .map(|entry| tail_item(entry, false, elide_images))
             .collect();
         let next_cursor = if end < selected.len() {
             messages.last().map(|m| {
@@ -1722,10 +1961,10 @@ impl SessionService {
         } else {
             None
         };
-        Ok(MessagesRangeResponse {
+        Ok(Some(MessagesRangeResponse {
             messages,
             next_cursor,
-        })
+        }))
     }
 
     // -----------------------------------------------------------------
@@ -1817,18 +2056,34 @@ impl SessionService {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let holder = entries.iter().find(|entry| match entry {
-            SessionEntry::Message { message, .. } => {
-                ContentBlock::attachment_ids(message.content()).contains(&req.attachment_id)
+        // In id order, a chunk at a time: the first holder by id, as before.
+        let mut ids: Vec<(String, u64)> = self
+            .store
+            .list_entry_summaries(&req.session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect();
+        ids.sort_unstable();
+        let mut holder: Option<String> = None;
+        self.for_each_entry(&req.session_id, &ids, |entry| {
+            let holds = match &entry {
+                SessionEntry::Message { message, .. } => {
+                    ContentBlock::attachment_ids(message.content()).contains(&req.attachment_id)
+                }
+                SessionEntry::Custom { .. } => false,
+            };
+            if holds {
+                holder = Some(entry.id().to_string());
             }
-            SessionEntry::Custom { .. } => false,
-        });
-        if let Some(entry) = holder {
+            !holds
+        })
+        .await?;
+        crate::memory::release_free_memory();
+        if let Some(entry_id) = holder {
             return Err(SessionError::AttachmentInUse(format!(
-                "attachment {} is referenced by entry {}",
-                req.attachment_id,
-                entry.id()
+                "attachment {} is referenced by entry {entry_id}",
+                req.attachment_id
             )));
         }
 
@@ -1933,9 +2188,13 @@ impl SessionService {
     pub async fn fork(&self, req: ForkRequest) -> ServiceResult<ForkResponse> {
         let _guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
+        // Writing the copy must not evict the source from the store's cache:
+        // every chunk would then read it from disk again.
+        let _pin = PinnedSession::new(self.store.as_ref(), &req.session_id);
 
-        let entries = self.store.list_entries(&req.session_id).await?;
-        let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|e| (e.id(), e)).collect();
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        let by_id: HashMap<&str, &EntrySummary> =
+            summaries.iter().map(|e| (e.id.as_ref(), e)).collect();
         if !by_id.contains_key(req.entry_id.as_str()) {
             return Err(SessionError::EntryNotFound(format!(
                 "entry {} does not exist in session {}",
@@ -1953,66 +2212,39 @@ impl SessionService {
         // entry of the path, earlier or later, and still be remapped.
         let id_map: HashMap<String, String> = path
             .iter()
-            .map(|entry| (entry.id().to_string(), self.ids.entry_id()))
+            .map(|entry| (entry.id.to_string(), self.ids.entry_id()))
             .collect();
-        let mut copies = Vec::with_capacity(path.len());
-        let mut message_count: u64 = 0;
+        let message_count = path.iter().filter(|entry| entry.is_message()).count() as u64;
+        let path_ids: Vec<(String, u64)> = path
+            .iter()
+            .map(|entry| (entry.id.to_string(), entry.size))
+            .collect();
 
-        for entry in &path {
-            let new_id = id_map[entry.id()].clone();
-            let new_parent = entry.parent_id().map(|p| {
-                id_map
-                    .get(p)
-                    .cloned()
-                    .expect("parents precede children on the path")
-            });
-
-            let copy = match entry {
-                SessionEntry::Message {
-                    timestamp,
-                    origin,
-                    message,
-                    ..
-                } => {
-                    message_count += 1;
-                    SessionEntry::Message {
-                        id: new_id,
-                        parent_id: new_parent,
-                        timestamp: *timestamp,
-                        // Fresh entries start a fresh revision space.
-                        revision: 0,
-                        origin: origin.clone(),
-                        message: message.clone(),
+        // The path is read and copied a chunk at a time, so a fork of a
+        // large session never holds all of its bodies at once.
+        let mut attachment_ids: Vec<String> = Vec::new();
+        for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
+            let entries = self.store.get_entries(&req.session_id, &chunk).await?;
+            if entries.len() != chunk.len() {
+                return Err(page_raced(&req.session_id));
+            }
+            for entry in &entries {
+                for id in referenced_attachment_ids(&[entry]) {
+                    if !attachment_ids.contains(&id) {
+                        attachment_ids.push(id);
                     }
                 }
-                SessionEntry::Custom {
-                    timestamp,
-                    origin,
-                    custom_type,
-                    data,
-                    ..
-                } => SessionEntry::Custom {
-                    id: new_id,
-                    parent_id: new_parent,
-                    timestamp: *timestamp,
-                    revision: 0,
-                    origin: origin.clone(),
-                    custom_type: custom_type.clone(),
-                    data: remap_custom_data(custom_type, data, &id_map),
-                },
-            };
-            copies.push(copy);
+                let copy = fork_copy(entry, &id_map)?;
+                self.store.put_entry(&new_session_id, &copy).await?;
+            }
         }
-
-        for copy in &copies {
-            self.store.put_entry(&new_session_id, copy).await?;
-        }
+        crate::memory::release_free_memory();
 
         // The copied messages keep their `file` blocks verbatim, so every
         // attachment they point at is copied under the SAME id into the new
         // session — a fork that dropped them would render dead chips. Only
         // referenced attachments travel; unreferenced uploads stay behind.
-        for attachment_id in referenced_attachment_ids(&path) {
+        for attachment_id in attachment_ids {
             let Some((meta, bytes)) = self
                 .store
                 .get_attachment(&req.session_id, &attachment_id)
@@ -2107,12 +2339,47 @@ impl SessionService {
     }
 }
 
+/// How many times a transcript reader chooses its page again when a delete
+/// races the read of its entries.
+const PAGE_ATTEMPTS: usize = 3;
+
+/// The error of a reader whose every page read raced a delete.
+fn page_raced(session_id: &str) -> SessionError {
+    SessionError::Storage(format!(
+        "session {session_id} kept losing entries while a page of it was read"
+    ))
+}
+
+/// What [`active_path`] walks: an entry, or its [`EntrySummary`].
+trait PathNode {
+    fn node_id(&self) -> &str;
+    fn node_parent(&self) -> Option<&str>;
+}
+
+impl PathNode for SessionEntry {
+    fn node_id(&self) -> &str {
+        self.id()
+    }
+    fn node_parent(&self) -> Option<&str> {
+        self.parent_id()
+    }
+}
+
+impl PathNode for EntrySummary {
+    fn node_id(&self) -> &str {
+        &self.id
+    }
+    fn node_parent(&self) -> Option<&str> {
+        self.parent_id.as_deref()
+    }
+}
+
 /// The active path: walk parent pointers from `leaf` to the root, then
 /// reverse (oldest first). The parent chain **is** the order.
-fn active_path<'a>(
-    by_id: &HashMap<&str, &'a SessionEntry>,
+fn active_path<'a, T: PathNode>(
+    by_id: &HashMap<&str, &'a T>,
     leaf: &str,
-) -> Result<Vec<&'a SessionEntry>, SessionError> {
+) -> Result<Vec<&'a T>, SessionError> {
     let mut path = Vec::new();
     let mut visited: HashSet<&str> = HashSet::new();
     let mut cursor = Some(leaf.to_string());
@@ -2121,13 +2388,13 @@ fn active_path<'a>(
         let entry = by_id
             .get(id.as_str())
             .ok_or_else(|| SessionError::Storage(format!("path references missing entry {id}")))?;
-        if !visited.insert(entry.id()) {
+        if !visited.insert(entry.node_id()) {
             return Err(SessionError::Storage(format!(
                 "parent chain contains a cycle at entry {id}"
             )));
         }
         path.push(*entry);
-        cursor = entry.parent_id().map(str::to_string);
+        cursor = entry.node_parent().map(str::to_string);
     }
 
     path.reverse();
@@ -2227,6 +2494,99 @@ fn remap_custom_data(
 
 /// Every attachment id the messages on `path` reference, in first-seen
 /// order, deduplicated across entries.
+/// `items` (id, stored size) as runs of ids whose sizes add up to at most
+/// `budget` bytes each; an entry larger than `budget` gets a run of its own.
+fn size_chunks(items: &[(String, u64)], budget: u64) -> Vec<Vec<String>> {
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    let mut bytes = 0u64;
+    for (id, size) in items {
+        if !current.is_empty() && bytes.saturating_add(*size) > budget {
+            chunks.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.push(id.clone());
+        bytes = bytes.saturating_add(*size);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// A [`SessionStore::pin_session`] held until dropped.
+struct PinnedSession<'a> {
+    store: &'a dyn SessionStore,
+    session_id: String,
+}
+
+impl<'a> PinnedSession<'a> {
+    fn new(store: &'a dyn SessionStore, session_id: &str) -> Self {
+        store.pin_session(session_id);
+        Self {
+            store,
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
+impl Drop for PinnedSession<'_> {
+    fn drop(&mut self) {
+        self.store.unpin_session(&self.session_id);
+    }
+}
+
+/// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
+/// fresh revision space, and custom data whose entry ids follow the map.
+fn fork_copy(
+    entry: &SessionEntry,
+    id_map: &HashMap<String, String>,
+) -> Result<SessionEntry, SessionError> {
+    let new_id = id_map[entry.id()].clone();
+    let new_parent = entry.parent_id().map(|p| {
+        id_map
+            .get(p)
+            .cloned()
+            .expect("parents precede children on the path")
+    });
+    Ok(match entry {
+        SessionEntry::Message {
+            timestamp,
+            origin,
+            message,
+            ..
+        } => SessionEntry::Message {
+            id: new_id,
+            parent_id: new_parent,
+            timestamp: *timestamp,
+            // Fresh entries start a fresh revision space.
+            revision: 0,
+            origin: origin.clone(),
+            message: message.clone(),
+        },
+        SessionEntry::Custom {
+            timestamp,
+            origin,
+            custom_type,
+            data,
+            ..
+        } => SessionEntry::Custom {
+            id: new_id,
+            parent_id: new_parent,
+            timestamp: *timestamp,
+            revision: 0,
+            origin: origin.clone(),
+            custom_type: custom_type.clone(),
+            data: {
+                let storage = |e: String| SessionError::Storage(format!("fork custom data: {e}"));
+                let value = data.to_value().map_err(|e| storage(e.to_string()))?;
+                RawJson::from_value(&remap_custom_data(custom_type, &value, id_map))
+                    .map_err(|e| storage(e.to_string()))?
+            },
+        },
+    })
+}
+
 fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in path {
@@ -2377,6 +2737,345 @@ mod tests {
     use super::*;
     use crate::types::JsonMap;
 
+    /// An [`FsStore`](crate::store::FsStore) that applies `update`, or
+    /// deletes the transcript of the session in `clear`, right before its
+    /// first `get_entries`: a write landing between the summaries a reader
+    /// paged by and the bodies it reads.
+    struct UpdateBeforeRead {
+        inner: Arc<crate::store::FsStore>,
+        update: Mutex<Option<(String, SessionEntry)>>,
+        clear: Mutex<Option<String>>,
+        /// Runs `session::messages` and `session::messages-tail` once,
+        /// right after the first of the two store steps of a
+        /// `session::delete`, and records what they returned.
+        between_deletes: Mutex<Option<Arc<SessionService>>>,
+        seen_between_deletes: Mutex<Vec<Result<usize, String>>>,
+    }
+
+    impl UpdateBeforeRead {
+        fn new(inner: Arc<crate::store::FsStore>) -> Self {
+            Self {
+                inner,
+                update: Mutex::new(None),
+                clear: Mutex::new(None),
+                between_deletes: Mutex::new(None),
+                seen_between_deletes: Mutex::new(Vec::new()),
+            }
+        }
+
+        async fn read_between_deletes(&self, session_id: &str) {
+            let service = self.between_deletes.lock().unwrap().take();
+            let Some(service) = service else {
+                return;
+            };
+            let request = || serde_json::json!({ "session_id": session_id });
+            let messages = service
+                .messages(serde_json::from_value(request()).unwrap())
+                .await
+                .map(|(page, _)| page.messages.len());
+            let tail = service
+                .messages_tail(serde_json::from_value(request()).unwrap())
+                .await
+                .map(|page| page.messages.len());
+            self.seen_between_deletes.lock().unwrap().extend([
+                messages.map_err(|e| e.to_string()),
+                tail.map_err(|e| e.to_string()),
+            ]);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SessionStore for UpdateBeforeRead {
+        async fn get_entries(
+            &self,
+            session_id: &str,
+            entry_ids: &[String],
+        ) -> Result<Vec<SessionEntry>, crate::store::StoreError> {
+            let pending = self.update.lock().unwrap().take();
+            if let Some((session, entry)) = pending {
+                self.inner.put_entry(&session, &entry).await?;
+            }
+            let clear = self.clear.lock().unwrap().take();
+            if let Some(session) = clear {
+                self.inner.delete_active_leaf(&session).await?;
+                self.inner.delete_entries(&session).await?;
+            }
+            self.inner.get_entries(session_id, entry_ids).await
+        }
+        async fn list_entry_summaries(
+            &self,
+            session_id: &str,
+        ) -> Result<Vec<EntrySummary>, crate::store::StoreError> {
+            self.inner.list_entry_summaries(session_id).await
+        }
+        async fn get_meta(&self, s: &str) -> Result<Option<SessionMeta>, crate::store::StoreError> {
+            self.inner.get_meta(s).await
+        }
+        async fn put_meta(&self, m: &SessionMeta) -> Result<(), crate::store::StoreError> {
+            self.inner.put_meta(m).await
+        }
+        async fn delete_meta(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_meta(s).await
+        }
+        async fn list_metas(&self) -> Result<Vec<SessionMeta>, crate::store::StoreError> {
+            self.inner.list_metas().await
+        }
+        async fn get_entry(
+            &self,
+            s: &str,
+            e: &str,
+        ) -> Result<Option<SessionEntry>, crate::store::StoreError> {
+            self.inner.get_entry(s, e).await
+        }
+        async fn put_entry(
+            &self,
+            s: &str,
+            e: &SessionEntry,
+        ) -> Result<(), crate::store::StoreError> {
+            self.inner.put_entry(s, e).await
+        }
+        async fn commit_append(
+            &self,
+            s: &str,
+            e: &SessionEntry,
+            explicit: bool,
+        ) -> Result<crate::store::CommitAppendResult, crate::store::StoreError> {
+            self.inner.commit_append(s, e, explicit).await
+        }
+        async fn list_entries(
+            &self,
+            s: &str,
+        ) -> Result<Vec<SessionEntry>, crate::store::StoreError> {
+            self.inner.list_entries(s).await
+        }
+        async fn delete_entries(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_entries(s).await?;
+            self.read_between_deletes(s).await;
+            Ok(())
+        }
+        async fn get_active_leaf(
+            &self,
+            s: &str,
+        ) -> Result<Option<String>, crate::store::StoreError> {
+            self.inner.get_active_leaf(s).await
+        }
+        async fn set_active_leaf(&self, s: &str, e: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.set_active_leaf(s, e).await
+        }
+        async fn delete_active_leaf(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_active_leaf(s).await?;
+            self.read_between_deletes(s).await;
+            Ok(())
+        }
+        async fn put_attachment(
+            &self,
+            m: &AttachmentMeta,
+            b: &[u8],
+        ) -> Result<(), crate::store::StoreError> {
+            self.inner.put_attachment(m, b).await
+        }
+        async fn get_attachment(
+            &self,
+            s: &str,
+            a: &str,
+        ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, crate::store::StoreError> {
+            self.inner.get_attachment(s, a).await
+        }
+        async fn list_attachments(
+            &self,
+            s: &str,
+        ) -> Result<Vec<AttachmentMeta>, crate::store::StoreError> {
+            self.inner.list_attachments(s).await
+        }
+        async fn delete_attachment(
+            &self,
+            s: &str,
+            a: &str,
+        ) -> Result<bool, crate::store::StoreError> {
+            self.inner.delete_attachment(s, a).await
+        }
+        async fn delete_attachments(&self, s: &str) -> Result<(), crate::store::StoreError> {
+            self.inner.delete_attachments(s).await
+        }
+        async fn stored_sizes(
+            &self,
+            ids: &[String],
+        ) -> Result<HashMap<String, crate::store::StoredSize>, crate::store::StoreError> {
+            self.inner.stored_sizes(ids).await
+        }
+    }
+
+    /// A delete landing between the summaries and the body read makes the
+    /// readers choose their page again, from the now empty transcript,
+    /// rather than fail with a storage error.
+    #[tokio::test]
+    async fn readers_choose_their_page_again_when_a_delete_races_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let request = || serde_json::json!({ "session_id": sid });
+        for reader in ["messages", "messages_tail"] {
+            let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+                "kind": "message", "id": "e_u", "parent_id": null, "timestamp": 1,
+                "message": { "role": "user", "timestamp": 1,
+                    "content": [{ "type": "text", "text": "hi" }] }
+            }))
+            .expect("entry");
+            inner.put_entry(&sid, &entry).await.expect("put");
+            inner.set_active_leaf(&sid, "e_u").await.expect("leaf");
+            *store.clear.lock().unwrap() = Some(sid.clone());
+            let count = match reader {
+                "messages" => {
+                    let (page, _) = service
+                        .messages(serde_json::from_value(request()).unwrap())
+                        .await
+                        .expect("messages");
+                    page.messages.len()
+                }
+                _ => service
+                    .messages_tail(serde_json::from_value(request()).unwrap())
+                    .await
+                    .expect("messages_tail")
+                    .messages
+                    .len(),
+            };
+            assert_eq!(count, 0, "{reader} read the deleted entry");
+            assert!(store.clear.lock().unwrap().is_none(), "the delete ran");
+        }
+    }
+
+    /// `session::delete` takes the active leaf away before the entries, so
+    /// a reader landing between the two sees an empty transcript, never a
+    /// leaf whose entries are gone (a `path references missing entry`
+    /// storage error).
+    #[tokio::test]
+    async fn readers_between_the_steps_of_a_delete_see_an_empty_transcript() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
+        let service = Arc::new(SessionService::new(store.clone(), &WorkerConfig::default()));
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let entry: SessionEntry = serde_json::from_value(serde_json::json!({
+            "kind": "message", "id": "e_u", "parent_id": null, "timestamp": 1,
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "hi" }] }
+        }))
+        .expect("entry");
+        inner.put_entry(&sid, &entry).await.expect("put");
+        inner.set_active_leaf(&sid, "e_u").await.expect("leaf");
+        *store.between_deletes.lock().unwrap() = Some(service.clone());
+
+        let (deleted, _) = service
+            .delete(DeleteRequest {
+                session_id: sid.clone(),
+            })
+            .await
+            .expect("delete");
+        assert!(deleted.deleted);
+        let seen = std::mem::take(&mut *store.seen_between_deletes.lock().unwrap());
+        assert_eq!(seen, vec![Ok(0), Ok(0)], "messages, messages_tail");
+    }
+
+    /// An update that takes an assistant message's function calls away
+    /// between the summaries and the body read must not leave it collapsed
+    /// inside the activity run it no longer belongs to.
+    #[tokio::test]
+    async fn messages_tail_reclassifies_an_entry_updated_while_it_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let store = Arc::new(UpdateBeforeRead::new(inner.clone()));
+        let service = SessionService::new(store.clone(), &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("race".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let sid = created.session_id;
+        let entry = |id: &str, parent: Option<&str>, revision: u64, message: serde_json::Value| {
+            serde_json::from_value::<SessionEntry>(serde_json::json!({
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "revision": revision, "message": message
+            }))
+            .expect("entry")
+        };
+        let call = |call_id: &str| {
+            serde_json::json!({ "role": "assistant", "stop_reason": "function_call",
+                "model": "m", "provider": "p", "timestamp": 1,
+                "content": [{ "type": "function_call", "id": call_id, "function_id": "f", "arguments": {} }] })
+        };
+        let result = |call_id: &str| {
+            serde_json::json!({ "role": "function_result", "function_call_id": call_id,
+                "function_id": "f", "timestamp": 1, "content": [{ "type": "text", "text": "ok" }] })
+        };
+        let entries = [
+            entry(
+                "e_u",
+                None,
+                0,
+                serde_json::json!({ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "go" }] }),
+            ),
+            entry("e_a1", Some("e_u"), 0, call("c1")),
+            entry("e_r1", Some("e_a1"), 0, result("c1")),
+            entry("e_a2", Some("e_r1"), 0, call("c2")),
+            entry("e_r2", Some("e_a2"), 0, result("c2")),
+        ];
+        for e in &entries {
+            inner.put_entry(&sid, e).await.expect("put");
+        }
+        inner.set_active_leaf(&sid, "e_r2").await.expect("leaf");
+        // e_a1 becomes prose, with thinking a collapsed run would strip.
+        let prose = serde_json::json!({ "role": "assistant", "stop_reason": "end",
+            "model": "m", "provider": "p", "timestamp": 1,
+            "content": [{ "type": "thinking", "text": "hmm" }, { "type": "text", "text": "done" }] });
+        *store.update.lock().unwrap() = Some((sid.clone(), entry("e_a1", Some("e_u"), 1, prose)));
+
+        let tail = service
+            .messages_tail(
+                serde_json::from_value(serde_json::json!({ "session_id": sid })).unwrap(),
+            )
+            .await
+            .expect("tail");
+        let a1 = tail
+            .messages
+            .iter()
+            .find(|m| m.entry_id == "e_a1")
+            .expect("e_a1 on the page");
+        assert_eq!(
+            a1.elided, None,
+            "e_a1 was collapsed by its old classification"
+        );
+        assert_eq!(a1.message.as_ref().unwrap().content().len(), 2);
+        assert!(store.update.lock().unwrap().is_none(), "the update ran");
+    }
+
     #[test]
     fn cursor_roundtrip() {
         let cursor = SessionsCursor {
@@ -2418,6 +3117,48 @@ mod tests {
             content: vec![ContentBlock::Text { text: text.into() }],
             timestamp: 1_000,
         }
+    }
+
+    /// Lowering `search_cache_mb` by a reload trims the cached docs on the
+    /// next search, even when every session it visits is a cache hit.
+    #[tokio::test]
+    async fn a_lowered_search_cache_cap_trims_on_the_next_search() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let service = SessionService::with_config_cell(store, cell.clone());
+        for text in ["walrus one", "walrus two"] {
+            let (created, _) = service
+                .create(serde_json::from_value(serde_json::json!({})).unwrap())
+                .await
+                .expect("create");
+            service
+                .append(
+                    AppendRequest {
+                        session_id: created.session_id,
+                        message: Some(user_text(text)),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+        }
+        let cached = |service: &SessionService| service.search_docs.lock().unwrap().docs.len();
+        assert_eq!(search_ids(&service, "walrus").await.len(), 2);
+        assert_eq!(cached(&service), 2);
+
+        let lowered = WorkerConfig {
+            search_cache_mb: 0,
+            ..WorkerConfig::default()
+        };
+        *cell.write().await = Arc::new(lowered);
+        // Every doc is a hit now: nothing is built or inserted.
+        assert_eq!(search_ids(&service, "walrus").await.len(), 2);
+        assert_eq!(cached(&service), 1, "the lowered cap was not applied");
     }
 
     async fn search_ids(service: &SessionService, query: &str) -> Vec<String> {
@@ -2505,6 +3246,50 @@ mod tests {
             .expect("update");
         assert_eq!(search_ids(&service, "narwhal").await, [id]);
         assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// `details` nested deeper than the JSON parser reads back is refused
+    /// as an invalid request; storing it panicked when the entry was
+    /// written.
+    #[tokio::test]
+    async fn update_message_refuses_details_too_deep_to_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .await
+            .expect("create");
+        let result: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "function_result", "function_call_id": "c", "function_id": "f",
+            "timestamp": 1, "content": []
+        }))
+        .unwrap();
+        let (appended, _) = service
+            .append(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": created.session_id, "message": result
+                }))
+                .unwrap(),
+                false,
+            )
+            .await
+            .expect("append");
+        let mut deep = serde_json::json!(1);
+        for _ in 0..=crate::types::MAX_RAW_JSON_DEPTH {
+            deep = serde_json::json!([deep]);
+        }
+        let mut request: UpdateMessageRequest = serde_json::from_value(serde_json::json!({
+            "session_id": created.session_id, "entry_id": appended.entry_id, "content": []
+        }))
+        .unwrap();
+        request.details = Some(deep);
+
+        let refused = service.update_message(request, false).await;
+        assert!(
+            matches!(refused, Err(SessionError::InvalidRequest(_))),
+            "{refused:?}"
+        );
     }
 
     /// The final write records the real stop reason and ends the stream,
