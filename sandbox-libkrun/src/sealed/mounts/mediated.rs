@@ -17,8 +17,8 @@ use super::*;
 /// Do not pass it or any duplicate to a child. No project or state FD accessor.
 pub(crate) struct EligibleFiles {
     pins: PinnedMountSet,
-    /// The locked placement; `None` for host-admitted files.
-    placement: Option<File>,
+    /// The locked placement and its label; `None` for host-admitted files.
+    placement: Option<(File, PathBuf)>,
     /// The identity chains a writable folder must not hold: the placement's,
     /// or each host file's parent and every directory above it.
     chains: Vec<Vec<ObjectIdentity>>,
@@ -141,7 +141,7 @@ impl EligibleFiles {
         .map_err(|_| bad)?;
         Ok(Self {
             pins,
-            placement: Some(placement),
+            placement: Some((placement, root.label.clone())),
             chains: vec![chain],
         })
     }
@@ -192,6 +192,11 @@ impl EligibleFiles {
     /// Admitted by the host folder rules, with no placement.
     pub(crate) fn is_host(&self) -> bool {
         self.placement.is_none()
+    }
+
+    /// The placement folder the files are directly in.
+    pub(crate) fn placement_dir(&self) -> Option<&Path> {
+        self.placement.as_ref().map(|(_, label)| label.as_path())
     }
 
     /// The chains a writable folder must not hold (`check_exact_overlap`).

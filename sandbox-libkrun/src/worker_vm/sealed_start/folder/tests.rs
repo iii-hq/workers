@@ -543,3 +543,120 @@ fn the_exact_placement_is_its_own_root_only() {
             .is_err()
     );
 }
+
+/// R7 rev 3, no caps: a file and a folder 70 folders deep, and a writable
+/// folder with 20,000 entries and a nested `.iii`, are admitted. The proxy
+/// hides the nested `.iii` (`folder_proxy::view_tests`).
+#[test]
+fn deep_and_big_grants_are_admitted() {
+    let h = host();
+    let parts: Vec<String> = (0..70).map(|i| format!("d{i}")).collect();
+    let deep = h.root.join("a").join(parts.join("/"));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("f"), b"x").unwrap();
+    let big = h.root.join("big");
+    std::fs::create_dir_all(big.join("x/.iii")).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(big.join(format!("f{i}")), b"").unwrap();
+    }
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    let file = SealMount {
+        host_path: deep.join("f").to_string_lossy().into_owned(),
+        guest_path: "/data/f".into(),
+        kind: SealMountKind::File,
+        read_only: false,
+    };
+    let start = std::time::Instant::now();
+    assert!(
+        vms.admit_host_files(&[file], MountAuthority::Project)
+            .is_ok()
+    );
+    let folder = |path: &Path, guest: &str| SealMount {
+        host_path: path.to_string_lossy().into_owned(),
+        guest_path: guest.into(),
+        kind: SealMountKind::Directory,
+        read_only: false,
+    };
+    let (folders, _) = vms
+        .admit_folders(&[&folder(&deep, "/deep"), &folder(&big, "/big")])
+        .unwrap();
+    assert_eq!(folders.len(), 2);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+/// The lane "Mixed folders and files": the placement is outside the host
+/// roots. A writable folder under the roots and a writable placement file
+/// pass the write reservation, the file by its placement label; a label for
+/// the same file from inside the roots is refused.
+#[test]
+fn a_placement_file_reserves_by_its_own_label() {
+    use crate::sealed::mounts::ProjectMountRoot;
+    use crate::sealed::mounts::mediated::EligibleFiles;
+    use crate::worker_vm::mount_claims::{self, ReservationPins};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let private = |dir: &str| {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(dir)
+            .unwrap()
+    };
+    let (shm, tmp) = (private("/dev/shm"), private("/tmp"));
+    let placement = shm.path().canonicalize().unwrap();
+    let host = tmp.path().canonicalize().unwrap();
+    let file = placement.join("b");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    let roots = host.join("roots");
+    mount_claims::fixture::directory(roots.join("notes"));
+    mount_claims::fixture::directory(host.join("base"));
+    let vms = WorkerVms::new(
+        host.join("base"),
+        Some("project".into()),
+        vec![roots.clone()],
+    )
+    .with_exact_placement(File::open(&placement).unwrap(), placement.clone())
+    .unwrap();
+    let folder = SealMount {
+        host_path: roots.join("notes").to_string_lossy().into_owned(),
+        guest_path: "/notes".into(),
+        kind: SealMountKind::Directory,
+        read_only: false,
+    };
+    assert!(vms.admit_folders(&[&folder]).is_ok());
+    let mounts = [SealMount {
+        host_path: file.to_string_lossy().into_owned(),
+        guest_path: "/data/b".into(),
+        kind: SealMountKind::File,
+        read_only: false,
+    }];
+    let set = EligibleFiles::admit(
+        &ProjectMountRoot::open(&placement).unwrap(),
+        Some(&File::open(&placement).unwrap()),
+        &mounts,
+        MountAuthority::Project,
+        &File::open(host.join("base")).unwrap(),
+        &[],
+    )
+    .unwrap();
+    let reserve = |label: &Path| {
+        vms.reserve_sealed_generation(
+            "project",
+            "mixed",
+            ReservationPins::Eligible(&set),
+            &[label.to_owned()],
+            None,
+        )
+    };
+    drop(reserve(&file).unwrap());
+    std::os::unix::fs::symlink(&file, roots.join("link")).unwrap();
+    let refused = reserve(&roots.join("link")).err().unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BuildDirRefused(m) if m == "noncanonical writable label"),
+        "{refused}"
+    );
+}
