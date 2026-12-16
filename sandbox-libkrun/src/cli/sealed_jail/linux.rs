@@ -1,6 +1,6 @@
 use super::{
     cgroup::Group,
-    filtered::Helper,
+    filtered::{Helpers, Served},
     frame::{self, Work},
     launcher,
     owner::{Guard, Owner, Stop},
@@ -11,7 +11,7 @@ use crate::{
     cli::jail_boot,
     sealed::{
         boot_plan::{BootPlan, ExactSlot, FolderSlot, Lower},
-        handoff::{MediatedGrants, ReceivedGrants},
+        handoff::ReceivedGrants,
         runtime::InstalledBackend,
     },
     wire::{SealBoundary, SealMountKind},
@@ -145,11 +145,9 @@ fn run(
     let (specs, served) = jail_slots(&plan.folders, &plan.mediated_files, mounts)?;
     // The mediated lanes outlive the view: the drain ticket holds them until
     // its witness. The manager's owner reads any earlier close as a loss.
-    let lanes = match &served {
-        Some(Served::Files(view)) => {
-            Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?))
-        }
-        _ => None,
+    let lanes = match served.as_ref().and_then(|s| s.files.as_ref()) {
+        Some(view) => Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?)),
+        None => None,
     };
     let w = plan.workload;
     let Lower::Directory(lower) = w.lower else {
@@ -252,15 +250,14 @@ fn run(
     } else {
         cmd.arg("-");
     }
-    match &served {
-        Some(Served::Folder(_)) => {
-            cmd.arg(frame::FILTERED);
-        }
-        Some(Served::Files(view)) => {
-            let modes: Vec<_> = view.slots.iter().map(|s| s.read_only).collect();
-            cmd.arg(format!("{}:{}", frame::EXACT, frame::exact_modes(&modes)));
-        }
-        None => (),
+    // F4: one folders stage, then one files stage.
+    if let Some(served) = &served {
+        let modes: Vec<_> = served
+            .files
+            .iter()
+            .flat_map(|view| view.slots.iter().map(|s| s.read_only))
+            .collect();
+        cmd.args(frame::view_args(served.folders.len(), &modes));
     }
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();
@@ -311,18 +308,15 @@ fn run(
     let handshake = (|| {
         running.group.verify(running.child.id())?;
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
-        let helper = served
-            .map(|served| match served {
-                Served::Folder(endpoint) => Helper::start(&ctl, endpoint, &stop),
-                Served::Files(view) => Helper::start_files(&ctl, view, &stop),
-            })
+        let helpers = served
+            .map(|served| Helpers::start(&ctl, served, &stop))
             .transpose()?;
         network.start(runtime);
         let relay = Relay::connect(tap, network.take_backend(), stop)?;
         let gate = frame::install_gate(gate, data, id, &specs, &workload)?;
-        Ok::<_, io::Error>((gate, relay, helper))
+        Ok::<_, io::Error>((gate, relay, helpers))
     })();
-    let (gate, _relay, helper) = match handshake {
+    let (gate, _relay, helpers) = match handshake {
         Ok(ok) => ok,
         Err(e) => {
             running.group.kill();
@@ -345,14 +339,14 @@ fn run(
         .send(Ok(gate))
         .map_err(|_| io::Error::other("jail owner cancelled"))?;
     let status = running.child.wait();
-    match (helper, drain) {
-        (Some(helper), Some(drain)) => {
+    match (helpers, drain) {
+        (Some(helpers), Some(drain)) => {
             // PID 1 can have been intentionally killed. Its exit code is not
             // an unmount receipt; only the reaped launcher's message is.
             let proof = status
                 .as_ref()
                 .map_err(|_| super::drain::Failure::LauncherWait)
-                .and_then(|_| helper.finish(&ctl));
+                .and_then(|_| helpers.finish(&ctl));
             drain.finish(proof)?;
         }
         (None, None) => (),
@@ -369,76 +363,34 @@ fn run(
     }
 }
 
-/// What the boot owner serves the launcher's private FUSE stages from.
-enum Served {
-    /// The live folder view's issuer endpoint.
-    Folder(UnixStream),
-    /// Exact files: the mediated lanes to the manager's owner.
-    Files(crate::sealed::handoff::exact::View),
-}
-
-/// The gate's slots and what serves them. Every slot is a private stage of
-/// the launcher; no host file or folder descriptor reaches it.
-// TODO(B): any mix, with one `folders` and one `files` stage (F4/F5). Until
-// then: one folder alone, or files alone.
+/// The gate's slots and what serves them (F2, F3): one `folders` stage for
+/// every folder and one `files` stage for every exact file, as on the VM.
+/// Every slot is a private stage of the launcher; no host file or folder
+/// descriptor reaches it.
 fn jail_slots(
     folders: &[FolderSlot],
     mediated: &[ExactSlot],
     mounts: ReceivedGrants,
 ) -> io::Result<(Vec<MountSpec>, Option<Served>)> {
-    let filtered = match folders {
-        [] => None,
-        [one] => Some(&one.guest_path),
-        _ => return Err(unsupported("more than one jail folder")),
-    };
     match mounts {
-        ReceivedGrants::Files(files) if filtered.is_none() && mediated.is_empty() => {
+        ReceivedGrants::Files(files) if folders.is_empty() && mediated.is_empty() => {
             match files.first() {
                 Some(m) => Err(file_grant(m.slot().kind)),
                 None => Ok((vec![], None)),
             }
         }
-        ReceivedGrants::Mediated(MediatedGrants {
-            mut folders,
-            files: None,
-        }) if folders.len() == 1 => {
-            let (path, endpoint) = folders.remove(0).into_parts();
-            if filtered != Some(&path) || !mediated.is_empty() {
-                return Err(unsupported("wrong filtered jail destination"));
-            }
-            let spec = MountSpec {
-                tag: frame::FILTERED.into(),
-                guest_path: path,
-                file: false,
-                read_only: true,
-                entry: None,
+        // Each folder read-only, each file in its own mode.
+        ReceivedGrants::Mediated(grants) => {
+            let planned = grants
+                .planned(folders, mediated)
+                .map_err(|_| unsupported("wrong authenticated jail view"))?;
+            let served = Served {
+                folders: planned.folders,
+                files: planned.files,
             };
-            Ok((vec![spec], Some(Served::Folder(endpoint))))
+            Ok((planned.specs, Some(served)))
         }
-        // Each slot in its own mode, read-only or read-write.
-        ReceivedGrants::Mediated(MediatedGrants {
-            folders,
-            files: Some(view),
-        }) if folders.is_empty()
-            && filtered.is_none()
-            && !view.slots.is_empty()
-            && view.slots == mediated =>
-        {
-            let specs = view
-                .slots
-                .iter()
-                .enumerate()
-                .map(|(i, slot)| MountSpec {
-                    tag: format!("grant{i}"),
-                    guest_path: slot.guest_path.clone(),
-                    file: true,
-                    read_only: slot.read_only,
-                    entry: None,
-                })
-                .collect();
-            Ok((specs, Some(Served::Files(view))))
-        }
-        _ => Err(unsupported("missing authenticated jail view")),
+        ReceivedGrants::Files(_) => Err(unsupported("missing authenticated jail view")),
     }
 }
 
@@ -461,40 +413,65 @@ mod tests {
             assert!(expect_tap(msg).is_err());
         }
     }
-    #[test]
-    fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
-        let slot = |path: &str, read_only| ExactSlot {
+    fn slot(path: &str, read_only: bool) -> ExactSlot {
+        ExactSlot {
             guest_path: path.into(),
             read_only,
+        }
+    }
+    fn run() -> crate::wire::SealRun {
+        serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
+        )
+        .unwrap()
+    }
+    /// The grants as the boot child receives them: FRV2 with `views`, then
+    /// EFM1 with `files` (a view of those slots, unchecked here).
+    fn mediated(views: &[(&str, &UnixStream)], files: Option<&[ExactSlot]>) -> ReceivedGrants {
+        use crate::sealed::handoff::{self, MediatedGrants};
+        let folders = if views.is_empty() {
+            vec![]
+        } else {
+            let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            handoff::filtered::send_endpoints(&tx, &run(), views).unwrap();
+            let paths: Vec<String> = views.iter().map(|(p, _)| p.to_string()).collect();
+            handoff::filtered::receive(&rx, &run(), &paths).unwrap()
         };
-        let mediated = |slots: &[ExactSlot]| {
-            let (control, data) = (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0);
-            ReceivedGrants::Mediated(MediatedGrants {
-                folders: vec![],
-                files: Some(crate::sealed::handoff::exact::View {
-                    slots: slots.to_vec(),
-                    generation: [0; 32],
-                    channels: (control, data),
-                }),
-            })
-        };
+        ReceivedGrants::Mediated(MediatedGrants {
+            folders,
+            files: files.map(|slots| handoff::exact::View {
+                slots: slots.to_vec(),
+                generation: [0; 32],
+                channels: (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0),
+            }),
+        })
+    }
+    fn spec(tag: &str, path: &str, file: bool, read_only: bool, entry: u32) -> MountSpec {
+        MountSpec {
+            tag: tag.into(),
+            guest_path: path.into(),
+            file,
+            read_only,
+            entry: Some(entry),
+        }
+    }
+    #[test]
+    fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
         let planned = [slot("/data/a", true), slot("/data/b", true)];
-        let (specs, served) = jail_slots(&[], &planned, mediated(&planned)).unwrap();
-        assert!(matches!(served, Some(Served::Files(v)) if v.slots == planned));
+        let (specs, served) = jail_slots(&[], &planned, mediated(&[], Some(&planned))).unwrap();
+        let served = served.unwrap();
+        assert!(served.folders.is_empty());
+        assert!(served.files.is_some_and(|v| v.slots == planned));
         assert_eq!(
             specs,
-            [("grant0", "/data/a"), ("grant1", "/data/b")].map(|(tag, path)| MountSpec {
-                tag: tag.into(),
-                guest_path: path.into(),
-                file: true,
-                read_only: true,
-                entry: None,
-            })
+            [
+                spec("files", "/data/a", true, true, 0),
+                spec("files", "/data/b", true, true, 1)
+            ]
         );
         // A writable file is a read-write slot of the same mediated view.
         let writable = [slot("/data/a", true), slot("/data/b", false)];
-        let (specs, served) = jail_slots(&[], &writable, mediated(&writable)).unwrap();
-        assert!(matches!(served, Some(Served::Files(v)) if v.slots == writable));
+        let (specs, _) = jail_slots(&[], &writable, mediated(&[], Some(&writable))).unwrap();
         assert_eq!(
             specs.iter().map(|s| s.read_only).collect::<Vec<_>>(),
             [true, false]
@@ -502,22 +479,85 @@ mod tests {
         assert!(specs.iter().all(|s| s.file));
         // Only the planned modes: a view that changes one is not this plan.
         let flipped = [slot("/data/a", true), slot("/data/b", true)];
-        assert!(jail_slots(&[], &writable, mediated(&flipped)).is_err());
-        // Only the planned slots, and never with a folder or as raw files.
+        assert!(jail_slots(&[], &writable, mediated(&[], Some(&flipped))).is_err());
+        // Only the planned slots, and never as raw files.
         let folder = [FolderSlot {
             guest_path: "/notas".into(),
         }];
-        for (filtered, plan, received) in [
-            (&[][..], &planned[..1], mediated(&planned)),
-            (&[], &planned[..], mediated(&planned[..1])),
-            (&[], &[][..], mediated(&[])),
-            (&folder, &planned[..], mediated(&planned)),
+        for (folders, plan, received) in [
+            (&[][..], &planned[..1], mediated(&[], Some(&planned))),
+            (&[], &planned[..], mediated(&[], Some(&planned[..1]))),
+            (&[], &[][..], mediated(&[], Some(&[]))),
+            (&[], &[][..], mediated(&[], None)),
+            (&folder, &planned[..], mediated(&[], Some(&planned))),
             (&[], &planned[..], ReceivedGrants::Files(vec![])),
         ] {
-            assert!(jail_slots(filtered, plan, received).is_err());
+            assert!(jail_slots(folders, plan, received).is_err());
         }
         let (specs, served) = jail_slots(&[], &[], ReceivedGrants::Files(vec![])).unwrap();
         assert!(specs.is_empty() && served.is_none());
+    }
+    /// F2 on the jail: every folder entry of the one `folders` stage, then
+    /// every file entry of the one `files` stage, the same as on the VM.
+    #[test]
+    fn a_mixed_jail_run_serves_one_folders_and_one_files_stage() {
+        let folders: Vec<_> = (0..3)
+            .map(|j| FolderSlot {
+                guest_path: format!("/notas/{j}"),
+            })
+            .collect();
+        let pairs: Vec<_> = (0..3).map(|_| UnixStream::pair().unwrap()).collect();
+        let views: Vec<_> = folders
+            .iter()
+            .zip(&pairs)
+            .map(|(f, (_, v))| (f.guest_path.as_str(), v))
+            .collect();
+        let files = [slot("/data/a", true), slot("/data/b", false)];
+        let (specs, served) = jail_slots(&folders, &files, mediated(&views, Some(&files))).unwrap();
+        assert_eq!(
+            specs,
+            [
+                spec("folders", "/notas/0", false, true, 0),
+                spec("folders", "/notas/1", false, true, 1),
+                spec("folders", "/notas/2", false, true, 2),
+                spec("files", "/data/a", true, true, 0),
+                spec("files", "/data/b", true, false, 1),
+            ]
+        );
+        let served = served.unwrap();
+        assert!(served.files.is_some_and(|v| v.slots == files));
+        // The folders stage gets each issuer endpoint, in folder order.
+        for (j, (endpoint, (host, _))) in served.folders.iter().zip(&pairs).enumerate() {
+            use std::io::{Read, Write};
+            (&*host).write_all(&[j as u8]).unwrap();
+            let mut b = [0];
+            (&*endpoint).read_exact(&mut b).unwrap();
+            assert_eq!(b[0], j as u8);
+        }
+        // The launcher's view words: one folders stage, then one files stage.
+        assert_eq!(
+            frame::view_args(folders.len(), &[true, false]),
+            ["folders-v2:3", "exact-files-v3:ro,rw"]
+        );
+        // Folders alone, and every mismatch, as on the VM.
+        let (specs, served) = jail_slots(&folders, &[], mediated(&views, None)).unwrap();
+        assert_eq!(specs.len(), 3);
+        assert!(served.is_some_and(|s| s.folders.len() == 3 && s.files.is_none()));
+        let reversed: Vec<_> = folders.iter().rev().cloned().collect();
+        for (plan_folders, plan_files, received) in [
+            (&reversed[..], &files[..], mediated(&views, Some(&files))),
+            (&folders[..2], &files[..], mediated(&views, Some(&files))),
+            (
+                &folders[..],
+                &files[..],
+                mediated(&views[..2], Some(&files)),
+            ),
+            (&folders[..], &files[..], mediated(&views, None)),
+            (&folders[..], &[][..], mediated(&views, Some(&files))),
+            (&folders[..], &files[..], ReceivedGrants::Files(vec![])),
+        ] {
+            assert!(jail_slots(plan_folders, plan_files, received).is_err());
+        }
     }
     #[test]
     fn the_jail_takes_no_raw_directory_or_file_grant() {
