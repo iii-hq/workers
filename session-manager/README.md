@@ -370,7 +370,13 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii
-  engine, via the internal `session::store::*` protocol.
+  engine, via the internal `session::store::*` protocol. A page read asks
+  the main for the session's entry summaries and then only that page's
+  entries (`session::store::list-entry-summaries`,
+  `session::store::get-entries`). A main from before those functions
+  answers `function_not_found`, and the bridge falls back to downloading
+  the whole transcript (`session::store::list-entries`) once per request.
+  Upgrade the main first to get page-sized reads.
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main
@@ -451,8 +457,8 @@ buffers, the search cache and the allocator's free memory come on top.
 text, forking a session and checking whether an attachment is still referenced
 read the transcript a chunk at a time, never the whole session at once: a chunk
 targets 4 MiB of stored entries, and an entry larger than that is read by
-itself. The `bridge` adapter reads the session in one call, since each of its
-reads lists the whole session anyway. On a 925-session data dir (`fs`) this cut
+itself. The `bridge` adapter reads the session in one call, since each call is
+a round trip to the main. On a 925-session data dir (`fs`) this cut
 the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
 heap, with the same speed.
 

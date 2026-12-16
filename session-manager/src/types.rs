@@ -52,17 +52,22 @@ impl RawJson {
     /// serialized. Only a `Value` built in code (or decoded from another
     /// `Value`) can be that deep; JSON text that parsed never is.
     pub fn from_value(value: &Value) -> Result<Self, RawJsonTooDeep> {
-        let mut pending = vec![(value, 0usize)];
-        while let Some((value, depth)) = pending.pop() {
-            let children: Vec<&Value> = match value {
-                Value::Array(items) => items.iter().collect(),
-                Value::Object(map) => map.values().collect(),
-                _ => continue,
-            };
-            if depth + 1 > MAX_RAW_JSON_DEPTH {
-                return Err(RawJsonTooDeep);
+        // One iterator per open array or object, so the check holds memory
+        // in proportion to the depth, never to the width.
+        let mut open: Vec<Children<'_>> = Vec::new();
+        let mut next = Some(value);
+        loop {
+            if let Some(children) = next.and_then(Children::of) {
+                if open.len() + 1 > MAX_RAW_JSON_DEPTH {
+                    return Err(RawJsonTooDeep);
+                }
+                open.push(children);
             }
-            pending.extend(children.into_iter().map(|child| (child, depth + 1)));
+            let Some(top) = open.last_mut() else { break };
+            next = top.next();
+            if next.is_none() {
+                open.pop();
+            }
         }
         Ok(RawJson(value.to_string().into_boxed_str()))
     }
@@ -80,6 +85,33 @@ impl RawJson {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// The children of one array or object, walked by [`RawJson::from_value`].
+enum Children<'a> {
+    Array(std::slice::Iter<'a, Value>),
+    Object(serde_json::map::Values<'a>),
+}
+
+impl<'a> Children<'a> {
+    fn of(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::Array(items) => Some(Children::Array(items.iter())),
+            Value::Object(map) => Some(Children::Object(map.values())),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Value;
+
+    fn next(&mut self) -> Option<&'a Value> {
+        match self {
+            Children::Array(items) => items.next(),
+            Children::Object(values) => values.next(),
+        }
     }
 }
 
@@ -841,6 +873,33 @@ mod tests {
         }));
         let error = decoded.expect_err("too deep").to_string();
         assert!(error.contains("nested deeper"), "{error}");
+    }
+
+    /// The depth check walks children one at a time: a too-deep value is
+    /// still found after its wide siblings, and its siblings' depth does
+    /// not add to its own.
+    #[test]
+    fn raw_json_depth_counts_each_branch_on_its_own() {
+        let nested = |depth: usize| {
+            let mut value = json!(1);
+            for _ in 0..depth {
+                value = json!([value]);
+            }
+            value
+        };
+        let mut wide: Vec<Value> = (0..10_000).map(|i| json!({ "i": i })).collect();
+        wide.push(nested(MAX_RAW_JSON_DEPTH - 1));
+        wide.push(nested(MAX_RAW_JSON_DEPTH - 1));
+        assert!(RawJson::from_value(&Value::Array(wide.clone())).is_ok());
+        wide.push(nested(MAX_RAW_JSON_DEPTH));
+        assert!(RawJson::from_value(&Value::Array(wide)).is_err());
+        assert!(
+            RawJson::from_value(&json!({ "a": 1, "b": { "c": nested(MAX_RAW_JSON_DEPTH - 1) } }))
+                .is_err()
+        );
+        assert!(
+            RawJson::from_value(&json!({ "a": 1, "b": nested(MAX_RAW_JSON_DEPTH - 1) })).is_ok()
+        );
     }
 
     #[test]
