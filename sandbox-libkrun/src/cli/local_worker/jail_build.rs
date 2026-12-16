@@ -119,22 +119,53 @@ struct Copy<'a> {
 
 /// Entries between two checks of the disk.
 const DISK_CHECK_EVERY: u64 = 256;
+/// Bytes of one file between two checks of the stop flag and the disk.
+const FILE_CHUNK: u64 = 64 << 20;
 
 impl Copy<'_> {
     /// Stop when asked, or before the copy fills the host disk.
     fn check(&self) -> io::Result<()> {
+        self.stopped()?;
+        if self.entries.is_multiple_of(DISK_CHECK_EVERY) {
+            self.disk()?;
+        }
+        Ok(())
+    }
+
+    fn stopped(&self) -> io::Result<()> {
         if self.stop.load(Ordering::Relaxed) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "the build stopped",
             ));
         }
-        if self.entries.is_multiple_of(DISK_CHECK_EVERY)
-            && let Some(reason) = crate::cli::jail_build::disk_low(&self.dest)?
-        {
-            return Err(io::Error::other(reason));
-        }
         Ok(())
+    }
+
+    fn disk(&self) -> io::Result<()> {
+        match crate::cli::jail_build::disk_low(&self.dest)? {
+            Some(reason) => Err(io::Error::other(reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// One file, in chunks: a big file stops on the flag or a full disk too.
+    fn file(&self, from: OwnedFd, to: &Path, meta: &libc::stat) -> io::Result<()> {
+        use std::io::Read;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut from = std::fs::File::from(from);
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(to)?;
+        while io::copy(&mut (&mut from).take(FILE_CHUNK), &mut out)? > 0 {
+            self.stopped()?;
+            self.disk()?;
+        }
+        out.set_permissions(std::fs::Permissions::from_mode(plain_mode(meta.st_mode)))?;
+        drop(out);
+        set_times(to, meta, 0)
     }
 
     fn dir(&mut self, fd: RawFd, dest: &Path, root: bool) -> io::Result<()> {
@@ -162,7 +193,11 @@ impl Copy<'_> {
             match kind {
                 libc::S_IFDIR => {
                     // O_NOFOLLOW: what the name is now, never a link's target.
-                    let sub = open_at(fd, &c, libc::O_DIRECTORY)?;
+                    let sub = match open_at(fd, &c, libc::O_DIRECTORY) {
+                        Ok(sub) => sub,
+                        Err(e) if changed(&e) => continue,
+                        Err(e) => return Err(e),
+                    };
                     let opened = fstat(sub.as_raw_fd())?;
                     let id = (opened.st_dev as u64, opened.st_ino as u64);
                     if opened.st_dev != self.dev || self.rules.skips(&name, root, true, id) {
@@ -175,7 +210,11 @@ impl Copy<'_> {
                 libc::S_IFREG => {
                     // The file the name holds now (an editor may have saved
                     // it again since the stat), never a link's target.
-                    let file = open_at(fd, &c, libc::O_NONBLOCK)?;
+                    let file = match open_at(fd, &c, libc::O_NONBLOCK) {
+                        Ok(file) => file,
+                        Err(e) if changed(&e) => continue,
+                        Err(e) => return Err(e),
+                    };
                     let opened = fstat(file.as_raw_fd())?;
                     if opened.st_mode & libc::S_IFMT != libc::S_IFREG {
                         continue;
@@ -188,13 +227,17 @@ impl Copy<'_> {
                         self.entries += 1;
                         continue;
                     }
-                    copy_file(file, &to, &opened)?;
+                    self.file(file, &to, &opened)?;
                     if opened.st_nlink > 1 {
                         self.links.insert(id, to);
                     }
                 }
                 libc::S_IFLNK => {
-                    let target = read_link_at(fd, &c)?;
+                    let target = match read_link_at(fd, &c) {
+                        Ok(target) => target,
+                        Err(e) if changed(&e) => continue,
+                        Err(e) => return Err(e),
+                    };
                     std::os::unix::fs::symlink(&target, &to)?;
                     set_times(&to, &meta, libc::AT_SYMLINK_NOFOLLOW)?;
                 }
@@ -212,19 +255,14 @@ fn plain_mode(mode: libc::mode_t) -> u32 {
     mode & 0o777
 }
 
-fn copy_file(from: OwnedFd, to: &Path, meta: &libc::stat) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut from = std::fs::File::from(from);
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(to)?;
-    io::copy(&mut from, &mut out)?;
-    use std::os::unix::fs::PermissionsExt;
-    out.set_permissions(std::fs::Permissions::from_mode(plain_mode(meta.st_mode)))?;
-    drop(out);
-    set_times(to, meta, 0)
+/// The name changed since the stat (gone, or now of another kind): an edit
+/// during the copy, so the entry is skipped.
+fn changed(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+        || matches!(
+            e.raw_os_error(),
+            Some(libc::ELOOP | libc::ENOTDIR | libc::EINVAL)
+        )
 }
 
 /// A folder's mode and mtime, once its entries are in.
@@ -667,6 +705,44 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(!t.path().join("copy/a").exists());
+    }
+
+    #[test]
+    fn a_file_stops_after_one_chunk_when_asked() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("a"), "x").unwrap();
+        let rules = CopyRules::whole(Vec::new());
+        let stop = AtomicBool::new(true);
+        let copy = Copy {
+            rules: &rules,
+            dev: 0,
+            links: HashMap::new(),
+            entries: 0,
+            dest: t.path().to_path_buf(),
+            stop: &stop,
+        };
+        let from = open_path(&t.path().join("a"), 0).unwrap();
+        let meta = fstat(from.as_raw_fd()).unwrap();
+        let err = copy.file(from, &t.path().join("b"), &meta).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn a_name_changed_during_the_copy_is_skipped() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("file"), "x").unwrap();
+        std::os::unix::fs::symlink("file", t.path().join("link")).unwrap();
+        let dir = open_path(t.path(), libc::O_DIRECTORY).unwrap();
+        let name = |n: &str| CString::new(n).unwrap();
+        let open = |n: &str, flags| open_at(dir.as_raw_fd(), &name(n), flags).unwrap_err();
+        // Gone, now a link, now a file, no longer a link.
+        assert!(changed(&open("gone", 0)));
+        assert!(changed(&open("link", 0)));
+        assert!(changed(&open("file", libc::O_DIRECTORY)));
+        assert!(changed(
+            &read_link_at(dir.as_raw_fd(), &name("file")).unwrap_err()
+        ));
+        assert!(!changed(&io::Error::from_raw_os_error(libc::EIO)));
     }
 
     #[test]

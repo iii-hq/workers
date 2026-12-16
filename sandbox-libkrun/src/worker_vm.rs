@@ -467,14 +467,7 @@ impl WorkerVms {
             .map_err(|e| {
                 SandboxError::BuildFailed(format!("cannot choose the build's boundary: {e}"))
             })?;
-        if matches!(boundary, jail_build::BuildBoundary::Jail(_))
-            && mounts.iter().any(|m| !m.read_only)
-        {
-            return Err(SandboxError::BoundaryUnavailable(
-                "this host builds in a jail (no KVM), and a jail build takes read-only mounts only"
-                    .into(),
-            ));
-        }
+        jail_build::admit_mounts(&boundary, mounts.iter().any(|m| !m.read_only))?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
         // Dropped last of the locals below: the key is free only once the
@@ -1649,6 +1642,7 @@ impl BuildJob<'_> {
             .await?;
         let status = run_build_vm(vm.command, log, self.writer_claim).await?;
         // The jail's processes are gone with its PID 1; the leaf kills strays.
+        #[cfg(target_os = "linux")]
         drop(leaf);
         if !status.success() {
             let how = match (status.code(), status.signal()) {

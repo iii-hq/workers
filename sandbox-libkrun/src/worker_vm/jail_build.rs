@@ -42,6 +42,20 @@ pub(super) fn choose(
     }
 }
 
+/// A jail build takes read-only mounts only: S305 for a writable one.
+pub(super) fn admit_mounts(
+    boundary: &BuildBoundary,
+    writable: bool,
+) -> Result<(), crate::sandbox_daemon::SandboxError> {
+    if writable && matches!(boundary, BuildBoundary::Jail(_)) {
+        return Err(crate::sandbox_daemon::SandboxError::BoundaryUnavailable(
+            "this host builds in a jail (no KVM), and a jail build takes read-only mounts only"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// [`choose`] for this host now. It can run the jail probe: call it off the
 /// async runtime.
 pub(super) fn this_host() -> BuildBoundary {
@@ -130,7 +144,12 @@ mod leaf {
                 }
             };
             for (file, value) in limits(ram_mib, vcpus) {
-                match fs::write(leaf.path.join(file), &value) {
+                // No O_CREAT: cgroupfs says EACCES, not ENOENT, to a create.
+                let write = OpenOptions::new()
+                    .write(true)
+                    .open(leaf.path.join(file))
+                    .and_then(|mut f| f.write_all(value.as_bytes()));
+                match write {
                     Ok(()) => {}
                     // No swap accounting on this kernel: nothing to cap.
                     Err(e) if file == "memory.swap.max" && e.kind() == io::ErrorKind::NotFound => {}
@@ -246,6 +265,15 @@ mod leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jail_build_refuses_a_writable_mount_with_s305() {
+        let jail = BuildBoundary::Jail(PathBuf::from("/l/iii-jail"));
+        let err = admit_mounts(&jail, true).unwrap_err();
+        assert_eq!(err.code().as_str(), "S305");
+        assert!(admit_mounts(&jail, false).is_ok());
+        assert!(admit_mounts(&BuildBoundary::Vm, true).is_ok());
+    }
 
     #[test]
     fn kvm_with_init_builds_in_a_vm_and_never_probes_the_jail() {
