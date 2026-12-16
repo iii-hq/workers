@@ -833,7 +833,8 @@ condition on a field of its JSON result holds, as a do-while:
   run stopped between two passes). Only `condition` passed: any other reason gave up,
   whatever the last result says, and the run can still be `completed`.
   `passes` counts the materialized passes, so a run stopped as a pass was
-  created counts that pass; `last_done` is the loop node's newest `done` pass.
+  created counts that pass; a loop the run ended before starting has 0 passes
+  and `run_ended`. `last_done` is the loop node's newest `done` pass.
 - Pass and copy numbers have as many digits as they need (`v#it10`), so a
   uid sorted as text puts `v#it10` before `v#it2`. The `workflow::status` maps
   are keyed by uid in text order; take the numbers from the uid. `node_details`
@@ -868,12 +869,14 @@ checked result, the node that reviews which node:
 
 - `when` holds 1 to 16 conditions in [`when`'s shape](#conditional-nodes):
   `"<node id>.<path>"` and one operator. Each is read on the last pass of its
-  node; a missing result or field does not hold. Its node is not a fanout and
-  has a `schema` (a function node needs none).
+  node; a missing result or field does not hold. Its node is not a fanout,
+  has a `schema` (a function node needs none), and `output` reads it, directly
+  or through other nodes, so the run waits for it.
 - `subject` and `reviewer` come together. Both are session nodes (not
   `call`, not `fanout`), two different ones, and `output` reads both,
-  directly or through other nodes. The reviewer reads the subject in `reads`,
-  and a `when` condition reads the reviewer. Each node pass is its own
+  directly or through other nodes. The reviewer reads the whole subject in
+  `reads` (`"report"`, not `"report.summary"`), and a `when` condition reads
+  the reviewer. Each node pass is its own
   session, and in a loop the reviewer reads the same pass of the subject.
 - Once the run ended, `workflow::status` and the completion event carry
   `acceptance`:
@@ -895,8 +898,10 @@ checked result, the node that reviews which node:
   failed, one line each, at most 200 characters: `<field> <operator>: is
   <value>` (or `no result`, `missing`), `run failed` or `run cancelled`,
   `reviewer <uid> <state>[: <error>]` (also for the subject), and `loop <node>
-  ended at <reason>`. A reviewer that answered `unsure`, failed, was skipped
-  or ran out of repeats is never `accepted`.
+  ended at <reason>`. A reviewer that failed, was skipped or ran out of
+  repeats is never `accepted`; one that answered `unsure` is not either when
+  its condition names the passing answer (`"equals": "pass"`), while
+  `"not_equals": "fail"` lets `unsure` through.
 - `reviewed` names the passes the last verdict was about, when both ended
   `done`; `subject_digest` is 16 hex digits of FNV-1a 64 over the JSON text of
   the subject's result, so a copy of the text can be matched to what was
@@ -932,7 +937,9 @@ the worker decides per node. A node is reused when all of these hold:
   or none. An earlier run without one (stored before digests, or its read
   failed) compares as before. A failed read never fails the start. The bodies
   of preloaded skills and function contracts are not in the digest: an edit
-  there is not seen.
+  there is not seen. The earlier run's digest is of the profile as it was at
+  that run's start, so an edit made while that run waited, then undone, is
+  not seen either.
 
 A fanout node that passes these keeps the earlier run's array: each copy that
 was `done` is reused and the others run; its readers are reused only when every
@@ -1301,8 +1308,9 @@ at least once (a crash mid-finalize re-fires it), and only while an observer
 wants that run; dedup on `run_id`. `failed_nodes` lists the
 `node '<uid>': <error>` of each node a completed run tolerated failing
 (`on_error: continue`), and is omitted when there are none. `loop_ends` and
-`acceptance` are those of [`workflow::status`](#workflowstatus); their keys
-sort before `result`, so a notification cut at its length limit keeps them.
+`acceptance` are those of [`workflow::status`](#workflowstatus). A
+notification cut at its length limit shortens the event's arrays first, so
+`loop_ends` may lose entries; `workflow::status` has them all.
 
 An observer with args `{ run_id }` gets only that run. Adding it for a run that
 already ended replays the event to it at once, through the observer: a call

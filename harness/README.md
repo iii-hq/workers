@@ -723,11 +723,12 @@ except for what a restart does (the table below). The request shape:
   refused before its message lands if the session's turn charges another
   ledger, or none while it runs, and a spawn that re-tasks a session keeps
   that session's ledger.
-- Each generation reserves its worst case on the session's own budget (if
-  any) and on the ledger; both must have room. A generation that does
+- Each generation reserves its worst case on the ledger, then on the
+  session's own budget (if any); both must have room. A generation that does
   not fit the ledger only because of other sessions' reservations waits
   for them to settle (a stop ends the wait), and is refused only when the
-  ledger's used amount leaves no room for it. A refused generation fails
+  ledger's used amount leaves no room for it. One the session's own budget
+  cannot fit is refused once the ledger has room, not before. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
   `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
   limit. A deleted ledger fails the next generation with
@@ -744,8 +745,8 @@ except for what a restart does (the table below). The request shape:
   room for it, and only then waits when `max_parallel` reservations are
   already open. That wait is the one above: the generation polls the ledger
   every 250 ms, holding nothing, until a slot frees. A slot frees when a
-  generation settles, when a restart or the six-hour guard charges its
-  entry, or when a raise lifts `max_parallel`. The wait has no timeout of its
+  generation settles, when its entry is charged as stranded (the table
+  below), or when a raise lifts `max_parallel`. The wait has no timeout of its
   own: it ends with a slot, a refusal or a stop. Waiting counts against the
   node's own timeout: the
   workflow worker stops a node session that runs past it, and the stop ends
@@ -757,7 +758,7 @@ except for what a restart does (the table below). The request shape:
 | What is charged | Every generation of the sessions on it and their sub-agents: its worst case while in flight, then the usage the provider reported (the whole reservation when it reported none) | The same |
 | When | Reserved before the router call, settled after it | The same |
 | What a harness restart does | A generation that was in flight keeps its reservation until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full (its worst case), adds it to `stranded` and frees its slot |
-| A reservation open six hours | Kept | Charged and counted like a stranded one (a hang guard, see Risks) |
+| A settle that failed (see Risks) | Its reservation stays until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full like a stranded one |
 | `max_parallel` | Refused | Optional, at least 1 |
 | Who may raise | The workflow worker (`harness::budget::raise`) | The same |
 
@@ -765,7 +766,7 @@ except for what a restart does (the table below). The request shape:
 remaining }, cost_usd: { … }, stranded: { tokens, cost_usd }, max_parallel?,
 open? }` (USD; `total` and `remaining` are null for a dimension without a
 cap; `stranded` is the part of `used` charged for generations a restart cut
-off or the six-hour guard closed, a worst case rather than observed use, and
+off or whose settle failed, a worst case rather than observed use, and
 always zero on a run ledger; `max_parallel` is absent without one; `open`,
 the number of generations in flight, is present on objective ledgers only),
 or `null` when the ledger does not exist. Any worker may read it.
@@ -809,13 +810,11 @@ limits by equality; it also cannot read a turn record whose
 `budget_ledger` names `max_parallel`. A settle that times out is tried once
 more; one that fails again, or with another error, fails the turn, and its
 reservation stays open. On a run ledger it holds its room until the run
-ends. On an objective ledger the six-hour hang guard charges it in full and
-frees its slot: a generation's router call ends within `router_timeout_ms`
-(about 25 minutes by default), so a reservation that old is bookkeeping
-left behind, not work. Raising `router_timeout_ms` above six hours would let
-the guard close a live generation's entry, as a clock set forward by hours
-would; it is then charged in full and
-its late settle charges nothing more. A session's own
+ends. On an objective ledger the next reserve, `get` or `raise` charges it
+in full and frees its slot: an entry of this harness process counts as in
+flight for as long as the turn that made it can still settle it, however
+long that takes. A reserve whose write fails, even one that landed with its
+answer lost, releases what it wrote before the turn fails. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete

@@ -162,13 +162,15 @@ pub struct WorkflowDef {
 pub struct AcceptSpec {
     /// 1 to 16 conditions in `when`'s shape, `{"field": "<node id>.<path>", <one
     /// operator>}`, each read on the last pass of its node; a missing result or
-    /// field does not hold. The node must not be a fanout.
+    /// field does not hold. The node must not be a fanout, and `output` reads it.
     pub when: Vec<LoopCondition>,
     /// The session node whose result `reviewer` checks; named with `reviewer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// The session node that reads `subject` and that a `when` condition reads;
-    /// never the subject itself. Only with a reviewer can the run be `accepted`.
+    /// The session node that reads `subject` whole and that a `when` condition
+    /// reads; never the subject itself. Only with a reviewer can the run be
+    /// `accepted`, and an `unsure` answer is refused only by a condition that
+    /// names the passing answer (`equals`, not `not_equals`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
 }
@@ -643,7 +645,8 @@ pub struct WorkflowRunRecord {
 pub struct LoopEnd {
     /// The loop node.
     pub node: String,
-    /// Materialized passes, the last one included.
+    /// Materialized passes, the last one included; 0 when the run ended before
+    /// the loop started (`run_ended`).
     pub passes: u32,
     pub reason: LoopEndReason,
     /// Uid of the loop node's newest `done` pass; omitted when none is done.

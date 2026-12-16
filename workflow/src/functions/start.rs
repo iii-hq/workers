@@ -154,11 +154,13 @@ struct RequestWire {
     /// "reviewer": "<id>"}`. Each condition is read on the last pass of its node,
     /// and `workflow::status` reports `acceptance`: `accepted` only when the run
     /// completed, every condition holds, every loop `output` rests on ended on its
-    /// condition, and `reviewer` (a session node that reads `subject` and that a
-    /// condition reads) and `subject` both ended done; `conditions_met` the same with no reviewer
-    /// named; else `not_accepted`, with `unmet` saying why. Subject and reviewer
-    /// are named together, are not function or fanout nodes, and are read by
-    /// `output`, directly or through other nodes.
+    /// condition, and `reviewer` (a session node that reads `subject` whole and
+    /// that a condition reads) and `subject` both ended done; `conditions_met` the same with no reviewer
+    /// named; else `not_accepted`, with `unmet` saying why. Subject, reviewer and
+    /// each condition's node are read by `output`, directly or through other
+    /// nodes; subject and reviewer are named together and are not function or
+    /// fanout nodes. Name the passing answer (`"equals": "pass"`): a condition
+    /// such as `"not_equals": "fail"` also accepts a reviewer that answered `unsure`.
     accept: Option<AcceptSpec>,
 }
 
@@ -2029,9 +2031,9 @@ fn validate_when(def: &WorkflowDef) -> Result<(), String> {
 }
 
 /// Rule 9: `accept`'s conditions read a JSON node that is not a fanout, as
-/// `when` does; `subject` and `reviewer` come together, are session nodes read
-/// by `output`, are two nodes, the reviewer reads the subject, and a condition
-/// reads the reviewer. Pure.
+/// `when` does, and that `output` reads; `subject` and `reviewer` come
+/// together, are session nodes read by `output`, are two nodes, the reviewer
+/// reads the whole subject, and a condition reads the reviewer. Pure.
 fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
     let Some(accept) = &def.accept else {
         return Ok(());
@@ -2042,6 +2044,7 @@ fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
             "accept.when must hold 1 to {MAX_ACCEPT_CONDITIONS} conditions; got {n}"
         ));
     }
+    let required = crate::dag::required_set(def);
     for (i, c) in accept.when.iter().enumerate() {
         let key = format!("accept.when[{i}]");
         let field = &c.field;
@@ -2079,6 +2082,13 @@ fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
             op,
             schema,
         )?;
+        if !required.contains(dep) {
+            return Err(format!(
+                "{key} reads '{dep}', which is not in the closure of `output`, so the run may \
+                 end before it does: add '{dep}' to `output`, or make it a dependency of a node \
+                 there"
+            ));
+        }
     }
     let (subject, reviewer) = match (&accept.subject, &accept.reviewer) {
         (None, None) => return Ok(()),
@@ -2089,7 +2099,6 @@ fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
             );
         }
     };
-    let required = crate::dag::required_set(def);
     for (role, id) in [("subject", subject), ("reviewer", reviewer)] {
         let Some(node) = def.nodes.get(id) else {
             return Err(format!("accept.{role} names '{id}', which is not a node"));
@@ -2117,14 +2126,12 @@ fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
                 .into(),
         );
     }
-    let reads = |src: &String| {
-        src.strip_prefix("node:")
-            .is_some_and(|r| r.split('.').next() == Some(subject.as_str()))
-    };
+    // `acceptance.reviewed` digests the whole subject, so a field is not enough.
+    let reads = |src: &String| src.strip_prefix("node:") == Some(subject.as_str());
     if !def.nodes[reviewer].input.from.sources().iter().any(reads) {
         return Err(format!(
-            "accept.reviewer '{reviewer}' must read accept.subject '{subject}': add it to the \
-             reviewer's `reads`"
+            "accept.reviewer '{reviewer}' must read accept.subject '{subject}' whole: add \
+             \"{subject}\" to the reviewer's `reads`"
         ));
     }
     if !accept
@@ -2798,7 +2805,7 @@ fn scoped_idem_key(key: &str, caller_session_id: Option<&str>) -> String {
 
 /// One `WorkflowLocks` key serializes every idempotency check-and-set (start)
 /// and its GC delete (sweep). Run ids start with `r_`, so it never names a run.
-pub(crate) const IDEM_LOCK: &str = "idem";
+pub const IDEM_LOCK: &str = "idem";
 
 #[derive(Debug)]
 enum IdemHit {
@@ -2893,40 +2900,45 @@ fn profile_digest(reply: &Value) -> Option<String> {
 }
 
 /// Profile id → [`profile_digest`] for every distinct profile of `def`, one
-/// read each, in parallel. A failed read leaves its profile out.
+/// read each, [`super::status::LIVE_CONCURRENCY`] at a time. A failed read
+/// leaves its profile out.
 async fn read_profile_digests(deps: &Deps, def: &WorkflowDef) -> BTreeMap<String, String> {
-    let profiles: BTreeSet<&String> = def
+    let profiles: Vec<&String> = def
         .nodes
         .values()
         .filter_map(|n| n.agent.profile.as_ref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-    let mut reads = tokio::task::JoinSet::new();
-    for profile in profiles {
-        let (iii, profile) = (deps.iii.clone(), profile.clone());
-        reads.spawn(async move {
-            let reply = iii
-                .call(iii_sdk::CallRequest {
-                    function_id: "directory::agents::get".into(),
-                    payload: json!({ "id": profile }),
-                    action: None,
-                    timeout_ms: Some(timeout_ms),
-                })
-                .await;
-            (profile, reply)
-        });
-    }
     let mut digests = BTreeMap::new();
-    while let Some(joined) = reads.join_next().await {
-        let Ok((profile, reply)) = joined else {
-            continue;
-        };
-        match reply.map(|r| profile_digest(&r)) {
-            Ok(Some(digest)) => {
-                digests.insert(profile, digest);
+    for chunk in profiles.chunks(super::status::LIVE_CONCURRENCY) {
+        let mut reads = tokio::task::JoinSet::new();
+        for profile in chunk {
+            let (iii, profile) = (deps.iii.clone(), (*profile).clone());
+            reads.spawn(async move {
+                let reply = iii
+                    .call(iii_sdk::CallRequest {
+                        function_id: "directory::agents::get".into(),
+                        payload: json!({ "id": profile }),
+                        action: None,
+                        timeout_ms: Some(timeout_ms),
+                    })
+                    .await;
+                (profile, reply)
+            });
+        }
+        while let Some(joined) = reads.join_next().await {
+            let Ok((profile, reply)) = joined else {
+                continue;
+            };
+            match reply.map(|r| profile_digest(&r)) {
+                Ok(Some(digest)) => {
+                    digests.insert(profile, digest);
+                }
+                Ok(None) => tracing::warn!(%profile, "directory::agents::get: not a profile"),
+                Err(error) => tracing::warn!(%profile, %error, "directory::agents::get failed"),
             }
-            Ok(None) => tracing::warn!(%profile, "directory::agents::get: not a profile"),
-            Err(error) => tracing::warn!(%profile, %error, "directory::agents::get failed"),
         }
     }
     digests
@@ -3080,12 +3092,12 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
     check_calls_registered(deps, &req.definition).await?;
-    // After the idempotency hit, so a replayed start of a spent objective still
-    // returns its run; before the lock, which a 5 s ledger read must not hold.
-    let mut start_budget = None;
+    // Read before the lock, which a 5 s ledger read must not hold; its refusal
+    // waits for the locked idempotency check, so a retry still gets its run.
+    let mut joined = Ok(None);
     if let Some(budget) = req.budget.as_mut() {
         crate::budget::probe(deps, budget.objective.is_some()).await?;
-        start_budget = crate::budget::join_objective(deps, budget).await?;
+        joined = crate::budget::join_objective(deps, budget).await;
     }
     // Read at every start, so a later `from_run` has something to compare.
     let profile_digests = read_profile_digests(deps, &req.definition).await;
@@ -3126,6 +3138,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             title.as_deref(),
         ));
     }
+    let start_budget = joined?;
 
     let run_id = new_run_id();
     let _guard = deps.locks.guard(&run_id).await;

@@ -69,8 +69,8 @@ pub struct CostAmounts {
     pub remaining: Option<f64>,
 }
 
-/// The worst case charged for generations a harness restart cut off or that
-/// stayed open six hours, already inside `used`. Objective ledgers only.
+/// The worst case charged for generations a harness restart cut off or whose
+/// settle failed, already inside `used`. Objective ledgers only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StrandedAmounts {
     pub tokens: u64,

@@ -340,7 +340,8 @@ fn variant_name(v: impl serde::Serialize) -> String {
 }
 
 /// Why each loop of `def` ended, read on its last materialized pass `k` (W3 of
-/// the design): a pass `k` not done is `pass_failed` in a completed run and
+/// the design): a loop with no checkpoint at all is `run_ended` with 0 passes;
+/// a pass `k` not done is `pass_failed` in a completed run and
 /// `run_ended` otherwise; then `condition` (quiet), `max_repeats`, `stall`, and
 /// else the node cap (`run_ended` in a run that did not complete: it stopped
 /// between two passes). Call it once `status` is final. Pure.
@@ -355,12 +356,18 @@ pub fn loop_ends(
         .filter_map(|(id, node)| Some((id, node.loop_spec.as_ref()?)))
         .map(|(id, spec)| {
             let k = last_pass(record, id);
+            // A fanout keeps its first pass in `fanout_src`, with no checkpoint.
+            let started = std::iter::once(id)
+                .chain(&spec.body)
+                .any(|m| record.nodes.contains_key(m) || record.fanout_src.contains_key(m));
             // What a run that did not complete says where one that did says `reason`.
             let completed = |reason| match status {
                 RunStatus::Completed => reason,
                 _ => LoopEndReason::RunEnded,
             };
-            let reason = if !pass_done(def, record, id, spec, k) {
+            let reason = if !started {
+                LoopEndReason::RunEnded
+            } else if !pass_done(def, record, id, spec, k) {
                 completed(LoopEndReason::PassFailed)
             } else if quiet(spec, id, k, results) {
                 LoopEndReason::Condition
@@ -373,7 +380,7 @@ pub fn loop_ends(
             };
             LoopEnd {
                 node: id.clone(),
-                passes: k + 1,
+                passes: if started { k + 1 } else { 0 },
                 reason,
                 last_done: (0..=k)
                     .rev()
@@ -3351,6 +3358,14 @@ mod tests {
             "while holds, yet the loop ended"
         );
         assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+        // A skipped node is not done: its pass counts, and did not pass.
+        let [end] = &loop_ends(&d, &r, &results, RunStatus::Completed)[..] else {
+            panic!("one loop");
+        };
+        assert_eq!(
+            (end.passes, end.reason, end.last_done.as_deref()),
+            (1, LoopEndReason::PassFailed, Some("v"))
+        );
     }
 
     /// A function node of a loop is not skipped (a pass is all or none), fanout or

@@ -9,10 +9,11 @@
 //! usage. The existing per-key in-process lock serializes sibling sessions
 //! against the same ledger; the state worker makes the counters durable.
 //! Each reservation is listed by id until settled, so a second settle
-//! charges nothing; on an objective ledger (`wfo:`) the ones a dead process
-//! left open are charged in full.
+//! charges nothing; on an objective ledger (`wfo:`) the ones nothing can
+//! settle any more (a dead process's, a failed settle's) are charged in full.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,11 +38,9 @@ const MAX_LEDGER_ID_CHARS: usize = 128;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 /// How often a generation waiting on a run ledger re-reads it.
 const RESERVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
-/// Hang guard against bookkeeping a failed settle left, not a limit on work:
-/// a generation's router call ends within `router_timeout_ms` (about 25
-/// minutes by default), so an objective's reservation open this long is no
-/// live one, and it would hold a `max_parallel` slot for ever.
-const STALE_RESERVATION_MS: u64 = 6 * 60 * 60 * 1000;
+/// The ids of this process's [`BudgetReservation`]s still alive: only their
+/// turns can settle them.
+static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct BudgetState {
@@ -78,10 +77,6 @@ struct OpenReservation {
     cost_microusd: u64,
     /// The harness process that made it ([`boot_id`]).
     boot: String,
-    /// When it was made, in Unix milliseconds. 0 in an entry written before
-    /// this field existed, so always by an earlier process.
-    #[serde(default)]
-    opened_ms: u64,
 }
 
 /// One ledger a turn charges: where it is stored and the limits it was
@@ -173,7 +168,6 @@ impl BudgetState {
                 tokens: requested_tokens,
                 cost_microusd: requested_cost_microusd,
                 boot: boot_id().to_string(),
-                opened_ms: now_ms(),
             },
         );
         Ok(())
@@ -191,17 +185,20 @@ impl BudgetState {
             })
     }
 
-    /// A reservation already settled, or never held here, changes nothing.
+    /// A reservation already settled, or never held here, changes nothing:
+    /// false.
     fn reconcile(
         &mut self,
         reservation: &BudgetReservation,
         actual_tokens: u64,
         actual_cost_microusd: u64,
-    ) {
-        if self.release(reservation) {
+    ) -> bool {
+        let open = self.release(reservation);
+        if open {
             self.used_tokens = self.used_tokens.saturating_add(actual_tokens);
             self.used_cost_microusd = self.used_cost_microusd.saturating_add(actual_cost_microusd);
         }
+        open
     }
 
     /// False when the reservation is not open here.
@@ -217,9 +214,9 @@ impl BudgetState {
     }
 
     /// On an objective ledger, charge in full each reservation another
-    /// harness process left open, or this one left open past
-    /// [`STALE_RESERVATION_MS`]: nothing will settle it now, and the
-    /// provider may have billed it. True when anything moved.
+    /// harness process left open, or this one no longer holds (its settle
+    /// failed): nothing will settle it now, and the provider may have billed
+    /// it. True when anything moved.
     // shortcut: "another process" means a dead one: one harness process per
     // engine, as the in-process lock already assumes; key entries by a live
     // process list if harnesses ever share an engine.
@@ -228,11 +225,11 @@ impl BudgetState {
             return false;
         }
         let before = self.open.len();
-        let (boot, now) = (boot_id(), now_ms());
+        let boot = boot_id();
+        let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut tokens, mut cost) = (0u64, 0u64);
-        self.open.retain(|_, open| {
-            let mine =
-                open.boot == boot && now.saturating_sub(open.opened_ms) <= STALE_RESERVATION_MS;
+        self.open.retain(|id, open| {
+            let mine = open.boot == boot && live.contains(id);
             if !mine {
                 tokens = tokens.saturating_add(open.tokens);
                 cost = cost.saturating_add(open.cost_microusd);
@@ -323,12 +320,21 @@ impl BudgetState {
 }
 
 /// What one generation holds: the same amounts on every ledger it charges.
-#[derive(Debug, Clone)]
+/// Not `Clone`: its drop tells the ledgers nothing will settle it any more.
+#[derive(Debug)]
 pub struct BudgetReservation {
     id: String,
     held: Vec<(&'static str, String)>,
     reserved_tokens: u64,
     reserved_cost_microusd: u64,
+}
+
+impl Drop for BudgetReservation {
+    fn drop(&mut self) {
+        LIVE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,7 +351,7 @@ impl BudgetRejection {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum ReserveOutcome {
     Unlimited,
     Reserved(BudgetReservation),
@@ -538,21 +544,23 @@ fn pricing_unavailable(model: &str) -> String {
     )
 }
 
-/// Reserve one generation's maximum possible charge on the per-session
-/// ledger and the run ledger; both must have room. Cost budgets fail closed
+/// Reserve one generation's maximum possible charge on the run ledger, then
+/// on the per-session ledger; both must have room. Cost budgets fail closed
 /// when the selected model lacks usable catalog pricing. A run ledger whose
 /// room only other reservations hold is polled, holding nothing, until they
-/// settle or the turn is stopped.
+/// settle or the turn is stopped. The handle must live until it is settled.
 pub async fn reserve(
     deps: &Deps,
     record: &TurnRecord,
     input_tokens: u64,
     output_tokens: u64,
 ) -> Result<ReserveOutcome, HarnessError> {
-    let mut targets: Vec<Target<'_>> = session_target(&record.options)?.into_iter().collect();
+    // The run ledger first: a wait for it must not hold room on the session's own.
+    let mut targets = Vec::new();
     if let Some(ledger) = record.options.budget_ledger.as_ref() {
         targets.push(run_target(ledger)?);
     }
+    targets.extend(session_target(&record.options)?);
     if targets.is_empty() {
         return Ok(ReserveOutcome::Unlimited);
     }
@@ -580,8 +588,12 @@ pub async fn reserve(
         0
     };
 
+    let id = uuid::Uuid::new_v4().to_string();
+    LIVE.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id.clone());
     let mut reservation = BudgetReservation {
-        id: uuid::Uuid::new_v4().to_string(),
+        id,
         held: Vec::new(),
         reserved_tokens: requested_tokens,
         reserved_cost_microusd: requested_cost_microusd,
@@ -589,14 +601,16 @@ pub async fn reserve(
     loop {
         let mut refused = None;
         for target in &targets {
-            match reserve_on(deps, target, &reservation).await {
-                Ok(None) => reservation
+            let outcome = reserve_on(deps, target, &reservation).await;
+            // An error may come after the write landed: release that one too.
+            if !matches!(outcome, Ok(Some(_))) {
+                reservation
                     .held
-                    .push((target.scope, target.key.to_string())),
-                outcome => {
-                    refused = Some(outcome);
-                    break;
-                }
+                    .push((target.scope, target.key.to_string()));
+            }
+            if !matches!(outcome, Ok(None)) {
+                refused = Some(outcome);
+                break;
             }
         }
         let Some(refused) = refused else {
@@ -604,9 +618,11 @@ pub async fn reserve(
         };
         // The other ledger must not keep what this one refused, nor hold it
         // while this one waits.
-        release(deps, &reservation).await?;
+        let released = release(deps, &reservation).await;
         reservation.held.clear();
-        if let Some(Refusal::Rejected(rejection)) = refused? {
+        let refused = refused?;
+        released?;
+        if let Some(Refusal::Rejected(rejection)) = refused {
             // A stop that landed during this attempt's I/O is a cancellation,
             // not a budget failure.
             if deps.cancels.is_fired(&record.turn_id) {
@@ -669,10 +685,7 @@ async fn reserve_on(
 
 /// Release a reservation when generation never reached the provider.
 pub async fn release(deps: &Deps, reservation: &BudgetReservation) -> Result<(), HarnessError> {
-    settle(deps, reservation, |state| {
-        state.release(reservation);
-    })
-    .await
+    settle(deps, reservation, |state| state.release(reservation)).await
 }
 
 /// Replace a worst-case reservation with actual provider usage. Missing or
@@ -744,14 +757,13 @@ fn charge(
 
 /// Apply `change` once to every ledger the reservation holds: one that fails
 /// must not strand the hold on the others. One that times out is tried once
-/// more: left open, the hold keeps an objective's slot until the hang guard,
-/// and its id makes a second settle of the same ledger change nothing. The
-/// error names the ledgers left unsettled; the settled ones are not touched
-/// again.
+/// more: left open, the hold fails the turn and is charged in full, and its
+/// id makes a second settle of the same ledger change nothing. The error
+/// names the ledgers left unsettled; the settled ones are not touched again.
 async fn settle(
     deps: &Deps,
     reservation: &BudgetReservation,
-    change: impl Fn(&mut BudgetState),
+    change: impl Fn(&mut BudgetState) -> bool,
 ) -> Result<(), HarnessError> {
     let mut failed = Vec::new();
     for (scope, key) in &reservation.held {
@@ -896,10 +908,6 @@ fn check_max_parallel(id: &str, max_parallel: Option<u32>) -> Result<(), String>
     }
 }
 
-fn now_ms() -> u64 {
-    crate::types::message::AgentMessage::now_ms().max(0) as u64
-}
-
 fn validate_options(options: &TurnOptions) -> Result<(), HarnessError> {
     if options.max_total_tokens == Some(0) {
         return Err(HarnessError::InvalidRequest(
@@ -987,12 +995,13 @@ fn lock_key(scope: &str, key: &str) -> String {
     format!("{scope}:{key}")
 }
 
-/// Apply `change` to an existing ledger under its lock.
+/// Apply `change` to an existing ledger under its lock; a change that found
+/// nothing to do (false) writes nothing.
 async fn update(
     deps: &Deps,
     scope: &'static str,
     key: &str,
-    change: impl FnOnce(&mut BudgetState),
+    change: impl FnOnce(&mut BudgetState) -> bool,
 ) -> Result<(), HarnessError> {
     let _guard = deps.locks.guard(&lock_key(scope, key)).await;
     let Some(mut state) = load_state(deps, scope, key).await? else {
@@ -1003,7 +1012,9 @@ async fn update(
         }
         return Err(missing(key));
     };
-    change(&mut state);
+    if !change(&mut state) {
+        return Ok(());
+    }
     save_state(deps, scope, &state).await
 }
 
@@ -1303,12 +1314,6 @@ mod tests {
             report.get("max_parallel").is_none() && report.get("open").is_none(),
             "{report}"
         );
-        // An entry the state before the hang guard wrote has no time.
-        let entry: OpenReservation = serde_json::from_value(
-            serde_json::json!({"tokens": 1, "cost_microusd": 0, "boot": "b"}),
-        )
-        .unwrap();
-        assert_eq!(entry.opened_ms, 0);
     }
 
     #[test]

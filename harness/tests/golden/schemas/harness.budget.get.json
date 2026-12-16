@@ -99,7 +99,7 @@
         "type": "object"
       },
       "StrandedAmounts": {
-        "description": "The worst case charged for generations a harness restart cut off, or whose reservation stayed open six hours, already inside `used`: an upper bound, not observed usage. Objective (`wfo:`) ledgers only; zero on the others.",
+        "description": "The worst case charged for generations a harness restart cut off, or whose settle failed, already inside `used`: an upper bound, not observed usage. Objective (`wfo:`) ledgers only; zero on the others.",
         "properties": {
           "cost_usd": {
             "format": "double",

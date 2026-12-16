@@ -3919,13 +3919,29 @@ fn accept_refuses_each_bad_shape() {
         ),
         (
             |r: &mut Value| {
+                r["nodes"]["synth-check"]["reads"] =
+                    json!(["synth.evidence", "items.value", "cover.value"])
+            },
+            "accept.reviewer 'synth-check' must read accept.subject 'synth' whole",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"]["when"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pass("aside.verdict"))
+            },
+            "accept.when[1] reads 'aside', which is not in the closure of `output`",
+        ),
+        (
+            |r: &mut Value| {
                 r["accept"]["when"][0] = json!({"field": "synth.status", "equals": "done"})
             },
             "accept.when has no condition on accept.reviewer 'synth-check'",
         ),
         (
             |r: &mut Value| {
-                r["accept"] = json!({"when": [pass("aside.verdict")], "subject": "synth",
+                r["accept"] = json!({"when": [pass("synth-check.verdict")], "subject": "synth",
                                      "reviewer": "aside"})
             },
             "accept.reviewer 'aside' is not in the closure of `output`",
@@ -4156,6 +4172,23 @@ fn loop_ends_names_each_reason() {
     assert_eq!(
         end(&record),
         (LoopEndReason::RunEnded, 1, Some("check".into()))
+    );
+
+    // A run that ended before its first tick: the loop never started.
+    let mut record = new_record(json!({}));
+    record.status = RunStatus::Cancelled;
+    tick::record_outcome(&def, &mut record, &BTreeMap::new());
+    assert_eq!(end(&record), (LoopEndReason::RunEnded, 0, None));
+    // Nor did a pass fail in a run that completed before the loop started.
+    let ends = dag::loop_ends(
+        &def,
+        &new_record(json!({})),
+        &BTreeMap::new(),
+        RunStatus::Completed,
+    );
+    assert_eq!(
+        (ends[0].reason, ends[0].passes),
+        (LoopEndReason::RunEnded, 0)
     );
 }
 
@@ -4431,11 +4464,13 @@ fn the_judged_search_counts_every_known_item() {
 
 #[test]
 fn a_failed_step_ends_the_search_never_as_quiet() {
-    // Pass 3 would be the second quiet pass, but a finder's item has no id, so
-    // the step that dedupes the known list fails.
+    // Pass 3 would be the second quiet pass, but a finder repeats A, whose long
+    // title the history already holds: the step that joins the history with the
+    // pass's items returns twice that, over the result cap, and fails.
+    let item = json!({"id": A, "title": "x".repeat(600 << 10)});
+    let long = json!({"items": [item], "more": false});
     let finds = |pass: u32, copy: u32, _: &Value| match (pass, copy) {
-        (0, 0) => Some(found(&[A], false)),
-        (2, 0) => Some(json!({"items": [{"title": "no id"}], "more": false})),
+        (0, 0) | (2, 0) => Some(long.clone()),
         _ => nothing(),
     };
     // The search's steps carry no on_error: the run fails, and its last done
@@ -4443,14 +4478,17 @@ fn a_failed_step_ends_the_search_never_as_quiet() {
     let request = kit_request("discover");
     let (record, results) = search(&request, finds, |_| panic!("no judging"));
     assert_eq!(record.status, RunStatus::Failed);
-    assert_eq!(record.nodes["known#it2"].state, NodeState::Failed);
+    let all = &record.nodes["all#it2"];
+    assert_eq!(all.state, NodeState::Failed);
+    let error = all.result_error.as_deref().unwrap_or_default();
+    assert!(error.contains("over the 1048576-byte cap"), "{error}");
     assert_eq!(
         search_end(&record),
         (LoopEndReason::RunEnded, 3, Some("state#it1".into()))
     );
     assert_eq!(
         results["state#it1"]["value"]["known"]["value"],
-        json!([{"id": A, "title": A}])
+        json!([item])
     );
     // Steps that tolerate a failure end a completed run's loop as pass_failed.
     let mut request = request;

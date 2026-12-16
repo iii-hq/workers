@@ -905,7 +905,8 @@ pub fn coverage(value: Value, path: &str, ordered: bool, fold: bool) -> Result<V
         if let Some(first) = index.insert(cmp.clone(), i) {
             return Err(format!(
                 "expected element {i} repeats the key {key:?} of element {first}; the expected \
-                 list needs unique keys (fp::uniqBy removes repeats)"
+                 list needs unique keys, compared as text, so 1 and \"1\" are one key (fp::uniqBy \
+                 keeps those two apart)"
             ));
         }
         order.push((cmp, key));
@@ -1615,6 +1616,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("element 1 repeats the key \"a  B\""), "{err}");
+        // Keys compare as text here, where fp::uniqBy keeps 1 and "1" apart.
+        let mixed = json!([1, "1"]);
+        assert_eq!(
+            run(UNIQ_BY_ID, json!({"value": mixed, "path": ""})).unwrap(),
+            mixed
+        );
+        let err = run(COVERAGE_ID, json!({"value": [mixed, []], "path": ""})).unwrap_err();
+        assert!(
+            err.contains("compared as text, so 1 and \"1\" are one key"),
+            "{err}"
+        );
         for schema in [
             serde_json::to_value(schemars::schema_for!(KeyedRequest)).unwrap(),
             serde_json::to_value(schemars::schema_for!(CoverageRequest)).unwrap(),

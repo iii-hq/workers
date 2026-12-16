@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1493,7 +1493,7 @@ struct SentLedger {
 
 /// Ledgers of the stand-in harness by id: `{"max_total_tokens", "max_cost_usd",
 /// "max_parallel", "used", "open", "raised"}` (tokens only are charged; cost
-/// stays at 0).
+/// stays at 0, and a send's cost cap is compared in floored micro-dollars).
 type Ledgers = Arc<Mutex<HashMap<String, Value>>>;
 
 struct ObjectiveStack {
@@ -1604,24 +1604,27 @@ async fn objective_stack(url: &str) -> ObjectiveStack {
             };
             let ledger: SentLedger = serde_json::from_value(option.clone())
                 .map_err(|e| Error::Handler(format!("harness/invalid_request: {e}")))?;
+            // As the harness: a cost cap is kept in whole micro-dollars, rounded
+            // down, and reported divided back.
+            let micro = |usd: Option<f64>| usd.map(|u| (u * 1e6).floor() as u64);
             let mut ledgers = l.lock().unwrap();
             let row = ledgers.entry(ledger.id.clone()).or_insert_with(|| {
                 json!({"max_total_tokens": ledger.max_total_tokens,
-                       "max_cost_usd": ledger.max_cost_usd, "max_parallel": ledger.max_parallel,
-                       "used": 0, "raised": false})
+                       "max_cost_usd": micro(ledger.max_cost_usd).map(|m| m as f64 / 1e6),
+                       "max_parallel": ledger.max_parallel, "used": 0, "raised": false})
             });
             let raised = row["raised"] == true;
-            let fits = |sent: Option<f64>, stored: Option<f64>| {
+            let fits = |sent: Option<u64>, stored: Option<u64>| {
                 sent == stored || raised && matches!((sent, stored), (Some(a), Some(b)) if a <= b)
             };
-            let tokens = |v: Option<u64>| v.map(|t| t as f64);
+            let stored_micro = row["max_cost_usd"]
+                .as_f64()
+                .map(|u| (u * 1e6).round() as u64);
             // After a raise max_parallel is not compared.
             let parallel_fits =
                 raised || ledger.max_parallel.map(u64::from) == row["max_parallel"].as_u64();
-            if !fits(
-                tokens(ledger.max_total_tokens),
-                row["max_total_tokens"].as_f64(),
-            ) || !fits(ledger.max_cost_usd, row["max_cost_usd"].as_f64())
+            if !fits(ledger.max_total_tokens, row["max_total_tokens"].as_u64())
+                || !fits(micro(ledger.max_cost_usd), stored_micro)
                 || !parallel_fits
             {
                 return Err(Error::Handler(format!(
@@ -1897,6 +1900,82 @@ async fn an_idempotent_restart_of_a_spent_objective_still_returns_the_run() {
         err.contains("objective `spent` is spent: 1000 of 1000 tokens used"),
         "{err}"
     );
+
+    host.shutdown_async().await;
+    stack.client.shutdown_async().await;
+}
+
+/// A retry with the key that comes while the first start holds the key's lock,
+/// before it stored the key, waits for it and gets its run, though the
+/// objective is spent by then.
+#[tokio::test]
+async fn a_concurrent_retry_of_a_spent_objective_still_returns_the_run() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = objective_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let keyed = |key: &str| {
+        objective_start(json!({"objective": "race", "max_total_tokens": 1000,
+                               "idempotency_key": key}))
+    };
+    let run = functions::start::handle(&deps, keyed("k1"))
+        .await
+        .expect("the run");
+    stack.ledgers.lock().unwrap().insert(
+        "wfo:race".into(),
+        json!({"max_total_tokens": 1000, "max_cost_usd": null, "used": 1000, "raised": false}),
+    );
+    let idem = format!("{}/_anon|k1", workflow::state::SCOPE_IDEM);
+    let key = stack.store.lock().unwrap().remove(&idem).expect("the key");
+    let lock = deps.locks.guard(functions::start::IDEM_LOCK).await;
+
+    let mut retry = std::pin::pin!(functions::start::handle(&deps, keyed("k1")));
+    let early = timeout(Duration::from_secs(1), &mut retry).await;
+    assert!(early.is_err(), "answered before the lock: {early:?}");
+    stack.store.lock().unwrap().insert(idem, key);
+    drop(lock);
+    assert_eq!(retry.await.expect("the retry").run_id, run.run_id);
+
+    // A new key still gets the refusal, and nothing is stored.
+    let before = stack.store.lock().unwrap().clone();
+    let err = functions::start::handle(&deps, keyed("k2"))
+        .await
+        .expect_err("a new key")
+        .to_string();
+    assert!(
+        err.contains("objective `race` is spent: 1000 of 1000 tokens used"),
+        "{err}"
+    );
+    assert_eq!(*stack.store.lock().unwrap(), before);
+
+    host.shutdown_async().await;
+    stack.client.shutdown_async().await;
+}
+
+/// The harness keeps a cost cap in whole micro-dollars, rounded down: a later
+/// run that omits it sends back what the ledger reports, and joins it.
+#[tokio::test]
+async fn a_later_run_of_a_cost_capped_objective_joins_its_ledger() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = objective_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let start = |extra: Value| functions::start::handle(&deps, objective_start(extra));
+    let first = start(json!({"objective": "usd", "max_cost_usd": 4.18}))
+        .await
+        .expect("the first run");
+    first_tick(&deps, &first.run_id).await;
+    let later = start(json!({"objective": "usd"}))
+        .await
+        .expect("a later run");
+    assert!(later.budget.is_some());
+    first_tick(&deps, &later.run_id).await;
+    for run_id in [&first.run_id, &later.run_id] {
+        let stored = stack.store.lock().unwrap()[&run_key(run_id)].clone();
+        assert_eq!(stored["nodes"]["a"]["state"], "running", "{stored}");
+    }
 
     host.shutdown_async().await;
     stack.client.shutdown_async().await;
@@ -2304,25 +2383,35 @@ struct ProfileStack {
     profiles: Profiles,
     /// Every id the directory was asked for.
     reads: Arc<Mutex<Vec<String>>>,
+    /// The most reads the directory served at once.
+    peak: Arc<AtomicUsize>,
 }
 
 /// State (`scope/key`), a queue that accepts and runs nothing, and a directory
-/// that serves `profiles` and fails the read of any other id.
+/// that serves `profiles`, each read taking 50 ms, and fails the read of any
+/// other id.
 async fn profile_stack(url: &str) -> ProfileStack {
     let (state, store, _log) = kv_state(url, Arc::default()).await;
     let directory = register_worker(url, named("workflow-test-directory"));
     let (profiles, reads): (Profiles, Arc<Mutex<Vec<String>>>) = Default::default();
-    let (p, r) = (profiles.clone(), reads.clone());
+    let (live, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (p, r, pk) = (profiles.clone(), reads.clone(), peak.clone());
     directory.register_function(
         "directory::agents::get",
-        RegisterFunction::new(move |req: Value| {
-            let id = req["id"].as_str().unwrap_or_default().to_string();
-            r.lock().unwrap().push(id.clone());
-            p.lock()
-                .unwrap()
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| Error::Handler(format!("no agent profile `{id}`")))
+        RegisterFunction::new_async(move |req: Value| {
+            let (p, r, live, pk) = (p.clone(), r.clone(), live.clone(), pk.clone());
+            async move {
+                let id = req["id"].as_str().unwrap_or_default().to_string();
+                r.lock().unwrap().push(id.clone());
+                pk.fetch_max(live.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                sleep(Duration::from_millis(50)).await;
+                live.fetch_sub(1, Ordering::SeqCst);
+                p.lock()
+                    .unwrap()
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| Error::Handler(format!("no agent profile `{id}`")))
+            }
         }),
     );
     directory.register_function(
@@ -2338,6 +2427,7 @@ async fn profile_stack(url: &str) -> ProfileStack {
         store,
         profiles,
         reads,
+        peak,
     }
 }
 
@@ -2546,6 +2636,39 @@ async fn a_failed_profile_read_does_not_fail_the_start() {
         .run_id;
     assert_eq!(again, run);
     assert_eq!(stack.reads.lock().unwrap().len(), 2);
+
+    host.shutdown_async().await;
+    stack.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_start_reads_at_most_sixteen_profiles_at_once() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = profile_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let mut nodes = serde_json::Map::new();
+    for i in 0..20 {
+        let id = format!("p{i:02}");
+        stack
+            .profiles
+            .lock()
+            .unwrap()
+            .insert(id.clone(), agent_profile(&id, "You do the work."));
+        nodes.insert(
+            format!("n{i:02}"),
+            json!({"task": "t", "model": "m", "profile": id}),
+        );
+    }
+    let req = serde_json::from_value(json!({ "nodes": nodes })).expect("a start request");
+    let run = functions::start::handle(&deps, req)
+        .await
+        .expect("the start")
+        .run_id;
+    assert_eq!(stack.run(&run).profile_digests.len(), 20);
+    let peak = stack.peak.load(Ordering::SeqCst);
+    assert!((2..=16).contains(&peak), "{peak} reads at once");
 
     host.shutdown_async().await;
     stack.shutdown().await;

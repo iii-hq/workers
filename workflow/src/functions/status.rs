@@ -18,8 +18,8 @@ use super::Deps;
 
 /// Timeout of each live `harness::metrics` / `harness::status` read.
 const LIVE_TIMEOUT_MS: u64 = 5_000;
-/// Live node reads in flight at once.
-const LIVE_CONCURRENCY: usize = 16;
+/// Live node reads in flight at once; also the profile reads of a start.
+pub(crate) const LIVE_CONCURRENCY: usize = 16;
 /// Most nodes `node_details` describes.
 const MAX_DETAIL_NODES: usize = 100;
 

@@ -11,7 +11,7 @@ use crate::error::HarnessError;
 pub const GET_ID: &str = "harness::budget::get";
 pub const GET_DESC: &str = "Read a shared budget ledger by id: its total, used, reserved and remaining tokens \
      and USD (total and remaining are null for a dimension without a cap), what reservations \
-     stranded by a harness restart or open six hours were charged in full, its max_parallel limit (absent without \
+     stranded by a harness restart or a failed settle were charged in full, its max_parallel limit (absent without \
      one) and, on an objective ledger, how many generations are open. Null when the ledger does \
      not exist.";
 
@@ -85,9 +85,8 @@ pub struct CostAmounts {
 }
 
 /// The worst case charged for generations a harness restart cut off, or
-/// whose reservation stayed open six hours, already inside `used`: an upper
-/// bound, not observed usage. Objective (`wfo:`) ledgers only; zero on the
-/// others.
+/// whose settle failed, already inside `used`: an upper bound, not observed
+/// usage. Objective (`wfo:`) ledgers only; zero on the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StrandedAmounts {
     pub tokens: u64,
