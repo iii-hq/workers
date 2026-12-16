@@ -234,7 +234,10 @@ fn landlock_handles_every_right_of_the_abi() {
     assert_eq!(rights(4), (0x7fff, 3, 0, 16));
     assert_eq!(rights(5), (0xffff, 3, 0, 16));
     assert_eq!(rights(6), (0xffff, 3, 3, 24));
-    assert_eq!(rights(9), (0xffff, 3, 3, 24));
+    assert_eq!(rights(8), (0xffff, 3, 3, 24));
+    assert_eq!(rights(9), (0x1ffff, 3, 3, 24));
+    // An ABI newer than this code knows: the newest known rights.
+    assert_eq!(rights(u32::MAX), (0x1ffff, 3, 3, 24));
 }
 
 #[test]

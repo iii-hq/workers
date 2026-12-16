@@ -180,12 +180,14 @@ struct RulesetAttr {
 }
 
 /// Every right Landlock ABI `abi` handles, and the attribute size it reads.
+/// A newer ABI gets the newest rights known here, which it accepts.
 fn ruleset(abi: u32) -> (RulesetAttr, usize) {
     let fs_rights = match abi {
         1 => 13,     // EXECUTE .. MAKE_SYM
         2 => 14,     // + REFER
         3 | 4 => 15, // + TRUNCATE
-        _ => 16,     // + IOCTL_DEV (ABI 5)
+        5..=8 => 16, // + IOCTL_DEV
+        _ => 17,     // + RESOLVE_UNIX (ABI 9)
     };
     let attr = RulesetAttr {
         handled_access_fs: (1 << fs_rights) - 1,
