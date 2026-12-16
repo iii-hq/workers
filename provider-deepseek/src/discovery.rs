@@ -17,12 +17,15 @@ use serde_json::Value;
 /// Derive the models endpoint from the generation endpoint. DeepSeek's
 /// OpenAI surface is rooted at the bare host (`/chat/completions`,
 /// `/models`), so the same sibling rule serves custom `/v1/…` gateways.
-pub fn models_url(api_url: &str) -> String {
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
     api_url
+        .split('?')
+        .next()?
         .trim_end_matches('/')
         .strip_suffix("/chat/completions")
         .map(|base| format!("{base}/models"))
-        .unwrap_or_else(|| "https://api.deepseek.com/models".to_string())
 }
 
 /// `{ "data": [ { "id": … } ] }` → enriched catalog rows. Ids are taken
@@ -93,7 +96,12 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_API_URL);
-    match fetch_live_models(http, &models_url(api_url), credential_parts(&credential)).await {
+    let Some(url) = models_url(api_url) else {
+        return Err(upstream_unavailable(
+            "no models endpoint for the configured api_url: it must end in /chat/completions",
+        ));
+    };
+    match fetch_live_models(http, &url, credential_parts(&credential)).await {
         FetchOutcome::Ok(models) => {
             let count = models.len();
             router_client::reconcile(iii, models, token.as_deref()).await?;
@@ -133,21 +141,28 @@ mod tests {
     fn models_url_is_the_sibling_of_the_generation_endpoint() {
         assert_eq!(
             models_url(DEFAULT_API_URL),
-            "https://api.deepseek.com/models"
+            Some("https://api.deepseek.com/models".into())
         );
         assert_eq!(
             models_url("https://api.deepseek.com/chat/completions/"),
-            "https://api.deepseek.com/models"
+            Some("https://api.deepseek.com/models".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/chat/completions"),
-            "http://127.0.0.1:9999/v1/models"
+            Some("http://127.0.0.1:9999/v1/models".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.deepseek.com/models"
+            models_url("https://proxy.example/v1/chat/completions?beta=true"),
+            Some("https://proxy.example/v1/models".into())
         );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/v1",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]

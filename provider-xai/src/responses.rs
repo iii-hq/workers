@@ -33,8 +33,9 @@ pub fn responses_url(api_url: &str) -> String {
         return format!("{base}/responses");
     }
     match api_url.rsplit_once('/') {
-        Some((base, _last)) if !base.is_empty() => format!("{base}/responses"),
-        _ => "https://api.x.ai/v1/responses".to_string(),
+        // A bare origin splits inside `https://`: there is no segment to swap.
+        Some((base, _last)) if !base.ends_with('/') => format!("{base}/responses"),
+        _ => format!("{api_url}/responses"),
     }
 }
 
@@ -476,6 +477,11 @@ mod tests {
             responses_url("https://proxy.internal/v1/foo"),
             "https://proxy.internal/v1/responses"
         );
+        // Splitting a bare origin at its last slash gave `https://responses`:
+        // another host, with the key on the request.
+        for api_url in ["https://proxy.internal", "https://proxy.internal/"] {
+            assert_eq!(responses_url(api_url), "https://proxy.internal/responses");
+        }
     }
 
     #[test]

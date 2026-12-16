@@ -16,13 +16,14 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 /// Derive the models endpoint from either supported generation endpoint.
-pub fn models_url(api_url: &str) -> String {
-    let trimmed = api_url.trim_end_matches('/');
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
+    let trimmed = api_url.split('?').next()?.trim_end_matches('/');
     trimmed
         .strip_suffix("/chat/completions")
         .or_else(|| trimmed.strip_suffix("/responses"))
         .map(|base| format!("{base}/models"))
-        .unwrap_or_else(|| "https://api.openai.com/v1/models".to_string())
 }
 
 /// Substrings marking a non-chat modality (embeddings, audio, image, …).
@@ -153,8 +154,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     };
     let credential_value = crate::config::credential_parts(&credential);
 
-    let api_url = resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL);
-    let url = models_url(api_url);
+    let api_url = resolved
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_API_URL);
+    let Some(url) = models_url(api_url) else {
+        return Err(upstream_unavailable(
+            "no models endpoint for the configured api_url: it must end in /responses or /chat/completions",
+        ));
+    };
     match fetch_live_models(http, &url, credential_value).await {
         FetchOutcome::Ok(mut models) => {
             // Fast mode is an api.openai.com feature; a compatible gateway
@@ -202,25 +212,32 @@ mod tests {
     fn models_url_derives_from_generation_endpoint() {
         assert_eq!(
             models_url("https://api.openai.com/v1/chat/completions"),
-            "https://api.openai.com/v1/models"
+            Some("https://api.openai.com/v1/models".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/chat/completions"),
-            "http://127.0.0.1:9999/v1/models"
+            Some("http://127.0.0.1:9999/v1/models".into())
         );
         assert_eq!(
             models_url("https://api.openai.com/v1/responses"),
-            "https://api.openai.com/v1/models"
+            Some("https://api.openai.com/v1/models".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/responses/"),
-            "http://127.0.0.1:9999/v1/models"
+            Some("http://127.0.0.1:9999/v1/models".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.openai.com/v1/models"
+            models_url("https://proxy.example/v1/responses?beta=true"),
+            Some("https://proxy.example/v1/models".into())
         );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/v1",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]
