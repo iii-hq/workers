@@ -375,26 +375,66 @@ pub fn other_choice(screen: &str) -> bool {
 /// Whether the terminal shows Claude Code quiet enough to restart on its
 /// sign-in while its daemon lists it idle: waiting only on its sign-in
 /// ([`sign_in_wait`]), or at its prompt with no choice of the person's
-/// ([`other_choice`]), the last `❯` on the screen its prompt's, not a
-/// dialog's option (`❯ 1. Yes`), which stays while a hint such as "ctrl+d
-/// again to cancel" takes the dialog's footer and nothing else reads it as
-/// a dialog. None while nothing is drawn (a client attached anew): it
-/// cannot say.
+/// ([`other_choice`]), which a dialog whose footer a hint such as "ctrl+d
+/// again to cancel" took still is: the last `❯` on the screen is its
+/// prompt's, not a dialog's option (`❯ 1. Yes`, one of two or more
+/// numbered lines: one alone is text typed at the prompt), and nothing
+/// under it reads as a dialog's body (its question, its options whatever
+/// mark points at them, or a frame besides the prompt box's). Never while
+/// it works (its spinner's "esc to interrupt" over the prompt: work began
+/// after its daemon listed it idle). None while nothing is drawn (a client
+/// attached anew): it cannot say.
 pub fn quiet_for_restart(screen: &str) -> Option<bool> {
-    static OPTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯\s*\d+\.\s").unwrap());
+    static WORKING: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\besc to interrupt\b").unwrap());
+    static NUMBERED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:[❯›>▸▶]\s*)?\d+\.\s+\S").unwrap());
+    static ASK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^do you want\b").unwrap());
     if screen.trim().is_empty() {
         return None;
+    }
+    let working = screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(8)
+        .any(|l| WORKING.is_match(l));
+    if working {
+        return Some(false);
     }
     if sign_in_wait(screen) {
         return Some(true);
     }
-    let last = screen
+    if other_choice(screen) {
+        return Some(false);
+    }
+    let lines: Vec<&str> = screen
         .lines()
-        .rev()
         .map(str::trim)
-        .find(|l| l.starts_with('❯'));
-    Some(last.is_some_and(|l| !OPTION.is_match(l)) && !other_choice(screen))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some(prompt) = lines.iter().rposition(|l| l.starts_with('❯')) else {
+        return Some(false);
+    };
+    let below = &lines[prompt + 1..];
+    let numbered = |l: &str| NUMBERED.is_match(l);
+    // The options around it, up to the dialog's frame or rule.
+    let options = usize::from(numbered(lines[prompt]))
+        + lines[..prompt]
+            .iter()
+            .rev()
+            .take_while(|l| !DIALOG_FRAME.is_match(l) && !DIALOG_RULE.is_match(l))
+            .filter(|l| numbered(l))
+            .count()
+        + below.iter().filter(|l| numbered(l)).count();
+    if numbered(lines[prompt]) && options > 1 {
+        return Some(false);
+    }
+    let body = below.iter().any(|l| ASK.is_match(l) || numbered(l))
+        || below.iter().filter(|l| DIALOG_FRAME.is_match(l)).count() > 1;
+    Some(!body)
 }
 
 /// The last line of output above the prompt's box at the bottom of the
@@ -814,6 +854,38 @@ pub(crate) mod tests {
         // Nothing drawn yet: it cannot say.
         for screen in ["", "\n   \n"] {
             assert_eq!(quiet_for_restart(screen), None, "{screen:?}");
+        }
+        // Its options pointed at with another mark, its footer a hint: the
+        // last `❯` is the person's message above it, and its body under it
+        // holds the restart.
+        let marked = hint.replace("❯ 1. Yes", "› 1. Yes");
+        assert_ne!(marked, hint);
+        let last = drawn(&marked)
+            .lines()
+            .rev()
+            .find(|l| l.trim().starts_with('❯'))
+            .map(str::trim)
+            .map(str::to_string);
+        assert_eq!(last.as_deref(), Some("❯ Write the probe file"));
+        assert!(!other_choice(&drawn(&marked)) && !sign_in_wait(&drawn(&marked)));
+        assert_eq!(quiet_for_restart(&drawn(&marked)), Some(false));
+        // Text typed at the prompt that starts as an option does ("1. …"):
+        // one numbered line is no dialog's options; two are.
+        let typed = "● ok\n\n{frame}\n❯ 1. Add the probe file\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        assert_eq!(quiet_for_restart(&drawn(typed)), Some(true));
+        let options = "● ok\n\n{frame}\n Pick one\n ❯ 1. Add the probe file\n   2. Leave it\n";
+        assert_eq!(quiet_for_restart(&drawn(options)), Some(false));
+        // At work over its prompt (work began after its daemon listed it
+        // idle), after a refusal or not.
+        for screen in [
+            "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ ".to_string(),
+            REFUSED_401.replace(
+                "\n\n{frame}\n❯ Once fixed",
+                "\n\n✻ Working… (esc to interrupt)\n{frame}\n❯ Once fixed",
+            ),
+        ] {
+            assert_ne!(screen, REFUSED_401);
+            assert_eq!(quiet_for_restart(&drawn(&screen)), Some(false), "{screen}");
         }
     }
 

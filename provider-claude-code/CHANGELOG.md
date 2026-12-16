@@ -251,9 +251,15 @@
   credentials, a 401 at the start of a turn or after a tool ran), so it
   restarts, only once its terminal shows its prompt with no choice of the
   person's (a permission dialog, any other dialog, one whose footer a hint
-  such as "ctrl+d again to cancel" took): a terminal that shows nothing
+  such as "ctrl+d again to cancel" took, or its spinner's "esc to
+  interrupt" over the prompt, as work began after the listing), its
+  sub-agents counted again once the terminal is read: a terminal that shows nothing
   yet, or cannot be read, is looked at again, and the restart holds at the
-  wait's end; one listed waiting
+  wait's end, saying its terminal did not show in time what the session is
+  doing (not that Claude Code is at work); a dialog reads so under its
+  hint even with its options pointed at by another mark (its question,
+  options or frame under the last `❯`), and text typed at the prompt that
+  starts as "1. …" is no dialog's options; one listed waiting
   restarts only when its terminal shows it waits on its sign-in (a dialog
   titled with its "Select login method" choice, as `/login` draws it, not
   one that only says those words in its body; the account question; or
@@ -267,18 +273,26 @@
   question in time is asked once more. A Stop while the launch decides,
   tmux is asked (for the account at a restart, or for a pinned account's
   folder at any turn's start, the start after a trust card included, even
-  when tmux answers) or Claude Code stops for the restart (its `claude
-  stop` still pending) ends the turn cancelled at once, not failed nor
-  after the Stop's grace, and starts nothing; so does one while the
-  restart moves the conversation to its account's folder, checked again
-  right before Claude Code starts. A restart with no session to stop that
+  when tmux answers), the launch waits for another of the conversation's,
+  Claude Code stops (its `claude stop` still pending, for the restart or
+  for any turn's: another model, another folder) or the restart moves the
+  conversation to its account's folder ends the turn cancelled at once,
+  not failed nor after the Stop's grace (each step still runs to its end),
+  and starts nothing: the session is left stopped, and the next turn
+  starts Claude Code as any. One while Claude Code's daemon is asked ends
+  it once the daemon answers: the turn is checked again before anything
+  of the session changes and right before Claude Code starts. A restart with no session to stop that
   gets to Claude Code's start only after its wait (another launch of the
   conversation, or tmux, held it) starts nothing ("…it could not start
   again within the wait that follows the error…: retry this
-  conversation."). A pinned account found global restarts in the slot
-  only while tmux, asked again right before the start, still says so:
-  another account global by then holds it ("…another account became the
-  global one before Claude Code restarted on it…: retry this
+  conversation."). A Claude Code that could not be stopped for the restart
+  is asked of its daemon only within what is left of the wait (it held
+  the launch's lock for minutes when the daemon did not answer). A pinned account found global restarts in the slot
+  only while tmux, asked again before the conversation moves there and
+  right before the start, still says so within the wait (a later answer
+  starts nothing): another account global by then
+  holds it, the conversation left where it ran ("…another account became
+  the global one before Claude Code restarted on it…: retry this
   conversation."). A `harness.config_dir` that names a pinned account's
   folder (by its path, or the same folder on disk) is never restarted in
   either.
@@ -289,7 +303,13 @@
   a worker whose `harness.config_dir` names a folder of its own fails the
   turn, before anything stops, rather than restart there. An account with
   no folder fails only the turn that asked for it, never a new one that
-  replaced it while tmux was asked. Claude Code's error lines are those its
+  replaced it while tmux was asked; the account question's check after a
+  turn's message is about that turn (a replaced one's records nothing and
+  stops nothing). A launch is the turn's it was started for (the turn's own,
+  or the trust card's answer, carried through the launch's checks): a turn
+  replaced before its launch began, or while the folder was trusted, no
+  longer starts Claude Code with its model, effort or permission mode for
+  the turn that replaced it. Claude Code's error lines are those its
   error opens, or follows a label that ends in ": " ("Step 2 · Please run
   /login first" is not one); in a failed `Agent` result each one, in Claude
   Code 2.1.348's words ("Agent terminated early due to an API error: Failed

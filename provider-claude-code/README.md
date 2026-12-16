@@ -714,8 +714,11 @@ lists one that refused its sign-in, its prompt under its error line ("Once
 fixed, resend your message"), once its terminal shows its prompt with no
 choice of the person's (a permission dialog, or any other dialog, holds it
 even listed idle, and so does one whose footer a hint such as "ctrl+d
-again to cancel" took; a terminal that shows nothing yet, or cannot be
-read, is looked at again); one gone (no terminal client, no session
+again to cancel" took, or its spinner's "esc to interrupt" over the prompt,
+work that began after the listing; a terminal that shows nothing yet, or
+cannot be read, is looked at again; a sub-agent that starts meanwhile is
+counted, as the sub-agents are counted again after the terminal is read);
+one gone (no terminal client, no session
 listed) starts again at once. One listed waiting restarts all the same when its terminal shows it
 waits only on its sign-in (a dialog titled with its "Select login method"
 choice, the question about the account a session belongs to, or its
@@ -736,28 +739,44 @@ once it finishes."); one its daemon did not answer about in time (with
 nothing seen at work before), or did not list, fails saying that ("…Claude Code's background service did not
 say in time what this conversation's session is doing (it did not answer,
 or did not list the session)…: retry this conversation."), and one that
-could not be stopped says so. A Stop meanwhile, even one that comes just
-before the restart, while tmux is asked (for the account, or for its
+could not be stopped says so (its daemon asked whether it ended only
+within what is left of the 10 seconds, not for minutes under the launch's
+lock); one listed idle whose terminal never showed
+in time what it does (nothing drawn, or no client attached) says that
+("…its terminal did not show in time what this conversation's session is
+doing…: retry this conversation."). A Stop meanwhile, even one that comes
+just before the restart, while tmux is asked (for the account, or for its
 folder at the start of any turn, the one after a trust card included,
-whether tmux answers or not), while Claude Code stops for the restart
-(its `claude stop` still pending) or while the restart moves the
+whether tmux answers or not), while the launch waits for another of the
+conversation's, while Claude Code stops (for the restart, or for any
+turn's: another model, another folder) or while the restart moves the
 conversation to its account's folder, ends the turn cancelled at once
-(not after the Stop's 8-second grace) and starts nothing (the next turn starts
-Claude Code as any): the turn is checked again right before Claude Code
-starts. A restart with no session to stop that gets to Claude Code's
-start only after the 10 seconds (another launch of the conversation, or
-tmux, held it) starts nothing ("…it could not start again within the wait
-that follows the error…: retry this conversation."), and a pinned account
-that was global restarts in `~/.claude` only while tmux, asked again right
-before the start, still says so ("…another account became the global one
-before Claude Code restarted on it…: retry this conversation."); a new message
+(not after the Stop's 8-second grace; each of those steps still runs to
+its end) and starts nothing (the session is left stopped, and the next
+turn starts Claude Code as any); one while Claude Code's daemon is asked
+ends it once the daemon answers, as the turn is checked again before
+anything of the session changes and right before Claude Code starts. A
+restart with no session to stop that gets to Claude Code's start only
+after the 10 seconds (another launch of the conversation, or tmux, held
+it) starts nothing ("…it could not start again within the wait that
+follows the error…: retry this conversation."), and a pinned account
+that was global restarts in `~/.claude` only while tmux, asked again
+before the conversation moves there and right before the start (an
+answer after the 10 seconds starts nothing), still says so ("…another account became the global one before Claude Code
+restarted on it…: retry this conversation."; the conversation stays
+where it ran); a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
 meanwhile waits in the harness's queue. A usage limit or an account
 failure the proxy saw while tmux was asked, at the turn's end or at the
 restart, ends the turn on it instead, and nothing restarts. An account
 with no folder fails only the turn that asked for it, never one that
-replaced it meanwhile.
+replaced it meanwhile, and the account question Claude Code asks after a
+turn's message is settled for that turn only: once another replaced it,
+nothing is recorded or stopped for it. A launch is its turn's, with that
+turn's model, effort and permission mode (the turn's own, or the one that
+answered a trust card): a turn replaced before its launch began, or while
+the folder was trusted, starts nothing with its settings.
 Once per turn: a second sign-in error, or an account with no sign-in there,
 fails the turn (`llm.generation_failed`, retryable) saying where to sign
 the account in: "The Claude Code account Work is signed out. Sign it in

@@ -835,6 +835,32 @@ pub const SUBAGENT_QUIET_MS: u64 = 10 * 60 * 1000;
 
 /// How often, and how far apart, a move asks whether the session it
 /// stopped has ended.
+/// Whether the daemon of `config`'s folder still lists the background
+/// session `bg` (after a stop that failed), asked again a few times within
+/// `budget`, as a stop may take a moment to show: `Some(false)` once it is
+/// gone, `Some(true)` when the last answer listed it, None when the daemon
+/// did not answer by then.
+pub(crate) async fn listed_within(
+    config: &Config,
+    bg: &str,
+    budget: std::time::Duration,
+) -> Option<bool> {
+    let until = std::time::Instant::now() + budget;
+    let left = || until.saturating_duration_since(std::time::Instant::now());
+    let mut listed = None;
+    while !left().is_zero() {
+        match bg::find_strict_within(config, bg, left()).await {
+            Ok(None) => return Some(false),
+            Ok(Some(_)) => listed = Some(true),
+            Err(error) => {
+                tracing::debug!(%bg, %error, "the daemon could not say whether the session ended")
+            }
+        }
+        tokio::time::sleep(left().min(std::time::Duration::from_millis(ENDED_PAUSE_MS))).await;
+    }
+    listed
+}
+
 const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
