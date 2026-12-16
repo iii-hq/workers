@@ -702,10 +702,14 @@ impl WorkerVms {
         let Ok(supervisor) = process.live() else {
             return process.final_page(&req).await;
         };
-        let page = supervisor.events(&req).await.map_err(boot_error)?;
-        // A racing stop invalidates even a query which was already in flight.
-        process.live()?;
-        Ok(page)
+        let page = supervisor.events(&req).await;
+        drop(supervisor);
+        // A stop or end that races the query routes it to the final page.
+        match page {
+            Ok(page) if process.live().is_ok() => Ok(page),
+            Ok(_) | Err(crate::sealed::supervisor::Error::Closed) => process.final_page(&req).await,
+            Err(e) => Err(boot_error(e)),
+        }
     }
 
     #[allow(dead_code)] // Hints for the eventual daemon binding, not readiness evidence.

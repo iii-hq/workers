@@ -675,6 +675,45 @@ async fn seal_events_after_reap_answers_the_final_page() {
     .unwrap();
 }
 
+/// A poll in flight when the run ends by itself is routed to the final page:
+/// the run ended in order, so the answer is never S300.
+#[tokio::test]
+async fn a_poll_racing_the_runs_own_end_gets_its_final_page() {
+    if !isolated("a_poll_racing_the_runs_own_end_gets_its_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for round in 0..8 {
+            let key = format!("race{round}");
+            let req = f.req(&key, None, false);
+            let mut start = launch(&vms, &req, &listener);
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = start.await.unwrap().unwrap().run;
+            received(&mut notices, &run).await;
+            let polls: Vec<_> = (0..4)
+                .map(|_| {
+                    let (vms, request) = (vms.clone(), query(&req, &run));
+                    tokio::spawn(async move { vms.seal_events(request).await })
+                })
+                .collect();
+            peer.write_u8(b'E').await.unwrap();
+            for poll in polls {
+                let page = poll.await.unwrap().unwrap_or_else(|e| panic!("{key}: {e}"));
+                assert_eq!((page.events.len(), page.next), (1, 1), "{key}");
+            }
+            let page = vms.seal_events(query(&req, &run)).await.unwrap();
+            assert_eq!(page.next, 1, "{key}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
 /// The next start of the key replaces the final page: the old run reads as
 /// another instance, the new one is live.
 #[tokio::test]

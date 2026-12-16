@@ -194,6 +194,16 @@ impl Process {
             .map_err(|_| closed())?;
         self.check_start()
     }
+    /// The exact-file owner's sticky failure, still readable after the run's end
+    /// (a revoke or the boot owner's drain proof never sets it). A folder's health
+    /// is not: its socket reads as gone once the run ends.
+    fn exact_failed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(s) = self.exact_failure.get() {
+            return *s.borrow();
+        }
+        false
+    }
     pub(super) fn provider_live(&self) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(s) = self.exact_failure.get() {
@@ -473,7 +483,13 @@ pub(super) fn supervise_child(
             finished.send_replace(Some(Err("sealed-stop/generation-release")));
             return;
         }
-        let _ = reaped.send(end_order(provider_failed, stopped, escalated, status));
+        // An exact-file owner that failed during the ordered drain is a provider
+        // loss too: no final page. The stop's own result stays as it was.
+        let lost = provider_failed || process.exact_failed();
+        if lost {
+            process.lost_end.send_replace(true);
+        }
+        let _ = reaped.send(end_order(lost, stopped, escalated, status));
         vm.publish_exit(Some(status));
         finished.send_replace(Some(if provider_failed {
             Err("sealed-stop/provider-lost")
@@ -566,6 +582,37 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(process.provider_live(), !unexpected);
+            assert_eq!(process.exact_failed(), unexpected);
+        }
+    }
+
+    /// An exact-file owner lost after an ordered stop, during the drain, still
+    /// reads as a loss at the end verdict; its orderly revoke never does.
+    #[tokio::test]
+    async fn an_exact_owner_lost_during_the_ordered_drain_is_a_late_loss() {
+        for lost in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, true).unwrap();
+            process.stop(); // Ordered: the owner stays served until the reap.
+            assert!(!process.exact_failed());
+            if lost {
+                drop(channels);
+                let mut failure = owner.failure_signal();
+                tokio::time::timeout(Duration::from_secs(3), failure.wait_for(|f| *f))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            } else {
+                owner.revoke().unwrap();
+                drop(channels);
+            }
+            tokio::task::spawn_blocking(move || owner.drain())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(process.exact_failed(), lost);
         }
     }
 
