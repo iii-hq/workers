@@ -123,27 +123,32 @@ struct Missing {
 }
 
 /// The VM, else the jail.
+#[cfg(target_os = "linux")]
 fn backend() -> Result<SealBoundary, Missing> {
     let vm = crate::cli::sealed_vm::unavailable();
-    #[cfg(target_os = "linux")]
     if vm.is_none() {
         return Ok(SealBoundary::Vm);
     }
     let jail = crate::cli::sealed_jail::unavailable();
-    #[cfg(target_os = "linux")]
     if jail.is_none() {
         return Ok(SealBoundary::Jail);
     }
-    #[cfg(target_os = "linux")]
     let cgroup = crate::sealed::cgroup::delegated()
         .err()
         .map(|e| e.to_string());
-    #[cfg(not(target_os = "linux"))]
-    let cgroup = None;
     Err(Missing {
         vm: vm.unwrap_or_default(),
         jail: jail.unwrap_or_default(),
         cgroup,
+    })
+}
+/// Both sealed backends are Linux only.
+#[cfg(not(target_os = "linux"))]
+fn backend() -> Result<SealBoundary, Missing> {
+    Err(Missing {
+        vm: "needs Linux".into(),
+        jail: "needs Linux".into(),
+        cgroup: None,
     })
 }
 
