@@ -775,8 +775,11 @@ def trees_after(scenario, trees, label, seed, expected, step):
 
 class BuildWatch:
     """jail-build: between prepare and placement, a build leaf of the
-    delegated parent held processes, and none is left at placement. Kernel
-    evidence that the harness built its image in a jail."""
+    delegated parent held processes, and none is left at placement. Evidence
+    that the harness ran a jail build, not proof against a hostile candidate:
+    the same-UID candidate can make and fill a leaf of that name, and the
+    check does not link the started image to the build. A leaf populated for
+    less than one poll fails the lane (safe)."""
 
     def __init__(self, parent):
         self.parent, self.seen, self.done = parent, False, threading.Event()
@@ -857,6 +860,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         require(receive(ctrl, until) == {'stage': 'placement'}, 'unexpected placement')
         if build is not None:
+            step('build-leaf')
             build.confirm()
         identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
