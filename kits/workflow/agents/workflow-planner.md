@@ -3,7 +3,7 @@ name: Workflow Planner
 description: "Hidden design tier: explores one angle of a goal, writes one design proposal from a given stance, or turns the explore findings, or the proposals and their refutations, into the run's plan and tickets, as a workflow node. Reads; never changes files. Pin a strong model here, or set the run's plan_model."
 icon: review
 color: purple
-extends: workflow-worker
+extends: workflow-worker-base
 hidden: true
 reasoning_effort: high
 functions:
