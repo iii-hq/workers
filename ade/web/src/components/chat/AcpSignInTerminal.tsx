@@ -208,11 +208,12 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    // Only the window that sets the size answers queries, and none for old
-    // output: else every window types its answers. A modified F3 in another
-    // window is lost with them.
+    // Only the window that sets the size or has the focus answers queries, and
+    // none for old output: else every window types its answers. A modified F3
+    // in another window is lost with them.
     const data = t.onData((d) => {
-      if (!ANSWER.test(d) || (owner && !quiet)) type.current(d)
+      const mine = owner || el.contains(document.activeElement)
+      if (!ANSWER.test(d) || (mine && !quiet)) type.current(d)
     })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)

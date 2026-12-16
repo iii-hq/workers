@@ -99,6 +99,13 @@ describe('the sign-in terminal with xterm', () => {
     expect(sent.inputs).toEqual([])
   })
 
+  it('a window that does not set the size answers while the focus is in it', async () => {
+    await render(false)
+    document.querySelector('textarea')?.focus()
+    await take(0, '\x1b[6n')
+    expect(typed()).toEqual(['\x1b[1;1R'])
+  })
+
   it('answers nothing in the kept output a reset writes again', async () => {
     await render(true)
     await take(0, 'a')
