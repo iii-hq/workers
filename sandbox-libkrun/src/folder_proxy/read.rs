@@ -59,7 +59,7 @@ pub(super) fn getattr(t: &Tree, node: u64) -> Result<Reply, Errno> {
         // Unlinked or renamed over by the worker, still open: its fd (the
         // view sends no handle).
         Err(errno::STALE) => {
-            let (folder, fd) = t.detached(node, false).ok_or(errno::STALE)?;
+            let (folder, fd) = t.detached(node, false)?.ok_or(errno::STALE)?;
             Ok(Reply::Attr(t.attr(node, folder, &fd)?))
         }
         Err(e) => Err(e),
@@ -117,13 +117,16 @@ pub(super) fn open(t: &Tree, node: u64, flags: u32) -> Result<Reply, Errno> {
     if access == libc::O_ACCMODE {
         return Err(libc::EINVAL);
     }
+    // The checks of a write also hold for `O_RDONLY | O_TRUNC`; the handle
+    // is writable only with write access.
     let writes = access != libc::O_RDONLY || flags as i32 & libc::O_TRUNC != 0;
     let (folder, file) = open_file(t, node, flags, writes)?;
     // Again after the open: the probe and the open are two calls.
     if writes {
         super::write::opened_for_write(folder, &file, flags)?;
     }
-    Ok(Reply::Handle(t.open_handle(node, file, writes)?))
+    let writable = access != libc::O_RDONLY;
+    Ok(Reply::Handle(t.open_handle(node, file, writable)?))
 }
 
 pub(super) fn read(t: &Tree, handle: u64, offset: u64, size: u32) -> Result<Reply, Errno> {

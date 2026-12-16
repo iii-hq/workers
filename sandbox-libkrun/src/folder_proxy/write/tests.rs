@@ -959,3 +959,36 @@ fn ops_during_the_workers_renames_never_see_stale() {
         }
     });
 }
+
+/// A handle opened through one link of a file detaches when the last link
+/// goes, through any node: the match is on the object.
+#[test]
+fn a_handle_through_the_first_removed_link_detaches_at_the_last() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"one").unwrap();
+    fs::hard_link(e.rw.join("a"), e.rw.join("b")).unwrap();
+    let a = lookup(&e.t, RW, b"a").unwrap();
+    lookup(&e.t, RW, b"b").unwrap();
+    let ha = open(&e.t, a, RDONLY).unwrap();
+    unlink(&e.t, RW, b"a").unwrap();
+    // One link left: the handle still walks, and its name is gone.
+    assert_eq!(super::super::read::read(&e.t, ha, 0, 8), Err(errno::STALE));
+    unlink(&e.t, RW, b"b").unwrap();
+    assert_eq!(data(&e.t, ha), b"one");
+    assert_eq!(attr(super::super::read::getattr(&e.t, a)).size, 3);
+}
+
+/// `O_RDONLY | O_TRUNC` makes a read-only handle: a truncate of the
+/// detached node never uses it.
+#[test]
+fn a_read_only_trunc_handle_is_never_used_to_truncate() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"abc").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let h = open(&e.t, f, RDONLY | TRUNC).unwrap();
+    unlink(&e.t, RW, b"f").unwrap();
+    assert_eq!(err(size(&e.t, f, 0)), errno::STALE);
+    // The read side still works through it.
+    assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 3);
+    assert_eq!(data(&e.t, h), b"abc");
+}

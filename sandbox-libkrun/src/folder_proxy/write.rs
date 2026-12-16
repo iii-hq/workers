@@ -321,7 +321,7 @@ pub(super) fn setattr(
         Ok(w) => Target::Walked(w),
         Err(errno::STALE) => {
             let (folder, fd) = t
-                .detached(node, valid & set::SIZE != 0)
+                .detached(node, valid & set::SIZE != 0)?
                 .ok_or(errno::STALE)?;
             Target::Detached(folder, fd)
         }
