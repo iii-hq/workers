@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::unix::{fs::FileExt, net::UnixStream},
+    sync::Arc,
     time::Duration,
 };
 const G: [u8; 32] = [0x59; 32];
@@ -196,6 +197,37 @@ async fn peer_eof_is_sticky_but_does_not_prevent_join() -> io::Result<()> {
     owner.drain()?;
     owner.drain()?;
     assert!(*owner.failure_signal().borrow());
+    Ok(())
+}
+
+/// Waits until the owner's service ends on its own (no revoke or drain).
+fn ended_by_itself(owner: &Owner) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !owner.ended_by_itself() {
+        assert!(std::time::Instant::now() < until, "service still running");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_lanes_ending_after_the_peers_proof_are_no_loss() -> io::Result<()> {
+    for proven in [false, true] {
+        let (owner, (ctrl, data)) = Owner::new(G, vec![])?;
+        let proof = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = proof.clone();
+        owner.end_when(move || seen.load(std::sync::atomic::Ordering::SeqCst))?;
+        // One proof per generation.
+        assert_eq!(
+            owner.end_when(|| true).unwrap_err().raw_os_error(),
+            Some(libc::EBUSY)
+        );
+        proof.store(proven, std::sync::atomic::Ordering::SeqCst);
+        drop((ctrl, data));
+        ended_by_itself(&owner);
+        // Before the proof, the end of the lanes is the peer's loss.
+        assert_eq!(*owner.failure_signal().borrow(), !proven);
+        owner.drain()?;
+    }
     Ok(())
 }
 

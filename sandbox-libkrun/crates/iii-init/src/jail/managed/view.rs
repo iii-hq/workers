@@ -1,6 +1,7 @@
 //! The trusted launcher owns the only staging namespace. No path to a publisher
 //! or a filtered endpoint is an input to these mount operations.
 use super::{
+    View,
     filesystem::{descriptor, mount},
     frame, step, unsupported,
 };
@@ -70,28 +71,40 @@ fn unmount(p: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-pub(super) fn verify_root(f: &File) -> io::Result<()> {
+/// A FUSE mount with every `FLAGS` restriction.
+fn restricted_fuse(f: &File) -> io::Result<bool> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(f.as_raw_fd(), s.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let flags = FsFlags::ST_RDONLY | FsFlags::ST_NOEXEC | FsFlags::ST_NODEV | FsFlags::ST_NOSUID;
-    if unsafe { s.assume_init() }.f_type != 0x65735546
-        || !f.metadata()?.is_dir()
-        || !fstatvfs(f)?.flags().contains(flags)
-    {
+    Ok(unsafe { s.assume_init() }.f_type == 0x65735546 && fstatvfs(f)?.flags().contains(flags))
+}
+pub(super) fn verify_root(f: &File) -> io::Result<()> {
+    if !restricted_fuse(f)? || !f.metadata()?.is_dir() {
         return Err(unsupported("expected restricted read-only FUSE directory"));
     }
     Ok(())
 }
-pub(super) struct Stage {
-    scratch: File,
+struct Slot {
     under: File,
     root: File,
     path: PathBuf,
 }
+/// A's private FUSE stages: one read-only folder view, or one read-only
+/// directory per exact file (its one entry, `file`, is the grant).
+pub(super) struct Stage {
+    scratch: File,
+    slots: Vec<Slot>,
+    dir: PathBuf,
+}
 impl Stage {
-    pub fn create(scratch: RawFd, ctl: RawFd) -> io::Result<Self> {
+    pub fn create(scratch: RawFd, ctl: RawFd, view: View) -> io::Result<Self> {
+        let (name, source, count) = match view {
+            View::Filtered => ("jail-read-stage", "iii-filtered", 1),
+            View::Files(n) => ("jail-file-stage", "iii-exact", n),
+            View::None => return Err(unsupported("no private view to stage")),
+        };
         mount(
             "none",
             Path::new("/"),
@@ -100,7 +113,7 @@ impl Stage {
             None,
         )?;
         let scratch = local_dir(scratch)?;
-        let dir = Path::new(&descriptor(scratch.as_raw_fd())).join("jail-read-stage");
+        let dir = Path::new(&descriptor(scratch.as_raw_fd())).join(name);
         fs::create_dir(&dir)?;
         // This directory's contents are visible only inside A's mount namespace.
         mount(
@@ -110,48 +123,62 @@ impl Stage {
             FLAGS & !libc::MS_RDONLY,
             Some("size=64k,mode=0700"),
         )?;
-        let path = dir.join("root");
-        fs::create_dir(&path)?;
-        let under = pin(&path)?;
-        let device = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open("/dev/fuse")?;
-        let m = device.metadata()?;
-        if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
-            return Err(unsupported("expected kernel /dev/fuse"));
+        let mut mounted = Vec::with_capacity(count);
+        for i in 0..count {
+            let path = dir.join(match view {
+                View::Filtered => "root".to_owned(),
+                _ => i.to_string(),
+            });
+            fs::create_dir(&path)?;
+            let under = pin(&path)?;
+            let device = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open("/dev/fuse")?;
+            let m = device.metadata()?;
+            if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
+                return Err(unsupported("expected kernel /dev/fuse"));
+            }
+            let opts = format!(
+                "fd={},rootmode=40555,user_id=0,group_id=0,default_permissions",
+                device.as_raw_fd()
+            );
+            mount(source, &path, Some("fuse"), FLAGS, Some(&opts)).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("private user namespace FUSE mount: {e}"),
+                )
+            })?;
+            sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd())?;
+            drop(device); // helper loss must disconnect kernel requests
+            mounted.push((path, under));
         }
-        let opts = format!(
-            "fd={},rootmode=40555,user_id=0,group_id=0,default_permissions",
-            device.as_raw_fd()
-        );
-        mount("iii-filtered", &path, Some("fuse"), FLAGS, Some(&opts)).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("private user namespace FUSE mount: {e}"),
-            )
-        })?;
-        sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd())?;
-        drop(device); // helper loss must disconnect kernel requests
-        let root = pin(&path)?;
-        verify_root(&root)?;
-        if mnt(&root)? == mnt(&under)? {
-            return Err(unsupported("no distinct filtered mount"));
-        }
+        // Only now: a root's attributes wait for the server, which starts
+        // with every device in hand.
+        let slots = mounted
+            .into_iter()
+            .map(|(path, under)| {
+                let root = pin(&path)?;
+                verify_root(&root)?;
+                if mnt(&root)? == mnt(&under)? {
+                    return Err(unsupported("no distinct filtered mount"));
+                }
+                Ok(Slot { under, root, path })
+            })
+            .collect::<io::Result<_>>()?;
         Ok(Self {
             scratch,
-            under,
-            root,
-            path,
+            slots,
+            dir,
         })
     }
-    pub fn keep(&self) -> [RawFd; 3] {
-        [
-            self.scratch.as_raw_fd(),
-            self.under.as_raw_fd(),
-            self.root.as_raw_fd(),
-        ]
+    pub fn keep(&self) -> Vec<RawFd> {
+        let mut fds = vec![self.scratch.as_raw_fd()];
+        for s in &self.slots {
+            fds.extend([s.under.as_raw_fd(), s.root.as_raw_fd()]);
+        }
+        fds
     }
     pub fn prepare_dirs(args: &super::Args) -> io::Result<()> {
         for fd in [Some(args.scratch), Some(args.lower), args.workspace]
@@ -166,45 +193,85 @@ impl Stage {
         }
         Ok(())
     }
-    pub fn enter_guest(&self, args: &super::Args) -> io::Result<File> {
+    /// The stage roots, reopened in PID 1's own mount namespace, in order.
+    pub fn enter_guest(&self, args: &super::Args) -> io::Result<Vec<File>> {
         // A retains its staging namespace for the non-lazy unmount.
         step(sys::check(
             unsafe { libc::unshare(libc::CLONE_NEWNS) },
             "private guest mount namespace",
         ))?;
         Self::prepare_dirs(args)?;
-        let root = local_dir(self.root.as_raw_fd())?;
-        verify_root(&root)?;
-        if mnt(&root)? == mnt(&self.root)? {
-            return Err(unsupported("filtered mount was not cloned privately"));
-        }
-        Ok(root)
+        self.slots
+            .iter()
+            .map(|s| {
+                let root = local_dir(s.root.as_raw_fd())?;
+                verify_root(&root)?;
+                if mnt(&root)? == mnt(&s.root)? {
+                    return Err(unsupported("filtered mount was not cloned privately"));
+                }
+                Ok(root)
+            })
+            .collect()
     }
+    /// Every stage, non-lazily, in order: the first failure is the result.
     pub fn remove(self) -> io::Result<()> {
         let Self {
             scratch,
-            under,
-            root,
-            path,
+            slots,
+            dir,
         } = self;
-        if mnt(&pin(&path)?)? != mnt(&root)? {
-            return Err(unsupported("refuse to unmount a substituted filtered view"));
+        for Slot { under, root, path } in slots {
+            if mnt(&pin(&path)?)? != mnt(&root)? {
+                return Err(unsupported("refuse to unmount a substituted filtered view"));
+            }
+            drop(root);
+            unmount(&path)?;
+            let now = pin(&path)?;
+            if mnt(&now)? != mnt(&under)? || identity(&now)? != identity(&under)? {
+                return Err(unsupported(
+                    "filtered stage did not uncover its pinned underlay",
+                ));
+            }
         }
-        drop(root);
-        unmount(&path)?;
-        let now = pin(&path)?;
-        if mnt(&now)? != mnt(&under)? || identity(&now)? != identity(&under)? {
-            return Err(unsupported(
-                "filtered stage did not uncover its pinned underlay",
-            ));
-        }
-        drop((under, now));
-        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        unmount(dir)?;
-        fs::remove_dir(dir)?;
+        unmount(&dir)?;
+        fs::remove_dir(&dir)?;
         drop(scratch);
         Ok(())
     }
+}
+/// The one entry of an exact-file stage: a regular file on that very FUSE
+/// mount, opened without following a link.
+pub(super) fn leaf(root: &File) -> io::Result<File> {
+    let leaf: File = openat2(
+        root,
+        "file",
+        OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    )?
+    .into();
+    if !leaf.metadata()?.is_file() || mnt(&leaf)? != mnt(root)? {
+        return Err(unsupported(
+            "exact file stage does not serve one regular file",
+        ));
+    }
+    Ok(leaf)
+}
+/// As the VM guest: the target shows the leaf's inode on a new, restricted
+/// read-only FUSE mount.
+pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path) -> io::Result<()> {
+    let actual = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(dst)?;
+    if !restricted_fuse(&actual)?
+        || !actual.metadata()?.is_file()
+        || identity(leaf)? != identity(&actual)?
+        || mnt(leaf)? == mnt(&actual)?
+    {
+        return Err(unsupported("wrong exact file bind identity"));
+    }
+    Ok(())
 }
 pub(super) fn verify_bind(source: &File, dst: &Path) -> io::Result<()> {
     let actual = pin(dst)?;
@@ -224,7 +291,7 @@ mod tests {
         let lower = File::open(d.path()).unwrap();
         let args = format!("0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3000 3001 3002 {} {} -", lower.as_raw_fd(), scratch.as_raw_fd()).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let args = super::super::Args::parse(&args).unwrap();
-        assert!(!args.filtered && args.grants.is_empty());
+        assert_eq!(args.view, View::None);
         Stage::prepare_dirs(&args).unwrap();
         for pin in [&scratch, &lower] {
             assert_ne!(

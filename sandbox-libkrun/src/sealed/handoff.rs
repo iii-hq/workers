@@ -116,6 +116,8 @@ pub(crate) struct ReceivedMount {
 
 #[cfg(target_os = "linux")]
 impl ReceivedMount {
+    // No backend mounts a received raw file; the boot owners refuse them.
+    #[allow(dead_code)]
     pub(crate) fn file(&self) -> &File {
         &self.file
     }
@@ -158,7 +160,6 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
     Filtered(filtered::ReadView),
-    #[cfg(sealed_vmm_abi)]
     Mediated(exact::View),
 }
 

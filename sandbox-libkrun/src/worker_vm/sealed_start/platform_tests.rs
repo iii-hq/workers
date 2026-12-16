@@ -117,21 +117,30 @@ async fn read_frame<T: serde::de::DeserializeOwned>(s: &mut tokio::net::UnixStre
 #[tokio::test]
 #[ignore = "requires base-owned R7 live verifier"]
 async fn selected_managed_live_folder() -> Result<()> {
-    drive(false).await
+    drive(Scenario::LiveFolder).await
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "integration-vm"))]
 #[tokio::test]
 #[ignore = "requires base-owned R7 exact verifier"]
 async fn selected_managed_exact_files() -> Result<()> {
-    drive(true).await
+    drive(Scenario::ExactFiles).await
 }
 
-async fn drive(exact: bool) -> Result<()> {
+/// A and B both read-only on the jail: the mediated read-only lane.
+#[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 exact verifier"]
+async fn selected_managed_exact_ro() -> Result<()> {
+    drive(Scenario::ExactRo).await
+}
+
+async fn drive(scenario: Scenario) -> Result<()> {
     use crate::wire::{SealMount, SealMountKind};
+    let exact = scenario != Scenario::LiveFolder;
     let (mut ctrl, project, pin) = inherited(exact)?;
     let prep: Prepare = receive(&mut ctrl).await?;
-    prep.validate(exact)?;
+    prep.validate(scenario)?;
     let workspace = project.join(&prep.label);
     ensure!(workspace.canonicalize()? == workspace && fs::symlink_metadata(&workspace)?.is_dir());
     let home = if exact {
@@ -186,10 +195,11 @@ async fn drive(exact: bool) -> Result<()> {
             send_frame(&mut admin,&json!({"mode":"private-exact-manager-v1"})).await?;
             handoff::packet::send(&admin,b"P",&[fd.as_raw_fd()])?;
             ensure!(read_frame::<serde_json::Value>(&mut delivery).await? == json!({"exact_project":true}));
-            for (name,read_only) in [("a",true),("b",false)] {
+            let read_only = scenario == Scenario::ExactRo;
+            for (name,read_only) in [("a",true),("b",read_only)] {
                 req.seal.mounts.push(SealMount{host_path:project.join(name).to_str().context("invalid project")?.into(),guest_path:format!("/data/{name}"),kind:SealMountKind::File,read_only});
             }
-            req.env.insert("EXACT_FILES".into(),"1".into());
+            req.env.insert("EXACT_FILES".into(),if read_only {"ro"} else {"1"}.into());
             transmit(&mut ctrl,json!({"stage":"placement"})).await?;
         } else {
             send_frame(&mut admin,&json!({"mode":"private-mounted-manager-v1"})).await?;

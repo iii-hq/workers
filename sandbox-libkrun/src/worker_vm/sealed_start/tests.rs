@@ -373,8 +373,11 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
     .unwrap();
 }
 
+/// Read-only exact files pass the jail's S305 gate into the mediated
+/// admission, which needs the provisioned placement (none here); writable
+/// ones stay VM only. Neither reaches spawn.
 #[tokio::test]
-async fn exact_files_on_a_jail_never_reach_spawn() {
+async fn exact_files_on_a_jail_are_read_only_and_mediated() {
     use std::sync::atomic::AtomicUsize;
     let f = Fixture::new();
     let vms = f.manager();
@@ -396,6 +399,16 @@ async fn exact_files_on_a_jail_never_reach_spawn() {
             // A scoped caller never gets a writable file, on any boundary.
             assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
             assert_eq!(selections.load(Ordering::SeqCst), 0);
+        } else if read_only {
+            // The VM's own lane: the exact-file placement, never a direct bind.
+            assert_eq!(
+                error.to_string(),
+                SandboxError::SourceRejected(
+                    crate::sealed::mounts::MountError::IneligiblePlacement.to_string()
+                )
+                .to_string()
+            );
+            assert_eq!(selections.load(Ordering::SeqCst), 1);
         } else {
             let SandboxError::BoundaryUnavailable(reason) = &error else {
                 panic!("expected a boundary refusal, got {error}")
@@ -408,7 +421,8 @@ async fn exact_files_on_a_jail_never_reach_spawn() {
             assert_eq!(selections.load(Ordering::SeqCst), 1);
         }
         assert!(vms.slot(&vm_id("files")).is_err());
-        assert!(!vms.base.exists());
+        // No staging or reservation: at most the empty state directory.
+        assert!(std::fs::read_dir(&vms.base).map_or(true, |mut d| d.next().is_none()));
     }
 }
 

@@ -101,6 +101,13 @@ impl FilteredDrain {
             expected,
         })
     }
+    /// Whether the boot owner wrote its completion: after the launcher's
+    /// unmount receipt and the view's clean exit, nothing earlier.
+    pub(crate) fn completion(&self) -> io::Result<impl Fn() -> bool + Send + Sync + 'static> {
+        let file = self.file.try_clone()?;
+        let expected = self.expected.clone();
+        Ok(move || matches!(state(&file, &expected), Ok(COMPLETE)))
+    }
     pub(crate) fn confirm(&self) -> Result<(), &'static str> {
         if !same_ticket(&self.dir, NAME, &self.file).unwrap_or(false) {
             return Err("sealed-stop/filtered-witness");

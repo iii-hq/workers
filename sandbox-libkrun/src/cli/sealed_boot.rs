@@ -94,10 +94,12 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
                         handoff::filtered::receive(ends.mounts, &expected_run, &path)
                             .map(handoff::ReceivedGrants::Filtered)
                     }
-                    // Unsupported ABIs fall through to rejection without consuming
-                    // this packet as ordinary file grants or trying another backend.
-                    #[cfg(sealed_vmm_abi)]
-                    (None, false) if selected == SealBoundary::Vm => {
+                    // The VM mediates every exact file, the jail read-only ones
+                    // only. Anything else falls through to rejection without
+                    // consuming this packet as ordinary file grants.
+                    (None, false)
+                        if selected == SealBoundary::Vm || slots.iter().all(|s| s.read_only) =>
+                    {
                         handoff::exact::receive(ends.mounts, &expected_run, slots)
                             .map(handoff::ReceivedGrants::Mediated)
                     }

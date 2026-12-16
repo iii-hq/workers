@@ -10,7 +10,7 @@ use super::{
 use crate::{
     cli::jail_boot,
     sealed::{
-        boot_plan::{BootPlan, Lower},
+        boot_plan::{BootPlan, ExactSlot, Lower},
         handoff::ReceivedGrants,
         runtime::InstalledBackend,
     },
@@ -89,8 +89,9 @@ fn staged(base: &File, rel: &Path) -> io::Result<File> {
     )?
     .into())
 }
-/// The jail takes no raw file grant. Only the VM mediates exact files, and the
-/// manager refuses them before launch; this is the second check.
+/// The jail takes no raw file grant: read-only exact files come mediated
+/// (`ReceivedGrants::Mediated`), and the manager refuses the rest before
+/// launch. This is the second check.
 fn file_grant(kind: SealMountKind) -> io::Error {
     if kind != SealMountKind::File {
         unsupported(
@@ -132,35 +133,25 @@ fn run(
     }
     let id = plan.run.seal_id.as_str();
     journal.snapshot(&(&plan.run).try_into().map_err(io::Error::other)?, 0)?;
+    let (specs, served) = jail_slots(
+        plan.filtered_guest_path.as_ref(),
+        &plan.mediated_files,
+        mounts,
+    )?;
+    // The mediated lanes outlive the view: they close only after the drain
+    // proof below. The manager's owner reads any earlier close as a loss.
+    let lanes = match &served {
+        Some(Served::Files(view)) => {
+            Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?))
+        }
+        _ => None,
+    };
     let w = plan.workload;
     let Lower::Directory(lower) = w.lower else {
         return Err(unsupported(
             "jail needs a safely materialized private directory lower; cannot directly mount an EROFS file",
         ));
     };
-    let (mounts, filtered) = match mounts {
-        ReceivedGrants::Files(files) if plan.filtered_guest_path.is_none() => (files, None),
-        ReceivedGrants::Filtered(view) => {
-            let (path, endpoint) = view.into_parts();
-            if plan.filtered_guest_path.as_ref() != Some(&path) {
-                return Err(unsupported("wrong filtered jail destination"));
-            }
-            (vec![], Some((path, endpoint)))
-        }
-        _ => return Err(unsupported("missing authenticated filtered jail view")),
-    };
-    let mut specs = Vec::with_capacity(mounts.len() + usize::from(filtered.is_some()));
-    if let Some((guest_path, _)) = &filtered {
-        specs.push(MountSpec {
-            tag: frame::FILTERED.into(),
-            guest_path: guest_path.clone(),
-            file: false,
-            read_only: true,
-        });
-    }
-    if let Some(m) = mounts.first() {
-        return Err(file_grant(m.slot().kind));
-    }
     if !cfg!(all(
         target_pointer_width = "64",
         target_endian = "little",
@@ -256,12 +247,14 @@ fn run(
     } else {
         cmd.arg("-");
     }
-    for m in &mounts {
-        fds.push(m.file().as_raw_fd());
-        cmd.arg(m.file().as_raw_fd().to_string());
-    }
-    if filtered.is_some() {
-        cmd.arg(frame::FILTERED);
+    match &served {
+        Some(Served::Folder(_)) => {
+            cmd.arg(frame::FILTERED);
+        }
+        Some(Served::Files(view)) => {
+            cmd.arg(format!("{}:{}", frame::EXACT, view.slots.len()));
+        }
+        None => (),
     }
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();
@@ -289,7 +282,7 @@ fn run(
             Ok(())
         })
     };
-    let drain = filtered
+    let drain = served
         .as_ref()
         .map(|_| super::drain::Pending::take(&scratch, &plan.run))
         .transpose()?;
@@ -306,14 +299,17 @@ fn run(
     };
     let mut running = Running { child, group };
     drop((
-        child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace, mounts,
+        child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace,
     ));
     stop.attach(&running.child)?;
     let handshake = (|| {
         running.group.verify(running.child.id())?;
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
-        let helper = filtered
-            .map(|(_, endpoint)| Helper::start(&ctl, endpoint, &stop))
+        let helper = served
+            .map(|served| match served {
+                Served::Folder(endpoint) => Helper::start(&ctl, endpoint, &stop),
+                Served::Files(view) => Helper::start_files(&ctl, view, &stop),
+            })
             .transpose()?;
         network.start(runtime);
         let relay = Relay::connect(tap, network.take_backend(), stop)?;
@@ -356,6 +352,7 @@ fn run(
         (None, None) => (),
         _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
     }
+    drop(lanes);
     running.group.retire()?;
     let status = status?;
     if status.success() {
@@ -364,6 +361,64 @@ fn run(
         Err(io::Error::other(format!(
             "managed jail workload exited: {status}"
         )))
+    }
+}
+
+/// What the boot owner serves the launcher's private FUSE stages from.
+enum Served {
+    /// The live folder view's issuer endpoint.
+    Folder(UnixStream),
+    /// Read-only exact files: the mediated lanes to the manager's owner.
+    Files(crate::sealed::handoff::exact::View),
+}
+
+/// The gate's slots and what serves them. Every slot is a private stage of
+/// the launcher; no host file or folder descriptor reaches it.
+fn jail_slots(
+    filtered: Option<&String>,
+    mediated: &[ExactSlot],
+    mounts: ReceivedGrants,
+) -> io::Result<(Vec<MountSpec>, Option<Served>)> {
+    match mounts {
+        ReceivedGrants::Files(files) if filtered.is_none() && mediated.is_empty() => {
+            match files.first() {
+                Some(m) => Err(file_grant(m.slot().kind)),
+                None => Ok((vec![], None)),
+            }
+        }
+        ReceivedGrants::Filtered(view) => {
+            let (path, endpoint) = view.into_parts();
+            if filtered != Some(&path) || !mediated.is_empty() {
+                return Err(unsupported("wrong filtered jail destination"));
+            }
+            let spec = MountSpec {
+                tag: frame::FILTERED.into(),
+                guest_path: path,
+                file: false,
+                read_only: true,
+            };
+            Ok((vec![spec], Some(Served::Folder(endpoint))))
+        }
+        ReceivedGrants::Mediated(view)
+            if filtered.is_none() && !view.slots.is_empty() && view.slots == mediated =>
+        {
+            if view.slots.iter().any(|s| !s.read_only) {
+                return Err(file_grant(SealMountKind::File));
+            }
+            let specs = view
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(i, slot)| MountSpec {
+                    tag: format!("grant{i}"),
+                    guest_path: slot.guest_path.clone(),
+                    file: true,
+                    read_only: true,
+                })
+                .collect();
+            Ok((specs, Some(Served::Files(view))))
+        }
+        _ => Err(unsupported("missing authenticated jail view")),
     }
 }
 
@@ -387,7 +442,56 @@ mod tests {
         }
     }
     #[test]
-    fn the_jail_takes_no_directory_or_exact_file_grant() {
+    fn read_only_exact_files_are_the_only_mediated_jail_slots() {
+        let slot = |path: &str, read_only| ExactSlot {
+            guest_path: path.into(),
+            read_only,
+        };
+        let mediated = |slots: &[ExactSlot]| {
+            let (control, data) = (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0);
+            ReceivedGrants::Mediated(crate::sealed::handoff::exact::View {
+                slots: slots.to_vec(),
+                generation: [0; 32],
+                channels: (control, data),
+            })
+        };
+        let planned = [slot("/data/a", true), slot("/data/b", true)];
+        let (specs, served) = jail_slots(None, &planned, mediated(&planned)).unwrap();
+        assert!(matches!(served, Some(Served::Files(v)) if v.slots == planned));
+        assert_eq!(
+            specs,
+            [("grant0", "/data/a"), ("grant1", "/data/b")].map(|(tag, path)| MountSpec {
+                tag: tag.into(),
+                guest_path: path.into(),
+                file: true,
+                read_only: true,
+            })
+        );
+        // A writable file stays VM only, with the manager's S305.
+        let writable = [slot("/data/a", true), slot("/data/b", false)];
+        let refused = jail_slots(None, &writable, mediated(&writable))
+            .err()
+            .unwrap();
+        assert_eq!(
+            refused.to_string(),
+            crate::sealed::control::EXACT_FILES_NEED_VM
+        );
+        // Only the planned slots, and never with a folder or as raw files.
+        let folder = String::from("/notas");
+        for (filtered, plan, received) in [
+            (None, &planned[..1], mediated(&planned)),
+            (None, &planned[..], mediated(&planned[..1])),
+            (None, &[][..], mediated(&[])),
+            (Some(&folder), &planned[..], mediated(&planned)),
+            (None, &planned[..], ReceivedGrants::Files(vec![])),
+        ] {
+            assert!(jail_slots(filtered, plan, received).is_err());
+        }
+        let (specs, served) = jail_slots(None, &[], ReceivedGrants::Files(vec![])).unwrap();
+        assert!(specs.is_empty() && served.is_none());
+    }
+    #[test]
+    fn the_jail_takes_no_raw_directory_or_file_grant() {
         use crate::sealed::control::StartupFailure;
         let typed = |e: &io::Error| {
             e.get_ref()
@@ -397,7 +501,7 @@ mod tests {
         let directory = file_grant(SealMountKind::Directory);
         assert_eq!(directory.kind(), io::ErrorKind::Unsupported);
         assert_eq!(typed(&directory), None);
-        // Read-only and read-write alike: the kind alone decides.
+        // A raw file, read-only or read-write: read-only files come mediated.
         let file = file_grant(SealMountKind::File);
         assert_eq!(file.kind(), io::ErrorKind::Unsupported);
         assert_eq!(typed(&file), Some(StartupFailure::ExactFilesNeedVm));

@@ -23,6 +23,7 @@ use tokio::io::AsyncReadExt;
 
 const ERR: fn(i32) -> io::Error = io::Error::from_raw_os_error;
 type Slots = Vec<(File, GrantMode)>;
+type Ended = Box<dyn Fn() -> bool + Send + Sync>;
 
 struct Channels {
     ctrl: UnixStream,
@@ -30,6 +31,8 @@ struct Channels {
     closed: AtomicBool,
     admission: Mutex<()>,
     failure: tokio::sync::watch::Sender<bool>,
+    // The peer's own proof of an orderly end, read when the lanes end.
+    ended: std::sync::OnceLock<Ended>,
 }
 impl Channels {
     // Subscribe only to terminal events: SDK payload never wakes this waiter.
@@ -54,7 +57,10 @@ impl Channels {
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
-            if !self.closed.swap(true, Ordering::SeqCst) && unexpected {
+            if !self.closed.swap(true, Ordering::SeqCst)
+                && unexpected
+                && !self.ended.get().is_some_and(|ended| ended())
+            {
                 self.failure.send_replace(true);
             }
         }
@@ -124,6 +130,7 @@ impl Owner {
             closed: AtomicBool::new(false),
             admission: Mutex::new(()),
             failure: tokio::sync::watch::channel(false).0,
+            ended: Default::default(),
         });
         let session = channels.clone();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -150,6 +157,26 @@ impl Owner {
     }
     pub(crate) fn revoke(&self) -> io::Result<()> {
         self.channels.stop(false)
+    }
+    /// A peer that ends in order: once `ended` holds, the lanes' end is no
+    /// operational loss. The peer must keep the lanes open until it holds,
+    /// so an earlier end (any crash) still is one. Set before the peer gets
+    /// the lanes.
+    pub(crate) fn end_when(
+        &self,
+        ended: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        self.channels
+            .ended
+            .set(Box::new(ended))
+            .map_err(|_| ERR(libc::EBUSY))
+    }
+    /// Both service threads ended without a revoke or drain from here.
+    #[cfg(test)]
+    pub(crate) fn ended_by_itself(&self) -> bool {
+        self.worker
+            .lock()
+            .is_ok_and(|w| w.iter().all(JoinHandle::is_finished))
     }
     pub(crate) fn drain(&self) -> io::Result<()> {
         // Once joined, cleanup does not depend on the peer's transport status.
@@ -410,6 +437,7 @@ async fn service_unwind_reports_loss_and_caches_join_error() -> io::Result<()> {
         closed: AtomicBool::new(false),
         admission: Mutex::new(()),
         failure: tx,
+        ended: Default::default(),
     });
     let worker = spawn_service(channels.clone(), |_| panic!("synthetic service unwind"))?;
     let owner = Owner {

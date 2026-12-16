@@ -679,3 +679,70 @@ fn kernel_fuse_mount_serves_the_live_view() {
 fn errno<T>(result: io::Result<T>) -> Option<i32> {
     result.err().and_then(|e| e.raw_os_error())
 }
+
+/// A socket device whose end of file reads as the kernel's ENODEV.
+struct Ending(File);
+impl Device for Ending {
+    fn receive(&self, request: &mut [u8]) -> io::Result<usize> {
+        match self.0.receive(request)? {
+            0 => Err(io::Error::from_raw_os_error(libc::ENODEV)),
+            n => Ok(n),
+        }
+    }
+    fn reply(&self, reply: &[u8]) -> io::Result<usize> {
+        self.0.reply(reply)
+    }
+}
+impl AsRawFd for Ending {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+fn live_view() -> (Arc<dyn DynFileSystem>, thread::JoinHandle<io::Result<()>>) {
+    let (host, peer) = UnixStream::pair().unwrap();
+    let issuer = thread::spawn(move || crate::serve_flat_read(host, Notes));
+    (Arc::new(LiveViewFs::connect(peer).unwrap()), issuer)
+}
+
+#[test]
+fn one_thread_serves_every_device_until_each_ends() {
+    let (mut first, a) = device_pair();
+    let (mut second, b) = device_pair();
+    let ((fs_a, issuer_a), (fs_b, issuer_b)) = (live_view(), live_view());
+    let server = thread::spawn(move || serve_all(vec![(Ending(a), fs_a), (Ending(b), fs_b)]));
+    first.init();
+    second.init();
+    // Requests on both devices before either reply: each gets its own answer.
+    let on_second = second.send(Opcode::Lookup, 1, name(c"second"));
+    let on_first = first.send(Opcode::Lookup, 1, name(c"absent"));
+    let (error, payload) = second.reply(on_second);
+    assert_eq!(
+        (error, EntryOut::from_slice(&payload).unwrap().nodeid),
+        (0, 3)
+    );
+    assert_eq!(first.reply(on_first).0, -libc::ENOENT);
+    // One device ends; the other is still served.
+    drop(first);
+    let entry: EntryOut = second.ok(Opcode::Lookup, 1, name(c"second"));
+    assert_eq!(entry.attr.size, 5);
+    assert!(!server.is_finished());
+    drop(second);
+    server.join().unwrap().unwrap();
+    for issuer in [issuer_a, issuer_b] {
+        issuer.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn a_failed_device_stops_the_whole_loop() {
+    let (mut first, a) = device_pair();
+    let (second, b) = device_pair();
+    let ((fs_a, _issuer_a), (fs_b, _issuer_b)) = (live_view(), live_view());
+    let server = thread::spawn(move || serve_all(vec![(Ending(a), fs_a), (Ending(b), fs_b)]));
+    first.init();
+    // A request shorter than its header is no FUSE request.
+    assert_eq!((&second.dev).write(&[0; 8]).unwrap(), 8);
+    let e = server.join().unwrap().unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+}

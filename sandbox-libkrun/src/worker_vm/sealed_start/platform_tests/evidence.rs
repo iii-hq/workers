@@ -24,13 +24,26 @@ pub(super) fn hex_label(value: &str, prefix: &str, n: usize) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
+/// The R7 scenario this test drives, as the verifier names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Each platform builds the tests of its own lanes.
+pub(super) enum Scenario {
+    LiveFolder,
+    ExactFiles,
+    ExactRo,
+}
+impl Scenario {
+    fn name(self) -> &'static str {
+        match self {
+            Self::LiveFolder => "live-folder",
+            Self::ExactFiles => "exact-files",
+            Self::ExactRo => "exact-ro",
+        }
+    }
+}
 impl Prepare {
-    pub(super) fn validate(&self, exact: bool) -> Result<()> {
-        ensure!(
-            self.v == 1
-                && self.stage == "prepare"
-                && self.scenario == (if exact { "exact-files" } else { "live-folder" })
-        );
+    pub(super) fn validate(&self, scenario: Scenario) -> Result<()> {
+        ensure!(self.v == 1 && self.stage == "prepare" && self.scenario == scenario.name());
         ensure!(
             hex_label(&self.label, "sealed-canary-", 24)
                 && hex_label(&self.state_key, "r7-", 32)

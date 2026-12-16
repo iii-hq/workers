@@ -6,6 +6,8 @@ pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
 // Internal launcher-only variant, never accepted as a file descriptor number.
 pub const FILTERED: &str = "filtered-read-v1";
+// `exact-read-v1:<N>`: N read-only exact files, one private FUSE stage each.
+pub const EXACT: &str = "exact-read-v1";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
