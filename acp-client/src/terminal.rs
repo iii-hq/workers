@@ -45,6 +45,7 @@ impl Screen {
 #[cfg(unix)]
 mod pty {
     use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::{AsRawFd, BorrowedFd};
     use std::time::Duration;
 
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -86,14 +87,32 @@ mod pty {
             let pair = native_pty_system()
                 .openpty(size(cols, rows))
                 .map_err(failed)?;
-            let mut reader = pair.master.try_clone_reader().map_err(failed)?;
+            let fd = pair.master.as_raw_fd().ok_or(DID_NOT_START)?;
+            // SAFETY: the master is open while `pair` lives; ours is a copy of it.
+            let mut reader = std::fs::File::from(
+                unsafe { BorrowedFd::borrow_raw(fd) }
+                    .try_clone_to_owned()
+                    .map_err(|_| DID_NOT_START)?,
+            );
             let mut writer = pair.master.take_writer().map_err(failed)?;
             let (printed, output) = mpsc::channel(16);
             std::thread::Builder::new()
                 .name("acp-sign-in-output".into())
                 .spawn(move || {
                     let mut chunk = [0u8; 8192];
-                    loop {
+                    // A quiet process that left the group may hold the terminal for
+                    // long: look at the receiver at least once a second. Not
+                    // O_NONBLOCK: the writer shares the flag.
+                    while !printed.is_closed() {
+                        let mut ready = libc::pollfd {
+                            fd: reader.as_raw_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        // SAFETY: one pollfd, on a descriptor this thread owns.
+                        if unsafe { libc::poll(&mut ready, 1, 1000) } <= 0 {
+                            continue;
+                        }
                         match reader.read(&mut chunk) {
                             Ok(0) => break,
                             Ok(n) if printed.blocking_send(chunk[..n].to_vec()).is_err() => break,
@@ -215,5 +234,54 @@ mod tests {
         let (start, bytes) = screen.since(0).unwrap();
         assert_eq!((start, bytes.len()), (16, KEPT));
         assert_eq!(screen.end(), 16 + KEPT as u64);
+    }
+
+    /// The only test in this binary that opens a terminal: it counts threads by name.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_output_thread_ends_when_nobody_listens() {
+        let dir = tempfile::tempdir().unwrap();
+        let away = dir.path().join("away");
+        // A quiet process of its own session keeps the terminal; it writes its pid when it has one.
+        let script = r#"setsid sh -c 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 10' sh "$0" &
+            while [ ! -e "$0" ]; do sleep 0.01; done"#;
+        let args = ["-c".to_string(), script.into(), away.display().to_string()];
+        let spec = crate::process::SpawnSpec {
+            command: "/bin/sh",
+            args: &args,
+            env: &Default::default(),
+            engine_url: None,
+            iii_env: &[],
+            session: None,
+            path: Some("/usr/bin:/bin"),
+            cwd: dir.path(),
+            also: &[],
+        };
+        let (mut terminal, output) = Terminal::open(&spec, 80, 24).unwrap();
+        terminal.wait().await;
+        let pid: libc::pid_t = std::fs::read_to_string(&away)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The kernel keeps 15 bytes of a thread's name.
+        let reading = || {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                .any(|name| name.trim() == "acp-sign-in-out")
+        };
+        assert!(reading());
+        drop(output);
+        let at = std::time::Instant::now();
+        while reading() && at.elapsed() < std::time::Duration::from_millis(2500) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let gone = !reading();
+        // SAFETY: the quiet process outlives the test's few seconds, so the number is still its own.
+        let still = unsafe { libc::kill(pid, 0) } == 0;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(gone, "the thread still reads after {:?}", at.elapsed());
+        assert!(still, "the process that holds the terminal ended first");
     }
 }
