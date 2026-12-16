@@ -88,7 +88,7 @@ pub fn escalation(page: &PageData) -> Option<Escalation> {
         .get("content-type")
         .and_then(|value| value.as_str())
         .is_some_and(|value| value.to_ascii_lowercase().contains("html"));
-    if !html_type {
+    if !html_type || documents::is_document(page) {
         return None;
     }
     let status = page.status.unwrap_or(0);
@@ -268,6 +268,14 @@ mod tests {
             let html = format!(r#"<body><main style="{style}"><p>abc</p></main></body>"#);
             assert_eq!(visible_chars(&html), Some(chars), "{style}");
         }
+    }
+
+    #[test]
+    fn a_document_served_as_html_never_escalates() {
+        let mut page = html_page(403, "%PDF-1.7");
+        assert_eq!(escalation(&page), Some(Escalation::Refused));
+        page.raw = Some(b"%PDF-1.7".to_vec());
+        assert_eq!(escalation(&page), None);
     }
 
     #[test]

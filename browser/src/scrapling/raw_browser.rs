@@ -682,7 +682,10 @@ impl RawBrowser {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))
             {
-                certify_chromium(&executable)?;
+                let executable = executable.clone();
+                tokio::task::spawn_blocking(move || certify_chromium(&executable))
+                    .await
+                    .map_err(|e| e.to_string())??;
             }
             let profile = TempProfile::new()?;
             let mut command =

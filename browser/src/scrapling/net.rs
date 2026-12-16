@@ -176,6 +176,7 @@ fn auto_browser_options(
     Ok(options)
 }
 
+const AUTO_HTTP_MAX: std::time::Duration = std::time::Duration::from_secs(90);
 const AUTO_LOAD_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One fresh Chromium. The limit covers its start too: a browser or a page that
@@ -209,10 +210,13 @@ async fn auto_page(config: &WorkerConfig, request: &Value) -> Result<auto_fetch:
     let policy = SsrfPolicy {
         allow_loopback: config.scrapling.allow_loopback,
     };
-    auto_fetch::run(fetch::fetch_page(url, &http, &policy), || {
-        auto_load(config, &options, url)
-    })
-    .await
+    let http_page = async {
+        // The fetch checks its own budget only between hops, so the last hop can pass it.
+        tokio::time::timeout(AUTO_HTTP_MAX, fetch::fetch_page(url, &http, &policy))
+            .await
+            .unwrap_or_else(|_| Err("the HTTP request did not finish in 90 s".to_string()))
+    };
+    auto_fetch::run(http_page, || auto_load(config, &options, url)).await
 }
 
 // ---- the eleven handlers -------------------------------------------------
@@ -752,6 +756,15 @@ mod tests {
         ] {
             assert_eq!(auto_page(&config, &bad).await.unwrap_err(), "provide `url`");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auto_fetch_limits_the_whole_http_request() {
+        // Takes each connection and never answers: three attempts and their delays pass 90 s.
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let request = json!({"url": format!("http://{}/", mute.local_addr().unwrap())});
+        let error = auto_page(&loopback_config(""), &request).await.unwrap_err();
+        assert_eq!(error, "the HTTP request did not finish in 90 s");
     }
 
     #[tokio::test(start_paused = true)]
