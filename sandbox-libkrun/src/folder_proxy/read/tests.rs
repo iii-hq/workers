@@ -69,7 +69,7 @@ fn top_has_one_entry_per_folder_and_no_listing() {
     use std::os::unix::fs::MetadataExt;
     for (r, host) in [(r0, &a), (r1, &b)] {
         let host_mode = std::fs::metadata(host).unwrap().mode();
-        assert_eq!(r.mode, host_mode & !(libc::S_ISUID | libc::S_ISGID));
+        assert_eq!(r.mode, host_mode);
     }
     for bad in [&b"2"[..], b"00", b"+1", b"a"] {
         assert_eq!(lookup(&t, TOP, bad), Err(libc::ENOENT));

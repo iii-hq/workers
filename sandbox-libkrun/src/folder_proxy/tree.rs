@@ -517,16 +517,16 @@ impl Tree {
         Ok(self.roots[r.folder].folder)
     }
 
-    /// The policy's attributes of an object (set-ID bits
-    /// cleared). A read-only folder shows the host's write bits too (rev
-    /// 3.6b): a mode-checking kernel then answers a write with the mount's
-    /// EROFS, not EACCES; the ro mount and the proxy refuse every write.
+    /// The policy's attributes of an object: the host mode, set-ID and
+    /// write bits too. A chmod can then send set-ID bits back to keep them
+    /// (rev 3.5; the view mounts are nosuid), and a mode-checking kernel
+    /// answers a write in a read-only folder with the mount's EROFS, not
+    /// EACCES (rev 3.6b); the ro mount and the proxy refuse every write.
     pub(super) fn attr(&self, node: u64, fd: &OwnedFd) -> Result<Attr, Errno> {
         Ok(self.policy(node, &sys::stat(fd.as_fd())?))
     }
 
     fn policy(&self, node: u64, st: &Stat) -> Attr {
-        let mode = st.mode & !(libc::S_ISUID | libc::S_ISGID);
         Attr {
             node,
             size: st.size,
@@ -534,7 +534,7 @@ impl Tree {
             atime: time(st.atime),
             mtime: time(st.mtime),
             ctime: time(st.ctime),
-            mode,
+            mode: st.mode,
             nlink: st.nlink,
             blksize: st.blksize,
         }

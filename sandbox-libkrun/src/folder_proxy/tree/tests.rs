@@ -266,15 +266,15 @@ fn handles_check_their_file_at_every_use() {
     assert_eq!(t.dir(dh).err(), Some(libc::EBADF));
 }
 
-/// Set-ID bits go; a read-only folder keeps the host's write bits (rev
-/// 3.6b).
+/// The host mode shows: set-ID bits (rev 3.5: a chmod sends them back to
+/// keep them) and, in a read-only folder, the write bits (rev 3.6b).
 #[test]
-fn attributes_drop_set_id_bits_and_keep_the_host_write_bits() {
+fn attributes_show_the_host_mode() {
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("f");
     std::fs::write(&f, b"").unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o6775)).unwrap();
-    for (read_only, mode) in [(true, 0o775), (false, 0o775)] {
+    for (read_only, mode) in [(true, 0o6775), (false, 0o6775)] {
         let t = tree(&[(d.path(), read_only)], &[], MAX_NODES);
         let a = look(&t, 2, "f").unwrap();
         assert_eq!(a.mode, libc::S_IFREG | mode);
