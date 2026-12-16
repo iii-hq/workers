@@ -293,6 +293,56 @@ async fn the_probe_closes_the_session_only_when_advertised() {
 }
 
 #[tokio::test]
+async fn the_probe_deletes_its_session_after_the_close_only_when_advertised() {
+    let (cache, agent) = probe_script(json!({})).await;
+    assert!(!cache.caps.delete);
+    assert!(!methods(&agent).iter().any(|m| m == "session/delete"));
+
+    for protocol in [1, 2] {
+        let agent = Scripted::new(json!({"delete": true, "protocol": protocol}));
+        let mut raw = agent.entry();
+        raw["protocol"] = json!(protocol);
+        let path = worker_path();
+        let cache = probe(&entry(raw), None, &[], path.as_deref(), &timings()).await;
+        assert_eq!(cache.status, ProbeStatus::Ready, "v{protocol}");
+        assert_eq!(cache.protocol_version, Some(protocol), "v{protocol}");
+        assert!(cache.caps.delete, "v{protocol}");
+        let sent = methods(&agent);
+        let tail: Vec<&str> = sent
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["session/close", "session/delete"], "v{protocol}");
+        let log = agent.log();
+        let delete = logged(&log, "session/delete").unwrap();
+        assert_eq!(
+            delete["params"],
+            json!({"sessionId": "fake-1"}),
+            "v{protocol}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_or_hanging_delete_still_leaves_the_agent_ready() {
+    let error = json!({"error": {"code": -32603, "message": "delete broke"}});
+    for answer in [error, json!({"hang": true})] {
+        let started = Instant::now();
+        let script = json!({"delete": true, "answers": {"session/delete": answer}});
+        let (cache, agent) = probe_script(script).await;
+        let t = timings();
+        let bound = t.usage_wait + 2 * t.close + t.stop_grace + Duration::from_secs(1);
+        assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+        assert!(logged(&agent.log(), "session/delete").is_some());
+        assert_eq!(cache.status, ProbeStatus::Ready, "{answer}");
+        assert_eq!(cache.detail, None);
+    }
+}
+
+#[tokio::test]
 async fn minus_32000_on_session_new_is_sign_in() {
     let auth = json!({"answers": {"session/new": {"error": {"code": -32000, "message": "Authentication required"}}}});
     let (cache, _agent) = probe_script(auth).await;

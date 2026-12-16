@@ -30,7 +30,9 @@ use crate::runtime::{
     save_row, stop_idle,
 };
 use crate::subagents::Subagents;
-use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
+use crate::transcript::{
+    End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
+};
 use crate::uploads::{self, Folder, Prompt};
 use crate::wire::{self, TurnTracker, Wire};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -187,6 +189,12 @@ struct Turn {
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
     held_notice: Option<NoResume>,
+    /// Why the agent ended the turn early, from its stop reason: written
+    /// after the turn's output.
+    early_stop: Option<Value>,
+    /// `Mapper::said` as the prompt went out: what came before it was not
+    /// an answer to it.
+    said_before_prompt: usize,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -239,6 +247,8 @@ pub(crate) async fn run(
         question: None,
         cancelling: false,
         held_notice: None,
+        early_stop: None,
+        said_before_prompt: 0,
         manager,
         entry,
         req,
@@ -263,7 +273,7 @@ pub(crate) async fn run(
     turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
     if live.is_some() {
-        between::park(&turn.manager, &conv, &mut live, &turn.req.turn_id).await;
+        between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
         // Checked after the process is back: `stop_agent` runs once the
         // entry is gone, and may have looked before.
         if !turn.manager.is_enabled(&turn.entry.key) {
@@ -855,6 +865,7 @@ impl Turn {
             between::handle(&self.manager, &self.entry.key, live, message).await;
         }
         live.between.close().await;
+        self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
         let pending =
             raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
@@ -922,6 +933,7 @@ impl Turn {
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+        self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
@@ -1222,9 +1234,10 @@ impl Turn {
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
-        Ok(stop_reason(
-            answer?.get("stopReason").and_then(Value::as_str),
-        ))
+        let answer = answer?;
+        let acp = answer.get("stopReason").and_then(Value::as_str);
+        self.early_stop = early_stop_notice(acp);
+        Ok(stop_reason(acp))
     }
 
     /// A stop before the prompt went out: the agent never gets it. The
@@ -1654,7 +1667,12 @@ impl Turn {
         self.write_no_resume(false).await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
-        let empty = matches!(result, Ok(StopReason::End)) && self.mapper.wrote_nothing();
+        // A notice the agent sent after the prompt went out said something;
+        // `/compact` asked for nothing more than the compaction.
+        let empty = matches!(result, Ok(StopReason::End))
+            && self.mapper.wrote_nothing()
+            && self.mapper.said() == self.said_before_prompt
+            && !is_compact(&prompt_blocks(&self.req.message, false));
         let (end, status, reason, error_kind) = match result {
             Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
             Ok(stop) => (End::Stop(stop), Completed, None, None),
@@ -1687,6 +1705,12 @@ impl Turn {
         self.writer.apply(writes).await;
         if status == Cancelled {
             let notice = self.mapper.notice("stopped", stopped_notice());
+            self.writer.apply(notice).await;
+        }
+        // Set only for a completed turn, and never with `empty`: an early
+        // stop is not `StopReason::End`.
+        if let Some(data) = self.early_stop.take() {
+            let notice = self.mapper.notice("stopped_early", data);
             self.writer.apply(notice).await;
         }
         if empty {
@@ -1807,8 +1831,10 @@ fn replayed(
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {
                     values.absorb_update(update);
                 }
-                // v2 replays no history before this answer, so its notice is live.
-                Some("notice") if rpc.wire() == Wire::V2 => return Some(update.clone()),
+                // v2 replays no history before this answer, so these are live.
+                Some("notice" | "compaction_update") if rpc.wire() == Wire::V2 => {
+                    return Some(update.clone());
+                }
                 _ => {}
             }
         }
@@ -1852,6 +1878,13 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
 /// trim them and read a command.
 pub(crate) fn may_read_as_slash(prompt: &[Value]) -> bool {
     first_text(prompt).is_some_and(|text| text.trim_start().starts_with('/'))
+}
+
+/// The message is the `/compact` command, with or without an argument.
+fn is_compact(prompt: &[Value]) -> bool {
+    first_text(prompt)
+        .and_then(|text| text.strip_prefix("/compact"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
 fn first_text(prompt: &[Value]) -> Option<&str> {
