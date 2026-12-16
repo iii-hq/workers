@@ -17,7 +17,8 @@ use super::*;
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Retries a busy (EWOULDBLOCK) flock for `LOCK_WAIT`: the manager's fork window, a child holds the lock until its exec.
-fn lock(placement: &File) -> bool {
+/// Async, so the wait never stops the manager's single runtime thread.
+async fn lock(placement: &File) -> bool {
     use std::time::{Duration, Instant};
     let end = Instant::now() + LOCK_WAIT;
     let mut pause = Duration::from_millis(10);
@@ -31,7 +32,7 @@ fn lock(placement: &File) -> bool {
         if !busy || left.is_zero() {
             return false;
         }
-        std::thread::sleep(pause.min(left));
+        tokio::time::sleep(pause.min(left)).await;
         pause = (pause * 2).min(Duration::from_millis(50));
     }
 }
@@ -92,7 +93,7 @@ impl EligibleFiles {
 
     /// `manager` is mandatory; `other` includes every other configured state root.
     /// The independently retained project directory is privileged host input only.
-    pub(crate) fn admit(
+    pub(crate) async fn admit(
         root: &ProjectMountRoot,
         provisioned: Option<&File>,
         mounts: &[SealMount],
@@ -126,7 +127,7 @@ impl EligibleFiles {
         // Independent open description so a failed admission never unlocks another owner.
         let placement =
             open_relative(receipt, Path::new("."), dir_flags(), true).map_err(|_| bad)?;
-        if !lock(&placement) {
+        if !lock(&placement).await {
             return Err(bad);
         }
         let mut states = Vec::new();
@@ -238,9 +239,19 @@ impl EligibleFiles {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+
+    /// Runs `f` on a current-thread runtime, as the private manager does.
+    pub(crate) fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
     #[test]
     fn private_tmpfs_exact_generation() {
         let project = tempfile::tempdir_in("/dev/shm").unwrap();
@@ -268,7 +279,14 @@ mod tests {
             });
         }
         let admit = |receipt, authority, state: &File| {
-            EligibleFiles::admit(&root, receipt, &mounts, authority, state, &[])
+            block(EligibleFiles::admit(
+                &root,
+                receipt,
+                &mounts,
+                authority,
+                state,
+                &[],
+            ))
         };
         assert!(admit(None, MountAuthority::Project, &state).is_err());
         assert!(admit(Some(&receipt), MountAuthority::Scoped, &state).is_err());
@@ -337,7 +355,7 @@ mod tests {
         (project, tempfile::tempdir_in("/tmp").unwrap(), mounts, held)
     }
 
-    fn admit_held(
+    async fn admit_held(
         project: &tempfile::TempDir,
         state: &tempfile::TempDir,
         mounts: &[SealMount],
@@ -350,6 +368,7 @@ mod tests {
             &File::open(state.path()).unwrap(),
             &[],
         )
+        .await
     }
 
     /// The fork window: a forked child keeps a copy of the lock's open
@@ -360,6 +379,8 @@ mod tests {
             return;
         }
         let (project, state, mounts, held) = held_placement();
+        // Before the fork: the child holds the lock for 300 ms after it.
+        let start = std::time::Instant::now();
         // SAFETY: one test thread; the child only sleeps and exits.
         let child = unsafe { libc::fork() };
         if child == 0 {
@@ -370,20 +391,17 @@ mod tests {
         }
         assert!(child > 0);
         drop(held);
-        let start = std::time::Instant::now();
-        let admitted = admit_held(&project, &state, &mounts);
+        let admitted = block(admit_held(&project, &state, &mounts));
         let took = start.elapsed();
         let mut status = 0;
         // SAFETY: our own child.
         unsafe { libc::waitpid(child, &mut status, 0) };
         assert!(admitted.is_ok(), "{:?}", admitted.err());
-        assert!(
-            took >= std::time::Duration::from_millis(200) && took < LOCK_WAIT,
-            "{took:?}"
-        );
+        assert!(took >= std::time::Duration::from_millis(300), "{took:?}");
     }
 
     /// A live run holds the lock: the same refusal, after about `LOCK_WAIT`.
+    /// The wait leaves the runtime's one thread free: a task beside it runs.
     #[test]
     fn a_held_lock_refuses_after_the_wait() {
         if !alone("a_held_lock_refuses_after_the_wait") {
@@ -391,8 +409,19 @@ mod tests {
         }
         let (project, state, mounts, held) = held_placement();
         let start = std::time::Instant::now();
-        let refused = admit_held(&project, &state, &mounts).err();
+        let (refused, ticks) = block(async {
+            tokio::join!(admit_held(&project, &state, &mounts), async {
+                let mut ticks = 0;
+                while start.elapsed() < std::time::Duration::from_millis(1500) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    ticks += 1;
+                }
+                ticks
+            })
+        });
+        let refused = refused.err();
         let took = start.elapsed();
+        assert!(ticks >= 5, "{ticks} ticks beside the wait");
         assert!(
             matches!(refused, Some(MountError::IneligiblePlacement)),
             "{refused:?}"

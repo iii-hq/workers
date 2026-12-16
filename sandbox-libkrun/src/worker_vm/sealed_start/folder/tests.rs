@@ -651,7 +651,7 @@ fn grant(path: &Path, guest: &str, kind: SealMountKind) -> SealMount {
 /// The placement's writable file `b`, pinned and locked.
 fn placement_files(p: &Placed) -> EligibleFiles {
     use crate::sealed::mounts::ProjectMountRoot;
-    EligibleFiles::admit(
+    crate::sealed::mounts::mediated::tests::block(EligibleFiles::admit(
         &ProjectMountRoot::open(&p.placement).unwrap(),
         Some(&File::open(&p.placement).unwrap()),
         &[grant(
@@ -662,7 +662,7 @@ fn placement_files(p: &Placed) -> EligibleFiles {
         MountAuthority::Project,
         &File::open(p.host.join("base")).unwrap(),
         &[],
-    )
+    ))
     .unwrap()
 }
 
