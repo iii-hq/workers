@@ -1,6 +1,9 @@
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 
@@ -336,7 +339,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("No limit", self.core + self.readme + self.profile)
         self.assertNotIn("`budget_tokens=`, `runs=on`", self.profile)
         # The composer's one pick is the cap, and the program takes that pair from the Composer args line.
-        self.assertEqual(self.profile.count("`models=own`, `budget_tokens=4000000`, `runs=on` and `runs=off`"), 2)
+        self.assertEqual(self.profile.count("`models=own`, `budget_tokens=4000000`, `runs=on` and `runs=off`"), 1)
         budget = frontmatter_options(self.core)[-1]
         self.assertEqual(budget, {"key": "budget_tokens", "label": "Token budget", "default_help": "No token cap",
                                   "choices": [{"value": "4000000", "label": "4M tokens",
@@ -2123,6 +2126,62 @@ class ProfileContractTests(unittest.TestCase):
         # The nodes never read the person's words: their copy stays.
         self.assertIn("Never write through a shell redirect.", family(*IMPL))
 
+    def test_removing_a_ticket_worktree_keeps_what_its_node_had_not_committed(self):
+        # A hard budget stopped a node after 8 files and `git worktree remove --force` lost them (MOT-6188).
+        for cut in self.annex.split("worktree remove --force")[1:]:
+            self.assertTrue(cut.startswith((" <W>`", ' \\"$W\\""]')), f"by force only W, or a worktree just found clean: {cut[:60]}")
+        calls = [json.loads(c) for c in re.findall(
+            r'`shell::exec (\{"command":"sh","args":\["-c","[^`]*wip: unfinished[^`]*\})`', self.annex)]
+        self.assertEqual(len(calls), 2)
+        undo, remove = calls  # Step C comes before Step D
+        self.assertEqual(remove["env"], {"W": "<W_K>"})
+        bare = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+        def sh(call, cwd, **env):
+            return subprocess.run([call["command"], *call["args"]], cwd=cwd, env={**bare, **env}, capture_output=True, text=True)
+
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", str(cwd), *args], env=bare, capture_output=True, text=True, check=True).stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for case in ("unfinished", "clean", "no identity"):
+                with self.subTest(case):
+                    root = Path(tmp) / case
+                    tree = root / ".worktrees/wf a"
+                    root.mkdir()
+                    git(root, "init", "-q", "-b", "main")
+                    git(root, "config", "user.name", "t")
+                    git(root, "config", "user.email", "t@example.invalid")
+                    (root / "a").write_text("old")
+                    git(root, "add", "a")
+                    git(root, "commit", "-qm", "base")
+                    git(root, "worktree", "add", "-q", "-b", "ticket", str(tree))
+                    # Unfinished work is what a commit hook refuses most often.
+                    (root / ".git/hooks").mkdir(exist_ok=True)
+                    (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\nexit 1\n")
+                    (root / ".git/hooks/pre-commit").chmod(0o755)
+                    if case != "clean":
+                        (tree / "a").write_text("new")
+                        (tree / "b").write_text("created")
+                    if case == "no identity":
+                        git(root, "config", "--unset", "user.name")
+                        git(root, "config", "--unset", "user.email")
+                        git(root, "config", "user.useConfigOnly", "true")
+                    done = sh(remove, root, W=str(tree))
+                    if case == "no identity":  # nothing could be committed: the folder and its files stay
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertEqual((tree / "b").read_text(), "created")
+                        continue
+                    self.assertEqual((done.returncode, tree.exists()), (0, False), done.stderr)
+                    self.assertEqual(git(root, "log", "--format=%s", "main..ticket"),
+                                     "wip: unfinished\n" if case == "unfinished" else "")
+                    # A resume attaches the branch again: the edits are back, and no wip commit reaches the run branch.
+                    git(root, "worktree", "add", "-q", str(tree), "ticket")
+                    self.assertEqual(sh(undo, tree).returncode, 0)
+                    self.assertEqual(git(root, "log", "--format=%s", "main..ticket"), "")
+                    if case == "unfinished":
+                        self.assertEqual(((tree / "a").read_text(), (tree / "b").read_text()), ("new", "created"))
+
     def test_auto_mode_is_approve_off_and_takes_no_outside_effect(self):
         # One name in four places: the arg, the composer pick, the brief's option and the paragraph that bounds it.
         # The program's copy of the 0.1.33 core says only that auto mode is a goal that says not to ask.
@@ -2132,7 +2191,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("`approve=off`, auto mode: ask no card, decide what a card would have asked, and name each such "
                       "decision in the report's `- **Decided:**` line.", self.core)
         self.assertEqual(self.core.count("Take from it only"), 0)
-        self.assertEqual(self.annex.count("Take from it only `approve=on`, `approve=off`, `design=on`"), 2)
+        self.assertEqual(self.annex.count("Take from it only `approve=on`, `approve=off`, `design=on`"), 1)
         approve = next(line for line in self.annex.splitlines() if line.startswith("- `approve`:"))
         self.assertHasAll(approve, ["- `approve`: after the brief of Step 0, `auto` decides routine local reversible choices",
                                     "`off` is auto mode (Autonomy): no card before the report. Silence is not permission."])
@@ -2209,7 +2268,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertLess(arguments.index("Defaults:"), arguments.index(rule))
         # The existing precedence makes it the lowest source: per key a Composer arg, then a typed arg, replaces it.
         self.assertIn("Per key, a Composer arg replaces the default and an arg typed in the message replaces a "
-                      "Composer arg", arguments)
+                      "Composer arg", self.annex)
         # The lean core says the same in fewer words, so an unattended profile can set `runs=` and `approve=off`.
         core_arguments = self.core.split("\n## Arguments\n", 1)[1].split("\n## Alone\n", 1)[0]
         self.assertHasAll(core_arguments, [
