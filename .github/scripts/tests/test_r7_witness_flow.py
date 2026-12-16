@@ -1048,13 +1048,14 @@ class Lanes(unittest.TestCase):
                     os.chmod(cg / 'owner/sub', 0o700)
                     shutil.rmtree(cg / 'owner/sub')
             # The verifier itself is never a hold.
+            cwd = os.getcwd()
             with (tree / 'a/file').open('rb'):
                 os.chdir(tree / 'a')
                 try:
                     listed()
                     check(None)
                 finally:
-                    os.chdir('/')
+                    os.chdir(cwd)
         # After the leaf, before the host checks, with every root of the lane.
         source = (INFRA / 'witness.py').read_text()
         self.assertIn("""        leaf.confirm_removed(until)
@@ -1201,7 +1202,8 @@ class LeafWitnessDescriptors(unittest.TestCase):
         held, proc = [], None
         try:
             w.room_for(need)
-            held = [os.open(os.devnull, os.O_RDONLY) for _ in range(w.FILES + 16)]
+            for _ in range(w.FILES + 16):
+                held.append(os.open(os.devnull, os.O_RDONLY))  # Kept for cleanup even if an open fails.
             proc = subprocess.Popen(['sleep', '30'])
             with tempfile.TemporaryDirectory() as tmp:
                 parent = Path(tmp)
