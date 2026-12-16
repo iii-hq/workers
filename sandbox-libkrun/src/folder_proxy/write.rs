@@ -315,27 +315,54 @@ pub(super) fn setattr(
     if node == TOP {
         return Err(errno::READ_ONLY);
     }
-    let w = t.walk(node)?;
+    // A node the worker unlinked or renamed over, still open: its fd (the
+    // view sends no handle). A truncate needs one opened for write.
+    let target = match t.walk(node) {
+        Ok(w) => Target::Walked(w),
+        Err(errno::STALE) => {
+            let (folder, fd) = t
+                .detached(node, valid & set::SIZE != 0)
+                .ok_or(errno::STALE)?;
+            Target::Detached(folder, fd)
+        }
+        Err(e) => return Err(e),
+    };
+    let (folder, fd) = target.parts();
     if valid != 0 {
-        writable(w.folder)?;
-        let st = stat(&w.object)?;
+        writable(folder)?;
+        let st = stat(fd)?;
         unshared(&st)?;
         if valid & set::SIZE != 0 {
-            truncate(&w, &st, size)?;
+            truncate(&target, &st, size)?;
         }
         if valid & set::MODE != 0 {
-            chmod(w.object.as_fd(), mode & 0o1777)?;
+            chmod(fd.as_fd(), mode & 0o1777)?;
         }
         if valid & SET_TIMES != 0 {
-            utimes(w.object.as_fd(), valid, atime, mtime)?;
+            utimes(fd.as_fd(), valid, atime, mtime)?;
         }
     }
-    Ok(Reply::Attr(t.attr(node, w.folder, &w.object)?))
+    Ok(Reply::Attr(t.attr(node, folder, fd)?))
 }
 
-/// Open the walked file for write by name, check it is the same unshared
-/// file, then `ftruncate`.
-fn truncate(w: &Walked, st: &Stat, size: u64) -> Result<(), Errno> {
+/// What SETATTR acts on: the walked node, or a detached fd of it.
+enum Target {
+    Walked(Walked),
+    Detached(Folder, OwnedFd),
+}
+
+impl Target {
+    fn parts(&self) -> (Folder, &OwnedFd) {
+        match self {
+            Self::Walked(w) => (w.folder, &w.object),
+            Self::Detached(folder, fd) => (*folder, fd),
+        }
+    }
+}
+
+/// `ftruncate` of a walked file, opened for write by name and checked to
+/// be the same unshared file; or of a detached fd opened for write.
+fn truncate(target: &Target, st: &Stat, size: u64) -> Result<(), Errno> {
     if st.is_dir() {
         return Err(libc::EISDIR);
     }
@@ -345,6 +372,12 @@ fn truncate(w: &Walked, st: &Stat, size: u64) -> Result<(), Errno> {
     if size > i64::MAX as u64 {
         return Err(libc::EFBIG);
     }
+    let w = match target {
+        Target::Walked(w) => w,
+        Target::Detached(_, fd) => {
+            return File::from(sys::dup(fd.as_fd())?).set_len(size).map_err(io);
+        }
+    };
     let parent = w.parent.as_ref().ok_or(libc::EISDIR)?;
     let file = File::from(sys::open(
         parent.as_fd(),
@@ -454,19 +487,18 @@ pub(super) fn rename(
     let source = t.admit(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
     not_root(t, &stat(&source)?)?;
     let exchange = flags & RENAME_EXCHANGE != 0;
-    let replaced = match t.admit(&new_dir, new.1) {
+    match t.admit(&new_dir, new.1) {
         Ok(None) if exchange => return Err(libc::ENOENT),
-        Ok(None) => None,
-        Ok(Some(target)) => {
-            let target = stat(&target)?;
-            not_root(t, &target)?;
-            Some(target.id)
-        }
+        Ok(None) => (),
+        Ok(Some(target)) => not_root(t, &stat(&target)?)?,
         Err(errno::HIDDEN) => return Err(errno::RESERVED),
         Err(e) => return Err(e),
-    };
+    }
     let (a, b) = (cname(old.1)?, cname(new.1)?);
-    t.rename(old, new, exchange, replaced, || {
+    t.rename(old, new, exchange, || {
+        // Under the tree's lock: the identities the rename acts on.
+        let source = identity(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
+        let target = identity(&new_dir, new.1)?;
         // The raw syscall: glibc's `renameat2` calls `renameat` for flags
         // 0, which the proxy's seccomp filter does not allow.
         // SAFETY: live directory fds, C strings and Linux RENAME_* flags.
@@ -480,9 +512,22 @@ pub(super) fn rename(
                 flags,
             )
         };
-        if r == 0 { Ok(()) } else { Err(sys::errno()) }
+        if r == 0 {
+            Ok((source, target))
+        } else {
+            Err(sys::errno())
+        }
     })?;
     Ok(Reply::Empty)
+}
+
+/// The identity of `name` in `dir` now; `None` if no such name.
+fn identity(dir: &OwnedFd, name: &[u8]) -> Result<Option<(u64, u64)>, Errno> {
+    match sys::open(dir.as_fd(), name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+        Ok(fd) => Ok(Some(stat(&fd)?.id)),
+        Err(libc::ENOENT) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Regular files only; a hidden name is `errno::HIDDEN`.
@@ -511,9 +556,12 @@ fn remove(t: &Tree, parent: u64, name: &[u8], dir: bool) -> Result<Reply, Errno>
         (false, true) => return Err(libc::ENOTDIR),
     };
     let c = cname(name)?;
-    t.remove(parent, name, object.id, || {
+    t.remove(parent, name, || {
+        // Under the tree's lock: the identity the removal acts on.
+        let id = identity(&at, name)?.ok_or(libc::ENOENT)?;
         // SAFETY: a live directory fd and a C string.
-        check(unsafe { libc::unlinkat(at.as_raw_fd(), c.as_ptr(), how) })
+        check(unsafe { libc::unlinkat(at.as_raw_fd(), c.as_ptr(), how) })?;
+        Ok(id)
     })?;
     Ok(Reply::Empty)
 }

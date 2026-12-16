@@ -193,3 +193,64 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
     }
     assert_eq!(left, Vec::<std::path::PathBuf>::new());
 }
+
+/// Rev 3.3 detached handles through the kernel: with attribute TTL 0 the
+/// kernel asks GETATTR on the node (no handle) before a read, an fstat or
+/// an `lseek(SEEK_END)`, and SETATTR for an ftruncate. After the worker's
+/// own unlink or rename-over, those still reach the open file.
+#[test]
+#[ignore]
+fn kernel_open_files_survive_the_workers_unlink_and_rename_over() {
+    use std::io::{Read, Seek, SeekFrom};
+    let dir = tempfile::tempdir().unwrap();
+    let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
+    for d in [&rw, &mnt] {
+        fs::create_dir(d).unwrap();
+    }
+    open_to_all(&rw, 0o777);
+    for (name, data) in [("f", "data"), ("old", "old"), ("new", "new")] {
+        fs::write(rw.join(name), data).unwrap();
+        open_to_all(&rw.join(name), 0o666);
+    }
+    let (view, manager, served) = proxy(&[(&rw, false)]);
+    let fs = TreeViewFs::new(view).unwrap();
+    let options = "rw,nosuid,nodev,noexec,default_permissions";
+    let (mut mount, device) = FuseMount::new(&mnt, options);
+    let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+    let top = mnt.join("0");
+
+    // Unlink with the file open: read, fstat, seek to the end, write and
+    // ftruncate still reach it (fchmod and utimes need the owner here).
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(top.join("f"))
+        .unwrap();
+    fs::remove_file(top.join("f")).unwrap();
+    assert!(!rw.join("f").exists());
+    assert_eq!(f.metadata().unwrap().len(), 4);
+    let mut got = String::new();
+    f.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "data");
+    f.write_all_at(b"!", 4).unwrap();
+    assert_eq!(f.seek(SeekFrom::End(0)).unwrap(), 5);
+    f.set_len(2).unwrap();
+    assert_eq!(f.metadata().unwrap().len(), 2);
+    assert_eq!(f.read_at(&mut [0; 8], 0).unwrap(), 2);
+    drop(f);
+
+    // Rename over an open file: the old descriptor keeps the old file.
+    let old = File::open(top.join("old")).unwrap();
+    fs::rename(top.join("new"), top.join("old")).unwrap();
+    let mut buf = [0; 8];
+    assert_eq!(old.read_at(&mut buf, 0).unwrap(), 3);
+    assert_eq!(&buf[..3], b"old");
+    assert_eq!(old.metadata().unwrap().len(), 3);
+    assert_eq!(fs::read(top.join("old")).unwrap(), b"new");
+    drop(old);
+
+    mount.unmount();
+    kernel.join().unwrap().unwrap();
+    drop(manager);
+    served.join().unwrap().unwrap();
+}
