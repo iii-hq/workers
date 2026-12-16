@@ -24,7 +24,7 @@ use std::collections::HashSet;
 /// somewhere they did not configure.
 pub fn models_url(api_url: &str) -> Option<String> {
     api_url
-        .split('?')
+        .split(['?', '#'])
         .next()?
         .trim_end_matches('/')
         .strip_suffix("/chat/completions")
@@ -446,6 +446,7 @@ mod tests {
         // Never another host: the request carries the operator's key.
         for api_url in [
             "https://proxy.example/custom",
+            "https://proxy.example/custom#/chat/completions",
             "https://proxy.example/v1",
             "",
         ] {

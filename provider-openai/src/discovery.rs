@@ -19,7 +19,7 @@ use std::collections::HashSet;
 /// `None` for any other shape: guessing a host would send the operator's key
 /// somewhere they did not configure.
 pub fn models_url(api_url: &str) -> Option<String> {
-    let trimmed = api_url.split('?').next()?.trim_end_matches('/');
+    let trimmed = api_url.split(['?', '#']).next()?.trim_end_matches('/');
     trimmed
         .strip_suffix("/chat/completions")
         .or_else(|| trimmed.strip_suffix("/responses"))
@@ -233,6 +233,7 @@ mod tests {
         // Never another host: the request carries the operator's key.
         for api_url in [
             "https://proxy.example/custom",
+            "https://proxy.example/custom#/responses",
             "https://proxy.example/v1",
             "",
         ] {
