@@ -94,9 +94,9 @@ def test_quickstart_checks_provider_keys_before_installing():
     preflight = script.index("\ncheck_provider_key Anthropic ANTHROPIC_API_KEY ")
     assert preflight < script.index('log "Step 1/9: Install iii')
     assert "\ncheck_provider_key OpenAI OPENAI_API_KEY " in script
-    # The key reaches curl on stdin, never as a process argument, and no
-    # .curlrc reads the request.
-    assert "printf '%s\\n' \"$@\" | curl -q " in script
+    # The key reaches curl on stdin, never as a process argument, and neither a
+    # .curlrc nor a TLS key log records the request.
+    assert "printf '%s\\n' \"$@\" | env -u SSLKEYLOGFILE curl -q " in script
     assert "--retry-max-time 60" in script
     assert '-H @- "$url"' in script
     assert "401 | 403)" in script

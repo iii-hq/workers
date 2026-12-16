@@ -446,13 +446,13 @@ wait_for_model() {
 # installing anything, and name the secret to replace. Only a refusal fails:
 # an outage or a timeout is the provider's, and the steps below report it.
 # The headers go to curl on stdin, so the key is never in a process argument,
-# and `-q` keeps a .curlrc (a trace file, say) from seeing them. A long
-# Retry-After cannot hold the run past --retry-max-time.
+# and neither a .curlrc (`-q`: a trace file, say) nor SSLKEYLOGFILE records
+# them. A long Retry-After cannot hold the run past --retry-max-time.
 check_provider_key() {
   local provider=$1 secret=$2 url=$3 status
   shift 3
   log "Preflight: $provider accepts the CI's $secret"
-  status=$(printf '%s\n' "$@" | curl -q -sS -o /dev/null -w '%{http_code}' \
+  status=$(printf '%s\n' "$@" | env -u SSLKEYLOGFILE curl -q -sS -o /dev/null -w '%{http_code}' \
     --max-time 20 --retry 2 --retry-connrefused --retry-delay 2 --retry-max-time 60 \
     -H @- "$url" 2>>"$log_dir/provider-key-preflight.log") || status=000
   case "$status" in
