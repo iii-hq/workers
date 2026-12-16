@@ -89,6 +89,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::PutEntryRequest, sp::OkResponse>(sp::PUT_ENTRY),
         spec::<sp::CommitAppendRequest, sp::CommitAppendResponse>(sp::COMMIT_APPEND),
         spec::<sp::SessionIdRequest, sp::ListEntriesResponse>(sp::LIST_ENTRIES),
+        spec::<sp::SessionIdRequest, sp::ListEntrySummariesResponse>(sp::LIST_ENTRY_SUMMARIES),
+        spec::<sp::EntryIdsRequest, sp::ListEntriesResponse>(sp::GET_ENTRIES),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ENTRIES),
         spec::<sp::SessionIdRequest, sp::ActiveLeafResponse>(sp::GET_ACTIVE_LEAF),
         spec::<sp::EntryIdRequest, sp::OkResponse>(sp::SET_ACTIVE_LEAF),

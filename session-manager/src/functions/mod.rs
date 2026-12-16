@@ -128,7 +128,9 @@ fn register_with_metadata<Req, Resp, F, Fut>(
                     sink: rt.sink.clone(),
                 })
             };
-            handler(deps, req).await.map_err(Error::from)
+            crate::store::request_scope(handler(deps, req))
+                .await
+                .map_err(Error::from)
         }
     })
     .description(description)
