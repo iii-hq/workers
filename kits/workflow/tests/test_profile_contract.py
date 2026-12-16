@@ -2156,7 +2156,9 @@ class ProfileContractTests(unittest.TestCase):
                     git(root, "add", "a")
                     git(root, "commit", "-qm", "base")
                     git(root, "worktree", "add", "-q", "-b", "ticket", str(tree))
-                    # Unfinished work is what a commit hook refuses most often.
+                    # Unfinished work is what a commit hook refuses most often, and nobody is there to unlock a signing key.
+                    git(root, "config", "commit.gpgsign", "true")
+                    git(root, "config", "gpg.program", "false")
                     (root / ".git/hooks").mkdir(exist_ok=True)
                     (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\nexit 1\n")
                     (root / ".git/hooks/pre-commit").chmod(0o755)
