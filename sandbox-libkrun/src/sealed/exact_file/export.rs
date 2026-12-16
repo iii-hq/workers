@@ -10,7 +10,7 @@ use iii_filesystem::{
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 
 const ROOT: u64 = 1;
-/// The old one-file export's leaf, and entry 0 of the set.
+/// The inode of entry 0 of the set.
 const LEAF: u64 = 2;
 
 fn errno(code: i32) -> io::Error {
@@ -18,12 +18,6 @@ fn errno(code: i32) -> io::Error {
 }
 
 impl Client {
-    // Remove at integration with `Export`: `confined.rs` (B) still calls it.
-    pub(crate) fn export(self: &Arc<Self>, index: usize) -> io::Result<Box<dyn DynFileSystem>> {
-        let slot = self.slot(index)?;
-        slot.size()?; // Round trip for this generation, slot and immutable mode.
-        Ok(Box::new(Export(slot)))
-    }
     /// The one `files` device: root inode 1 (0555, lookup only), entry
     /// `"{i}"` is slot `i` at inode `i + 2`, in its own mode. Confirms every
     /// slot before it returns.
@@ -171,135 +165,6 @@ impl DynFileSystem for ExportSet {
     }
     fn opendir(&self, _: Context, _: u64, _: u32) -> io::Result<(Option<u64>, OpenOptions)> {
         Err(errno(libc::EOPNOTSUPP))
-    }
-}
-
-// Remove at integration with `Client::export`.
-struct Export(Slot);
-impl Export {
-    fn attr(&self, ino: u64) -> io::Result<stat64> {
-        // SAFETY: stat64 is a plain C aggregate; no host metadata is forwarded.
-        let mut stat: stat64 = unsafe { std::mem::zeroed() };
-        match ino {
-            ROOT => {
-                self.0.size()?;
-                stat.st_mode = libc::S_IFDIR | 0o555;
-                stat.st_nlink = 2;
-            }
-            LEAF => {
-                stat.st_size = self
-                    .0
-                    .size()?
-                    .try_into()
-                    .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-                stat.st_mode = libc::S_IFREG | if self.0.read_only() { 0o444 } else { 0o666 };
-                stat.st_nlink = 1;
-            }
-            _ => return Err(io::Error::from_raw_os_error(libc::ENOENT)),
-        }
-        stat.st_ino = ino;
-        Ok(stat)
-    }
-}
-
-impl DynFileSystem for Export {
-    fn getattr(&self, _: Context, ino: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
-        Ok((self.attr(ino)?, Duration::ZERO))
-    }
-    fn lookup(&self, _: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
-        if parent != ROOT || name != c"file" {
-            return Err(io::Error::from_raw_os_error(libc::ENOENT));
-        }
-        Ok(Entry {
-            inode: LEAF,
-            generation: 0,
-            attr: self.attr(LEAF)?,
-            attr_flags: 0,
-            attr_timeout: Duration::ZERO,
-            entry_timeout: Duration::ZERO,
-        })
-    }
-    fn open(
-        &self,
-        _: Context,
-        ino: u64,
-        kill_priv: bool,
-        flags: u32,
-    ) -> io::Result<(Option<u64>, OpenOptions)> {
-        if ino != LEAF {
-            return Err(io::Error::from_raw_os_error(libc::ENOENT));
-        }
-        if kill_priv {
-            return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
-        }
-        Ok((Some(self.0.open(flags)?), OpenOptions::DIRECT_IO))
-    }
-    fn read(
-        &self,
-        _: Context,
-        ino: u64,
-        handle: u64,
-        out: &mut dyn ZeroCopyWriter,
-        size: u32,
-        offset: u64,
-        _: Option<u64>,
-        _: u32,
-    ) -> io::Result<usize> {
-        if ino != LEAF {
-            return Err(io::Error::from_raw_os_error(libc::EBADF));
-        }
-        let sink = out
-            .as_sequential_writer()
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EOPNOTSUPP))?;
-        // The slot validates the terminal count against the u32 request.
-        Ok(self.0.read_into(handle, offset, size.into(), sink)? as usize)
-    }
-    fn write(
-        &self,
-        _: Context,
-        ino: u64,
-        handle: u64,
-        input: &mut dyn ZeroCopyReader,
-        size: u32,
-        offset: u64,
-        _: Option<u64>,
-        delayed: bool,
-        _kill_priv: bool,
-        _: u32,
-    ) -> io::Result<usize> {
-        if ino != LEAF {
-            return Err(io::Error::from_raw_os_error(libc::EBADF));
-        }
-        if self.0.read_only() {
-            return Err(io::Error::from_raw_os_error(libc::EROFS));
-        }
-        // Linux sets kill_priv on every direct write by a caller without
-        // CAP_FSETID, so it is the normal case. The host applies the rule.
-        if delayed {
-            return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
-        }
-        let source = input
-            .as_sequential_reader()
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EOPNOTSUPP))?;
-        Ok(self.0.write_from(handle, offset, size.into(), source)? as usize)
-    }
-    fn release(
-        &self,
-        _: Context,
-        ino: u64,
-        _: u32,
-        handle: u64,
-        _: bool,
-        _: bool,
-        _: Option<u64>,
-    ) -> io::Result<()> {
-        if ino != LEAF {
-            return Err(io::Error::from_raw_os_error(libc::EBADF));
-        }
-        self.0.release(handle)
-    }
-    fn opendir(&self, _: Context, _: u64, _: u32) -> io::Result<(Option<u64>, OpenOptions)> {
-        Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
     }
 }
 

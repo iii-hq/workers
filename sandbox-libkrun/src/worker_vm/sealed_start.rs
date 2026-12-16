@@ -773,9 +773,9 @@ impl WorkerVms {
             for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
                 other.push(File::open(dir).map_err(boot_error)?);
             }
-            // TODO(integration): A's descriptor budget (a pin and an owner copy per file):
-            // crate::sealed::exact_file::reserve_descriptors(files.len())
-            //     .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
+            // R2: the host is the limit. A pin and an owner copy per file.
+            crate::sealed::exact_file::reserve_descriptors(files.len())
+                .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
             let eligible = crate::sealed::mounts::mediated::EligibleFiles::admit(
                 &root,
                 Some(placement),

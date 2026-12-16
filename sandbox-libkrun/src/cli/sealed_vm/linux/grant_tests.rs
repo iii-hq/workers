@@ -281,8 +281,7 @@ fn filtered_config_rejects_mixed_overlapping_or_nonstream_descriptors() {
 /// specs list every folder entry, then every file entry, each in its mode.
 #[test]
 fn a_mixed_plan_has_one_folders_and_one_files_device_in_order() {
-    // TODO(integration): 5000 files once EFM1 has no count cap (A, R2).
-    for (k, n) in [(1, 1), (2, 3), (40, 64)] {
+    for (k, n) in [(1, 1), (2, 3), (40, 5000)] {
         let folders = folder_slots(k);
         let slots = exact_slots(n);
         let (proxy, stream) = UnixStream::pair().unwrap();

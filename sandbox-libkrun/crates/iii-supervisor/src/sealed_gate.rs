@@ -39,8 +39,6 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     Ok(argv)
 }
 const VERSION: &str = "iii.seal/3";
-/// Not a cap any more: only `caps.rs` re-exports it. Remove with that.
-pub const MAX_EXACT_FILES: usize = 1024;
 /// Not a cap any more: `caps.rs` and the folder handoff still read it.
 /// Remove with its last user.
 pub const MAX_FOLDERS: usize = 32;

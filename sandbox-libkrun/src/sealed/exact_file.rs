@@ -16,7 +16,6 @@ pub(crate) use host::Owner;
 /// each, so the run needs `2 * files + 256` descriptors: refuses, before any
 /// pin, when the hard limit is lower. The error text is the typed
 /// `BoundaryUnavailable` refusal.
-#[allow(dead_code)] // Integration: `pin_grants` calls it before the pins.
 pub(crate) fn reserve_descriptors(files: usize) -> std::io::Result<()> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,

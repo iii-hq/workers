@@ -414,7 +414,7 @@ mod tests {
             // The old words: modes in argv, one folder view, one stage per file.
             "folders-v2:1",
             "exact-files-v3:ro",
-            frame::FILTERED,
+            "filtered-read-v1",
             "exact-files-v2:ro",
             "filtered-read-v1 exact-files-v4:1",
         ] {

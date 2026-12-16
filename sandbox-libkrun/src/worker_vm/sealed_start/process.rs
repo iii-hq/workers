@@ -547,11 +547,10 @@ mod tests {
     }
     const SHORT: Duration = Duration::from_millis(50);
     const LIMIT: Duration = Duration::from_secs(5);
-    use crate::sealed::caps::MAX_FOLDERS;
 
     #[tokio::test]
     async fn the_first_loss_of_any_of_k_folders_is_the_runs_provider_loss() {
-        for k in [1, 3, MAX_FOLDERS] {
+        for k in [1, 3, 40] {
             for lost in [0, k / 2, k - 1] {
                 let (process, _waiter) = Process::new();
                 let (leases, live) = Lease::set(k);
