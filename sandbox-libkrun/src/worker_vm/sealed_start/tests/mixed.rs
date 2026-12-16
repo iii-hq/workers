@@ -5,7 +5,7 @@
 //! and the order in which the run's grants end.
 use super::*;
 use crate::folder_host::{PinId, ReadAttempt, client::Enrollment};
-use crate::sealed::caps::{MAX_EXACT_FILES, MAX_FOLDERS, SEAL_MOUNT_CAPS};
+use crate::sealed::caps::{MAX_EXACT_FILES, MAX_FOLDERS};
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicUsize;
 
@@ -67,42 +67,6 @@ async fn refused(
     (error, selections.load(Ordering::SeqCst))
 }
 
-#[tokio::test]
-async fn caps_are_checked_before_any_other_admission() {
-    let f = Fixture::new();
-    let vms = WorkerVms::new(
-        f.root.join("manager"),
-        Some(TOKEN.into()),
-        vec![f.root.clone()],
-    )
-    .with_folder_provider(unclaimed_provider(&f));
-    let files = |n| (0..n).map(|i| file(&f, i, i % 2 == 0)).collect::<Vec<_>>();
-    let folders = |k| (0..k).map(|i| folder(i, true)).collect::<Vec<_>>();
-    for mounts in [
-        files(MAX_EXACT_FILES + 1),
-        folders(MAX_FOLDERS + 1),
-        [folders(MAX_FOLDERS + 1), files(1)].concat(),
-        [folders(1), files(MAX_EXACT_FILES + 1)].concat(),
-        // Above the caps, even a writable folder or a scoped writable
-        // file is first refused by the caps.
-        [vec![folder(0, false)], files(MAX_EXACT_FILES + 1)].concat(),
-    ] {
-        for (scoped, boundary) in [(false, SealBoundary::Vm), (true, SealBoundary::Jail)] {
-            let (error, selected) = refused(&vms, &f, mounts.clone(), scoped, boundary).await;
-            assert!(
-                matches!(&error, SandboxError::BoundaryUnavailable(r) if r == SEAL_MOUNT_CAPS),
-                "{error}"
-            );
-            assert_eq!(selected, 0);
-        }
-    }
-}
-
-/// 0, 1 or K folders with 0 or N files, on the VM and the jail. The fixture
-/// has no exact placement, so every set with files ends at the exact-file
-/// admission, after the boundary check for a run without folders and before
-/// any selection for a run with them. Directories without a provider, or
-/// with one writable folder, keep today's refusals.
 #[tokio::test]
 async fn mixed_admission_matrix() {
     let f = Fixture::new();

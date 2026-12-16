@@ -143,21 +143,25 @@ pub struct AdapterInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundaries: Option<Vec<String>>,
     /// The grants one sealed run takes. An adapter that sends none takes one
-    /// read-only folder alone, or at most 64 files (`{64, 1, false}`).
+    /// read-only folder alone, or at most 64 files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal_limits: Option<SealLimits>,
 }
 
-/// `AdapterInfo::seal_limits`. A folder grant is read-only; a file grant is
-/// read-only or writable.
+/// `AdapterInfo::seal_limits`. A file grant is read-only or writable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SealLimits {
-    /// Most file grants.
-    pub files: u32,
-    /// Most folder grants.
-    pub folders: u32,
+    /// Most file grants; `null` (or absent) is no fixed cap.
+    #[serde(default)]
+    pub files: Option<u32>,
+    /// Most folder grants; `null` (or absent) is no fixed cap.
+    #[serde(default)]
+    pub folders: Option<u32>,
     /// Whether one run takes folder and file grants together.
     pub mixed: bool,
+    /// Whether a folder grant can be writable.
+    #[serde(default)]
+    pub writable_folders: bool,
 }
 
 /// Where the worker's code comes from.
@@ -745,7 +749,7 @@ mod tests {
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(
             value["seal_limits"],
-            serde_json::json!({"files": 1024, "folders": 32, "mixed": true})
+            serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true})
         );
         let back: AdapterInfo = serde_json::from_value(value).unwrap();
         assert_eq!(back.seal_limits, Some(crate::sealed::caps::LIMITS));

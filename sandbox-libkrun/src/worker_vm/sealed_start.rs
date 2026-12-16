@@ -33,6 +33,8 @@ mod folder;
 ))]
 mod platform_tests;
 mod process;
+#[cfg(target_os = "linux")]
+mod proxy;
 pub(super) use process::Process;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -294,6 +296,7 @@ impl LaunchGrants {
             .iter()
             .map(|f| crate::sealed::boot_plan::FolderSlot {
                 guest_path: f.guest_path.clone(),
+                read_only: true,
             })
             .collect();
         #[cfg(not(target_os = "linux"))]
@@ -455,13 +458,8 @@ impl WorkerVms {
             MountAuthority::Project
         };
         let mounts = req.seal.mounts.as_slice();
-        // Before any pin, reservation or process: a second check after Compose.
+        // R7 rev 3: no count cap; the host is the limit.
         attempting!(FileGrant);
-        if !crate::sealed::caps::within(mounts) {
-            return Err(SandboxError::BoundaryUnavailable(
-                crate::sealed::caps::SEAL_MOUNT_CAPS.into(),
-            ));
-        }
         // Folders are every directory mount, only when all are read-only and
         // a provider can lease them. Any other directory set goes to the
         // unchanged file-grant checks, which refuse it (S305).

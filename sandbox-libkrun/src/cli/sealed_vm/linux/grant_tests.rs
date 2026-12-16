@@ -51,6 +51,7 @@ fn receive_views(
 fn folder(path: &str) -> [FolderSlot; 1] {
     [FolderSlot {
         guest_path: path.into(),
+        read_only: true,
     }]
 }
 
@@ -311,6 +312,7 @@ fn folder_slots(k: usize) -> Vec<FolderSlot> {
     (0..k)
         .map(|j| FolderSlot {
             guest_path: format!("/notas/{j}"),
+            read_only: true,
         })
         .collect()
 }

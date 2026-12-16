@@ -483,6 +483,7 @@ mod tests {
         // Only the planned slots, and never as raw files.
         let folder = [FolderSlot {
             guest_path: "/notas".into(),
+            read_only: true,
         }];
         for (folders, plan, received) in [
             (&[][..], &planned[..1], mediated(&[], Some(&planned))),
@@ -504,6 +505,7 @@ mod tests {
         let folders: Vec<_> = (0..3)
             .map(|j| FolderSlot {
                 guest_path: format!("/notas/{j}"),
+                read_only: true,
             })
             .collect();
         let pairs: Vec<_> = (0..3).map(|_| UnixStream::pair().unwrap()).collect();

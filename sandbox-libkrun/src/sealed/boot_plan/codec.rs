@@ -129,6 +129,7 @@ mod tests {
         big.folders = (0..MAX_FOLDERS)
             .map(|j| FolderSlot {
                 guest_path: path("f", j),
+                read_only: j % 2 == 0,
             })
             .collect();
         big.mediated_files = (0..MAX_EXACT_FILES)
