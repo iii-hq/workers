@@ -275,3 +275,34 @@ fn attributes_drop_set_id_bits_and_read_only_write_bits() {
         assert_eq!(t.attr(a.node, w.folder, &w.object).unwrap().mode, a.mode);
     }
 }
+
+#[test]
+fn names_that_strip_to_iii_are_reserved_and_hidden() {
+    let d = tempfile::tempdir().unwrap();
+    let names = [".iii.", ".III ", ".iii..", ".iIi. ."];
+    for n in names.iter().chain(&["x.iii.", ".iii2."]) {
+        std::fs::write(d.path().join(n), b"").unwrap();
+    }
+    let t = tree(&[(d.path(), false)], &[], MAX_NODES);
+    let root = t.root_node(0).unwrap();
+    for n in names {
+        assert_eq!(check_name(n.as_bytes()), Err(errno::RESERVED), "{n:?}");
+        assert_eq!(look(&t, root, n).err(), Some(errno::HIDDEN), "{n:?}");
+    }
+    for n in ["x.iii.", ".iii2.", "iii.", ". .iii"] {
+        assert_eq!(check_name(n.as_bytes()), Ok(()), "{n:?}");
+    }
+    assert!(look(&t, root, "x.iii.").is_ok());
+    assert!(look(&t, root, ".iii2.").is_ok());
+}
+
+#[test]
+fn every_folder_root_is_known_by_its_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir_all(a.join("sub")).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let t = tree(&[(&a, true), (&b, false)], &[], MAX_NODES);
+    assert!(t.is_root(id_of(&a)) && t.is_root(id_of(&b)));
+    assert!(!t.is_root(id_of(&a.join("sub"))) && !t.is_root(id_of(d.path())));
+}

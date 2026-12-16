@@ -77,6 +77,7 @@ struct Dir {
 
 pub(super) struct Tree {
     roots: Vec<Root>,
+    root_ids: HashSet<Id>,
     reserved: HashSet<Id>,
     nodes: Mutex<Nodes>,
     next_node: AtomicU64,
@@ -130,6 +131,7 @@ impl Tree {
             .collect::<Result<Vec<_>, Errno>>()?;
         let first = FIRST_ROOT + roots.len() as u64;
         Ok(Self {
+            root_ids: roots.iter().map(|r| r.id).collect(),
             roots,
             reserved,
             nodes: Mutex::default(),
@@ -139,6 +141,12 @@ impl Tree {
             next_handle: AtomicU64::new(1),
             max_nodes,
         })
+    }
+
+    /// Whether `id` is the identity of a folder root (any folder).
+    #[allow(dead_code)] // D: EBUSY on RENAME and RMDIR (rev 3.2).
+    pub(super) fn is_root(&self, id: Id) -> bool {
+        self.root_ids.contains(&id)
     }
 
     pub(super) fn folders(&self) -> usize {
@@ -492,11 +500,18 @@ impl Tree {
     }
 }
 
+/// `.iii` in any ASCII case, also with trailing `.` or ` `: vfat, exFAT and
+/// CIFS drop those, so `.iii.` names the same folder there.
 fn is_reserved_name(name: &[u8]) -> bool {
-    crate::cli::source_watcher::is_compose_state(name)
+    let end = name
+        .iter()
+        .rposition(|&b| b != b'.' && b != b' ')
+        .map_or(0, |i| i + 1);
+    crate::cli::source_watcher::is_compose_state(&name[..end])
 }
 
-/// `.iii` in any case: `errno::RESERVED` for a new name. Lookups hide it.
+/// A reserved name (`is_reserved_name`): `errno::RESERVED` for a new name.
+/// Lookups and listings hide it.
 pub(super) fn check_name(name: &[u8]) -> Result<(), Errno> {
     if is_reserved_name(name) {
         Err(errno::RESERVED)
