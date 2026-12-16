@@ -109,14 +109,15 @@ process starts.
   never the host's owner, so the owner mode bits apply; a chown to another
   id is EPERM, and the host owner never changes. A read-only folder shows
   the host modes, and every write in it is EROFS. The worker
-  cannot create links, device files, FIFOs or `.iii` names; a new file or
-  folder never gets set-user-ID or set-group-ID bits. Objects show the
-  host's set-ID bits; a chmod that adds one the object does not have now is
-  EPERM. In the VM a chmod may keep or clear an existing bit; in the jail a
-  chmod whose mode keeps or adds a set-ID bit is EPERM (guest filter). A
-  writable folder grant lets the worker change the mode and
-  times of every object in it, its root included; set-ID additions and owner
-  changes are refused. A file with more than one hard link reads,
+  cannot create links, device files, FIFOs or `.iii` names. A new file
+  never gets set-user-ID or set-group-ID bits; a new folder keeps only the
+  set-group-ID bit it inherits from a set-group-ID parent. Objects show the
+  host's set-ID bits. A chmod of a file whose mode has a set-ID bit is EPERM;
+  clearing works. A chmod of a folder that adds a set-ID bit is EPERM; in
+  the VM a folder chmod may keep or clear an existing bit, in the jail a
+  folder chmod that keeps one is EPERM too (guest filter). A writable folder
+  grant lets the worker change the mode and times of every object in it,
+  its root included, within these set-ID rules; owner changes are refused. A file with more than one hard link reads,
   but an open for write or an attribute change of it is EPERM. Writes are
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
