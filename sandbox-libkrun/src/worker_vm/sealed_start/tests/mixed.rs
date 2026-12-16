@@ -54,14 +54,25 @@ async fn refused(
 
 /// No caps (R1, R2): K folders, read-only, writable or both, with N exact
 /// files, on the VM and the jail. Each run passes admission and selects its
-/// boundary once; the files' placement is the first refusal here, before any
-/// pin, proxy or process.
+/// boundary once. Rev 3.4: the host folder rules admit the files; the first
+/// refusal is in the write reservation, before any proxy or process: its
+/// evidence limit (64 grants) for 1500 files, else its control (this
+/// fixture's adapter state is not a trusted directory).
 #[tokio::test]
 async fn mixed_admission_matrix() {
     let f = Fixture::new();
     let vms = f.manager();
-    let placement =
-        || SandboxError::SourceRejected(MountError::IneligiblePlacement.to_string()).to_string();
+    let placement = |n| {
+        SandboxError::BuildDirRefused(
+            if n > 64 {
+                "missing or excessive sealed mount evidence"
+            } else {
+                "cannot prove a controlled, alias-free directory topology"
+            }
+            .into(),
+        )
+        .to_string()
+    };
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
         for k in [0, 1, 3, 40] {
             for modes in [[true, true], [false, false], [true, false]] {
@@ -69,7 +80,7 @@ async fn mixed_admission_matrix() {
                     let mut mounts: Vec<_> = (0..k).map(|i| folder(i, modes[i % 2])).collect();
                     mounts.extend((0..n).map(|i| file(&f, i, i % 2 == 0)));
                     let (error, selected) = refused(&vms, &f, mounts, boundary).await;
-                    assert_eq!(error.to_string(), placement(), "{k} folders, {n} files");
+                    assert_eq!(error.to_string(), placement(n), "{k} folders, {n} files");
                     assert_eq!(selected, 1);
                 }
             }

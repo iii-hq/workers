@@ -24,13 +24,16 @@ pub(super) enum ReservationPins<'a> {
     Direct(&'a PinnedMountSet),
     #[cfg(target_os = "linux")]
     Eligible(&'a crate::sealed::mounts::mediated::EligibleFiles),
+    /// Rev 3.4: exact files admitted by the host folder rules.
+    #[cfg(target_os = "linux")]
+    Host(&'a crate::sealed::mounts::mediated::EligibleFiles),
 }
 impl ReservationPins<'_> {
     fn mounts(&self) -> &[PinnedMount] {
         match self {
             Self::Direct(p) => p.mounts(),
             #[cfg(target_os = "linux")]
-            Self::Eligible(e) => e.pins().mounts(),
+            Self::Eligible(e) | Self::Host(e) => e.pins().mounts(),
         }
     }
 }
@@ -334,11 +337,17 @@ impl WorkerVms {
             if self.admit(path)? != *path {
                 return Err(refused("noncanonical writable label"));
             }
-            let scope = Witness::pinned(path, pin)?;
+            let scope = match &mounts {
+                #[cfg(target_os = "linux")]
+                ReservationPins::Host(_) => Witness::host_leaf(path, pin)?,
+                _ => Witness::pinned(path, pin)?,
+            };
             if let Some(control) = &control {
                 match &mounts {
                     #[cfg(target_os = "linux")]
                     ReservationPins::Eligible(_) => control.exclude_eligible_leaf(&scope)?,
+                    #[cfg(target_os = "linux")]
+                    ReservationPins::Host(_) => control.exclude_host_leaf(&scope)?,
                     ReservationPins::Direct(_) => control.exclude(&scope, false)?,
                 }
             }

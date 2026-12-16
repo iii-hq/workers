@@ -488,6 +488,8 @@ impl WorkerVms {
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
             #[cfg(target_os = "linux")]
+            Pins::Exact(e) if e.is_host() => mount_claims::ReservationPins::Host(e),
+            #[cfg(target_os = "linux")]
             Pins::Exact(e) => mount_claims::ReservationPins::Eligible(e),
             #[cfg(target_os = "linux")]
             Pins::Released => unreachable!(),
@@ -749,6 +751,16 @@ impl WorkerVms {
         // Both sealed boundaries mediate every exact file.
         #[cfg(target_os = "linux")]
         if !files.is_empty() {
+            let Some(placement) = self.project_placement.as_ref() else {
+                // Rev 3.4, the managed route: no provisioned placement. Each
+                // file by the host folder rules, served by the same owner.
+                crate::sealed::exact_file::reserve_descriptors(files.len())
+                    .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
+                return Ok((
+                    source,
+                    Pins::Exact(self.admit_host_files(files, authority)?),
+                ));
+            };
             // F10b: the exact files' own project, never the source root.
             let exact_root = self
                 .exact_root
@@ -756,10 +768,6 @@ impl WorkerVms {
                 .or(self.roots.first().map(PathBuf::as_path))
                 .ok_or_else(|| denied(MountError::OutsideRoot))?;
             let root = ProjectMountRoot::open(exact_root).map_err(denied)?;
-            let placement = self
-                .project_placement
-                .as_ref()
-                .ok_or_else(|| denied(MountError::IneligiblePlacement))?;
             let home = dirs::home_dir().ok_or_else(|| denied(MountError::StateUnavailable))?;
             let mut other = vec![File::open(&home).map_err(boot_error)?];
             for path in [home.join(".iii"), home.join(".iii/cache")] {

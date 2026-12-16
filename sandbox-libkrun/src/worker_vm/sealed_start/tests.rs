@@ -364,47 +364,87 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
     .unwrap();
 }
 
-/// Exact files, read-only or read-write, pass the jail's S305 gate into the
-/// mediated admission, which needs the provisioned placement (none here).
-/// None reaches spawn.
+/// Rev 3.4, the managed route (no provisioned placement, like `from_env`):
+/// exact files, read-only or read-write, are admitted by the host folder
+/// rules on both boundaries and reach the boot child; a scoped token never
+/// gets a writable one. Then one mixed run: two folders and two files.
 #[tokio::test]
-async fn exact_files_on_a_jail_are_mediated_in_either_mode() {
+async fn exact_files_on_the_managed_route_reach_the_boot_child() {
     use std::sync::atomic::AtomicUsize;
+    if !isolated("exact_files_on_the_managed_route_reach_the_boot_child") {
+        return;
+    }
     let f = Fixture::new();
     let vms = f.manager();
-    for (read_only, scoped) in [(true, false), (true, true), (false, false), (false, true)] {
-        let selections = Arc::new(AtomicUsize::new(0));
-        let counted = selections.clone();
-        let error = vms
-            .start_sealed_with(
-                f.req("files", Some(("a", read_only)), scoped),
-                move || {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    Ok(SealBoundary::Jail)
-                },
-                |_| panic!("boot descriptors created for exact files on a jail"),
-            )
-            .await
-            .unwrap_err();
-        if scoped && !read_only {
-            // A scoped caller never gets a writable file, on any boundary.
-            assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
-            assert_eq!(selections.load(Ordering::SeqCst), 0);
-        } else {
-            // The VM's own lane: the exact-file placement, never a direct bind.
-            assert_eq!(
-                error.to_string(),
-                SandboxError::SourceRejected(
-                    crate::sealed::mounts::MountError::IneligiblePlacement.to_string()
+    assert!(!vms.has_exact_project());
+    let start = |req: WorkerStartSealedRequest, boundary: SealBoundary| {
+        let (selected, reached) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (s, r) = (selected.clone(), reached.clone());
+        let vms = vms.clone();
+        async move {
+            let error = vms
+                .start_sealed_with(
+                    req,
+                    move || {
+                        s.fetch_add(1, Ordering::SeqCst);
+                        Ok(boundary)
+                    },
+                    move |_| {
+                        r.fetch_add(1, Ordering::SeqCst);
+                        Err(io::Error::other("no boot child in this test"))
+                    },
                 )
-                .to_string()
-            );
-            assert_eq!(selections.load(Ordering::SeqCst), 1);
+                .await
+                .unwrap_err();
+            (
+                error,
+                selected.load(Ordering::SeqCst),
+                reached.load(Ordering::SeqCst),
+            )
         }
-        assert!(vms.slot(&vm_id("files")).is_err());
-        // No staging or reservation: at most the empty state directory.
-        assert!(std::fs::read_dir(&vms.base).map_or(true, |mut d| d.next().is_none()));
+    };
+    let cases = [(true, false), (true, true), (false, false), (false, true)];
+    for (i, boundary) in [SealBoundary::Vm, SealBoundary::Jail]
+        .into_iter()
+        .enumerate()
+    {
+        for (j, (read_only, scoped)) in cases.into_iter().enumerate() {
+            let key = format!("files{i}{j}");
+            let req = f.req(&key, Some(("a", read_only)), scoped);
+            let (error, selected, reached) = start(req, boundary).await;
+            if scoped && !read_only {
+                assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
+                assert_eq!((selected, reached), (0, 0));
+            } else {
+                assert_eq!((selected, reached), (1, 1), "{error}");
+            }
+            assert!(vms.slot(&vm_id(&key)).is_err());
+        }
     }
+    // A mixed run: a read-only and a writable folder, a read-only and a
+    // writable file.
+    for dir in ["notes", "drafts"] {
+        std::fs::create_dir(f.root.join(dir)).unwrap();
+    }
+    let mut req = f.req("mixed", None, false);
+    for (i, (name, kind, read_only)) in [
+        ("notes", SealMountKind::Directory, true),
+        ("drafts", SealMountKind::Directory, false),
+        ("a", SealMountKind::File, true),
+        ("b", SealMountKind::File, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        req.seal.mounts.push(SealMount {
+            host_path: f.root.join(name).to_str().unwrap().into(),
+            guest_path: format!("/data/{i}"),
+            kind,
+            read_only,
+        });
+    }
+    let (error, selected, reached) = start(req, SealBoundary::Vm).await;
+    assert_eq!((selected, reached), (1, 1), "{error}");
 }
 
 /// The jail's gate: any set of regular files, in either mode (Linux only),

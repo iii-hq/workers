@@ -264,45 +264,209 @@ fn a_writable_folder_must_not_contain_another_grant() {
     }
 }
 
-/// Rev 3.2: the exact files are direct children of the exact project, so a
-/// writable folder that holds the project holds an exact file.
+/// Rev 3.2 between kinds: a writable folder must not be, or hold, an exact
+/// file's parent. The chain of the private placement is one such chain.
 #[test]
 fn a_writable_folder_must_not_contain_an_exact_file() {
     let h = host();
+    std::fs::create_dir(h.root.join("c")).unwrap();
     let project = h.root.join("a/b");
-    let pin = |p: &Path| File::open(p).unwrap();
-    let line = |p: &Path| lineage(&pin(p)).unwrap();
-    let (exact, outer) = (line(&project), vec![line(&h.root.join("a"))]);
+    let line = |p: &Path| lineage(&File::open(p).unwrap()).unwrap();
+    let exact = vec![line(&project)];
     assert_eq!(
-        exact[..3],
+        exact[0][..3],
         [id(&project), id(&h.root.join("a")), id(&h.root)]
     );
-    assert_eq!(exact.last(), Some(&id(Path::new("/"))));
-    assert_eq!(
-        writable_overlap(&outer, &[true], Some(&exact)),
-        Some((0, None))
-    );
-    assert_eq!(writable_overlap(&outer, &[false], Some(&exact)), None);
-    let sibling = vec![line(&h.root.join("state"))];
-    assert_eq!(writable_overlap(&sibling, &[true], Some(&exact)), None);
-    // Through the manager: the writable folder is refused, the read-only one
-    // is admitted.
-    let vms = WorkerVms::new(h.root.join("x/.iii/base"), None, vec![h.root.clone()])
-        .with_exact_placement(pin(&project), project.clone())
-        .unwrap();
-    let mount = |read_only| SealMount {
-        host_path: h.root.join("a").to_string_lossy().into_owned(),
-        guest_path: "/in".into(),
+    assert_eq!(exact[0].last(), Some(&id(Path::new("/"))));
+    let vms = WorkerVms::new(h.root.join("x/.iii/base"), None, vec![h.root.clone()]);
+    let mount = |p: &str, read_only| SealMount {
+        host_path: h.root.join(p).to_string_lossy().into_owned(),
+        guest_path: format!("/in/{p}"),
         kind: SealMountKind::Directory,
         read_only,
     };
-    let refused = vms.admit_folders(&[&mount(false)]).err().unwrap();
+    let admitted = |mounts: &[SealMount]| {
+        let refs: Vec<_> = mounts.iter().collect();
+        vms.admit_folders(&refs).unwrap().0
+    };
+    // The parent itself, and a folder above it: refused when writable.
+    for p in ["a/b", "a"] {
+        let error = admitted(&[mount("c", false), mount(p, false)])
+            .check_exact_overlap(&exact)
+            .unwrap_err();
+        assert!(
+            matches!(&error, SandboxError::BoundaryUnavailable(m)
+                if m.starts_with("folder grant 2 ")
+                    && m.contains("must not contain another grant (the exact files)")),
+            "{error}"
+        );
+        assert!(!error.to_string().contains(h.root.to_str().unwrap()));
+        assert!(
+            admitted(&[mount(p, true)])
+                .check_exact_overlap(&exact)
+                .is_ok()
+        );
+    }
+    // A sibling, a folder below the parent, and no exact file: allowed.
     assert!(
-        matches!(&refused, SandboxError::BoundaryUnavailable(m)
-            if m.contains("must not contain another grant (the exact files)")),
-        "{refused}"
+        admitted(&[mount("c", false), mount("state", false)])
+            .check_exact_overlap(&exact)
+            .is_ok()
     );
-    assert!(vms.admit_folders(&[&mount(true)]).is_ok());
+    std::fs::create_dir(project.join("d")).unwrap();
+    assert!(
+        admitted(&[mount("a/b/d", false)])
+            .check_exact_overlap(&exact)
+            .is_ok()
+    );
+    assert!(
+        admitted(&[mount("a", false)])
+            .check_exact_overlap(&[])
+            .is_ok()
+    );
+}
+
+/// Rev 3.4: an exact file by the folder walk, opened in its own mode, with
+/// the chain of its parent and every directory above it.
+#[test]
+fn a_host_file_is_admitted_by_the_folder_walk() {
+    let h = host();
+    let policy = FolderPolicy {
+        roots: vec![id(&h.root)],
+        reserved: vec![id(&h.root.join("state"))],
+        reserved_paths: vec![h.root.join("state")],
+    };
+    std::fs::write(h.root.join("a/f"), b"old").unwrap();
+    let path = h.root.join("a/f");
+    let file = admit_host_file(path.to_str().unwrap(), &policy, false).unwrap();
+    assert_eq!(file.identity, id(&path));
+    assert_eq!(
+        file.chain[..3],
+        [
+            id(&h.root.join("a")),
+            id(&h.root),
+            id(h.root.parent().unwrap())
+        ]
+    );
+    assert_eq!(file.chain.last(), Some(&id(Path::new("/"))));
+    // Writes go to the real file.
+    use std::os::unix::fs::FileExt;
+    file.pin.write_at(b"new", 0).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    let ro = admit_host_file(path.to_str().unwrap(), &policy, true).unwrap();
+    assert!(ro.pin.write_at(b"x", 0).is_err());
+}
+
+/// Rev 3.4: every refusal of the folder walk, and the file's own: a symlink,
+/// a hard link, a directory or special file, a reserved part, and any
+/// failure before the walk is under a host root.
+#[test]
+fn a_host_file_refusal_has_its_reason() {
+    let h = host();
+    std::fs::write(h.root.join("a/f"), b"x").unwrap();
+    std::fs::write(h.root.join("a/r"), b"x").unwrap();
+    let policy = FolderPolicy {
+        roots: vec![id(&h.root.join("a"))],
+        reserved: vec![id(&h.root.join("a/b")), id(&h.root.join("a/r"))],
+        reserved_paths: vec![h.root.join("a/b"), h.root.join("a/r")],
+    };
+    std::fs::write(h.root.join("a/b/f"), b"x").unwrap();
+    std::fs::write(h.root.join("outside"), b"x").unwrap();
+    std::fs::hard_link(h.root.join("a/f"), h.root.join("a/twin")).unwrap();
+    std::os::unix::fs::symlink(h.root.join("a/f"), h.root.join("a/alias")).unwrap();
+    nix::unistd::mkfifo(&h.root.join("a/pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let r = |p: &str| {
+        admit_host_file(h.root.join(p).to_str().unwrap(), &policy, true)
+            .err()
+            .unwrap()
+    };
+    assert_eq!(r("a/alias"), Refusal::Symlink);
+    assert_eq!(r("a/twin"), Refusal::Linked);
+    assert_eq!(r("a/f/x"), Refusal::NotADirectory);
+    assert_eq!(r("a/r"), Refusal::Reserved);
+    assert_eq!(r("a/b/f"), Refusal::Reserved);
+    assert_eq!(r("a/b"), Refusal::NotAFile);
+    assert_eq!(r("a/pipe"), Refusal::NotAFile);
+    assert_eq!(r("a/missing"), Refusal::Missing);
+    assert_eq!(r("a/.iii."), Refusal::ComposeName);
+    // Outside the roots, the same refusal for a file, a missing file and a
+    // reserved one.
+    for p in ["outside", "missing", "state/inner/f", "link/f"] {
+        assert_eq!(r(p), Refusal::OutsideRoots, "{p}");
+    }
+    assert_eq!(
+        Refusal::Linked.file_error("/h/f").to_string(),
+        SandboxError::SourceRejected("exact file /h/f has more than one name (a hard link)".into())
+            .to_string()
+    );
+    assert_eq!(
+        refuse_unstable("exact file /data/f", FsType(0x6573_5546))
+            .unwrap_err()
+            .to_string(),
+        SandboxError::BoundaryUnavailable(
+            "exact file /data/f: filesystem fuse is not supported \
+             (names and identities are not stable)"
+                .into()
+        )
+        .to_string()
+    );
+}
+
+/// Rev 3.4 through the manager: in order, all or none; the run's file
+/// system check; R9b for a scoped token; a host-kind `EligibleFiles` whose
+/// chains are the files' parents.
+#[test]
+fn host_files_are_admitted_in_order_all_or_none() {
+    let h = host();
+    let vms = WorkerVms::new(h.root.join("base"), None, vec![h.root.clone()]);
+    std::fs::write(h.root.join("a/f"), b"x").unwrap();
+    std::fs::write(h.root.join("a/b/g"), b"x").unwrap();
+    let file = |p: &str, read_only| SealMount {
+        host_path: h.root.join(p).to_string_lossy().into_owned(),
+        guest_path: format!("/data/{}", p.replace('/', "-")),
+        kind: SealMountKind::File,
+        read_only,
+    };
+    let files = [file("a/f", true), file("a/b/g", false)];
+    let eligible = vms
+        .admit_host_files(&files, MountAuthority::Project)
+        .unwrap();
+    assert!(eligible.is_host());
+    let modes: Vec<_> = eligible.slots().map(|(i, mode, _)| (i, mode)).collect();
+    assert_eq!(
+        modes,
+        [
+            (0, iii_filesystem::GrantMode::ReadOnly),
+            (1, iii_filesystem::GrantMode::ReadWrite)
+        ]
+    );
+    assert_eq!(eligible.chains()[0][0], id(&h.root.join("a")));
+    assert_eq!(eligible.chains()[1][0], id(&h.root.join("a/b")));
+    // R9b: a scoped token never grants a writable file.
+    assert!(matches!(
+        vms.admit_host_files(&files, MountAuthority::Scoped),
+        Err(SandboxError::ScopeRefused(_))
+    ));
+    assert!(
+        vms.admit_host_files(&files[..1], MountAuthority::Scoped)
+            .is_ok()
+    );
+    // One refusal refuses the run.
+    let bad = [file("a/f", true), file("a/missing", true)];
+    let error = vms
+        .admit_host_files(&bad, MountAuthority::Project)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, SandboxError::SourceRejected(m) if m.contains("does not exist")),
+        "{error}"
+    );
+    // The adapter state is reserved.
+    std::fs::write(h.root.join("base/f"), b"x").unwrap();
+    assert!(
+        vms.admit_host_files(&[file("base/f", true)], MountAuthority::Project)
+            .is_err()
+    );
 }
 
 /// Rev 3.2 and 3.3: each refused file system by its magic, with a typed text
@@ -332,7 +496,7 @@ fn file_systems_with_unstable_names_or_identities_are_refused() {
             .to_string()
         );
     }
-    assert_eq!(MSDOS_SUPER_MAGIC, FsType(0x4d44));
+    assert_eq!(nix::sys::statfs::MSDOS_SUPER_MAGIC, FsType(0x4d44));
     for kind in [
         EXT4_SUPER_MAGIC,
         TMPFS_MAGIC,
