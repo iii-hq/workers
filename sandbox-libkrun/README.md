@@ -111,6 +111,8 @@ process starts.
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
   (for example dirty pages of a shared mapping) when a run stops is lost.
+  A file the worker unlinks or renames over stays usable through the
+  descriptors it holds, when it has no other link.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are

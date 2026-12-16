@@ -80,6 +80,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   files, FIFOs or `.iii` names; set-user-ID and set-group-ID bits are
   cleared; an open for write or an attribute change of a file with more than
   one link is EPERM. Writes are write-through and `fsync` reaches the host.
+  A file the worker unlinks or renames over stays usable through its open
+  descriptors when it has no other link.
   A stop revokes the proxy: it starts no new request (a queued request does
   not run), finishes the operations it started, closes every host descriptor
   and exits; after 5 s the manager kills
