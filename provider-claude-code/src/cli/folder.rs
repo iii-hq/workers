@@ -775,15 +775,31 @@ impl Worker {
         to: Option<&Path>,
         ran_in: Option<&str>,
     ) -> Result<(), String> {
+        let Some(bg_id) = self.with(id, |s| s.bg.clone()) else {
+            return Err("conversation gone".into());
+        };
+        if let Some(bg_id) = &bg_id {
+            self.ended_in(from, bg_id).await?;
+        }
+        self.move_ended(id, from, to, ran_in).await
+    }
+
+    /// [`Self::move_folder`] once the old folder's daemon said the session
+    /// ended: carries the transcript, has the daemons forget the session,
+    /// and makes the conversation the new folder's.
+    pub(crate) async fn move_ended(
+        self: &Arc<Self>,
+        id: &str,
+        from: &Config,
+        to: Option<&Path>,
+        ran_in: Option<&str>,
+    ) -> Result<(), String> {
         let Some((bg_id, claude, cwd)) = self.with(id, |s| {
             (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
         }) else {
             return Err("conversation gone".into());
         };
         let target = self.config.on(to);
-        if let Some(bg_id) = &bg_id {
-            self.ended_in(from, bg_id).await?;
-        }
         if let Some(uuid) = claude.clone() {
             let (from_dir, to_dir) = (from.config_dir.clone(), target.config_dir.clone());
             let shared = tokio::task::spawn_blocking(move || {
@@ -833,8 +849,6 @@ impl Worker {
 /// hold a restart of its Claude Code ([`Worker::running_subagents`]).
 pub const SUBAGENT_QUIET_MS: u64 = 10 * 60 * 1000;
 
-/// How often, and how far apart, a move asks whether the session it
-/// stopped has ended.
 /// Whether the daemon of `config`'s folder still lists the background
 /// session `bg` (after a stop that failed), asked again a few times within
 /// `budget`, as a stop may take a moment to show: `Some(false)` once it is
@@ -845,11 +859,27 @@ pub(crate) async fn listed_within(
     bg: &str,
     budget: std::time::Duration,
 ) -> Option<bool> {
+    listed_by(budget, bg, |left| bg::find_strict_within(config, bg, left)).await
+}
+
+/// [`listed_within`], asking with `find` (given what is left of `budget`).
+async fn listed_by<T, E, F, Fut>(budget: std::time::Duration, bg: &str, mut find: F) -> Option<bool>
+where
+    E: std::fmt::Display,
+    F: FnMut(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, E>>,
+{
     let until = std::time::Instant::now() + budget;
     let left = || until.saturating_duration_since(std::time::Instant::now());
     let mut listed = None;
     while !left().is_zero() {
-        match bg::find_strict_within(config, bg, left()).await {
+        let found = find(left()).await;
+        // Read after the budget (its output decoded late): it says nothing,
+        // and the last answer in time stands.
+        if left().is_zero() {
+            break;
+        }
+        match found {
             Ok(None) => return Some(false),
             Ok(Some(_)) => listed = Some(true),
             Err(error) => {
@@ -861,12 +891,50 @@ pub(crate) async fn listed_within(
     listed
 }
 
+/// How often, and how far apart, a move asks whether the session it
+/// stopped has ended.
 const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a daemon answer read after the budget (its output decoded
+    // late) confirming that a session ended, or that it still runs: it says
+    // nothing, and the last answer in time stands (PR #2313 review).
+    #[tokio::test]
+    async fn a_daemon_answer_read_after_the_budget_says_nothing() {
+        let budget = std::time::Duration::from_millis(200);
+        let late = std::time::Duration::from_millis(400);
+        // Listed in time, then gone only after the budget.
+        let mut asked = 0;
+        let listed = listed_by(budget, "fake1234", |_| {
+            asked += 1;
+            let first = asked == 1;
+            async move {
+                if !first {
+                    tokio::time::sleep(late).await;
+                }
+                Ok::<_, String>(first.then_some(()))
+            }
+        })
+        .await;
+        assert_eq!(listed, Some(true));
+        // No answer in time at all, then gone.
+        let unknown = listed_by(budget, "fake1234", |_| async move {
+            tokio::time::sleep(late).await;
+            Ok::<Option<()>, String>(None)
+        })
+        .await;
+        assert_eq!(unknown, None);
+        // Gone in time.
+        let gone = listed_by(budget, "fake1234", |_| async {
+            Ok::<Option<()>, String>(None)
+        })
+        .await;
+        assert_eq!(gone, Some(false));
+    }
 
     #[test]
     fn a_busy_session_is_never_restarted() {

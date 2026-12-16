@@ -378,15 +378,28 @@ pub fn other_choice(screen: &str) -> bool {
 /// ([`other_choice`]), which a dialog whose footer a hint such as "ctrl+d
 /// again to cancel" took still is: the last `❯` on the screen is its
 /// prompt's, not a dialog's option (`❯ 1. Yes`, one of two or more
-/// numbered lines: one alone is text typed at the prompt), and nothing
-/// under it reads as a dialog's body (its question, its options whatever
-/// mark points at them, or a frame besides the prompt box's). Never while
-/// it works (its spinner's "esc to interrupt" over the prompt: work began
-/// after its daemon listed it idle). None while nothing is drawn (a client
-/// attached anew): it cannot say.
+/// numbered lines: one alone is text typed at the prompt), its box closes
+/// right under it (its frame; with none, only Claude Code's mode and
+/// shortcuts lines follow), and nothing under it reads as a dialog's body
+/// (its question, its options whatever mark points at them, a frame
+/// besides the prompt box's, or any other line before the box's frame: the
+/// account question's "❯ Go Back" over a hint is a dialog). What follows the
+/// box's frame is its footer (mode, status line, a hint). Never while it
+/// works (its spinner right over the prompt's box, "✻ Working… (esc to
+/// interrupt)": work began after its daemon listed it idle; a transcript
+/// line that quotes those words is no spinner). None while nothing is
+/// drawn (a client attached anew): it cannot say.
 pub fn quiet_for_restart(screen: &str) -> Option<bool> {
-    static WORKING: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\besc to interrupt\b").unwrap());
+    // Claude Code's spinner line: its glyph first, then what it does, and
+    // "esc to interrupt" while it works.
+    static SPINNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^[·✢✳✶✻✽*]\s*\S.*\besc to interrupt\b").unwrap()
+    });
+    // What Claude Code draws right under its prompt with no frame between:
+    // its mode and shortcuts lines.
+    static IDLE_FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bfor shortcuts\b|\bshift\+tab\b|^[⏵⏸]").unwrap()
+    });
     static NUMBERED: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:[❯›>▸▶]\s*)?\d+\.\s+\S").unwrap());
     static ASK: std::sync::LazyLock<regex::Regex> =
@@ -394,13 +407,21 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     if screen.trim().is_empty() {
         return None;
     }
-    let working = screen
+    let lines: Vec<&str> = screen
         .lines()
-        .rev()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .take(8)
-        .any(|l| WORKING.is_match(l));
+        .collect();
+    let last_prompt = lines.iter().rposition(|l| l.starts_with('❯'));
+    // Its spinner right over the prompt's box (a tip under it at most).
+    let working = last_prompt.is_some_and(|p| {
+        lines[..p]
+            .iter()
+            .rev()
+            .filter(|l| !DIALOG_FRAME.is_match(l))
+            .take(3)
+            .any(|l| SPINNER.is_match(l))
+    });
     if working {
         return Some(false);
     }
@@ -410,12 +431,7 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     if other_choice(screen) {
         return Some(false);
     }
-    let lines: Vec<&str> = screen
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let Some(prompt) = lines.iter().rposition(|l| l.starts_with('❯')) else {
+    let Some(prompt) = last_prompt else {
         return Some(false);
     };
     let below = &lines[prompt + 1..];
@@ -432,7 +448,14 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     if numbered(lines[prompt]) && options > 1 {
         return Some(false);
     }
-    let body = below.iter().any(|l| ASK.is_match(l) || numbered(l))
+    // The prompt's box closes right under its `❯`; with no frame, only its
+    // mode and shortcuts lines follow it.
+    let boxed = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
+        Some(end) => end == 0,
+        None => below.iter().all(|l| IDLE_FOOTER.is_match(l)),
+    };
+    let body = !boxed
+        || below.iter().any(|l| ASK.is_match(l) || numbered(l))
         || below.iter().filter(|l| DIALOG_FRAME.is_match(l)).count() > 1;
     Some(!body)
 }
@@ -875,6 +898,41 @@ pub(crate) mod tests {
         assert_eq!(quiet_for_restart(&drawn(typed)), Some(true));
         let options = "● ok\n\n{frame}\n Pick one\n ❯ 1. Add the probe file\n   2. Leave it\n";
         assert_eq!(quiet_for_restart(&drawn(options)), Some(false));
+        // The account question (unnumbered options) whose footer a hint
+        // took: a dialog all the same, its "❯ Go Back" no prompt. With its
+        // footer it is a wait on the sign-in.
+        for question in [COPY, BELONGS] {
+            assert!(sign_in_wait(&drawn(question)));
+            assert_eq!(quiet_for_restart(&drawn(question)), Some(true));
+            let hinted = question
+                .replace("enter to confirm · esc to cancel", "ctrl+d again to cancel")
+                .replace("enter to confirm · esc to exit", "ctrl+d again to cancel");
+            assert_ne!(hinted, question);
+            assert!(!sign_in_wait(&drawn(&hinted)) && !other_choice(&drawn(&hinted)));
+            assert_eq!(quiet_for_restart(&drawn(&hinted)), Some(false), "{hinted}");
+        }
+        // Claude Code's live screens: its prompt box, its footer under it.
+        for screen in [
+            "● ok\n✻ Worked for 0s · done 2:36 PM\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+            "● ok\n{frame}\n❯ \n{frame}\n  my status line · main · 42%\n  Press Ctrl-C again to exit",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(true), "{screen}");
+        }
+        // A transcript line that quotes the spinner's words over a refused
+        // turn is no spinner.
+        let quoted = REFUSED_401.replace(
+            "  Read 1 file\n",
+            "  Read 1 file\n\n● The spinner reads (esc to interrupt) while it works.\n",
+        );
+        assert_ne!(quoted, REFUSED_401);
+        assert_eq!(quiet_for_restart(&drawn(&quoted)), Some(true));
+        // Nor is a draft at the prompt that quotes them.
+        let draft = REFUSED_401.replace(
+            "❯ Once fixed, resend your message",
+            "❯ What does \"esc to interrupt\" mean?",
+        );
+        assert_ne!(draft, REFUSED_401);
+        assert_eq!(quiet_for_restart(&drawn(&draft)), Some(true));
         // At work over its prompt (work began after its daemon listed it
         // idle), after a refusal or not.
         for screen in [

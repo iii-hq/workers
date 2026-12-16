@@ -68,11 +68,27 @@ impl Worker {
         if !self.question_is_ours(id, &pane.id, turn).await? {
             return Ok(false);
         }
-        let old = self.with(id, |s| s.claude_session_id.clone()).flatten();
+        // The turn checked again after the lookup, and the copy claimed for
+        // it, in one state update: one replaced meanwhile leaves the dialog
+        // and the copy's state as they are. From the Continue on, the copy
+        // runs under an id not known yet.
+        let claimed = self
+            .with(id, |s| {
+                if turn.is_some_and(|t| s.turn.as_ref().is_none_or(|current| current.id != t)) {
+                    return None;
+                }
+                s.copy_pending = true;
+                Some(s.claude_session_id.clone())
+            })
+            .flatten();
+        let Some(old) = claimed else {
+            return Err(format!(
+                "the turn {} no longer runs",
+                turn.unwrap_or_default()
+            ));
+        };
         let account = question.account().map(str::to_string);
         tracing::info!(session = %id, account = ?account, "Claude Code asks whether to copy the conversation to the folder's account; copying it");
-        // From the Continue on, the copy runs under an id not known yet.
-        self.with(id, |s| s.copy_pending = true);
         if let Err(error) = answer(pane).await {
             self.with(id, |s| s.copy_pending = false);
             return Err(error);
