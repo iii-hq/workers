@@ -16,8 +16,10 @@
 //! later request fails with EIO. Callers and the reader use the one stream
 //! descriptor (no clone): a confinement can name it. On its own fault (a
 //! send error, an undecodable reply, a reply to no request) the view sends
-//! `ABORT` (best effort) before it closes, so the proxy never takes the end
-//! for an orderly close.
+//! `ABORT` (best effort) and shuts its write side only. The reader reads
+//! on and drops every reply until the proxy ends the stream: no reply
+//! write of the proxy fails before it reads the `ABORT`, so the proxy
+//! never takes the end for an orderly close.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
@@ -28,10 +30,11 @@ use std::{
     ffi::CStr,
     fs::File,
     io,
+    io::Read,
     net::Shutdown,
     os::{fd::FromRawFd, unix::fs::FileExt, unix::net::UnixStream},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -49,6 +52,10 @@ fn err(code: i32) -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Default)]
 struct Waiting {
     replies: HashMap<u64, SyncSender<RawReply>>,
@@ -59,6 +66,9 @@ struct Shared {
     stream: UnixStream,
     /// One frame at a time on the stream.
     write: Mutex<()>,
+    /// The reader's `ABORT` that waits for a caller mid-frame: that caller
+    /// sends it after its frame. Taken after `write`, never before.
+    abort: Mutex<bool>,
     waiting: Mutex<Waiting>,
     next: AtomicU64,
 }
@@ -67,7 +77,7 @@ impl Shared {
     /// Fail every waiting request and refuse new ones. `false` if already
     /// closed.
     fn fail_all(&self) -> bool {
-        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock(&self.waiting);
         let open = !w.closed;
         w.closed = true;
         w.replies.clear();
@@ -80,25 +90,61 @@ impl Shared {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
-    /// The view's own fault: `ABORT` to the proxy (best effort; it may
-    /// follow a cut frame), then the close.
+    /// `ABORT` (best effort; it may follow a cut frame), then the end of
+    /// the write side. The caller holds `write`.
+    fn abort(&self) {
+        let _ = tree_proto::write_request(&mut &self.stream, 0, &Request::Abort);
+        let _ = self.stream.shutdown(Shutdown::Write);
+    }
+
+    /// The view's own fault on a caller's thread. The reader reads on, so
+    /// a caller that holds `write` mid-frame finishes.
     fn fault(&self) {
         if self.fail_all() {
-            let _ = self.send(0, &Request::Abort);
+            let _one = lock(&self.write);
+            *lock(&self.abort) = false;
+            self.abort();
         }
-        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// The view's own fault on the reader's thread: it never waits for
+    /// `write` (its holder may wait for this reader); the holder sends the
+    /// `ABORT` after its frame. Then it drops every reply until the end.
+    fn fault_reading(&self) {
+        if self.fail_all() {
+            let mut pending = lock(&self.abort);
+            match self.write.try_lock() {
+                Ok(_one) => self.abort(),
+                Err(TryLockError::Poisoned(_one)) => self.abort(),
+                Err(TryLockError::WouldBlock) => *pending = true,
+            }
+        }
+        let mut scratch = [0; 4096];
+        while matches!((&self.stream).read(&mut scratch), Ok(n) if n > 0) {}
+        self.close();
     }
 
     fn send(&self, id: u64, req: &Request) -> io::Result<()> {
-        let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        tree_proto::write_request(&mut &self.stream, id, req).map_err(|_| err(libc::EIO))
+        let one = lock(&self.write);
+        let sent =
+            tree_proto::write_request(&mut &self.stream, id, req).map_err(|_| err(libc::EIO));
+        // The reader's `ABORT` after this whole frame. `write` goes while
+        // `abort` is held: the reader's try then finds `write` free, or a
+        // caller that checks again after its frame.
+        let mut pending = lock(&self.abort);
+        if std::mem::take(&mut *pending) {
+            self.abort();
+        }
+        drop(one);
+        drop(pending);
+        sent
     }
 
     fn call(&self, req: &Request) -> io::Result<Reply> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel(1);
         {
-            let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            let mut w = lock(&self.waiting);
             if w.closed {
                 return Err(err(libc::EIO));
             }
@@ -125,21 +171,23 @@ impl Shared {
                 Ok(Some(frame)) => frame,
                 // The proxy ended the stream, or this view closed it.
                 Ok(None) => return self.close(),
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => return self.fault(),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => return self.fault_reading(),
                 Err(_) => return self.close(),
             };
-            let tx = self
-                .waiting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .replies
-                .remove(&id);
+            let tx = {
+                let mut w = lock(&self.waiting);
+                if w.closed {
+                    // After a caller's fault: drop it, read on to the end.
+                    continue;
+                }
+                w.replies.remove(&id)
+            };
             match tx {
                 Some(tx) => {
                     let _ = tx.send(raw);
                 }
                 // A reply to no request: the stream is not the proxy's.
-                None => return self.fault(),
+                None => return self.fault_reading(),
             }
         }
     }
@@ -160,6 +208,7 @@ impl TreeViewFs {
         let shared = Arc::new(Shared {
             stream,
             write: Mutex::new(()),
+            abort: Mutex::new(false),
             waiting: Mutex::default(),
             next: AtomicU64::new(1),
         });

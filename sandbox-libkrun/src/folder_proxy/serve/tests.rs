@@ -42,6 +42,25 @@ pub(crate) fn test_proxy(
     (view, manager, thread::spawn(move || server.run().map(drop)))
 }
 
+/// `proxy` with a small send buffer on the proxy's end: a 1 MiB reply
+/// that the view does not read blocks its worker on any host.
+fn blocking(folders: &[(&Path, bool)]) -> (UnixStream, UnixStream, JoinHandle<io::Result<End>>) {
+    let (view, manager, served, tap) = tapped(folders);
+    let size: libc::c_int = 64 << 10;
+    // SAFETY: a valid socket and an int option of its size.
+    let set = unsafe {
+        libc::setsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(&tap),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0);
+    (view, manager, served)
+}
+
 fn started(folders: &[(&Path, bool)]) -> (UnixStream, UnixStream, Server, UnixStream) {
     let roots = folders
         .iter()
@@ -178,7 +197,7 @@ fn a_revoke_or_a_lost_manager_drains_and_ends_the_stream() {
 fn a_bad_first_request_or_a_malformed_frame_ends_the_stream() {
     let d = tempfile::tempdir().unwrap();
     type Send<'a> = &'a dyn Fn(&mut UnixStream);
-    let cases: [(&str, Send); 5] = [
+    let cases: [(&str, Send); 4] = [
         ("first not HELLO", &|v| {
             tree_proto::write_request(v, 1, &Request::Getattr { node: TOP }).unwrap()
         }),
@@ -189,13 +208,6 @@ fn a_bad_first_request_or_a_malformed_frame_ends_the_stream() {
         ("second HELLO", &|v| {
             hello(v);
             tree_proto::write_request(v, 9, &Request::Hello { version: VERSION }).unwrap();
-        }),
-        ("cut frame", &|v| {
-            hello(v);
-            let mut frame = Vec::new();
-            tree_proto::write_request(&mut frame, 9, &Request::Getattr { node: TOP }).unwrap();
-            v.write_all(&frame[..frame.len() - 2]).unwrap();
-            v.shutdown(std::net::Shutdown::Write).unwrap();
         }),
         ("ABORT", &|v| {
             hello(v);
@@ -209,6 +221,22 @@ fn a_bad_first_request_or_a_malformed_frame_ends_the_stream() {
         assert!(tree_proto::read_reply(&mut view).unwrap().is_none());
     }
     assert_eq!(End::Fault.code(), 3);
+}
+
+/// A frame cut by the view's end is its close (exit 0) wherever the cut
+/// falls: a VMM killed mid-write is one killed with a reply unread.
+#[test]
+fn a_frame_cut_by_the_views_end_is_a_close() {
+    let d = tempfile::tempdir().unwrap();
+    let mut frame = Vec::new();
+    tree_proto::write_request(&mut frame, 9, &Request::Getattr { node: TOP }).unwrap();
+    for (case, cut) in [("length", 2), ("id", 7), ("body", frame.len() - 2)] {
+        let (mut view, _m, served) = proxy(&[(d.path(), true)]);
+        hello(&mut view);
+        view.write_all(&frame[..cut]).unwrap();
+        view.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(ended(served), End::Closed, "{case}");
+    }
 }
 
 /// A duplicate id in flight is a fault. Unread 1 MiB replies hold every
@@ -272,17 +300,18 @@ fn the_views_close_is_an_orderly_end() {
 }
 
 #[test]
-fn a_reply_that_cannot_be_written_is_a_close_only_when_the_view_is_gone() {
+fn a_reply_that_cannot_be_written_is_a_fault_only_when_the_view_is_there() {
+    // The view gone: no cause here, the reader finds its EOF or ABORT.
     for (e, end) in [
-        (libc::EPIPE, End::Closed),
-        (libc::ECONNRESET, End::Closed),
-        (libc::EAGAIN, End::Fault),
-        (libc::EIO, End::Fault),
+        (libc::EPIPE, None),
+        (libc::ECONNRESET, None),
+        (libc::EAGAIN, Some(End::Fault)),
+        (libc::EIO, Some(End::Fault)),
     ] {
         assert_eq!(reply_failed(&io::Error::from_raw_os_error(e)), end, "{e}");
     }
     let refused = io::Error::new(io::ErrorKind::InvalidInput, "long name");
-    assert_eq!(reply_failed(&refused), End::Fault);
+    assert_eq!(reply_failed(&refused), Some(End::Fault));
 }
 
 /// Any end of reading is a revoke: the requests still queued when the view
@@ -330,6 +359,51 @@ fn requests_queued_when_the_view_closes_never_run() {
     assert_eq!(ended(served), End::Closed);
     let made = std::fs::read_dir(d.path()).unwrap().count() - 1;
     assert_eq!(made, 0, "queued requests ran after the stream closed");
+}
+
+/// Review: the view goes away right after its ABORT while the reader
+/// still waits to queue a request. The reply writes fail first; they set
+/// no cause, and the reader reads the buffered ABORT: a fault, not a close.
+#[test]
+fn an_abort_while_requests_are_in_progress_is_a_fault() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
+    let (mut view, _manager, served) = blocking(&[(d.path(), true)]);
+    hello(&mut view);
+    let big = node(call(
+        &mut view,
+        1,
+        &Request::Lookup {
+            parent: 2,
+            name: b"big".to_vec(),
+        },
+    ));
+    let h = handle(call(
+        &mut view,
+        2,
+        &Request::Open {
+            node: big,
+            flags: 0,
+        },
+    ));
+    let read = Request::Read {
+        handle: h,
+        offset: 0,
+        size: tree_proto::MAX_DATA as u32,
+    };
+    // Every worker waits on a reply; the queue fills; the reader waits to
+    // queue one more.
+    for i in 0..WORKERS as u64 {
+        tree_proto::write_request(&mut view, 100 + i, &read).unwrap();
+    }
+    let getattr = Request::Getattr { node: 2 };
+    for i in 0..QUEUE as u64 + 1 {
+        tree_proto::write_request(&mut view, 1_000 + i, &getattr).unwrap();
+    }
+    thread::sleep(std::time::Duration::from_millis(200));
+    tree_proto::write_request(&mut view, 0, &Request::Abort).unwrap();
+    drop(view);
+    assert_eq!(ended(served), End::Fault);
 }
 
 /// The drain's bound holds for a fault too: the view holds the stream but

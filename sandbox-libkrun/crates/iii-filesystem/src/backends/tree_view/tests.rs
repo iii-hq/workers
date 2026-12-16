@@ -595,3 +595,59 @@ fn a_name_over_255_bytes_fails_alone_and_the_stream_stays_up() {
     );
     assert_eq!(max.join().unwrap().unwrap(), 7);
 }
+
+/// Review: the reader's fault never waits for a caller that holds the
+/// stream mid-frame (that caller may wait for this reader); the caller
+/// sends ABORT after its whole frame. The view then shuts its write side
+/// only and reads on: the peer's replies after the fault never fail.
+#[test]
+fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
+    struct Whole(Vec<u8>);
+    impl ZeroCopyReader for Whole {
+        fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
+            f.write_all_at(&self.0[..count], off)?;
+            Ok(count)
+        }
+    }
+    let (view, mut peer) = UnixStream::pair().unwrap();
+    let hello = thread::spawn(move || {
+        let (id, _) = tree_proto::read_request(&mut peer).unwrap().unwrap();
+        tree_proto::write_reply(&mut peer, id, Ok(&Reply::Hello { folders: 1 })).unwrap();
+        peer
+    });
+    let view = Arc::new(TreeViewFs::new(view).unwrap());
+    let mut peer = hello.join().unwrap();
+    peer.set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+
+    // A 1 MiB WRITE that the peer does not read: its caller holds the
+    // stream mid-frame.
+    let v = view.clone();
+    let size = tree_proto::MAX_DATA;
+    let big = thread::spawn(move || {
+        let mut data = Whole(vec![7; size]);
+        v.write(CTX, 5, 3, &mut data, size as u32, 0, None, false, false, 0)
+            .unwrap_err()
+    });
+    thread::sleep(Duration::from_millis(300));
+    // A reply to no request, then 3 MiB more: the reader drops them all
+    // and never waits for the stream (a write timeout here if it did).
+    tree_proto::write_reply(&mut peer, 9_999, Ok(&Reply::Empty)).unwrap();
+    for id in 0..3 {
+        let data = Reply::Data(vec![1; size]);
+        tree_proto::write_reply(&mut peer, id, Ok(&data)).unwrap();
+    }
+    // The peer now reads: the whole WRITE frame, then ABORT, then the end.
+    let (_, first) = tree_proto::read_request(&mut peer).unwrap().unwrap();
+    assert!(matches!(first, Request::Write { ref data, .. } if data.len() == size));
+    assert_eq!(
+        tree_proto::read_request(&mut peer).unwrap().unwrap().1,
+        Request::Abort
+    );
+    assert!(tree_proto::read_request(&mut peer).unwrap().is_none());
+    assert_eq!(errno(big.join().unwrap()), libc::EIO);
+    // Still read: a late reply finds the view there.
+    tree_proto::write_reply(&mut peer, 1, Ok(&Reply::Empty)).unwrap();
+    drop(peer);
+    assert_eq!(errno(view.getattr(CTX, 6, None).unwrap_err()), libc::EIO);
+}
