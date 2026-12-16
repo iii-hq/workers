@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flate2::read::MultiGzDecoder;
 use serde_json::Value;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 use xmloxide::parser::{ParseOptions, parse_str_with_options};
 
 use crate::scrapling::page::PageData;
@@ -129,7 +129,7 @@ struct Walk<'a> {
     used: usize,
     urls: Vec<String>,
     sitemaps: Vec<String>,
-    /// No request starts at or after this instant (spec rule 14).
+    /// No request starts or goes on after this instant (spec rule 14).
     deadline: Instant,
     /// Queued files whose first request was made.
     files: usize,
@@ -269,8 +269,8 @@ impl Walk<'_> {
     }
 
     /// Spec rule 8: `Ok(None)` on a fetch error or a refused hop. A 3xx left after `MAX_HOPS`
-    /// is returned as is, and the caller skips it as non-2xx. `Err("max_time")` when a request
-    /// would start past the deadline (rule 14).
+    /// is returned as is, and the caller skips it as non-2xx. `Err("max_time")` when the
+    /// deadline passes before the answer (rule 14).
     async fn get_file<F, Fut>(
         &mut self,
         fetch: &F,
@@ -285,8 +285,10 @@ impl Walk<'_> {
             if Instant::now() >= self.deadline {
                 return Err("max_time");
             }
-            let Ok(page) = fetch(next, false).await else {
-                return Ok(None);
+            let page = match timeout_at(self.deadline, fetch(next, false)).await {
+                Err(_) => return Err("max_time"),
+                Ok(Err(_)) => return Ok(None),
+                Ok(Ok(page)) => page,
             };
             let location = match redirect_location(&page) {
                 Some(location) if hops < MAX_HOPS => location,
@@ -332,27 +334,38 @@ fn inflate_gzip(raw: &[u8], cap: usize) -> Option<Vec<u8>> {
     (out.len() <= cap).then_some(out)
 }
 
-/// Spec rule 9. Nesting past 64 elements is a parse error: the parser recurses per level,
-/// and its default of 256 overflows a 2 MiB stack in a debug build.
+/// Spec rule 9.
 fn parse_sitemap(text: &str) -> Option<Sitemap> {
-    let cut;
-    let text = if text.len() > MAX_PARSE_BYTES {
-        // Back to the last `<`, so no entry is read in part. Even with recovery the parser fails
-        // at end of input inside an open element, but takes any end tag for the open one:
-        // 64 of them close every element `max_depth` allows, and the rest are ignored.
-        let head = &text[..text.floor_char_boundary(MAX_PARSE_BYTES)];
-        cut = format!("{}{}", &head[..head.rfind('<')?], "</x>".repeat(64));
-        &cut
-    } else {
-        text
-    };
+    if text.len() <= MAX_PARSE_BYTES {
+        return parse_entries(text);
+    }
+    // Back to the last `<`, so no entry is read in part. Even with recovery the parser fails
+    // at end of input inside an open element, but takes any end tag for the open one:
+    // 64 of them close every element `max_depth` allows, and the rest are ignored.
+    let head = &text[..text.floor_char_boundary(MAX_PARSE_BYTES)];
+    let parse_to = |end: usize| parse_entries(&format!("{}{}", &head[..end], "</x>".repeat(64)));
+    parse_to(head.rfind('<')?).or_else(|| {
+        // The cut may be inside a comment that holds a `<`: go back to where it opens.
+        let closed = head.rfind("-->").map_or(0, |at| at + 3);
+        parse_to(closed + head[closed..].find("<!--")?)
+    })
+}
+
+/// Nesting past 64 elements is a parse error: the parser recurses per level, and its default
+/// of 256 overflows a 2 MiB stack in a debug build.
+fn parse_entries(text: &str) -> Option<Sitemap> {
     // The parser refuses `<?xml` after whitespace, even with recovery.
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    if text.contains("<!ENTITY") {
+    // Declarations that make a small text expand to gigabytes.
+    if text.contains("<!ENTITY") || text.contains("<!ATTLIST") {
         return None;
     }
-    let doc =
-        parse_str_with_options(text, &ParseOptions::default().recover(true).max_depth(64)).ok()?;
+    // With no `<!ENTITY` an entity is one character, so `&amp;` needs no count limit.
+    let options = ParseOptions::default()
+        .recover(true)
+        .max_depth(64)
+        .max_entity_expansions(u32::MAX);
+    let doc = parse_str_with_options(text, &options).ok()?;
     let root = doc.root_element()?;
     let (entry, wrap): (&str, fn(Vec<String>) -> Sitemap) = match doc.node_name(root)? {
         "urlset" => ("url", Sitemap::Urls),
@@ -888,6 +901,7 @@ mod tests {
         let files: Vec<String> = (0..10).map(|i| format!("https://e.com/s{i}.xml")).collect();
         let idx = index(&files.iter().map(String::as_str).collect::<Vec<_>>());
         let fetched = RefCell::new(Vec::new());
+        let began = Instant::now();
         let out = run(&opts(json!({"url": E})), None, |url: String, _| {
             fetched.borrow_mut().push(url.clone());
             let slow = files.iter().position(|file| *file == url);
@@ -914,16 +928,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.stopped, "max_time");
-        assert_eq!(
-            out.urls,
-            [
-                E,
-                "https://e.com/p0",
-                "https://e.com/p1",
-                "https://e.com/p2"
-            ]
-        );
-        // `s2` starts at 100 s; `s3` would start at 150 s.
+        assert_eq!(out.urls, [E, "https://e.com/p0", "https://e.com/p1"]);
+        // `s2` starts at 100 s and is dropped at 120 s.
+        assert_eq!(began.elapsed().as_secs(), 120);
         assert_eq!(
             fetched.into_inner(),
             [
@@ -1044,6 +1051,48 @@ mod tests {
             Some(1024)
         );
         assert_eq!(inflate_gzip(&gz(&[b' '; 1025]), 1024), None);
+    }
+
+    #[test]
+    fn a_cut_inside_a_comment_keeps_the_entries_before_it() {
+        let entry = |name: &str| format!("<url><loc>https://e.com/{name}</loc></url>");
+        let hidden = entry("hidden").repeat(MAX_PARSE_BYTES / 20);
+        let text = format!(
+            "<urlset>{}<!-- closed -->{}<!-- <!-- {hidden} -->{}</urlset>",
+            entry("a"),
+            entry("b"),
+            entry("late"),
+        );
+        let locs = ["https://e.com/a", "https://e.com/b"].map(String::from);
+        assert_eq!(parse_sitemap(&text), Some(Sitemap::Urls(locs.to_vec())));
+
+        // `<!--` inside CDATA opens no comment.
+        let text = format!(
+            "<urlset>{}<n><![CDATA[ <!-- ]]></n>{hidden}</urlset>",
+            entry("a")
+        );
+        let Some(Sitemap::Urls(locs)) = parse_sitemap(&text) else {
+            panic!("not a sitemap")
+        };
+        assert!(locs.len() > 50_000, "{}", locs.len());
+    }
+
+    #[test]
+    fn parse_sitemap_refuses_default_attributes() {
+        // The parser would add them to every element: 4 MiB of `<a/>` took 4.8 GB.
+        let text = r#"<!DOCTYPE urlset [<!ATTLIST a b CDATA "">]><urlset><a/></urlset>"#;
+        assert_eq!(parse_sitemap(text), None);
+    }
+
+    #[test]
+    fn escaped_ampersands_have_no_limit() {
+        let entry = "<url><loc>https://e.com/?a=1&amp;b=2</loc></url>";
+        let text = format!("<urlset>{}</urlset>", entry.repeat(10_001));
+        let Some(Sitemap::Urls(locs)) = parse_sitemap(&text) else {
+            panic!("not a sitemap")
+        };
+        assert_eq!(locs.len(), 10_001);
+        assert_eq!(locs[0], "https://e.com/?a=1&b=2");
     }
 
     #[test]

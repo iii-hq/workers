@@ -729,7 +729,7 @@ fn map_response() -> Value {
         "properties": {
             "urls": {"type": "array", "items": {"type": "string"}, "description": "the start page and its links, then sitemap URLs; on the start site, no fragments, no duplicates"},
             "sitemaps": {"type": "array", "items": {"type": "string"}, "description": "sitemap files read"},
-            "stopped": {"type": "string", "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (50 MiB read) or max_time (120 s)"},
+            "stopped": {"type": "string", "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (no new file after 50 MiB read) or max_time (120 s)"},
         },
     })
 }
