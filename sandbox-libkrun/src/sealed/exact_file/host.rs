@@ -37,6 +37,10 @@ struct Channels {
 impl Channels {
     // Subscribe only to terminal events: SDK payload never wakes this waiter.
     fn disconnected(&self, timeout: i32) -> io::Result<bool> {
+        self.hangups(timeout).map(|r| r != [0, 0])
+    }
+    /// The terminal poll events of the control and byte lanes.
+    fn hangups(&self, timeout: i32) -> io::Result<[i16; 2]> {
         let mut fds = [&self.ctrl, &self.bytes].map(|s| libc::pollfd {
             fd: s.as_raw_fd(),
             events: libc::POLLRDHUP,
@@ -46,12 +50,19 @@ impl Channels {
             // SAFETY: both sockets and the poll array stay live across poll.
             let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
             if n >= 0 {
-                return Ok(n != 0);
+                return Ok(fds.map(|p| p.revents));
             }
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::Interrupted {
                 return Err(e);
             }
+        }
+    }
+    /// One line for the operator's log when the peer is lost (not after a
+    /// revoke, nor after the peer's own proof of an orderly end).
+    fn lost(&self, why: std::fmt::Arguments) {
+        if !self.closed.load(Ordering::SeqCst) && !self.ended.get().is_some_and(|ended| ended()) {
+            eprintln!("iii exact files: peer lost: {why}");
         }
     }
     fn stop(&self, unexpected: bool) -> io::Result<()> {
@@ -137,7 +148,9 @@ impl Owner {
             .enable_io()
             .build()?;
         let worker = spawn_service(session, move |channels| {
-            let _ = rt.block_on(serve(g, files, ctrl, bytes, channels));
+            if let Err(e) = rt.block_on(serve(g, files, ctrl, bytes, channels)) {
+                channels.lost(format_args!("service: {e}"));
+            }
         })?;
         let mut owner = Self {
             channels,
@@ -146,7 +159,10 @@ impl Owner {
         };
         // If spawn fails, Owner::drop shuts down and joins the service.
         let monitor = spawn_service(owner.channels.clone(), |channels| {
-            let _ = channels.disconnected(-1);
+            match channels.hangups(-1) {
+                Ok([c, b]) => channels.lost(format_args!("lanes: ctrl={c:#x} bytes={b:#x}")),
+                Err(e) => channels.lost(format_args!("lanes: {e}")),
+            }
         })?;
         owner.worker.get_mut().unwrap().push(monitor);
         Ok((owner, (peer, data)))
@@ -282,12 +298,22 @@ async fn serve(
         let [seq, op, slot, handle, offset, size, flags]: [u64; 7] = std::array::from_fn(|i| {
             u64::from_le_bytes(frame[32 + i * 8..40 + i * 8].try_into().unwrap())
         });
-        if frame[..32] != g
-            || seq != expected
-            || channels.disconnected(0)?
-            || channels.closed.load(Ordering::SeqCst)
-        {
-            return Err(ERR(libc::EPROTO));
+        let broken = if frame[..32] != g {
+            "generation"
+        } else if seq != expected {
+            "sequence"
+        } else if channels.disconnected(0)? {
+            "hangup"
+        } else if channels.closed.load(Ordering::SeqCst) {
+            "closed"
+        } else {
+            ""
+        };
+        if !broken.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{broken} (op {op}, seq {seq} of {expected})"),
+            ));
         }
         let Some((file, mode)) = usize::try_from(slot).ok().and_then(|i| files.get(i)) else {
             reply(&mut ctrl, &g, seq, Err(ERR(libc::ENOENT)))?;

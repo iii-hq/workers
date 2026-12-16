@@ -71,18 +71,21 @@ pub(super) fn last_line(said: &[u8]) -> String {
     )
 }
 
-/// For a refused start: the jail boot owner's own failure line, which the
-/// manager reduces to a code, else the manager's last line.
+/// For a refused start: the first two lines of the boot owner or the exact
+/// file owner (`iii ...: `), which the manager reduces to a code, else the
+/// manager's last line.
 pub(super) fn start_detail(said: &[u8]) -> String {
     let text = String::from_utf8_lossy(said);
-    match text
+    let own: Vec<_> = text
         .lines()
-        .rev()
         .map(str::trim)
-        .find(|l| l.starts_with("iii jail: "))
-    {
-        Some(line) => printable(line, 250),
-        None => last_line(said),
+        .filter(|l| l.starts_with("iii jail: ") || l.starts_with("iii exact files: "))
+        .take(2)
+        .collect();
+    if own.is_empty() {
+        last_line(said)
+    } else {
+        printable(&own.join(" | "), 250)
     }
 }
 
@@ -127,6 +130,11 @@ fn only_normal_exits_can_finish_a_session() {
     assert_eq!(last_line(&noisy), format!("a?[31m?b??{}", "z".repeat(190)));
     let said = b"iii jail: install failed: stage\nError: VM boot failed\n";
     assert_eq!(start_detail(said), "iii jail: install failed: stage");
+    let said = b"iii exact files: peer lost: a\niii exact files: peer lost: b\nc\niii jail: d\n";
+    assert_eq!(
+        start_detail(said),
+        "iii exact files: peer lost: a | iii exact files: peer lost: b"
+    );
     assert_eq!(start_detail(b"Error: refused\n"), "Error: refused");
 }
 
