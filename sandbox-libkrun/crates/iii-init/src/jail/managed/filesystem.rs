@@ -7,7 +7,9 @@ use iii_supervisor::sealed_gate::MountSpec;
 use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::{
+    ffi::CString,
     fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -34,13 +36,50 @@ pub(super) fn mount(
 }
 fn attach(src: &str, dst: &Path, flags: libc::c_ulong) -> io::Result<()> {
     mount(src, dst, None, libc::MS_BIND, None)?;
-    mount(
-        "none",
-        dst,
-        None,
-        libc::MS_BIND | libc::MS_REMOUNT | flags,
-        None,
+    let held = view::at("bind attributes", held(dst))?;
+    view::at(
+        "bind remount",
+        mount(
+            "none",
+            dst,
+            None,
+            libc::MS_BIND | libc::MS_REMOUNT | flags | held,
+            None,
+        ),
     )
+}
+
+/// A bind of a host mount keeps its flags. In a user namespace the kernel
+/// locks the noexec and atime flags of a mount copied from the host: a
+/// remount that would change them fails with EPERM. Keep them as they are.
+fn held(p: &Path) -> io::Result<libc::c_ulong> {
+    let p = CString::new(p.as_os_str().as_bytes())?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a valid path and a pointer to one statvfs.
+    if unsafe { libc::statvfs(p.as_ptr(), s.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs succeeded and filled it.
+    Ok(kept(unsafe { s.assume_init() }.f_flag))
+}
+/// The kernel's value; libc has no `ST_RELATIME` for musl.
+const ST_RELATIME: libc::c_ulong = 0x1000;
+fn kept(st: libc::c_ulong) -> libc::c_ulong {
+    let mut ms = 0;
+    for (s, m) in [
+        (libc::ST_NOEXEC, libc::MS_NOEXEC),
+        (libc::ST_NOATIME, libc::MS_NOATIME),
+        (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
+    ] {
+        if st & s != 0 {
+            ms |= m;
+        }
+    }
+    // With no atime flag, a remount means relatime.
+    if st & (libc::ST_NOATIME | ST_RELATIME) == 0 {
+        ms |= libc::MS_STRICTATIME;
+    }
+    ms
 }
 
 // No workload runs yet. Every ancestor is a real directory in the private
@@ -259,6 +298,24 @@ mod tests {
                 "{view:?} {specs:?}"
             );
         }
+    }
+    #[test]
+    fn a_bind_remount_keeps_the_locked_host_flags() {
+        let relatime = ST_RELATIME | libc::ST_NOSUID;
+        assert_eq!(kept(relatime), 0);
+        assert_eq!(kept(relatime | libc::ST_NOEXEC), libc::MS_NOEXEC);
+        assert_eq!(kept(libc::ST_NOATIME), libc::MS_NOATIME);
+        assert_eq!(kept(relatime | libc::ST_NODIRATIME), libc::MS_NODIRATIME);
+        assert_eq!(kept(0), libc::MS_STRICTATIME);
+        // A real mount: its own atime mode comes back unchanged.
+        let here = held(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(
+            here & !(libc::MS_NOEXEC
+                | libc::MS_NOATIME
+                | libc::MS_NODIRATIME
+                | libc::MS_STRICTATIME),
+            0
+        );
     }
     #[test]
     fn target_only_descends_through_directories() {
