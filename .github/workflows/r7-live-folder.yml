@@ -17,5 +17,5 @@ concurrency:
 jobs:
   qualify:
     if: github.repository == 'iii-hq/workers' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'feat/fx-')
-    # Reviewed provisioner through workers#2289 (one disposable VM per job; its guard accepts same-repository feat/fx-* heads). Never run privileged setup from this PR.
-    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@0c8bff1ad91cf734c2702ae93bd7af30fc69337a
+    # Reviewed provisioner through workers#2290 (one disposable VM per job; its guard accepts same-repository feat/fx-* heads; the reference expects the base product's own copies). Never run privileged setup from this PR.
+    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@21ce722994940cb058a8e0cb554753eedd0aab0e
