@@ -75,18 +75,10 @@ fn access(flags: u32) -> i32 {
 }
 
 /// A folder root, its own or another folder's (roots may overlap), cannot
-/// be removed, moved or replaced. Only a directory can be one.
+/// be removed, moved or replaced.
 fn not_root(t: &Tree, st: &Stat) -> Result<(), Errno> {
-    if !st.is_dir() {
-        return Ok(());
-    }
-    for node in (0..t.folders()).filter_map(|j| t.root_node(j)) {
-        if t.walk(node)
-            .and_then(|w| stat(&w.object))
-            .is_ok_and(|r| r.id == st.id)
-        {
-            return Err(errno::ROOT);
-        }
+    if t.is_root(st.id) {
+        return Err(errno::ROOT);
     }
     Ok(())
 }

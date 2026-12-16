@@ -144,7 +144,6 @@ impl Tree {
     }
 
     /// Whether `id` is the identity of a folder root (any folder).
-    #[allow(dead_code)] // D: EBUSY on RENAME and RMDIR (rev 3.2).
     pub(super) fn is_root(&self, id: Id) -> bool {
         self.root_ids.contains(&id)
     }

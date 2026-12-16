@@ -799,3 +799,15 @@ fn another_folders_root_inside_a_writable_folder_is_ebusy() {
     rename(&t, (RW, b"empty"), (RW, b"moved"), 0).unwrap();
     rmdir(&t, RW, b"moved").unwrap();
 }
+
+#[test]
+fn iii_with_trailing_dots_or_spaces_is_eacces_as_a_new_name() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"").unwrap();
+    for name in [&b".iii."[..], b".iii ", b".III. .", b".iii.."] {
+        assert_eq!(err(create(&e.t, RW, name, 0o644, WR)), libc::EACCES);
+        assert_eq!(err(mkdir(&e.t, RW, name, 0o755)), libc::EACCES);
+        assert_eq!(err(rename(&e.t, (RW, b"f"), (RW, name), 0)), libc::EACCES);
+    }
+    assert_eq!(fs::read_dir(&e.rw).unwrap().count(), 2, "f and state only");
+}
