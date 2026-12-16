@@ -610,8 +610,9 @@ mod host_tests {
         assert!(cleared > 0);
     }
 
-    /// 5000 synthetic leaves in one folder: each is cleared by the index, so
-    /// the batch is linear; the same leaf again is refused by the scan.
+    /// Synthetic leaves in one folder: each is cleared by the index, so the
+    /// batch is linear (5000 against 500); the same leaf again is refused by
+    /// the scan.
     #[test]
     fn five_thousand_leaves_compare_in_linear_time() {
         let file = |i: u64| {
@@ -622,17 +623,18 @@ mod host_tests {
                 at(1, 1000 + i, 1),
             ])
         };
-        let start = std::time::Instant::now();
-        let mut batch = super::super::Exclusions::new();
-        for i in 0..5000 {
-            let w = file(i);
-            assert!(!batch.index.may_conflict(&w, false));
-            batch.compare(&w, false).unwrap();
-            batch.hold(w);
-        }
-        assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        super::super::tests::linear(|n| {
+            let start = std::time::Instant::now();
+            let mut batch = super::super::Exclusions::new();
+            for i in 0..n as u64 {
+                let w = file(i);
+                assert!(!batch.index.may_conflict(&w, false));
+                batch.compare(&w, false).unwrap();
+                batch.hold(w);
+            }
+            assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
+            start.elapsed()
+        });
     }
 
     /// The largest witness fits the ledger's row: a `PATH_MAX` label of

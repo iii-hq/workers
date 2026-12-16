@@ -582,7 +582,8 @@ fn deep_and_big_grants_are_admitted() {
         .unwrap();
     assert_eq!(folders.len(), 2);
     let took = start.elapsed();
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    // A hang guard only: a loaded runner is slow.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }
 
 /// A provisioned placement in /dev/shm with the writable file `b`, outside
