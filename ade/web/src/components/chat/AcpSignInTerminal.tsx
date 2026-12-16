@@ -108,7 +108,8 @@ export default function AcpSignInTerminal({
     let size: Size | null = null
     /** This window sets the size: it saw the start, or it was typed in last. */
     let owner = first
-    let sent: Size | null = null
+    /** The sizes this window sent that the worker has not shown yet, oldest first. */
+    const sent: Size[] = []
 
     const want = (): Size | null => {
       const p = fit.proposeDimensions()
@@ -137,13 +138,13 @@ export default function AcpSignInTerminal({
     /** This window's size, when the worker has another and it was not sent yet. */
     const wanted = (): Size | null => {
       const w = want()
-      return w && !same(w, t) && !same(sent, w) ? w : null
+      return w && !same(w, t) && !same(sent.at(-1), w) ? w : null
     }
     type.current = (data) => {
       const w = wanted()
       if (w) {
         size = w
-        sent = w
+        sent.push(w)
       }
       owner = true
       typed += data
@@ -153,16 +154,21 @@ export default function AcpSignInTerminal({
       const w = wanted()
       if (!owner || !w) return
       size = w
-      sent = w
+      sent.push(w)
       pump()
     }
     /** The worker's size; another device set it if it is not the one we sent. */
     resize.current = (s: Size) => {
       if (t.cols === s.cols && t.rows === s.rows) return
       t.resize(s.cols, s.rows)
-      if (same(sent, s)) return
+      // The worker takes sizes in the order sent: the ones before s are done.
+      const i = sent.findIndex((m) => same(m, s))
+      if (i >= 0) {
+        sent.splice(0, i + 1)
+        return
+      }
       owner = false
-      sent = null
+      sent.length = 0
     }
 
     t.attachCustomKeyEventHandler((e) => {

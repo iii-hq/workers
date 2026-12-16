@@ -104,6 +104,7 @@ let root: Root | null = null
 let reader: TerminalReader | null = null
 let readers: (TerminalReader | null)[] = []
 let resized: (() => void) | null = null
+let watching = false
 
 function stubPointer(fine: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -123,14 +124,19 @@ beforeEach(() => {
       constructor(callback: () => void) {
         resized = callback
       }
-      observe() {}
-      disconnect() {}
+      observe() {
+        watching = true
+      }
+      disconnect() {
+        watching = false
+      }
     },
   )
   sent.calls = []
   readers = []
   reader = null
   resized = null
+  watching = false
   xterm.fit.proposal = { cols: 80, rows: 24 }
   xterm.links.handler = null
 })
@@ -267,6 +273,24 @@ describe('the sign-in terminal', () => {
     xterm.fit.proposal = { cols: 120, rows: 30 }
     await act(async () => resized?.())
     expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
+  })
+
+  it('keeps its size while the worker answers its earlier ones', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    const update = await render({ first: true })
+    xterm.fit.proposal = { cols: 110, rows: 30 }
+    await act(async () => resized?.())
+    await update({ cols: 100, rows: 30 })
+    await answerInput()
+    await update({ cols: 110, rows: 30 })
+    await answerInput()
+    xterm.fit.proposal = { cols: 120, rows: 30 }
+    await act(async () => resized?.())
+    expect(inputs()).toEqual([
+      { cols: 100, rows: 30 },
+      { cols: 110, rows: 30 },
+      { cols: 120, rows: 30 },
+    ])
   })
 
   // The worker repaints on a size it has: every key would flicker.
@@ -430,9 +454,11 @@ describe('the sign-in terminal', () => {
     await render()
     const t = term()
     expect(readers.at(-1)).not.toBeNull()
+    expect(watching).toBe(true)
     act(() => root?.unmount())
     root = null
     expect(readers.at(-1)).toBeNull()
+    expect(watching).toBe(false)
     expect(t.disposed).toBe(true)
   })
 })
