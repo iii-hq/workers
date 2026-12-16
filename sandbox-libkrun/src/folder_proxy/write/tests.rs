@@ -1,6 +1,6 @@
 //! D's operations on temporary folders, through C's `Tree`.
 use super::*;
-use iii_filesystem::tree_proto::Attr;
+use iii_filesystem::tree_proto::{self, Attr, Request};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -649,4 +649,112 @@ fn opened_for_write_truncates_only_after_its_checks() {
         opened_for_write(folder, &file, libc::O_ACCMODE as u32),
         Err(libc::EINVAL)
     );
+}
+
+// ---- through the proxy's stream ----
+
+fn call(s: &mut std::os::unix::net::UnixStream, id: u64, req: &Request) -> Result<Reply, Errno> {
+    tree_proto::write_request(s, id, req).unwrap();
+    let (got, raw) = tree_proto::read_reply(s).unwrap().unwrap();
+    assert_eq!(got, id);
+    raw.map(|body| Reply::decode(req.op(), &body).unwrap())
+}
+
+#[test]
+fn every_rw_op_answers_through_the_stream_with_many_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let [rw, ro] = ["rw", "ro"].map(|n| dir.path().join(n));
+    fs::create_dir(&rw).unwrap();
+    fs::create_dir(&ro).unwrap();
+    let (mut s, manager, served) = super::super::serve::tests::proxy(&[(&rw, false), (&ro, true)]);
+    let hello = Request::Hello {
+        version: tree_proto::VERSION,
+    };
+    assert_eq!(call(&mut s, 1, &hello), Ok(Reply::Hello { folders: 2 }));
+    let (a, h) = created(call(
+        &mut s,
+        2,
+        &Request::Create {
+            parent: RW,
+            mode: 0o640,
+            flags: RDWR,
+            name: b"f".to_vec(),
+        },
+    ));
+    // 64 writes in flight, then their replies in any order.
+    let chunk = vec![7u8; 4096];
+    for i in 0..64u64 {
+        let req = Request::Write {
+            handle: h,
+            offset: i * 4096,
+            data: chunk.clone(),
+        };
+        tree_proto::write_request(&mut s, 100 + i, &req).unwrap();
+    }
+    let mut ids: Vec<u64> = (0..64)
+        .map(|_| {
+            let (id, raw) = tree_proto::read_reply(&mut s).unwrap().unwrap();
+            let reply = Reply::decode(tree_proto::op::WRITE, &raw.unwrap()).unwrap();
+            assert_eq!(reply, Reply::Written(4096));
+            id
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (100..164).collect::<Vec<_>>());
+    assert_eq!(fs::read(rw.join("f")).unwrap(), vec![7u8; 64 * 4096]);
+    let fsync_req = Request::Fsync {
+        handle: h,
+        datasync: false,
+    };
+    assert_eq!(call(&mut s, 3, &fsync_req), Ok(Reply::Empty));
+    let shrink = Request::Setattr {
+        node: a.node,
+        valid: set::SIZE,
+        mode: 0,
+        size: 1,
+        atime: NOW,
+        mtime: NOW,
+    };
+    assert_eq!(attr(call(&mut s, 4, &shrink)).size, 1);
+    let d = entry(call(
+        &mut s,
+        5,
+        &Request::Mkdir {
+            parent: RW,
+            mode: 0o700,
+            name: b"d".to_vec(),
+        },
+    ))
+    .node;
+    let mv = |old_parent, new_parent, new_name: &[u8]| Request::Rename {
+        old_parent,
+        new_parent,
+        flags: 0,
+        old_name: b"f".to_vec(),
+        new_name: new_name.to_vec(),
+    };
+    assert_eq!(call(&mut s, 6, &mv(RW, d, b"f")), Ok(Reply::Empty));
+    assert_eq!(call(&mut s, 7, &mv(d, RO, b"f")), Err(libc::EXDEV));
+    assert_eq!(call(&mut s, 8, &mv(d, d, b".iii")), Err(libc::EACCES));
+    let ro_create = Request::Create {
+        parent: RO,
+        mode: 0o644,
+        flags: WR,
+        name: b"x".to_vec(),
+    };
+    assert_eq!(call(&mut s, 9, &ro_create), Err(libc::EROFS));
+    let unlink_req = Request::Unlink {
+        parent: d,
+        name: b"f".to_vec(),
+    };
+    assert_eq!(call(&mut s, 10, &unlink_req), Ok(Reply::Empty));
+    let rmdir_req = Request::Rmdir {
+        parent: RW,
+        name: b"d".to_vec(),
+    };
+    assert_eq!(call(&mut s, 11, &rmdir_req), Ok(Reply::Empty));
+    assert_eq!(fs::read_dir(&rw).unwrap().count(), 0);
+    // Revoke: the proxy drains and ends cleanly.
+    drop(manager);
+    served.join().unwrap().unwrap();
 }
