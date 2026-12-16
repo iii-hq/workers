@@ -72,10 +72,24 @@ async fn mixed_admission_matrix() {
         )
         .to_string()
     };
+    // n = 1500 needs a hard RLIMIT_NOFILE of 2n + k + 256: skip it on a
+    // host below that (the refusal has its own test).
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
         for k in [0, 1, 3, 40] {
             for modes in [[true, true], [false, false], [true, false]] {
                 for n in [2, 1500] {
+                    if limit.rlim_max < (2 * n + k + 256) as u64 {
+                        continue;
+                    }
                     let mut mounts: Vec<_> = (0..k).map(|i| folder(&f, i, modes[i % 2])).collect();
                     mounts.extend((0..n).map(|i| file(&f, i, i % 2 == 0)));
                     let (error, selected) = refused(&vms, &f, mounts, boundary).await;
