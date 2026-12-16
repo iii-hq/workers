@@ -129,8 +129,8 @@ export default function AcpSignInTerminal({
     let size: Size | null = null
     /** This window sets the size: it saw the start, or it was typed in last. */
     let owner = first
-    /** xterm parses the kept output a reset writes again. */
-    let quiet = false
+    /** Resets whose kept output xterm has not parsed yet. */
+    let quiet = 0
     /** The sizes this window sent that the worker has not shown yet, oldest first. */
     const sent: Size[] = []
 
@@ -228,9 +228,9 @@ export default function AcpSignInTerminal({
         if (output.start > offset) {
           // Output was dropped: start clean and ask the program to repaint.
           t.reset()
-          quiet = true
+          quiet++
           t.write(output.bytes, () => {
-            quiet = false
+            quiet--
           })
           size ??= { cols: c, rows: r }
           pump()

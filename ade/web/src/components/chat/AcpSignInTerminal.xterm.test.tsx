@@ -108,6 +108,18 @@ describe('the sign-in terminal with xterm', () => {
     expect(typed()).toHaveLength(1)
   })
 
+  it('answers nothing in two resets taken before xterm parses either', async () => {
+    await render(true)
+    await take(0, 'a')
+    const bytes = new TextEncoder().encode('\x1b[6n')
+    await act(async () => {
+      reader?.take({ start: 10, bytes }, 80, 24)
+      reader?.take({ start: 20, bytes }, 80, 24)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(typed()).toEqual([])
+  })
+
   it('speaks only while the focus is in the terminal, and not its backlog', async () => {
     await render(true)
     const box = document.querySelector('[role="group"]') as HTMLElement
