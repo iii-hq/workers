@@ -18,6 +18,9 @@ struct Fake {
     off_path: Vec<String>,
     /// An older session-manager: `start_at` is an unknown field.
     old: bool,
+    /// Appended to `path` once the probe for the latest record is served:
+    /// a write that lands while the read runs.
+    late: Vec<Value>,
     served: Mutex<Served>,
 }
 
@@ -25,6 +28,8 @@ struct Fake {
 struct Served {
     calls: Vec<(String, Value)>,
     entries: usize,
+    /// The probe was served, so `late` is on the path.
+    probed: bool,
     bytes: usize,
 }
 
@@ -52,17 +57,18 @@ impl Fake {
         served
             .calls
             .push((function_id.to_string(), payload.clone()));
+        let path = self.path_now(served.probed);
+        let path = &path;
         if function_id == "session::get-message" {
             let id = &payload["entry_id"];
-            let found = self.path.iter().any(|e| e["entry_id"] == *id)
-                || self.off_path.iter().any(|e| e == id);
+            let found =
+                path.iter().any(|e| e["entry_id"] == *id) || self.off_path.iter().any(|e| e == id);
             return Ok(json!({ "entry": found.then(|| json!({ "id": id })) }));
         }
         assert_eq!(function_id, "session::messages");
         let include_custom = payload["include_custom"].as_bool().unwrap_or(false);
         let types = payload["custom_types"].as_array();
-        let filtered: Vec<(usize, &Value)> = self
-            .path
+        let filtered: Vec<(usize, &Value)> = path
             .iter()
             .enumerate()
             .filter(|(_, e)| {
@@ -77,13 +83,12 @@ impl Fake {
         let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
         let offset = start_at.map(|s| {
             if let Some(t) = s.get("latest_custom_type") {
-                self.path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
+                path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
             } else if let Some(t) = s.get("first_custom_type") {
-                self.path.iter().position(|e| of_type(e, t)).unwrap_or(0)
+                path.iter().position(|e| of_type(e, t)).unwrap_or(0)
             } else {
                 // Off the path: the root, as session-manager answers it.
-                self.path
-                    .iter()
+                path.iter()
                     .position(|e| e["entry_id"] == s["entry_id"])
                     .unwrap_or(0)
             }
@@ -113,11 +118,20 @@ impl Fake {
         if let Some(offset) = offset {
             response["start_offset"] = json!(offset);
         }
+        if !payload["start_at"]["latest_custom_type"].is_null() {
+            served.probed = true;
+        }
         Ok(response)
     }
 
+    fn path_now(&self, probed: bool) -> Vec<Value> {
+        let late = if probed { &self.late[..] } else { &[] };
+        self.path.iter().chain(late).cloned().collect()
+    }
+
+    /// The whole path as a read after the late writes sees it.
     fn whole(&self) -> Vec<LoadedEntry> {
-        self.path
+        self.path_now(true)
             .iter()
             .map(|e| serde_json::from_value(e.clone()).unwrap())
             .collect()
@@ -281,6 +295,35 @@ async fn a_missing_unusable_or_off_path_boundary_reads_the_whole_path() {
         if data["tail_start_entry_id"] == "gone" {
             assert_eq!(served.entries, 1 + 14, "{data}: {:?}", served.calls);
         }
+    }
+}
+
+#[tokio::test]
+async fn a_record_appended_during_the_read_is_checked_like_the_probed_one() {
+    for (late, partial) in [
+        // Opens inside the slice: the slice still serves the step.
+        (compaction("c2", Value::Null), true),
+        (compaction("c2", json!("u5")), true),
+        // No summary, a boundary before the slice, or none on the path:
+        // the whole path.
+        (
+            custom("c2", "compaction", json!({ "tail_start_entry_id": null })),
+            false,
+        ),
+        (compaction("c2", json!("u2")), false),
+        (compaction("c2", json!("gone")), false),
+        (custom("c2", "compaction", json!({ "summary": "s" })), false),
+    ] {
+        let mut path = vec![runtime_context()];
+        path.extend(turns(1, 4));
+        path.push(compaction("c1", Value::Null));
+        path.extend(turns(5, 6));
+        let fake = Fake {
+            late: vec![late.clone(), user("u7")],
+            ..Fake::new(path)
+        };
+        let context = read_and_compare(&fake, None).await;
+        assert_eq!(context.partial, partial, "{late}");
     }
 }
 

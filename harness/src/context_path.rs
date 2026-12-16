@@ -11,7 +11,9 @@
 //!   latest record, the boundary and `record_index` resolve the same way. A
 //!   record without a summary, a boundary that is missing, not a string or
 //!   not on the path all open the window at the root: the whole path (an
-//!   off-path boundary's read already starts at the root, with no error);
+//!   off-path boundary's read already starts at the root, with no error).
+//!   A record appended while the read runs is held to the same test, since
+//!   the window opens from the latest one;
 //! - the session's first `runtime_context` entry (the frozen system-prompt
 //!   aid) is fetched on its own and put first when the slice lacks it;
 //! - a `message_order` in the slice naming an entry outside it (it could move
@@ -187,7 +189,33 @@ async fn from_compaction<S: PathSource + Sync>(
         }
         _ => return Ok(Read::Fallback),
     }
+    // A record appended while this read ran sits later in the slice, and
+    // the window opens from it: it has to open inside the slice too.
+    if !latest_record_opens_inside(&entries) {
+        return Ok(Read::Fallback);
+    }
     Ok(Read::Slice(entries))
+}
+
+/// Whether the latest `compaction` record in `entries` opens the window
+/// among them, as `compaction_anchor` reads it: it has a summary, and its
+/// boundary is null (the record) or the id of one of them.
+fn latest_record_opens_inside(entries: &[LoadedEntry]) -> bool {
+    let Some(data) = entries
+        .iter()
+        .rev()
+        .filter_map(|e| e.custom.as_ref())
+        .find(|c| c.custom_type == COMPACTION)
+        .map(|c| &c.data)
+    else {
+        return true;
+    };
+    data.get("summary").and_then(Value::as_str).is_some()
+        && match data.get("tail_start_entry_id") {
+            Some(Value::Null) => true,
+            Some(Value::String(tail)) => entries.iter().any(|e| e.entry_id == *tail),
+            _ => false,
+        }
 }
 
 /// `slice` when the step sees in it everything it would on the whole path
