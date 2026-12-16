@@ -23,6 +23,8 @@ use crate::scrapling::page::{PageData, serialize_page};
 const SAMPLE_MAX: usize = 10;
 /// Ceiling on the per-page politeness delay (see the note where it is read).
 const MAX_DOWNLOAD_DELAY_SECS: f64 = 300.0;
+const PATH_PATTERN_SIZE_LIMIT: usize = 256 * 1024;
+const PATH_PATTERN_NEST_LIMIT: u32 = 50;
 
 #[derive(Debug)]
 pub struct CrawlOpts {
@@ -30,6 +32,9 @@ pub struct CrawlOpts {
     pub fetcher: String,
     pub allowed_domains: Vec<String>,
     pub same_domain: bool,
+    pub include_subdomains: bool,
+    pub include_paths: regex::bytes::RegexSet,
+    pub exclude_paths: regex::bytes::RegexSet,
     pub max_pages: i64,
     pub max_depth: i64,
     pub concurrency: usize,
@@ -94,6 +99,12 @@ impl CrawlOpts {
                 .map(|value| ascii_host(&value))
                 .collect(),
             same_domain: payload.get("same_domain").is_none_or(json_truthy),
+            include_subdomains: payload
+                .get("include_subdomains")
+                .filter(|value| !value.is_null())
+                .is_none_or(json_truthy),
+            include_paths: path_patterns(payload, "include_paths")?,
+            exclude_paths: path_patterns(payload, "exclude_paths")?,
             max_pages: python_int(payload, "max_pages", 20)?,
             max_depth: python_int(payload, "max_depth", 2)?,
             // The caller may ask for less, never for more than the server cap.
@@ -173,6 +184,23 @@ fn crawl_strings(value: Option<&Value>, method: &str) -> Result<Vec<String>, Str
     Ok(values)
 }
 
+fn path_patterns(payload: &Value, key: &str) -> Result<regex::bytes::RegexSet, String> {
+    let patterns = match payload.get(key) {
+        None | Some(Value::Null) => return Ok(regex::bytes::RegexSet::empty()),
+        Some(Value::Array(values)) => values.iter().map(Value::as_str).collect::<Option<Vec<_>>>(),
+        Some(_) => None,
+    }
+    .ok_or_else(|| format!("`{key}` must be an array of strings"))?;
+    // The caps bound what an untrusted pattern list can cost.
+    regex::bytes::RegexSetBuilder::new(patterns)
+        .unicode(false)
+        .size_limit(PATH_PATTERN_SIZE_LIMIT)
+        .dfa_size_limit(PATH_PATTERN_SIZE_LIMIT)
+        .nest_limit(PATH_PATTERN_NEST_LIMIT)
+        .build()
+        .map_err(|e| format!("invalid `{key}`: {e}"))
+}
+
 fn python_int(payload: &Value, key: &str, default: i64) -> Result<i64, String> {
     match payload.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -239,6 +267,12 @@ pub fn same_site(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
 }
 
+/// Same host, ignoring one leading `www.` and ASCII case; a port is part of
+/// the host.
+pub fn same_host(a: &str, b: &str) -> bool {
+    fold_www(&a.to_ascii_lowercase()) == fold_www(&b.to_ascii_lowercase())
+}
+
 /// Normalize a bare domain to its lowercase ASCII/punycode form, matching
 /// what `host_of` yields for a full URL. Falls back to the lowercased input
 /// for anything url can't parse as a host.
@@ -270,15 +304,35 @@ pub fn domain_ok(candidate: &str, opts: &CrawlOpts, seed_hosts: &[String]) -> bo
         return false;
     };
     if !opts.allowed_domains.is_empty() {
-        return opts
-            .allowed_domains
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+        return opts.allowed_domains.iter().any(|d| {
+            if opts.include_subdomains {
+                host == *d || host.ends_with(&format!(".{d}"))
+            } else {
+                same_host(&host, d)
+            }
+        });
     }
     if opts.same_domain {
-        return seed_hosts.iter().any(|s| same_site(&host, s));
+        return seed_hosts.iter().any(|s| {
+            if opts.include_subdomains {
+                same_site(&host, s)
+            } else {
+                same_host(&host, s)
+            }
+        });
     }
     true
+}
+
+/// Do the path filters admit this link? They see the percent-encoded path,
+/// never the query.
+fn path_ok(link: &str, opts: &CrawlOpts) -> bool {
+    let Ok(url) = url::Url::parse(link) else {
+        return false;
+    };
+    let path = url.path().as_bytes();
+    !opts.exclude_paths.is_match(path)
+        && (opts.include_paths.is_empty() || opts.include_paths.is_match(path))
 }
 
 /// Absolutise against the page URL and drop the `#fragment`, so `p#a` and
@@ -402,7 +456,10 @@ where
                     Ok(serialized) => {
                         if depth < opts.max_depth {
                             for link in extract_links(&page.html, &page.url) {
-                                if seen.contains(&link) || !domain_ok(&link, opts, &seed_hosts) {
+                                if seen.contains(&link)
+                                    || !domain_ok(&link, opts, &seed_hosts)
+                                    || !path_ok(&link, opts)
+                                {
                                     continue;
                                 }
                                 seen.insert(link.clone());
@@ -498,6 +555,10 @@ mod tests {
         CrawlOpts::from_payload(&payload, 5).unwrap()
     }
 
+    fn crawl_err(payload: Value) -> String {
+        CrawlOpts::from_payload(&payload, 5).unwrap_err()
+    }
+
     fn page(url: &str, html: &str) -> PageData {
         PageData {
             status: Some(200),
@@ -535,6 +596,148 @@ mod tests {
         assert!(same_site("example.com", "blog.example.com"));
         assert!(!same_site("example.com", "example.org"));
         assert!(!same_site("notexample.com", "example.com"));
+    }
+
+    #[test]
+    fn same_host_ignores_one_leading_www_and_ascii_case() {
+        assert!(same_host("e.com", "www.e.com"));
+        assert!(same_host("WWW.E.com", "e.com"));
+        assert!(same_host("e.com:8443", "www.e.com:8443"));
+        assert!(!same_host("blog.e.com", "e.com"));
+        assert!(!same_host("e.com", "e.com:8443"));
+        assert!(!same_host("www.www.e.com", "e.com"));
+    }
+
+    #[test]
+    fn include_subdomains_defaults_to_true_and_null_means_default() {
+        assert!(opts(json!({"url": "https://e.com/"})).include_subdomains);
+        assert!(
+            opts(json!({"url": "https://e.com/", "include_subdomains": null})).include_subdomains
+        );
+        assert!(
+            !opts(json!({"url": "https://e.com/", "include_subdomains": false})).include_subdomains
+        );
+        assert!(
+            !opts(json!({"url": "https://e.com/", "include_subdomains": 0})).include_subdomains
+        );
+    }
+
+    #[test]
+    fn include_subdomains_false_keeps_only_the_same_host() {
+        let on = opts(json!({"url": "https://www.e.com/"}));
+        let off = opts(json!({"url": "https://www.e.com/", "include_subdomains": false}));
+        let www = vec!["www.e.com".to_string()];
+        for link in ["https://e.com/x", "https://www.e.com/x"] {
+            assert!(
+                domain_ok(link, &on, &www) && domain_ok(link, &off, &www),
+                "{link}"
+            );
+        }
+        assert!(domain_ok("https://blog.e.com/x", &on, &www));
+        assert!(!domain_ok("https://blog.e.com/x", &off, &www));
+        let blog = vec!["blog.e.com".to_string()];
+        assert!(
+            domain_ok("https://e.com/x", &on, &blog),
+            "today a parent counts"
+        );
+        assert!(!domain_ok("https://e.com/x", &off, &blog));
+        let any = opts(
+            json!({"url": "https://www.e.com/", "same_domain": false, "include_subdomains": false}),
+        );
+        assert!(
+            domain_ok("https://other.org/x", &any, &www),
+            "no effect when any host is followed"
+        );
+    }
+
+    #[test]
+    fn include_subdomains_false_narrows_allowed_domains_to_the_same_host() {
+        let e = vec!["e.com".to_string()];
+        let off = opts(
+            json!({"url": "https://e.com/", "allowed_domains": ["o.com"], "include_subdomains": false}),
+        );
+        assert!(domain_ok("https://o.com/x", &off, &e));
+        assert!(domain_ok("https://www.o.com/x", &off, &e));
+        assert!(!domain_ok("https://sub.o.com/x", &off, &e));
+        assert!(!domain_ok("https://e.com/x", &off, &e));
+        let www_entry = opts(
+            json!({"url": "https://e.com/", "allowed_domains": ["www.o.com"], "include_subdomains": false}),
+        );
+        assert!(domain_ok("https://o.com/x", &www_entry, &e));
+    }
+
+    #[test]
+    fn path_lists_must_be_arrays_of_strings() {
+        let msg = "`include_paths` must be an array of strings";
+        assert_eq!(
+            crawl_err(json!({"url": "https://e.com/", "include_paths": "^/docs"})),
+            msg
+        );
+        assert_eq!(
+            crawl_err(json!({"url": "https://e.com/", "include_paths": ["^/docs", 3]})),
+            msg
+        );
+        let msg = "`exclude_paths` must be an array of strings";
+        assert_eq!(
+            crawl_err(json!({"url": "https://e.com/", "exclude_paths": {"^/a": 1}})),
+            msg
+        );
+        assert_eq!(
+            crawl_err(json!({"url": "https://e.com/", "exclude_paths": false})),
+            msg
+        );
+    }
+
+    #[test]
+    fn an_invalid_or_oversized_pattern_is_rejected_with_its_key() {
+        assert!(
+            crawl_err(json!({"url": "https://e.com/", "include_paths": ["("]}))
+                .starts_with("invalid `include_paths`: regex parse error")
+        );
+        assert_eq!(
+            crawl_err(json!({"url": "https://e.com/", "exclude_paths": ["a{1000}{1000}"]})),
+            "invalid `exclude_paths`: Compiled regex exceeds size limit of 262144 bytes."
+        );
+        let deep = format!("{}a{}", "(".repeat(51), ")".repeat(51));
+        assert!(
+            crawl_err(json!({"url": "https://e.com/", "include_paths": [deep]}))
+                .starts_with("invalid `include_paths`: regex parse error")
+        );
+    }
+
+    #[test]
+    fn path_filters_match_the_encoded_path_unanchored_and_exclude_wins() {
+        let o = opts(json!({
+            "url": "https://e.com/",
+            "include_paths": ["/blog", "^/caf%C3%A9$", "\\d{4}"],
+            "exclude_paths": ["^/blog/drafts/"],
+        }));
+        assert!(path_ok("https://e.com/blog/post", &o));
+        assert!(path_ok("https://e.com/old/blog-archive", &o), "unanchored");
+        assert!(!path_ok("https://e.com/blog/drafts/x", &o), "exclude wins");
+        assert!(!path_ok("https://e.com/docs/x", &o), "no include matches");
+        assert!(
+            path_ok(&normalize_link("https://e.com/", "/café").unwrap(), &o),
+            "percent-encoded"
+        );
+        assert!(
+            !path_ok("https://e.com/x?blog=1", &o),
+            "the query is not matched"
+        );
+        assert!(path_ok("https://e.com/2026/x", &o), "ASCII \\d still works");
+        let any = opts(
+            json!({"url": "https://e.com/", "same_domain": false, "include_paths": ["^/docs/"]}),
+        );
+        assert!(
+            path_ok("https://other.org/docs/x", &any),
+            "the filter applies on every host"
+        );
+        assert!(!path_ok("https://other.org/blog/x", &any));
+        let empty =
+            opts(json!({"url": "https://e.com/", "include_paths": [], "exclude_paths": null}));
+        assert!(path_ok("https://e.com/anything", &empty));
+        let none = opts(json!({"url": "https://e.com/", "exclude_paths": [""]}));
+        assert!(!path_ok("https://e.com/", &none));
     }
 
     #[test]
@@ -639,6 +842,96 @@ mod tests {
         ];
         let out = run_on(&o, &site, &json!({})).await;
         assert_eq!(out.crawled, 1, "off-site link must not be crawled");
+    }
+
+    #[tokio::test]
+    async fn a_crawl_without_subdomains_skips_a_subdomain_link() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 1, "include_subdomains": false}));
+        let site = [
+            (
+                "https://e.com/",
+                r#"<a href="https://blog.e.com/">b</a><a href="https://www.e.com/w">w</a>"#,
+            ),
+            ("https://blog.e.com/", ""),
+            ("https://www.e.com/w", ""),
+        ];
+        let out = run_on(&o, &site, &json!({})).await;
+        assert_eq!(out.crawled, 2, "the start URL and www.e.com/w only");
+    }
+
+    #[tokio::test]
+    async fn path_filters_never_skip_start_urls_and_prune_links() {
+        let o = opts(json!({
+            "url": "https://e.com/blog/", "max_depth": 2, "concurrency": 1,
+            "include_paths": ["^/docs(/|$)"], "exclude_paths": ["/private/"],
+        }));
+        let site = [
+            (
+                "https://e.com/blog/",
+                r#"<a href="/docs">d</a><a href="/docs/private/k">p</a><a href="/blog/2">b</a><a href="/docsx">x</a>"#,
+            ),
+            ("https://e.com/docs", r#"<a href="/docs/a">a</a>"#),
+            ("https://e.com/docs/a", ""),
+            ("https://e.com/docs/private/k", ""),
+            ("https://e.com/blog/2", ""),
+            ("https://e.com/docsx", ""),
+        ];
+        let out = run_on(&o, &site, &json!({})).await;
+        let urls: Vec<&str> = out
+            .items
+            .iter()
+            .map(|i| i["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://e.com/blog/",
+                "https://e.com/docs",
+                "https://e.com/docs/a"
+            ]
+        );
+        assert_eq!(out.stopped, "done");
+
+        let o = opts(json!({"url": "https://e.com/blog/", "max_depth": 2, "exclude_paths": [""]}));
+        let out = run_on(&o, &site, &json!({})).await;
+        assert_eq!(out.crawled, 1, "only the start URL");
+    }
+
+    #[tokio::test]
+    async fn path_filters_skip_redirect_targets_and_links_resolve_against_them() {
+        // /moved redirects to the excluded /final/: the fetch reports the final URL.
+        let o = opts(
+            json!({"url": "https://e.com/", "max_depth": 2, "concurrency": 1, "exclude_paths": ["^/final/$"]}),
+        );
+        let asked = RefCell::new(Vec::new());
+        let out = run(
+            &o,
+            &json!({}),
+            None,
+            |url| {
+                asked.borrow_mut().push(url.clone());
+                let found = match url.as_str() {
+                    "https://e.com/" => Some(page(&url, r#"<a href="/moved">m</a>"#)),
+                    "https://e.com/moved" => {
+                        Some(page("https://e.com/final/", r#"<a href="z">z</a>"#))
+                    }
+                    "https://e.com/final/z" => Some(page(&url, "")),
+                    _ => None,
+                };
+                async move { found.ok_or_else(|| "404 not found".to_string()) }
+            },
+            |_| Box::pin(async {}),
+        )
+        .await;
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "https://e.com/",
+                "https://e.com/moved",
+                "https://e.com/final/z"
+            ]
+        );
+        assert_eq!((out.crawled, out.errors), (3, 0));
     }
 
     #[tokio::test]
