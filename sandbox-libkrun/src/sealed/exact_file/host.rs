@@ -59,11 +59,18 @@ impl Channels {
         }
     }
     /// One stderr line when the peer is lost (not after a revoke, nor after
-    /// the peer's own proof of an orderly end). Not `eprintln!`: a panic on
-    /// a closed pipe here would change the drain result.
+    /// the peer's own proof of an orderly end). A detached thread writes it,
+    /// so a stalled stderr reader cannot hold up `stop(true)` or the join in
+    /// `Owner::drain`; the line may be lost. Not `eprintln!`: it panics on a
+    /// closed pipe.
     fn lost(&self, why: std::fmt::Arguments) {
         if !self.closed.load(Ordering::SeqCst) && !self.ended.get().is_some_and(|ended| ended()) {
-            let _ = writeln!(io::stderr(), "iii exact files: peer lost: {why}");
+            let line = format!("iii exact files: peer lost: {why}\n");
+            let _ = thread::Builder::new()
+                .name("sealed-exact-file-log".into())
+                .spawn(move || {
+                    let _ = io::stderr().write_all(line.as_bytes());
+                });
         }
     }
     fn stop(&self, unexpected: bool) -> io::Result<()> {
