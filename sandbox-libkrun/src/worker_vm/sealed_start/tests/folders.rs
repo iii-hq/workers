@@ -85,7 +85,12 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             &Process::new().0,
         )
     };
-    assert!(admit(&manager).is_err());
+    // Rev 3.4: with no placement, the host folder rules admit the file.
+    let (_, Pins::Exact(host)) = admit(&manager).unwrap() else {
+        panic!("expected host files")
+    };
+    assert!(host.is_host());
+    drop(host);
     let manager = manager
         .with_exact_project(File::open(&f.root).unwrap())
         .unwrap();

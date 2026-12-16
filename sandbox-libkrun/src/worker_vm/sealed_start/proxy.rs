@@ -108,6 +108,17 @@ pub(super) struct AdmittedFolders {
     reserved: Vec<ObjectIdentity>,
 }
 
+impl AdmittedFolders {
+    /// Rev 3.4: no writable folder is, or holds, a directory of `exact`.
+    pub(super) fn check_exact_overlap(
+        &self,
+        exact: &[Vec<ObjectIdentity>],
+    ) -> Result<(), SandboxError> {
+        use super::folder::ExactOverlap;
+        self.folders.check_exact_overlap(exact)
+    }
+}
+
 impl WorkerVms {
     /// Rev 3.3: first the run's descriptors (`files` exact files with the
     /// folders), then R10 for each folder's host directory, all or none.

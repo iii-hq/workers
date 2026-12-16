@@ -8,13 +8,28 @@
 //! ordinary leaves within the placement needs no re-enrollment. The lock coordinates
 //! cooperating host processes, not an adversarial same-UID peer. Without these
 //! authorities pass None, never derive the provisioner receipt from the request.
+//!
+//! Rev 3.4, the managed route: with no provisioned placement, each exact file is
+//! admitted by the host folder rules instead (`EligibleFiles::host`).
 use super::*;
 
 /// Move the entire result into the registered generation owner until I/O drain.
 /// Do not pass it or any duplicate to a child. No project or state FD accessor.
 pub(crate) struct EligibleFiles {
     pins: PinnedMountSet,
-    _placement: File,
+    /// The locked placement; `None` for host-admitted files.
+    placement: Option<File>,
+    /// The identity chains a writable folder must not hold: the placement's,
+    /// or each host file's parent and every directory above it.
+    chains: Vec<Vec<ObjectIdentity>>,
+}
+
+/// One exact file admitted by the host folder rules: its pin, identity and
+/// the identities of its parent and every directory above it.
+pub(crate) struct HostFile {
+    pub(crate) pin: File,
+    pub(crate) identity: ObjectIdentity,
+    pub(crate) chain: Vec<ObjectIdentity>,
 }
 
 fn tmpfs(fd: &File) -> bool {
@@ -118,10 +133,70 @@ impl EligibleFiles {
                 return Err(bad);
             }
         }
+        let mut chain = Vec::new();
+        walk_up(receipt, |id| {
+            chain.push(id);
+            Ok(true)
+        })
+        .map_err(|_| bad)?;
         Ok(Self {
             pins,
-            _placement: placement,
+            placement: Some(placement),
+            chains: vec![chain],
         })
+    }
+
+    /// Rev 3.4: `files` were admitted, in `mounts` order, by the host folder
+    /// rules (walk, roots, reserved state, `nlink == 1`, file system). The
+    /// declarations pass the same checks as the placement's files.
+    pub(crate) fn host(
+        mounts: &[SealMount],
+        authority: MountAuthority,
+        files: Vec<HostFile>,
+    ) -> Result<Self> {
+        validate_private(mounts, authority)?;
+        if mounts.is_empty()
+            || files.len() != mounts.len()
+            || mounts.iter().any(|m| m.kind != SealMountKind::File)
+        {
+            return Err(MountError::WrongKind);
+        }
+        let (pins, chains) = mounts
+            .iter()
+            .zip(files)
+            .map(|(m, f)| {
+                let pin = PinnedMount {
+                    file: f.pin,
+                    identity: f.identity,
+                    kind: SealMountKind::File,
+                    mode: if m.read_only {
+                        GrantMode::ReadOnly
+                    } else {
+                        GrantMode::ReadWrite
+                    },
+                    guest_path: m.guest_path.clone(),
+                };
+                (pin, f.chain)
+            })
+            .unzip();
+        Ok(Self {
+            pins: PinnedMountSet {
+                mounts: pins,
+                state: ReservedState::default(),
+            },
+            placement: None,
+            chains,
+        })
+    }
+
+    /// Admitted by the host folder rules, with no placement.
+    pub(crate) fn is_host(&self) -> bool {
+        self.placement.is_none()
+    }
+
+    /// The chains a writable folder must not hold (`check_exact_overlap`).
+    pub(crate) fn chains(&self) -> &[Vec<ObjectIdentity>] {
+        &self.chains
     }
 
     /// Slots are declaration-order indices. Borrow only from the generation owner.

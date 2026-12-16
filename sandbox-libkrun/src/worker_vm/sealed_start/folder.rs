@@ -7,10 +7,11 @@
 
 use super::*;
 use crate::sealed::mounts::ObjectIdentity;
+use crate::sealed::mounts::mediated::{EligibleFiles, HostFile};
 use crate::wire::{SealMount, SealMountKind};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat, openat2};
 use nix::sys::stat::Mode;
-use nix::sys::statfs::{FsType, MSDOS_SUPER_MAGIC};
+use nix::sys::statfs::FsType;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
@@ -85,6 +86,8 @@ pub(super) enum Refusal {
     Symlink,
     Missing,
     NotADirectory,
+    NotAFile,
+    Linked,
     OutsideRoots,
     Unavailable,
 }
@@ -100,6 +103,8 @@ impl Refusal {
             Self::Symlink => "has a symlink part: name the real directory",
             Self::Missing => "does not exist",
             Self::NotADirectory => "is not a directory",
+            Self::NotAFile => "is not a regular file",
+            Self::Linked => "has more than one name (a hard link)",
             Self::OutsideRoots => "is outside the host roots (III_SANDBOX_HOST_ROOTS)",
             Self::Unavailable => "cannot be opened",
         }
@@ -115,6 +120,9 @@ impl Refusal {
     }
     pub(super) fn error(self, path: &str) -> SandboxError {
         SandboxError::SourceRejected(format!("folder {path} {}", self.text()))
+    }
+    fn file_error(self, path: &str) -> SandboxError {
+        SandboxError::SourceRejected(format!("exact file {path} {}", self.text()))
     }
 }
 
@@ -146,29 +154,18 @@ pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBu
     })
 }
 
-/// Rev 3.2 and 3.3: file systems whose names or identities are not stable,
-/// by their `statfs` magic (`linux/magic.h`). vfat and msdos (both
-/// `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and keep no stable inode
-/// numbers; cifs, smb, smb2, ntfs and ntfs3 alias names (8.3 short names,
-/// upcase tables); FUSE can do any of these. Fail closed.
-const UNSTABLE: [(FsType, &str); 8] = [
-    (MSDOS_SUPER_MAGIC, "vfat/msdos"),
-    (FsType(0x2011_BAB0), "exfat"),
-    (FsType(0xFF53_4D42), "cifs"),
-    (FsType(0x517B), "smb"),
-    (FsType(0xFE53_4D42), "smb2"),
-    (FsType(0x5346_544E), "ntfs"),
-    (FsType(0x7366_746E), "ntfs3"),
-    (FsType(0x6573_5546), "fuse"),
-];
-
-/// Refuses a folder on an `UNSTABLE` file system. The text names the guest
-/// path and the file system, never the host path.
+/// Refuses a grant on a file system whose names or identities are not
+/// stable (`unstable_filesystem`). The text names the guest path and the
+/// file system, never the host path.
 pub(super) fn check_filesystem(guest_path: &str, kind: FsType) -> Result<(), SandboxError> {
-    match UNSTABLE.iter().find(|(magic, _)| *magic == kind) {
+    refuse_unstable(&format!("folder {guest_path}"), kind)
+}
+
+fn refuse_unstable(grant: &str, kind: FsType) -> Result<(), SandboxError> {
+    match crate::sealed::mounts::unstable_filesystem(kind) {
         None => Ok(()),
-        Some((_, name)) => Err(SandboxError::BoundaryUnavailable(format!(
-            "folder {guest_path}: filesystem {name} is not supported \
+        Some(name) => Err(SandboxError::BoundaryUnavailable(format!(
+            "{grant}: filesystem {name} is not supported \
              (names and identities are not stable)"
         ))),
     }
@@ -194,14 +191,12 @@ pub(super) fn lineage(dir: &File) -> io::Result<Vec<ObjectIdentity>> {
 }
 
 /// Rev 3.2: the first pair `(outer, inner)` where a writable folder is
-/// equal to or holds another folder of the run; `inner` is `None` for the
-/// exact files' project, whose identity chain is `exact`. Read-only folders
-/// may overlap.
+/// equal to or holds another folder of the run. Read-only folders may
+/// overlap.
 pub(super) fn writable_overlap(
     lineages: &[Vec<ObjectIdentity>],
     writable: &[bool],
-    exact: Option<&[ObjectIdentity]>,
-) -> Option<(usize, Option<usize>)> {
+) -> Option<(usize, usize)> {
     let outer: HashMap<_, _> = lineages
         .iter()
         .zip(writable)
@@ -216,8 +211,49 @@ pub(super) fn writable_overlap(
     lineages
         .iter()
         .enumerate()
-        .find_map(|(i, line)| Some((holder(line, Some(i))?, Some(i))))
-        .or_else(|| Some((holder(exact?, None)?, None)))
+        .find_map(|(i, line)| Some((holder(line, Some(i))?, i)))
+}
+
+/// Rev 3.2 between kinds: the first writable folder of `folders` that is,
+/// or holds, a directory of an exact file's `chain` (its parent and every
+/// directory above it).
+pub(super) trait ExactOverlap {
+    fn check_exact_overlap(&self, exact: &[Vec<ObjectIdentity>]) -> Result<(), SandboxError>;
+}
+impl ExactOverlap for [AdmittedFolder] {
+    fn check_exact_overlap(&self, exact: &[Vec<ObjectIdentity>]) -> Result<(), SandboxError> {
+        let outer = self
+            .iter()
+            .position(|f| !f.read_only && exact.iter().any(|chain| chain.contains(&f.identity)));
+        match outer {
+            None => Ok(()),
+            Some(i) => Err(SandboxError::BoundaryUnavailable(format!(
+                "folder grant {} (in grant order): a writable folder must not contain \
+                 another grant (the exact files)",
+                i + 1
+            ))),
+        }
+    }
+}
+
+/// Rev 3.2 between the folders of a run, by the chain of each folder's pin.
+fn refuse_writable_overlap(
+    mounts: &[&SealMount],
+    folders: &[AdmittedFolder],
+) -> Result<(), SandboxError> {
+    let lineages = folders
+        .iter()
+        .map(|f| lineage(&f.pin))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(boot_error)?;
+    let writable: Vec<_> = folders.iter().map(|f| !f.read_only).collect();
+    match writable_overlap(&lineages, &writable) {
+        None => Ok(()),
+        Some((outer, inner)) => Err(SandboxError::BoundaryUnavailable(format!(
+            "folder {}: a writable folder must not contain another grant ({})",
+            mounts[outer].host_path, mounts[inner].host_path
+        ))),
+    }
 }
 
 /// One admitted host folder: its pin (`O_PATH | O_DIRECTORY`) and identity.
@@ -236,6 +272,74 @@ pub(super) fn admit_folder(
     path: &str,
     policy: &FolderPolicy,
 ) -> Result<(File, ObjectIdentity), Refusal> {
+    let names = plain_names(path)?;
+    let walk = walk(&names, policy)?;
+    if !walk.under {
+        return Err(Refusal::OutsideRoots);
+    }
+    Ok((walk.dir, walk.id))
+}
+
+/// Rev 3.4: `path` names a regular host file with one name, in a directory
+/// at or under a host root, by the same walk as a folder. It is opened for
+/// reading, or reading and writing, and returned with the identities of its
+/// parent and every directory above it.
+pub(super) fn admit_host_file(
+    path: &str,
+    policy: &FolderPolicy,
+    read_only: bool,
+) -> Result<HostFile, Refusal> {
+    let names = plain_names(path)?;
+    let (leaf, parents) = names.split_last().ok_or(Refusal::Root)?;
+    let walk = walk(parents, policy)?;
+    // A file is never a root: its directory must be under one.
+    if !walk.under {
+        return Err(Refusal::OutsideRoots);
+    }
+    // Look before the open, so a special file is never opened.
+    let seen = nix::sys::stat::fstatat(&walk.dir, *leaf, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
+        .map_err(Refusal::of)?;
+    match nix::sys::stat::SFlag::from_bits_truncate(seen.st_mode) & nix::sys::stat::SFlag::S_IFMT {
+        nix::sys::stat::SFlag::S_IFREG => (),
+        nix::sys::stat::SFlag::S_IFLNK => return Err(Refusal::Symlink),
+        _ => return Err(Refusal::NotAFile),
+    }
+    let access = if read_only {
+        OFlag::O_RDONLY
+    } else {
+        OFlag::O_RDWR
+    };
+    let how = OpenHow::new()
+        .flags(access | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY)
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    let pin: File = openat2(&walk.dir, *leaf, how).map_err(Refusal::of)?.into();
+    let meta = pin.metadata().map_err(|_| Refusal::Unavailable)?;
+    let identity = (meta.dev(), meta.ino());
+    if identity != (seen.st_dev, seen.st_ino) || !meta.is_file() {
+        return Err(Refusal::Unavailable);
+    }
+    if meta.nlink() != 1 {
+        return Err(Refusal::Linked);
+    }
+    if policy.reserved.contains(&identity) {
+        return Err(Refusal::Reserved);
+    }
+    let mut chain = walk.chain;
+    chain.reverse();
+    Ok(HostFile {
+        pin,
+        identity,
+        chain,
+    })
+}
+
+/// The plain names of an absolute host path: no `.`, `..` or `.iii` part,
+/// and not `/` itself.
+fn plain_names(path: &str) -> Result<Vec<&std::ffi::OsStr>, Refusal> {
     let mut parts = Path::new(path).components();
     if parts.next() != Some(Component::RootDir) {
         return Err(Refusal::NotPlain);
@@ -252,6 +356,20 @@ pub(super) fn admit_folder(
     if names.iter().any(|n| is_compose_state(n.as_encoded_bytes())) {
         return Err(Refusal::ComposeName);
     }
+    Ok(names)
+}
+
+/// Where one walk from `/` ends: the last directory, its identity, whether
+/// it is at or under a host root, and every directory's identity on the way.
+struct Walk {
+    dir: File,
+    id: ObjectIdentity,
+    under: bool,
+    chain: Vec<ObjectIdentity>,
+}
+
+/// Opens each of `names` as a directory from the last, from `/`.
+fn walk(names: &[&std::ffi::OsStr], policy: &FolderPolicy) -> Result<Walk, Refusal> {
     // No O_NOFOLLOW: with O_PATH it would open a final symlink itself;
     // RESOLVE_NO_SYMLINKS refuses it (ELOOP) instead.
     let how = OpenHow::new()
@@ -270,15 +388,17 @@ pub(super) fn admit_folder(
     .into();
     let mut id = identity(&dir).map_err(|_| Refusal::Unavailable)?;
     let mut under = policy.roots.contains(&id);
+    let mut chain = vec![id];
     for name in names {
         // Rev 3.3: no existence oracle. Until the walk is under a host root,
         // every failure is `OutsideRoots`.
         let inside = under;
         let outside = move |r| if inside { r } else { Refusal::OutsideRoots };
-        dir = openat2(&dir, name, how)
+        dir = openat2(&dir, *name, how)
             .map_err(|e| outside(Refusal::of(e)))?
             .into();
         id = identity(&dir).map_err(|_| outside(Refusal::Unavailable))?;
+        chain.push(id);
         under |= policy.roots.contains(&id);
         if policy.reserved.contains(&id) {
             return Err(if under {
@@ -288,10 +408,12 @@ pub(super) fn admit_folder(
             });
         }
     }
-    if !under {
-        return Err(Refusal::OutsideRoots);
-    }
-    Ok((dir, id))
+    Ok(Walk {
+        dir,
+        id,
+        under,
+        chain,
+    })
 }
 
 /// Non-consuming liveness evidence, not ownership or authority: an epoll set
@@ -440,9 +562,9 @@ impl WorkerVms {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        // Rev 3.2 before rev 3.1: the exact project is also reserved, and the
-        // grant overlap names it more exactly.
-        self.refuse_writable_overlap(mounts, &folders)?;
+        // Rev 3.2 between folders; between folders and exact files it is
+        // `check_exact_overlap`, once both are pinned.
+        refuse_writable_overlap(mounts, &folders)?;
         for (m, folder) in mounts.iter().zip(&folders) {
             if !m.read_only && holds_open_reserved(folder.identity, &policy.reserved_paths) {
                 return Err(SandboxError::BoundaryUnavailable(format!(
@@ -456,35 +578,43 @@ impl WorkerVms {
         Ok((folders, policy.reserved))
     }
 
-    /// Rev 3.2: a writable folder must not be equal to or hold another
-    /// grant of the run. Every exact file is a direct child of the exact
-    /// project, so a folder that holds the project holds the files; this
-    /// holds whenever the manager has an exact project.
-    fn refuse_writable_overlap(
+    /// Rev 3.4, the managed route (no provisioned placement): each exact
+    /// file by the host folder rules, in order, all or none. Only a project
+    /// token grants a writable one (R9b); its write reservation is
+    /// `ReservationPins::Host`.
+    pub(super) fn admit_host_files(
         &self,
-        mounts: &[&SealMount],
-        folders: &[AdmittedFolder],
-    ) -> Result<(), SandboxError> {
-        let lineages = folders
-            .iter()
-            .map(|f| lineage(&f.pin))
-            .collect::<io::Result<Vec<_>>>()
-            .map_err(boot_error)?;
-        let exact = self
-            .project_placement
-            .as_ref()
-            .map(lineage)
-            .transpose()
-            .map_err(boot_error)?;
-        let writable: Vec<_> = folders.iter().map(|f| !f.read_only).collect();
-        match writable_overlap(&lineages, &writable, exact.as_deref()) {
-            None => Ok(()),
-            Some((outer, inner)) => Err(SandboxError::BoundaryUnavailable(format!(
-                "folder {}: a writable folder must not contain another grant ({})",
-                mounts[outer].host_path,
-                inner.map_or("the exact files", |i| mounts[i].host_path.as_str())
-            ))),
+        files: &[SealMount],
+        authority: MountAuthority,
+    ) -> Result<EligibleFiles, SandboxError> {
+        if authority == MountAuthority::Scoped && files.iter().any(|m| !m.read_only) {
+            return Err(SandboxError::ScopeRefused(
+                "grant writable sealed mounts".into(),
+            ));
         }
+        let policy = self.folder_policy()?;
+        let admitted = files
+            .iter()
+            .map(|m| {
+                if m.kind != SealMountKind::File {
+                    return Err(SandboxError::InvalidRequest(format!(
+                        "{} is not an exact file grant",
+                        m.guest_path
+                    )));
+                }
+                let file = admit_host_file(&m.host_path, &policy, m.read_only)
+                    .map_err(|r| r.file_error(&m.host_path))?;
+                let kind = nix::sys::statfs::fstatfs(&file.pin)
+                    .map_err(boot_error)?
+                    .filesystem_type();
+                refuse_unstable(&format!("exact file {}", m.guest_path), kind)?;
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        EligibleFiles::host(files, authority, admitted).map_err(|e| match e {
+            MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
+            e => SandboxError::SourceRejected(e.to_string()),
+        })
     }
 
     /// F12 v2: one run with host folders (any mode, plain host paths) and

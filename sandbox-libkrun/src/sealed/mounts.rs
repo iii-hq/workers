@@ -65,6 +65,35 @@ pub(crate) enum MountError {
 }
 
 type Result<T> = std::result::Result<T, MountError>;
+
+/// Rev 3.2 and 3.3: file systems whose names or identities are not stable,
+/// by their `statfs` magic (`linux/magic.h`). vfat and msdos (both
+/// `MSDOS_SUPER_MAGIC`) and exFAT strip trailing dots and keep no stable inode
+/// numbers; cifs, smb, smb2, ntfs and ntfs3 alias names (8.3 short names,
+/// upcase tables); FUSE can do any of these. Fail closed.
+#[cfg(target_os = "linux")]
+const UNSTABLE: [(nix::sys::statfs::FsType, &str); 8] = {
+    use nix::sys::statfs::{FsType, MSDOS_SUPER_MAGIC};
+    [
+        (MSDOS_SUPER_MAGIC, "vfat/msdos"),
+        (FsType(0x2011_BAB0), "exfat"),
+        (FsType(0xFF53_4D42), "cifs"),
+        (FsType(0x517B), "smb"),
+        (FsType(0xFE53_4D42), "smb2"),
+        (FsType(0x5346_544E), "ntfs"),
+        (FsType(0x7366_746E), "ntfs3"),
+        (FsType(0x6573_5546), "fuse"),
+    ]
+};
+
+/// The name of `kind` when it is on the `UNSTABLE` list.
+#[cfg(target_os = "linux")]
+pub(crate) fn unstable_filesystem(kind: nix::sys::statfs::FsType) -> Option<&'static str> {
+    UNSTABLE
+        .iter()
+        .find(|(magic, _)| *magic == kind)
+        .map(|(_, name)| *name)
+}
 /// (Device, inode) from the open object, not a substitute for holding its fd.
 pub(crate) type ObjectIdentity = (u64, u64);
 
@@ -218,11 +247,24 @@ impl PinnedMountSet {
 }
 
 fn validate(mounts: &[SealMount], authority: MountAuthority) -> Result<()> {
+    check_paths(mounts, authority, true)
+}
+
+/// Rev 3.4: `validate` for host-admitted exact files. Their guest paths reach
+/// the guest in the private boot plan, so the kernel command line budget does
+/// not apply.
+#[cfg(target_os = "linux")]
+fn validate_private(mounts: &[SealMount], authority: MountAuthority) -> Result<()> {
+    check_paths(mounts, authority, false)
+}
+
+fn check_paths(mounts: &[SealMount], authority: MountAuthority, on_cmdline: bool) -> Result<()> {
     if authority == MountAuthority::Scoped && mounts.iter().any(|m| !m.read_only) {
         return Err(MountError::Scope);
     }
-    if worker_mounts_cmdline_bytes(mounts.iter().map(|m| m.guest_path.as_str()))
-        > CMDLINE_ENV_BUDGET - CMDLINE_PLUMBING_RESERVE
+    if on_cmdline
+        && worker_mounts_cmdline_bytes(mounts.iter().map(|m| m.guest_path.as_str()))
+            > CMDLINE_ENV_BUDGET - CMDLINE_PLUMBING_RESERVE
     {
         return Err(MountError::Invalid);
     }
