@@ -338,10 +338,7 @@ impl LaunchGrants {
         socket: std::os::unix::net::UnixDatagram,
         run: &SealRun,
         folders: &[crate::sealed::boot_plan::FolderSlot],
-        exact: Option<(
-            &[crate::sealed::boot_plan::ExactSlot],
-            &handoff::exact::Channels,
-        )>,
+        exact: Option<(&[crate::sealed::boot_plan::ExactSlot], &ExactChannels)>,
     ) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if self.tree.is_some() || exact.is_some() {
@@ -359,6 +356,12 @@ impl LaunchGrants {
         handoff::send_mounts(socket, &self.pins)
     }
 }
+
+#[cfg(target_os = "linux")]
+use handoff::exact::Channels as ExactChannels;
+/// No exact-file channels off Linux: `send` always gets `None`.
+#[cfg(not(target_os = "linux"))]
+type ExactChannels = std::convert::Infallible;
 
 impl WorkerVms {
     pub(crate) async fn start_sealed(
