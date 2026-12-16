@@ -89,7 +89,7 @@ class StrictLimitsTests(unittest.TestCase):
         stop = self.strict.split("**Budget stop.**", 1)[1].split("\n", 1)[0]
         self.assertIn("A start refused because `<O>` `is spent`", stop)
         self.assertIn("starts `run budget exceeded`", stop)
-        self.assertIn("start nothing more for the goal and never send that start again, whatever the rule on refused "
+        self.assertIn("start nothing more for the goal, do none of its open work yourself, and never send that start again, whatever the rule on refused "
                       "starts says", stop)
         # Room held by calls in flight comes back when they end (the worker's refusal: `…tokens used, 400 reserved`).
         self.assertIn("Except: an `is spent` refusal that also names an amount `reserved`, with a run of the goal live, is "

@@ -2130,10 +2130,10 @@ class ProfileContractTests(unittest.TestCase):
         # A hard budget stopped a node after 8 files and `git worktree remove --force` lost them (MOT-6188).
         for cut in self.annex.split("worktree remove --force")[1:]:
             self.assertTrue(cut.startswith((" <W>`", ' \\"$W\\""]')), f"by force only W, or a worktree just found clean: {cut[:60]}")
-        calls = [json.loads(c) for c in re.findall(
+        calls = [json.loads(c.replace("<paths>", '"a","b"')) for c in re.findall(
             r'`shell::exec (\{"command":"sh","args":\["-c","[^`]*wip: unfinished[^`]*\})`', self.annex)]
-        self.assertEqual(len(calls), 2)
-        undo, remove = calls  # Step C comes before Step D
+        self.assertEqual(len(calls), 3)
+        undo, remove, keep = calls  # Steps C, D and E
         self.assertEqual(remove["env"], {"W": "<W_K>"})
         bare = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 
@@ -2172,7 +2172,9 @@ class ProfileContractTests(unittest.TestCase):
                     done = sh(remove, root, W=str(tree))
                     if case == "no identity":  # nothing could be committed: the folder and its files stay
                         self.assertNotEqual(done.returncode, 0)
-                        self.assertEqual((tree / "b").read_text(), "created")
+                        self.assertNotEqual(sh(keep, tree, B="solo", R="ticket").returncode, 0)
+                        self.assertEqual(git(root, "branch", "--list", "solo"), "")
+                        self.assertEqual(((tree / "a").read_text(), (tree / "b").read_text()), ("new", "created"))
                         continue
                     self.assertEqual((done.returncode, tree.exists()), (0, False), done.stderr)
                     self.assertEqual(git(root, "log", "--format=%s", "main..ticket"),
@@ -2183,6 +2185,12 @@ class ProfileContractTests(unittest.TestCase):
                     self.assertEqual(git(root, "log", "--format=%s", "main..ticket"), "")
                     if case == "unfinished":
                         self.assertEqual(((tree / "a").read_text(), (tree / "b").read_text()), ("new", "created"))
+                        # A ticket that runs alone works in the run's worktree: its paths go to its branch, no other does.
+                        (tree / "c").write_text("not the card's")
+                        self.assertEqual(sh(keep, tree, B="solo", R="ticket").returncode, 0)
+                        self.assertEqual(git(tree, "status", "--porcelain", "-b"), "## ticket\n?? c\n")
+                        self.assertEqual(git(root, "log", "--format=%s", "ticket..solo"), "wip: unfinished\n")
+                        self.assertEqual((git(root, "show", "solo:a"), git(root, "show", "solo:b")), ("new", "created"))
 
     def test_auto_mode_is_approve_off_and_takes_no_outside_effect(self):
         # One name in four places: the arg, the composer pick, the brief's option and the paragraph that bounds it.
