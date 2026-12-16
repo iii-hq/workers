@@ -33,6 +33,17 @@ impl Duplex {
 fn reply(phase: u8, id: &str) -> Vec<u8> {
     [&[phase][..], id.as_bytes()].concat()
 }
+/// A plan on the wire: the header record, then one record per row.
+fn wire(version: &str, id: &str, rows: &[serde_json::Value]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let header = serde_json::to_vec(&(version, id, rows.len() as u32)).unwrap();
+    record(&mut out, header, HEADER_MAX).unwrap();
+    for row in rows {
+        out.extend((serde_json::to_vec(row).unwrap().len() as u32).to_be_bytes());
+        out.extend(serde_json::to_vec(row).unwrap());
+    }
+    out
+}
 fn slot(tag: &str, path: &str, file: bool) -> MountSpec {
     MountSpec {
         tag: tag.into(),
@@ -113,22 +124,49 @@ fn host_requires_both_confirmations_and_never_retries() {
 
 #[test]
 fn bounded_length_strict_tuple_shape_and_expected_id() {
+    let row = |r| wire(VERSION, ID, &[r]);
+    let header_of = |json: &str| {
+        [
+            (json.len() as u32).to_be_bytes().as_slice(),
+            json.as_bytes(),
+        ]
+        .concat()
+    };
     for raw in [
         vec![],
         vec![0; 4],
         u32::MAX.to_be_bytes().to_vec(),
         vec![0, 0, 0, 2, b'['],
+        // A header above its bound, or a row above its bound.
+        ((HEADER_MAX + 1) as u32).to_be_bytes().to_vec(),
+        [
+            header_of(&format!(r#"["{VERSION}","{ID}",1]"#)),
+            ((ROW_MAX + 1) as u32).to_be_bytes().to_vec(),
+        ]
+        .concat(),
+        // Fewer rows than the header states, or an empty row record.
+        header_of(&format!(r#"["{VERSION}","{ID}",1]"#)),
+        [header_of(&format!(r#"["{VERSION}","{ID}",1]"#)), vec![0; 4]].concat(),
+        // The row count is a number, the header a 3-tuple.
+        header_of(&format!(r#"["{VERSION}","{ID}","1"]"#)),
+        header_of(&format!(r#"["{VERSION}","{ID}",-1]"#)),
+        header_of(&format!(r#"["{VERSION}","{ID}"]"#)),
+        header_of(&format!(r#"["{VERSION}","{ID}",0,0]"#)),
+        // Row shapes.
+        row(serde_json::json!(["slot", "/data", 0, true, null])),
+        row(serde_json::json!(["slot", "/data", false, true, null, 1])),
+        row(serde_json::json!([
+            "slot",
+            "/data/../data",
+            false,
+            true,
+            null
+        ])),
     ] {
-        assert!(GuestGate::receive(Duplex::new(raw), ID).is_err());
-    }
-    for rows in [
-        serde_json::json!([["slot", "/data", 0, true]]),
-        serde_json::json!([["slot", "/data", false, true, null, 1]]),
-        serde_json::json!([["slot", "/data/../data", false, true]]),
-    ] {
-        let frame = serde_json::to_vec(&(VERSION, ID, rows)).unwrap();
-        let wire = [(frame.len() as u32).to_be_bytes().as_slice(), &frame].concat();
-        assert!(GuestGate::receive(Duplex::new(wire), ID).is_err());
+        assert!(
+            GuestGate::receive(Duplex::new(raw.clone()), ID).is_err(),
+            "{raw:?}"
+        );
     }
     let mut host = Duplex::new(reply(b'I', ID));
     drop(HostGate::install(&mut host, ID, &[]).unwrap());
@@ -136,12 +174,11 @@ fn bounded_length_strict_tuple_shape_and_expected_id() {
 }
 
 #[test]
-fn rejects_duplicate_overlapping_and_excess_slots_before_writing() {
+fn rejects_duplicate_and_overlapping_slots_before_writing() {
     let one = slot("s0", "/data", false);
     for slots in [
         vec![one.clone(), slot("s0", "/other", true)],
         vec![one.clone(), slot("s1", "/data/file", true)],
-        vec![one; MAX_SLOTS + 1],
     ] {
         let mut host = Duplex::default();
         assert!(HostGate::install(&mut host, ID, &slots).is_err());
@@ -157,49 +194,55 @@ fn entry(tag: &str, path: &str, file: bool, i: u32) -> MountSpec {
         ..slot(tag, path, file)
     }
 }
-/// The widest legal plan: every folder, every exact file and the snapshot,
-/// each with a destination near the 4 KiB bound.
-fn widest() -> Vec<MountSpec> {
-    let long = |kind: &str, i: usize| {
-        let mut path = format!("/{kind}{i}");
-        while path.len() + 256 < 4096 {
-            path.push('/');
-            path.push_str(&"d".repeat(255));
-        }
-        path
-    };
-    let folders = (0..MAX_FOLDERS).map(|j| entry(FOLDERS_TAG, &long("f", j), false, j as u32));
-    let files = (0..MAX_EXACT_FILES).map(|i| entry(FILES_TAG, &long("x", i), true, i as u32));
-    folders
+/// A plan with no fixed cap: 50 000 exact files and 300 folders beside the
+/// snapshot. The guest reads it row by row.
+#[test]
+fn a_plan_of_50k_rows_round_trips() {
+    let folders = (0..300).map(|j| entry(FOLDERS_TAG, &format!("/n/{j}"), false, j));
+    let files = (0..50_000).map(|i| entry(FILES_TAG, &format!("/f/{i}"), true, i));
+    let slots: Vec<_> = folders
         .chain(files)
         .chain([MountSpec::source_snapshot()])
-        .collect()
-}
-
-#[test]
-fn the_widest_plan_round_trips_within_the_plan_bound() {
-    let slots = widest();
-    assert_eq!(slots.len(), MAX_SLOTS);
-    assert_eq!(MAX_SLOTS, 1057);
+        .collect();
     let mut host = Duplex::new(reply(b'I', ID));
     drop(HostGate::install(&mut host, ID, &slots).unwrap());
-    let n = u32::from_be_bytes(host.sent[..4].try_into().unwrap()) as usize;
-    assert!(n > 3 * 1024 * 1024 && n <= MAX_PLAN, "{n}");
-    assert_eq!(MAX_PLAN, 8 * 1024 * 1024);
     let gate = GuestGate::receive(Duplex::new(host.sent), ID).unwrap();
     assert_eq!(gate.mounts(), slots);
-    // One slot more, or a frame above the bound, is refused before writing.
-    let mut more = slots.clone();
-    more.push(entry(FILES_TAG, "/one-more", true, MAX_EXACT_FILES as u32));
+}
+
+/// The widest row: a destination of PATH_MAX - 1 bytes that JSON escapes
+/// to about twice its size still fits the derived row bound.
+#[test]
+fn the_widest_row_fits_its_derived_bound() {
+    let mut path = String::new();
+    while path.len() + 256 < PATH_MAX {
+        path.push('/');
+        path.push_str(&"\"".repeat(255));
+    }
+    path.push('/');
+    path.push_str(&"\\".repeat(PATH_MAX - 1 - path.len()));
+    assert_eq!(path.len(), PATH_MAX - 1);
+    let slots = [entry(FILES_TAG, &path, true, u32::MAX - 1)];
+    let row = serde_json::to_vec(&(FILES_TAG, &path, true, true, Some(u32::MAX))).unwrap();
+    assert!(
+        row.len() > 2 * (PATH_MAX - 1) && row.len() <= ROW_MAX,
+        "{}",
+        row.len()
+    );
+    // Entry u32::MAX - 1 is out of order here; the bound is what this tests.
+    assert!(validate(&slots).is_err());
+    let rows = [serde_json::json!([FILES_TAG, path, true, true, 0])];
+    let gate = GuestGate::receive(Duplex::new(wire(VERSION, ID, &rows)), ID).unwrap();
+    assert_eq!(gate.mounts()[0].guest_path, path);
+    // One destination byte more is refused by the host before writing.
     let mut host = Duplex::default();
-    assert!(HostGate::install(&mut host, ID, &more).is_err());
+    let longer = entry(FILES_TAG, &format!("{path}x"), true, 0);
+    assert!(HostGate::install(&mut host, ID, &[longer]).is_err());
     assert!(host.sent.is_empty());
-    let header = ((MAX_PLAN + 1) as u32).to_be_bytes();
-    assert!(GuestGate::receive(Duplex::new(header.to_vec()), ID).is_err());
 }
 
 #[test]
-fn the_plan_is_version_two_with_an_entry_column() {
+fn the_plan_is_version_three_a_header_then_one_record_per_row() {
     let slots = [
         entry(FOLDERS_TAG, "/notas/0", false, 0),
         entry(FILES_TAG, "/data/a", true, 0),
@@ -207,42 +250,38 @@ fn the_plan_is_version_two_with_an_entry_column() {
     ];
     let mut host = Duplex::new(reply(b'I', ID));
     drop(HostGate::install(&mut host, ID, &slots).unwrap());
-    let plan: serde_json::Value = serde_json::from_slice(&host.sent[4..]).unwrap();
-    assert_eq!(
-        plan,
-        serde_json::json!([
-            "iii.seal/2",
-            ID,
-            [
-                ["folders", "/notas/0", false, true, 0],
-                ["files", "/data/a", true, true, 0],
-                ["workspace", "/mnt/host-src", false, true, null],
-            ]
-        ])
-    );
-    // A version 1 plan, or a row without its entry, is not this protocol.
+    let rows = [
+        serde_json::json!(["folders", "/notas/0", false, true, 0]),
+        serde_json::json!(["files", "/data/a", true, true, 0]),
+        serde_json::json!(["workspace", "/mnt/host-src", false, true, null]),
+    ];
+    assert_eq!(host.sent, wire("iii.seal/3", ID, &rows));
+    // An older version, or a row without its entry, is not this protocol.
     for (version, row) in [
         (
-            "iii.seal/1",
+            "iii.seal/2",
             serde_json::json!(["files", "/data/a", true, true, 0]),
         ),
         (
-            "iii.seal/2",
+            "iii.seal/3",
             serde_json::json!(["files", "/data/a", true, true]),
         ),
         (
-            "iii.seal/2",
+            "iii.seal/3",
             serde_json::json!(["files", "/data/a", true, true, -1]),
         ),
         (
-            "iii.seal/2",
+            "iii.seal/3",
             serde_json::json!(["files", "/data/a", true, true, "0"]),
         ),
     ] {
-        let frame = serde_json::to_vec(&(version, ID, [row])).unwrap();
-        let wire = [(frame.len() as u32).to_be_bytes().as_slice(), &frame].concat();
-        assert!(GuestGate::receive(Duplex::new(wire), ID).is_err());
+        let plan = wire(version, ID, &[row]);
+        assert!(GuestGate::receive(Duplex::new(plan), ID).is_err());
     }
+    // The same plan as one JSON frame (version 2) is refused.
+    let frame = serde_json::to_vec(&("iii.seal/2", ID, &rows)).unwrap();
+    let old = [(frame.len() as u32).to_be_bytes().as_slice(), &frame].concat();
+    assert!(GuestGate::receive(Duplex::new(old), ID).is_err());
 }
 
 #[test]

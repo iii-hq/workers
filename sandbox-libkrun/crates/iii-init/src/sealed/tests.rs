@@ -229,7 +229,7 @@ fn virtio_zero_is_transient_only_before_the_first_plan_byte() {
             Ok(())
         }
     }
-    let plan = format!(r#"["iii.seal/2","{ID}",[]]"#);
+    let plan = format!(r#"["iii.seal/3","{ID}",0]"#);
     let header = (plan.len() as u32).to_be_bytes();
     let stream = |chunks, duration| Deadline {
         file: Script(chunks),
