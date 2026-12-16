@@ -356,7 +356,8 @@ fn parse_sitemap(text: &str) -> Option<Sitemap> {
 fn parse_entries(text: &str) -> Option<Sitemap> {
     // The parser refuses `<?xml` after whitespace, even with recovery.
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    if text.contains("<!ENTITY") {
+    // Declarations that make a small text expand to gigabytes.
+    if text.contains("<!ENTITY") || text.contains("<!ATTLIST") {
         return None;
     }
     // With no `<!ENTITY` an entity is one character, so `&amp;` needs no count limit.
@@ -1074,6 +1075,13 @@ mod tests {
             panic!("not a sitemap")
         };
         assert!(locs.len() > 50_000, "{}", locs.len());
+    }
+
+    #[test]
+    fn parse_sitemap_refuses_default_attributes() {
+        // The parser would add them to every element: 4 MiB of `<a/>` took 4.8 GB.
+        let text = r#"<!DOCTYPE urlset [<!ATTLIST a b CDATA "">]><urlset><a/></urlset>"#;
+        assert_eq!(parse_sitemap(text), None);
     }
 
     #[test]
