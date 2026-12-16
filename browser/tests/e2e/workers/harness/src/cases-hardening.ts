@@ -523,11 +523,13 @@ export const HARDENING_CASES: TestCase[] = [
       // The /idn page links to the punycode host; the unicode allow-list only
       // admits it if both sides normalize to xn--mnchen-3ya.example. Admitted
       // means crawled (and failing DNS = an error item); filtered means the
-      // frontier never grows.
+      // frontier never grows. With robots.txt on, a failed DNS lookup would
+      // skip the link instead.
       const strict = await call('browser::crawl', {
         url: `${origin}/idn`,
         fetcher: 'http',
         allowed_domains: ['münchen.example'],
+        ignore_robots: true,
         max_pages: 5,
         max_depth: 1,
         concurrency: 1,
