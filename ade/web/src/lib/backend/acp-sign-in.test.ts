@@ -68,6 +68,7 @@ describe('the sign-in functions', () => {
       code: 'ABCD-EFGH',
       cols: null,
       rows: null,
+      owner: null,
       output: null,
     })
   })
@@ -96,6 +97,7 @@ describe('the sign-in functions', () => {
       code: null,
       cols: null,
       rows: null,
+      owner: null,
       output: null,
     })
   })
@@ -109,10 +111,16 @@ describe('the sign-in functions', () => {
       other_ways: true,
       cols: 100,
       rows: 30,
+      owner: 'w1',
       secret: { output: btoa('h\xe9\x1b[0m'), output_start: 7 },
     })
     const state = await acpSignInStatus('s1', 3)
-    expect(state).toMatchObject({ state: 'terminal', cols: 100, rows: 30 })
+    expect(state).toMatchObject({
+      state: 'terminal',
+      cols: 100,
+      rows: 30,
+      owner: 'w1',
+    })
     expect(state.output?.start).toBe(7)
     expect([...(state.output?.bytes ?? [])]).toEqual([
       0x68, 0xe9, 0x1b, 0x5b, 0x30, 0x6d,
@@ -142,6 +150,7 @@ describe('the sign-in functions', () => {
     await sendAcpSignInInput('s1', { data: 'a\r' })
     await sendAcpSignInInput('s1', { cols: 100, rows: 30 })
     await sendAcpSignInInput('s1', { data: 'b', cols: 90, rows: 20 })
+    await sendAcpSignInInput('s1', { owner: 'w1' })
     const short = { timeoutMs: 5_000 }
     expect(call.mock.calls).toEqual([
       ['acp-client::sign_in::input', { id: 's1', secret_data: 'a\r' }, short],
@@ -151,6 +160,7 @@ describe('the sign-in functions', () => {
         { id: 's1', secret_data: 'b', cols: 90, rows: 20 },
         short,
       ],
+      ['acp-client::sign_in::input', { id: 's1', owner: 'w1' }, short],
     ])
   })
 

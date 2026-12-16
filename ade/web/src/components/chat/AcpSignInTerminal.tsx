@@ -17,8 +17,8 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 export interface TerminalReader {
   /** The position after the last byte shown. */
   offset(): number
-  /** With the size its answer had. */
-  take(output: AcpTerminalOutput, cols: number, rows: number): void
+  /** With the size and owner its answer had. */
+  take(output: AcpTerminalOutput, grid: Grid): void
 }
 
 /**
@@ -27,14 +27,8 @@ export interface TerminalReader {
  */
 const SLICE = 16_384
 
-/** One palette, dark, whatever the theme: a command paints for a dark terminal. */
-const THEME = {
-  background: '#1a1b1e',
-  foreground: '#e6e6e6',
-  cursor: '#e6e6e6',
-}
-
 type Size = { cols: number; rows: number }
+type Grid = Size & { owner: string | null }
 
 const same = (a: Size | null | undefined, b: Size) =>
   a?.cols === b.cols && a?.rows === b.rows
@@ -50,8 +44,9 @@ const ANSWER =
 
 /**
  * The terminal of a sign-in's command, in the sign-in window. It draws at
- * the worker's size and sends its own only when its device should set it;
- * it types through one `input` call at a time and never opens a link
+ * the worker's size. The window that owns the terminal sets the size and
+ * answers the program's queries; a window takes it when the person comes to
+ * it. It types through one `input` call at a time and never opens a link
  * without a tap on the row it shows under the terminal.
  */
 export default function AcpSignInTerminal({
@@ -61,6 +56,7 @@ export default function AcpSignInTerminal({
   rows,
   live,
   first,
+  owner,
   onReader,
   onLeave,
 }: {
@@ -69,10 +65,12 @@ export default function AcpSignInTerminal({
   name: string
   cols: number
   rows: number
-  /** False once the command ended: nothing is typed any more. */
+  /** False once the command ended: nothing is sent any more. */
   live: boolean
-  /** This window saw the sign-in begin, so it answers the program from the start. */
+  /** This window saw the sign-in begin, so it answers the program until a window owns the terminal. */
   first: boolean
+  /** The window that owns the terminal, as the worker last said. */
+  owner: string | null
   onReader: (reader: TerminalReader | null) => void
   /** F6: the focus leaves the terminal. */
   onLeave: () => void
@@ -80,10 +78,10 @@ export default function AcpSignInTerminal({
   const box = useRef<HTMLDivElement>(null)
   const term = useRef<Terminal | null>(null)
   const type = useRef<(data: string) => void>(() => {})
-  const resize = useRef<(size: Size) => void>(() => {})
+  const sync = useRef<(grid: Grid) => void>(() => {})
   /** Read by the handlers xterm keeps, which outlive a render. */
-  const now = useRef({ cols, rows, live, onLeave, onReader })
-  now.current = { cols, rows, live, onLeave, onReader }
+  const now = useRef({ cols, rows, live, first, owner, onLeave, onReader })
+  now.current = { cols, rows, live, first, owner, onLeave, onReader }
   const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
   const [link, setLink] = useState<URL | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -94,13 +92,19 @@ export default function AcpSignInTerminal({
     const el = box.current
     if (!el) return
     const showLink = (_event: MouseEvent, uri: string) => setLink(webLink(uri))
+    // xterm paints on its own: it gets the colours and size of the box's tokens.
+    const style = getComputedStyle(el)
     const t = new Terminal({
       cols: now.current.cols,
       rows: now.current.rows,
       screenReaderMode: true,
-      fontSize: 12,
+      fontSize: Number.parseFloat(style.fontSize),
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: THEME,
+      theme: {
+        background: style.backgroundColor,
+        foreground: style.color,
+        cursor: style.color,
+      },
       scrollback: 2_000,
       disableStdin: !now.current.live,
       linkHandler: { activate: showLink },
@@ -110,35 +114,27 @@ export default function AcpSignInTerminal({
     t.loadAddon(new WebLinksAddon(showLink))
     t.open(el)
     term.current = t
-    // xterm's live region is assertive and speaks wherever the focus is: a
-    // spinner redrawn with \r would talk over the window without end.
+    // xterm's live region speaks wherever the focus is: a spinner redrawn
+    // with \r would talk over the window without end.
     const region = el.querySelector('.live-region')
     region?.setAttribute('aria-live', 'off')
 
+    /** This window, as the worker's `owner` names it. */
+    const me = crypto.randomUUID()
     let offset = 0
     let sending = false
     let typed = ''
     let size: Size | null = null
-    /** This window sets the size: the person opened it, or came to it, last. */
-    let owner = true
-    /** It answers the program's queries: from when the others know its size. */
-    let answers = first
+    /** The next input takes the terminal for this window. */
+    let taking = false
+    let owner = now.current.owner
+    const mine = () => owner === me
+    /** The last size this window sent, until the worker shows it. */
+    let asked: Size | null = null
     /** The next output is from before this window opened. */
-    let kept = !first
+    let kept = !now.current.first
     /** Writes of kept output that xterm has not parsed yet. */
     let quiet = 0
-    /** The sizes this window sent that the worker has not shown yet, oldest first. */
-    const sent: Size[] = []
-
-    const entered = () => {
-      owner = answers = true
-      if (!region) return
-      region.textContent = ''
-      region.setAttribute('aria-live', 'assertive')
-    }
-    const left = () => region?.setAttribute('aria-live', 'off')
-    el.addEventListener('focusin', entered)
-    el.addEventListener('focusout', left)
 
     const want = (): Size | null => {
       const p = fit.proposeDimensions()
@@ -147,61 +143,82 @@ export default function AcpSignInTerminal({
         : null
     }
     const pump = () => {
-      if (sending || (!typed && !size)) return
+      if (sending || !now.current.live) return
+      if (mine()) taking = false
+      if (!typed && !size && !taking) return
       let n = Math.min(typed.length, SLICE)
       const last = typed.charCodeAt(n - 1)
       if (n < typed.length && last >= 0xd800 && last <= 0xdbff) n--
       const data = typed.slice(0, n)
       typed = typed.slice(n)
-      const input = { ...(data ? { data } : {}), ...size }
+      const sized = size
+      const input = {
+        ...(data ? { data } : {}),
+        ...sized,
+        ...(taking ? { owner: me } : {}),
+      }
       size = null
+      taking = false
       sending = true
-      // A failed call is not sent again: it may have arrived.
+      // A failed call is not sent again: what it typed may have arrived.
+      // Its size goes with the next one.
       void sendAcpSignInInput(id, input)
-        .catch(() => undefined)
+        .catch(() => {
+          if (sized && same(asked, sized)) asked = null
+        })
         .finally(() => {
           sending = false
           pump()
         })
     }
-    /** This window's size, when the worker has another and it was not sent yet. */
-    const wanted = (): Size | null => {
+    /** This window's size, when the worker has another and it was not asked for yet. */
+    const ask = () => {
       const w = want()
-      return w && !same(w, t) && !same(sent.at(-1), w) ? w : null
+      if (w && !same(w, t) && !same(asked, w)) size = asked = w
+    }
+    /** The person came to this window: it takes the terminal. */
+    const claim = () => {
+      if (!mine()) taking = true
+      ask()
+      pump()
     }
     type.current = (data) => {
-      const w = wanted()
-      if (w) {
-        size = w
-        sent.push(w)
-      }
-      owner = answers = true
       typed += data
-      pump()
+      claim()
     }
     const boxChanged = () => {
-      const w = wanted()
-      if (!owner || !w) return
-      size = w
-      sent.push(w)
+      if (!mine()) return
+      ask()
       pump()
     }
-    /** The worker's size; another device set it if it is not the one we sent. */
-    resize.current = (s: Size) => {
-      if (t.cols === s.cols && t.rows === s.rows) return
-      t.resize(s.cols, s.rows)
-      // The worker takes sizes in the order sent: the ones before s are done.
-      const i = sent.findIndex((m) => same(m, s))
-      if (i >= 0) {
-        sent.splice(0, i + 1)
-        answers = true
-        // The box may have changed back meanwhile, to the size xterm had.
-        boxChanged()
-        return
+    /** The worker's size and owner. */
+    sync.current = (grid) => {
+      if (!same(t, grid)) t.resize(grid.cols, grid.rows)
+      if (same(asked, grid)) asked = null
+      if (grid.owner !== owner) {
+        owner = grid.owner
+        // The other window sets the size now.
+        if (!mine()) asked = null
       }
-      owner = answers = false
-      sent.length = 0
+      // It became the owner, or its box differs from what the worker has.
+      if (mine()) ask()
+      pump()
     }
+
+    const entered = () => {
+      claim()
+      if (!region) return
+      region.textContent = ''
+      // Polite: an assertive region cuts off what a spinner sits under.
+      region.setAttribute('aria-live', 'polite')
+    }
+    const left = () => region?.setAttribute('aria-live', 'off')
+    const visible = () => {
+      if (document.visibilityState === 'visible') claim()
+    }
+    el.addEventListener('focusin', entered)
+    el.addEventListener('focusout', left)
+    document.addEventListener('visibilitychange', visible)
 
     t.attachCustomKeyEventHandler((e) => {
       if (e.key === 'F6') {
@@ -215,27 +232,29 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    // Only the window the person came to last answers queries, and not for old
-    // output: else every window types its answers. A modified F3 in another
-    // window is lost with them.
+    // Only the owner answers queries (before there is one, the window that saw
+    // the sign-in begin), and not for old output: else every window types its
+    // answers. A modified F3 in another window is lost with them.
+    const answers = () => (owner ? mine() : now.current.first)
     const data = t.onData((d) => {
-      if (!ANSWER.test(d) || (answers && !quiet)) type.current(d)
+      if (!ANSWER.test(d) || (answers() && !quiet)) type.current(d)
     })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)
-    boxChanged()
+    claim()
 
     now.current.onReader({
       offset: () => offset,
-      take(output, c, r) {
-        // xterm parses a write later: a repaint must land in the new grid.
-        resize.current({ cols: c, rows: r })
+      take(output, grid) {
         const end = output.start + output.bytes.length
         const gap = output.start > offset
         const old = gap || kept
         kept = false
+        // Output was dropped: ask the program to repaint, with no claim.
+        if (gap) size ??= { cols: grid.cols, rows: grid.rows }
+        // xterm parses a write later: a repaint must land in the new grid.
+        sync.current(grid)
         if (end <= offset) return
-        // Output was dropped: start clean and ask the program to repaint.
         if (gap) t.reset()
         if (old) quiet++
         t.write(
@@ -244,10 +263,6 @@ export default function AcpSignInTerminal({
             if (old) quiet--
           },
         )
-        if (gap) {
-          size ??= { cols: c, rows: r }
-          pump()
-        }
         offset = end
       },
     })
@@ -256,16 +271,20 @@ export default function AcpSignInTerminal({
       observer.disconnect()
       el.removeEventListener('focusin', entered)
       el.removeEventListener('focusout', left)
+      document.removeEventListener('visibilitychange', visible)
       data.dispose()
       t.dispose()
       term.current = null
       type.current = () => {}
-      resize.current = () => {}
+      sync.current = () => {}
     }
   }, [])
 
   // Before the next answer can come: a late one would put an older size back.
-  useLayoutEffect(() => resize.current({ cols, rows }), [cols, rows])
+  useLayoutEffect(
+    () => sync.current({ cols, rows, owner }),
+    [cols, rows, owner],
+  )
 
   useEffect(() => {
     if (term.current) term.current.options.disableStdin = !live
@@ -294,7 +313,7 @@ export default function AcpSignInTerminal({
         aria-label={W.terminalLabel(name)}
         // tracking-normal: xterm measures its letters with the body's negative
         // letter-spacing and cuts the last column of a full row.
-        className="min-h-24 flex-1 overflow-auto rounded-md tracking-normal contain-size"
+        className="min-h-24 flex-1 overflow-auto rounded-md bg-terminal text-xs tracking-normal text-terminal-ink contain-size"
       />
       {link ? (
         <div className="flex flex-col gap-2 rounded-md border border-edge bg-panel-raised p-3">

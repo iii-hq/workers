@@ -75,21 +75,19 @@ vi.mock('@xterm/addon-fit', () => ({ FitAddon: xterm.FakeFit }))
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: xterm.FakeWebLinks }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
+type Input = { data?: string; cols?: number; rows?: number; owner?: string }
 /** The input calls in flight, answered by the test. */
 const sent = vi.hoisted(() => ({
   calls: [] as {
     id: string
-    input: { data?: string; cols?: number; rows?: number }
+    input: Input
     resolve: () => void
     reject: (e: unknown) => void
   }[],
 }))
 vi.mock('@/lib/backend/acp-sign-in', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/backend/acp-sign-in')>()),
-  sendAcpSignInInput: (
-    id: string,
-    input: { data?: string; cols?: number; rows?: number },
-  ) =>
+  sendAcpSignInInput: (id: string, input: Input) =>
     new Promise<void>((resolve, reject) =>
       sent.calls.push({ id, input, resolve, reject }),
     ),
@@ -143,6 +141,11 @@ beforeEach(() => {
   committed = null
   xterm.fit.proposal = { cols: 80, rows: 24 }
   xterm.links.handler = null
+  // Each window is w1, w2, … in the order it opens.
+  let ids = 0
+  vi.spyOn(crypto, 'randomUUID').mockImplementation(
+    () => `w${++ids}` as ReturnType<typeof crypto.randomUUID>,
+  )
 })
 
 afterEach(() => {
@@ -150,6 +153,7 @@ afterEach(() => {
   root = null
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   copy.mockClear()
 })
 
@@ -168,6 +172,8 @@ async function render(over: Partial<Props> = {}) {
     rows: 24,
     live: true,
     first: false,
+    // The worker names this window: it opened before.
+    owner: 'w1',
     onReader: (r) => {
       reader = r
       readers.push(r)
@@ -181,6 +187,7 @@ async function render(over: Partial<Props> = {}) {
     act(async () => root?.render(<Window {...props} {...next} />))
 }
 
+const box = () => document.body.querySelector('[role="group"]') as HTMLElement
 const term = () => {
   const t = xterm.FakeTerminal.last
   if (!t) throw new Error('no terminal')
@@ -188,8 +195,16 @@ const term = () => {
 }
 const bytes = (start: number, end: number) =>
   Uint8Array.from({ length: end - start }, (_, i) => start + i)
-const take = (start: number, end: number, cols = 80, rows = 24) =>
-  act(() => reader?.take({ start, bytes: bytes(start, end) }, cols, rows))
+const take = (
+  start: number,
+  end: number,
+  cols = 80,
+  rows = 24,
+  owner: string | null = 'w1',
+) =>
+  act(() =>
+    reader?.take({ start, bytes: bytes(start, end) }, { cols, rows, owner }),
+  )
 const type = (data: string) => act(() => term().data?.(data))
 const inputs = () => sent.calls.map((c) => c.input)
 /** Answer the newest input call. */
@@ -227,11 +242,20 @@ describe('the sign-in terminal', () => {
   it('a_gap_resets_and_asks_for_a_repaint', async () => {
     await render()
     await take(0, 3)
-    await take(10, 12, 90, 20)
-    expect(term().log).toEqual(['write', 'resize 90x20', 'reset', 'write'])
+    await take(10, 12)
+    expect(term().log).toEqual(['write', 'reset', 'write'])
     expect(term().written.at(-1)).toEqual([10, 11])
     expect(reader?.offset()).toBe(12)
-    expect(inputs()).toEqual([{ cols: 90, rows: 20 }])
+    expect(inputs()).toEqual([{ cols: 80, rows: 24 }])
+  })
+
+  // A window that only watches must not take the terminal.
+  it('a repaint after a gap takes nothing', async () => {
+    await render({ owner: 'w9' })
+    await answerInput()
+    await take(0, 3, 80, 24, 'w9')
+    await take(10, 12, 80, 24, 'w9')
+    expect(inputs()).toEqual([{ owner: 'w1' }, { cols: 80, rows: 24 }])
   })
 
   it('what_is_typed_meanwhile_goes_in_one_next_call', async () => {
@@ -277,16 +301,83 @@ describe('the sign-in terminal', () => {
     },
   )
 
-  it('sends no size once another device set one, until the person types', async () => {
+  it.each([
+    [
+      { cols: 100, rows: 30 },
+      { owner: 'w1', cols: 100, rows: 30 },
+    ],
+    // Two windows of one size: else both answer the program.
+    [{ cols: 80, rows: 24 }, { owner: 'w1' }],
+  ])('takes the terminal when it opens on a box of %o', async (box, input) => {
+    xterm.fit.proposal = box
+    await render({ owner: 'w9' })
+    expect(inputs()).toEqual([input])
+  })
+
+  it('sends no size once another window took the terminal, until the person types', async () => {
     xterm.fit.proposal = { cols: 100, rows: 30 }
     const update = await render({ first: true })
     await answerInput()
     await update({ cols: 100, rows: 30 })
-    await update({ cols: 46, rows: 24 })
+    await update({ cols: 46, rows: 24, owner: 'w2' })
     await act(async () => resized?.())
     expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
     await type('a')
+    expect(inputs().at(-1)).toEqual({
+      data: 'a',
+      cols: 100,
+      rows: 30,
+      owner: 'w1',
+    })
+  })
+
+  // Back from a phone, the desktop has its grid again without a key.
+  it.each([
+    ['focus', () => box().dispatchEvent(new FocusEvent('focusin'))],
+    [
+      'the page that becomes visible',
+      () => {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        document.dispatchEvent(new Event('visibilitychange'))
+      },
+    ],
+  ])('%s takes the terminal back with its size', async (_, come) => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    const update = await render()
+    await answerInput()
+    await update({ cols: 46, rows: 24, owner: 'w2' })
+    await act(async () => come())
+    expect(inputs()).toEqual([
+      { cols: 100, rows: 30 },
+      { owner: 'w1', cols: 100, rows: 30 },
+    ])
+  })
+
+  it('a stale state that still names the other owner does not cancel its claim', async () => {
+    await render({ owner: 'w9' })
+    await type('x')
+    await take(0, 3, 80, 24, 'w9')
+    await answerInput()
+    expect(inputs()).toEqual([{ owner: 'w1' }, { data: 'x', owner: 'w1' }])
+  })
+
+  // What is typed is never sent again: it may have arrived.
+  it('sends a failed size again with the next key, not by itself', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    await render()
+    await act(async () => sent.calls[0].reject(new Error('timeout')))
+    expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
+    await type('a')
     expect(inputs().at(-1)).toEqual({ data: 'a', cols: 100, rows: 30 })
+  })
+
+  it('sends nothing once the command ended', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    await render({ live: false, owner: 'w9' })
+    await act(async () => box().dispatchEvent(new FocusEvent('focusin')))
+    await take(0, 3, 80, 24, 'w9')
+    await take(10, 12, 80, 24, 'w9')
+    expect(inputs()).toEqual([])
   })
 
   it('keeps its size while the worker answers its earlier ones', async () => {
@@ -329,30 +420,12 @@ describe('the sign-in terminal', () => {
       await answerInput()
     }
     const output = { start: 0, bytes: new Uint8Array([1]) }
-    committed = () => reader?.take(output, 110, 30)
+    committed = () => reader?.take(output, { cols: 110, rows: 30, owner: 'w1' })
     await update({ cols: 100, rows: 30 })
     expect(xterm.FakeTerminal.last?.cols).toBe(110)
     xterm.fit.proposal = { cols: 120, rows: 30 }
     await act(async () => resized?.())
     expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
-  })
-
-  it('an answer that skips an older size of its own makes that one stale too', async () => {
-    xterm.fit.proposal = { cols: 100, rows: 30 }
-    const update = await render({ first: true })
-    await answerInput()
-    xterm.fit.proposal = { cols: 110, rows: 30 }
-    await act(async () => resized?.())
-    await answerInput()
-    await update({ cols: 110, rows: 30 })
-    // Another device sets the size this window sent first.
-    await update({ cols: 100, rows: 30 })
-    xterm.fit.proposal = { cols: 120, rows: 30 }
-    await act(async () => resized?.())
-    expect(inputs()).toEqual([
-      { cols: 100, rows: 30 },
-      { cols: 110, rows: 30 },
-    ])
   })
 
   // The worker repaints on a size it has: every key would flicker.
@@ -444,6 +517,23 @@ describe('the sign-in terminal', () => {
     )
     expect(document.body.textContent).not.toContain('javascript')
     expect(button('Not now')).toBeUndefined()
+  })
+
+  // Dark in both themes, from the design system's tokens.
+  it('paints with what the tokens of its box give', async () => {
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent =
+      '.bg-terminal { background-color: #1a1b1e } .text-terminal-ink { color: #e6e6e6 } .text-xs { font-size: 12px }'
+    await render()
+    style.remove()
+    expect(term().options).toMatchObject({
+      theme: {
+        background: 'rgb(26, 27, 30)',
+        foreground: 'rgb(230, 230, 230)',
+        cursor: 'rgb(230, 230, 230)',
+      },
+      fontSize: 12,
+    })
   })
 
   it('names its box, and gives a pointer the F6 hint', async () => {

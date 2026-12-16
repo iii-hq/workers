@@ -165,8 +165,9 @@ export function AcpSignInDialog({
 
   /** Output does not move the version: it is read from any answer. */
   const feed = (next: AcpSignInState) => {
-    if (next.output && next.cols !== null && next.rows !== null)
-      readerRef.current?.take(next.output, next.cols, next.rows)
+    const { output, cols, rows, owner } = next
+    if (output && cols !== null && rows !== null)
+      readerRef.current?.take(output, { cols, rows, owner })
   }
 
   /** Reads the current sign-in until it ends, or a newer run starts. */
@@ -352,7 +353,7 @@ export function AcpSignInDialog({
   const method = s ? (chosen ?? s.methods[0]?.id ?? null) : null
   const terminal =
     s && s.cols !== null && s.rows !== null && WITH_TERMINAL.has(s.state)
-      ? { id: s.id, cols: s.cols, rows: s.rows }
+      ? { id: s.id, cols: s.cols, rows: s.rows, owner: s.owner }
       : null
   // On touch the window fills the screen, so it can follow the keyboard.
   const fill = touch && terminal !== null
@@ -531,6 +532,7 @@ export function AcpSignInDialog({
                     name={name}
                     cols={terminal.cols}
                     rows={terminal.rows}
+                    owner={terminal.owner}
                     live={phase === 'terminal'}
                     first={phase === 'terminal' && begun === terminal.id}
                     onReader={onReader}

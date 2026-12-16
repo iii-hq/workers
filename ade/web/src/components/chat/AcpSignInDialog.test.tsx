@@ -43,7 +43,7 @@ const view = vi.hoisted(() => ({
   props: null as TerminalProps | null,
   mounts: 0,
   offset: 0,
-  taken: [] as [AcpTerminalOutput, number, number][],
+  taken: [] as [AcpTerminalOutput, Parameters<TerminalReader['take']>[1]][],
   /** The reader is given once this settles: a view still loading. */
   gate: Promise.resolve(),
 }))
@@ -59,8 +59,7 @@ vi.mock('./AcpSignInTerminal', async () => {
           if (mounted)
             props.onReader({
               offset: () => view.offset,
-              take: (output, cols, rows) =>
-                view.taken.push([output, cols, rows]),
+              take: (output, grid) => view.taken.push([output, grid]),
             })
         })
         return () => {
@@ -82,6 +81,7 @@ vi.mock('./AcpSignInTerminal', async () => {
 })
 
 import { AcpSignInDialog } from './AcpSignInDialog'
+import type { TerminalReader } from './AcpSignInTerminal'
 
 const target = { agent: 'codex', name: 'Codex' }
 
@@ -99,6 +99,7 @@ function state(over: Partial<AcpSignInState> = {}): AcpSignInState {
     code: null,
     cols: null,
     rows: null,
+    owner: null,
     output: null,
     ...over,
   }
@@ -110,7 +111,9 @@ const term = state({
   otherWays: true,
   cols: 80,
   rows: 24,
+  owner: 'w1',
 })
+const grid = { cols: 80, rows: 24, owner: 'w1' }
 const output = (start: number, text: string): AcpTerminalOutput => ({
   start,
   bytes: new TextEncoder().encode(text),
@@ -658,7 +661,8 @@ describe('signing in to an ACP agent', () => {
     ])
     // Output does not move the version: the answer is not newer, yet read.
     await answer({ ...term, output: output(5, 'menu') })
-    expect(view.taken).toEqual([[output(5, 'menu'), 80, 24]])
+    expect(view.taken).toEqual([[output(5, 'menu'), grid]])
+    expect(view.props?.owner).toBe('w1')
     expect(statuses.at(-1)).toMatchObject({ version: 2, offset: 5 })
   })
 
@@ -695,7 +699,7 @@ describe('signing in to an ACP agent', () => {
     await act(async () =>
       statuses.at(-1)?.resolve({ ...failed, output: output(0, 'bye') }),
     )
-    expect(view.taken).toEqual([[output(0, 'bye'), 80, 24]])
+    expect(view.taken).toEqual([[output(0, 'bye'), { ...grid, owner: null }]])
     expect(text()).toContain('The sign-in command ended with code 1.')
   })
 
@@ -814,7 +818,7 @@ describe('signing in to an ACP agent', () => {
     await act(async () =>
       statuses.at(-1)?.resolve({ ...failed, output: output(0, 'bye') }),
     )
-    expect(view.taken).toEqual([[output(0, 'bye'), 80, 24]])
+    expect(view.taken).toEqual([[output(0, 'bye'), { ...grid, owner: null }]])
     expect(text()).toContain('The sign-in command ended with code 1.')
   })
 

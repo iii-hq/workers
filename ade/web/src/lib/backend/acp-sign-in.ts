@@ -43,9 +43,14 @@ export interface AcpSignInState {
   url: URL | null
   message: string | null
   code: string | null
-  /** The terminal's size, set by the device where the person last typed. */
+  /** The terminal's size, set by its owner. */
   cols: number | null
   rows: number | null
+  /**
+   * The window that owns the terminal: it sets the size and answers the
+   * program's queries. Null until a window takes it.
+   */
+  owner: string | null
   output: AcpTerminalOutput | null
 }
 
@@ -157,6 +162,7 @@ function parseState(raw: unknown): AcpSignInState {
     code: str(secret.code),
     cols: num(r.cols),
     rows: num(r.rows),
+    owner: str(r.owner),
     output: terminalOutput(secret),
   }
 }
@@ -226,15 +232,15 @@ export async function acpSignInStatus(
   )
 }
 
-/** Types into a sign-in's terminal, sets its size, or both. */
+/** Types into a sign-in's terminal, sets its size, takes it for `owner`, or all three. */
 export async function sendAcpSignInInput(
   id: string,
-  input: { data?: string; cols?: number; rows?: number },
+  input: { data?: string; cols?: number; rows?: number; owner?: string },
 ): Promise<void> {
-  const { data, ...size } = input
+  const { data, ...rest } = input
   await (await getIiiClient()).call(
     'acp-client::sign_in::input',
-    { id, ...(data === undefined ? {} : { secret_data: data }), ...size },
+    { id, ...(data === undefined ? {} : { secret_data: data }), ...rest },
     { timeoutMs: INPUT_TIMEOUT_MS },
   )
 }

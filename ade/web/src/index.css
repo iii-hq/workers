@@ -273,6 +273,10 @@
   --color-scrim: var(--scrim);
   /* The image viewer's backdrop: dark enough to look at a picture on. */
   --color-scrim-strong: oklch(0 0 0 / 85%);
+  /* A sign-in's terminal, dark in both themes: a command paints for a dark
+     terminal. `bg-terminal`, `text-terminal-ink`. */
+  --color-terminal: #1a1b1e;
+  --color-terminal-ink: #e6e6e6;
   /* The searched list's pick: `bg-pick-wash`, `text-pick`. */
   --color-pick: var(--pick);
   --color-pick-wash: var(--pick-wash);

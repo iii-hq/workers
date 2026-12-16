@@ -5,15 +5,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* With xterm's own parser: what it answers, and its live region. */
+type Input = { data?: string; cols?: number; rows?: number; owner?: string }
 const sent = vi.hoisted(() => ({
-  inputs: [] as { data?: string; cols?: number; rows?: number }[],
+  inputs: [] as Input[],
 }))
 vi.mock('@/lib/backend/acp-sign-in', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/backend/acp-sign-in')>()),
-  sendAcpSignInInput: async (
-    _id: string,
-    input: { data?: string; cols?: number; rows?: number },
-  ) => {
+  sendAcpSignInInput: async (_id: string, input: Input) => {
     sent.inputs.push(input)
   },
 }))
@@ -23,7 +21,7 @@ import AcpSignInTerminal, { type TerminalReader } from './AcpSignInTerminal'
 // jsdom has no canvas: xterm measures its letters another way.
 HTMLCanvasElement.prototype.getContext = () => null
 
-let root: Root | null = null
+let roots: Root[] = []
 let reader: TerminalReader | null = null
 
 beforeEach(() => {
@@ -45,20 +43,31 @@ beforeEach(() => {
   )
   sent.inputs = []
   reader = null
+  let ids = 0
+  vi.spyOn(crypto, 'randomUUID').mockImplementation(
+    () => `w${++ids}` as ReturnType<typeof crypto.randomUUID>,
+  )
 })
 
 afterEach(() => {
-  act(() => root?.unmount())
-  root = null
+  act(() => {
+    for (const r of roots) r.unmount()
+  })
+  roots = []
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-async function render(first: boolean) {
-  root = createRoot(document.body.appendChild(document.createElement('div')))
+/** A window; the one opened last is the one `take` feeds. */
+async function render(first: boolean, owner: string | null = null) {
+  const root = createRoot(
+    document.body.appendChild(document.createElement('div')),
+  )
+  roots.push(root)
+  let mine: TerminalReader | null = null
   await act(async () =>
-    root?.render(
+    root.render(
       <AcpSignInTerminal
         id="s1"
         name="OpenCode"
@@ -66,20 +75,28 @@ async function render(first: boolean) {
         rows={24}
         live
         first={first}
+        owner={owner}
         onReader={(r) => {
-          reader = r
+          mine = reader = r
         }}
         onLeave={() => {}}
       />,
     ),
   )
+  return () => mine
 }
 
 /** Writes and waits for xterm to parse it. */
-async function take(start: number, text: string, cols = 80) {
+async function take(
+  start: number,
+  text: string,
+  owner: string | null = null,
+  cols = 80,
+  to: (TerminalReader | null)[] = [reader],
+) {
   const bytes = new TextEncoder().encode(text)
   await act(async () => {
-    reader?.take({ start, bytes }, cols, 24)
+    for (const r of to) r?.take({ start, bytes }, { cols, rows: 24, owner })
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 }
@@ -95,36 +112,47 @@ describe('the sign-in terminal with xterm', () => {
   })
 
   it('a window opened on a sign-in that runs already answers nothing', async () => {
-    await render(false)
-    await take(0, QUERIES)
-    await take(QUERIES.length, '\x1b[6n')
-    expect(sent.inputs).toEqual([])
+    await render(false, 'w9')
+    await take(0, QUERIES, 'w9')
+    await take(QUERIES.length, '\x1b[6n', 'w9')
+    expect(typed()).toEqual([])
   })
 
-  it('a window answers from when the focus came into it until another device takes over', async () => {
-    await render(false)
+  it('a window answers while the worker names it, and not once another takes over', async () => {
+    await render(false, 'w9')
     document.querySelector('textarea')?.focus()
-    await take(0, '\x1b[6n')
+    await take(0, '\x1b[6n', 'w9')
     expect(typed()).toEqual([])
-    await take(4, '\x1b[6n')
+    await take(4, '\x1b[6n', 'w1')
     expect(typed()).toEqual(['\x1b[1;1R'])
     // The focus stays in this window while the person types on a phone.
-    await take(8, '\x1b[6n', 46)
+    await take(8, '\x1b[6n', 'w2', 46)
     expect(typed()).toHaveLength(1)
   })
 
-  // The other windows stop when they see its size: else nobody answers.
-  it('a window opened later answers once the worker has its size, but not the kept output', async () => {
+  it('a window opened later answers once the worker names it, but not the kept output', async () => {
     vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({
       cols: 100,
       rows: 24,
     })
-    await render(false)
-    expect(sent.inputs).toEqual([{ cols: 100, rows: 24 }])
-    await take(0, QUERIES, 100)
+    await render(false, 'w9')
+    expect(sent.inputs).toEqual([{ owner: 'w1', cols: 100, rows: 24 }])
+    await take(0, QUERIES, 'w1', 100)
     expect(typed()).toEqual([])
-    await take(QUERIES.length, '\x1b[6n', 100)
+    await take(QUERIES.length, '\x1b[6n', 'w1', 100)
     expect(typed()).toHaveLength(1)
+  })
+
+  it('of two windows on one size, the one opened last answers', async () => {
+    const first = await render(true)
+    await take(0, 'a', 'w1')
+    const second = await render(false, 'w1')
+    expect(sent.inputs).toEqual([{ owner: 'w1' }, { owner: 'w2' }])
+    const both = [first(), second()]
+    await take(0, 'a', 'w2', 80, both)
+    await take(1, '\x1b[6n', 'w2', 80, both)
+    // The answer of w1 would carry its claim: it does not own the terminal.
+    expect(sent.inputs.slice(2)).toEqual([{ data: '\x1b[1;2R' }])
   })
 
   it('answers nothing in the kept output a reset writes again', async () => {
@@ -140,9 +168,10 @@ describe('the sign-in terminal with xterm', () => {
     await render(true)
     await take(0, 'a')
     const bytes = new TextEncoder().encode('\x1b[6n')
+    const grid = { cols: 80, rows: 24, owner: null }
     await act(async () => {
-      reader?.take({ start: 10, bytes }, 80, 24)
-      reader?.take({ start: 20, bytes }, 80, 24)
+      reader?.take({ start: 10, bytes }, grid)
+      reader?.take({ start: 20, bytes }, grid)
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(typed()).toEqual([])
@@ -155,7 +184,8 @@ describe('the sign-in terminal with xterm', () => {
     expect(region.getAttribute('aria-live')).toBe('off')
     region.textContent = 'old spinner frames'
     box.querySelector('textarea')?.focus()
-    expect(region.getAttribute('aria-live')).toBe('assertive')
+    // Polite: an assertive region cuts off the text a spinner sits under.
+    expect(region.getAttribute('aria-live')).toBe('polite')
     expect(region.textContent).toBe('')
     box.querySelector('textarea')?.blur()
     expect(region.getAttribute('aria-live')).toBe('off')
