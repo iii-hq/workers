@@ -31,6 +31,9 @@ with patch.dict(sys.modules, observations=obs):
     w = load('witness')
 
 
+JAIL_RW_CHECKS = [b'10', b'11', b'12', b'13', b'14', b'15', b'16']
+
+
 class InertLeaf:
     def __init__(self, _):
         self.state = 'new'
@@ -56,11 +59,13 @@ class Flow(unittest.TestCase):
         # the guest changes ('guard': the reserved marker; 'after-stop': A,
         # once the stop request arrived), 'deny' for a connection to the deny
         # listener, or on the read-only lane a wrong B read ('first-b',
-        # 'copy': the bytes of the first read, 'by-name': the replacement).
+        # 'copy': the bytes of the first read, 'by-name': the replacement),
+        # or 'mode' / 'mode-after-stop': a changed mode of the granted B.
         deadline = time.monotonic() + 5
-        exact = scenario in ('exact-files', 'exact-ro')
+        exact = scenario in ('exact-files', 'exact-ro', 'exact-rw')
         read_only = scenario == 'exact-ro'
-        boundary, machine = ('jail', 'aarch64') if read_only else ('vm', 'x86_64')
+        jail = scenario in ('exact-ro', 'exact-rw')
+        boundary, machine = ('jail', 'aarch64') if jail else ('vm', 'x86_64')
         failures = []
         self.phases, self.steps = [], []
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -126,12 +131,14 @@ class Flow(unittest.TestCase):
                         elif exact:
                             original = child.enter_context((root / 'b').open('r+b', buffering=0))
                             replies = [challenge, (root / 'a').read_bytes(), original.read()]
-                            early = {b'01': 1, b'02': 2, b'99': 2, b'03': 3, b'04': 3, b'05': 3}.get(fail)
+                            # 10 to 16: the jail's checks on B, before the request.
+                            early = {b'01': 1, b'02': 2, b'99': 2, b'03': 3, b'04': 3, b'05': 3,
+                                     **dict.fromkeys(JAIL_RW_CHECKS, 3)}.get(fail)
                             if early is not None:
                                 failed(b''.join(replies[:early]))
                                 return
                             w.send_bytes(stream, b''.join(replies), deadline)
-                            self.assertEqual(w.read_bytes(stream, 1, deadline), b'W')
+                            self.assertEqual(w.read_bytes(stream, 1, deadline), b'w' if jail else b'W')
                             n, = struct.unpack('>I', w.read_bytes(stream, 4, deadline))
                             data = w.read_bytes(stream, n, deadline)
                             if fail is not None:
@@ -142,19 +149,23 @@ class Flow(unittest.TestCase):
                                 original.seek(7); data = original.read()
                             if tamper == 'deny':
                                 socket.create_connection(('127.0.0.1', begin['deny_port']), 2).close()
-                            elif tamper not in (None, 'after-stop'):
+                            elif tamper == 'mode':
+                                os.fchmod(original.fileno(), 0o644)  # The peer's chmod; the fixture is 0o600.
+                            elif tamper not in (None, 'after-stop', 'mode-after-stop'):
                                 change(tamper)
                             w.send_bytes(stream, data, deadline)
                         else:
                             w.send_bytes(stream, challenge + (folder / 'janeiro.csv').read_bytes(), deadline)
                             self.assertEqual(w.read_bytes(stream, 1, deadline), b'N')
                             w.send_bytes(stream, (folder / 'fevereiro.csv').read_bytes(), deadline)
-                        if omit_write or tamper not in (None, 'after-stop'):
+                        if omit_write or tamper not in (None, 'after-stop', 'mode-after-stop'):
                             return
                         self.assertEqual(w.receive(right, deadline), dict(stage='stop', vm_id=vm, instance=17))
                         stream.close()
                         if tamper == 'after-stop':
                             change('a')
+                        elif tamper == 'mode-after-stop':
+                            os.fchmod(original.fileno(), 0o644)
                         if not exact:
                             (folder / 'janeiro.csv').unlink(); (folder / 'fevereiro.csv').unlink(); folder.rmdir()
                         w.send(right, dict(stage='stopped', vm_id=vm, instance=17, state='stopped',
@@ -259,6 +270,20 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.steps, ['held-inode-bytes', 'unchanged-replacement', 'unchanged-a', 'unchanged-sibling',
                                       'unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop'])
 
+    def test_exact_rw_on_the_jail_keeps_the_granted_mode_and_stops(self):
+        self.flow('exact-rw')
+        self.assertEqual(self.steps, ['held-inode-bytes', 'unchanged-mode-b', 'unchanged-replacement', 'unchanged-a',
+                                      'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
+                                      'unchanged-after-stop'])
+
+    def test_a_changed_mode_of_the_granted_file_is_not_evidence(self):
+        for tamper, key, phase in [('mode', 'unchanged-mode-b', 74), ('mode-after-stop', 'unchanged-after-stop', 76)]:
+            with self.subTest(tamper=tamper):
+                with self.assertRaisesRegex(obs.Check, '^granted file mode or owner changed$'):
+                    self.flow('exact-rw', tamper=tamper)
+                self.assertEqual(self.steps[-1], key)
+                self.assertEqual(self.phases[-1], phase)
+
     def test_echo_without_host_write_is_not_evidence(self):
         with self.assertRaisesRegex(ValueError, 'unexpected witness length|witness bytes changed'):
             self.flow('exact-files', omit_write=True)
@@ -268,7 +293,8 @@ class Flow(unittest.TestCase):
     def test_a_peer_failure_frame_names_only_its_fixed_step(self):
         rw = [b'01', b'02', b'03', b'04', b'05', b'06', b'99']
         ro = [b'01', b'02', b'03', b'07', b'04', b'08', b'09', b'99']
-        for scenario, codes in [('exact-files', rw), ('exact-ro', ro)]:
+        jail_rw = rw[:4] + JAIL_RW_CHECKS + rw[4:]
+        for scenario, codes in [('exact-files', rw), ('exact-ro', ro), ('exact-rw', jail_rw)]:
             for code in codes:
                 key = w.PEER_STEPS.get(code, 'other')
                 with self.subTest(scenario=scenario, code=code):
@@ -278,7 +304,8 @@ class Flow(unittest.TestCase):
                     self.assertEqual(self.phases[-1], 73 if key == 'read-a' else 74)
 
     def test_a_changed_file_or_listener_names_the_verifier_step(self):
-        for scenario, held in [('exact-files', 'held-inode-bytes'), ('exact-ro', 'unchanged-held-b')]:
+        for scenario, held in [('exact-files', 'held-inode-bytes'), ('exact-ro', 'unchanged-held-b'),
+                               ('exact-rw', 'held-inode-bytes')]:
             for tamper, key, phase in [('held-b', held, 74), ('b', 'unchanged-replacement', 74),
                                        ('a', 'unchanged-a', 74), ('sibling', 'unchanged-sibling', 74),
                                        ('guard', 'unchanged-guard', 74), ('deny', 'deny-listener', 74),
@@ -315,8 +342,8 @@ class Flow(unittest.TestCase):
             raise Spawned
         inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
                                    'SEALED_TEST_PEER'), 'x')
-        for scenario, placed in [('exact-files', True), ('exact-ro', True), ('live-folder', False),
-                                 ('exact-rw', None), ('', None)]:
+        for scenario, placed in [('exact-files', True), ('exact-ro', True), ('exact-rw', True),
+                                 ('live-folder', False), ('exact-wo', None), ('', None)]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 label = os.path.join(tmp, 'r7-label')
                 os.mkdir(label, 0o700)
@@ -346,8 +373,9 @@ class Flow(unittest.TestCase):
 
     def test_each_exact_scenario_runs_on_its_boundary_only(self):
         for scenario, machine, message in [('exact-ro', 'x86_64', 'wrong architecture'),
+                                           ('exact-rw', 'x86_64', 'wrong architecture'),
                                            ('exact-files', 'aarch64', 'wrong architecture'),
-                                           ('exact-rw', 'x86_64', 'wrong scenario')]:
+                                           ('exact-wo', 'x86_64', 'wrong scenario')]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 left, right = socket.socketpair()
                 stack.enter_context(left)
@@ -374,14 +402,48 @@ class PeerFrame(unittest.TestCase):
         self.assertEqual(list(w.PEER_STEPS), [f'{i:02d}'.encode() for i in range(1, len(names) + 1)])
         def steps(body):
             return re.findall(r'step = ([A-Z_]+);', body)
+        contract = steps(source[source.index('static void contract_b('):source.index('static void exact(')])
         rw = steps(source[source.index('static void exact('):source.index('static void exact_ro(')])
         ro = steps(source[source.index('static void exact_ro('):source.index('int main(')])
+        self.assertEqual(contract, names[9:])
         self.assertEqual(rw, names[:6] + ['NO_STEP'])
         self.assertEqual(ro, ['READ_A', 'READ_B', 'REFUSE_WRITE_A', 'REFUSE_WRITE_B', 'HIDE_SIBLING',
                               'REREAD_REQUEST', 'REREAD_B', 'NO_STEP'])
-        self.assertEqual(set(rw[:-1]) | set(ro[:-1]), set(names))
+        self.assertEqual(set(contract) | set(rw[:-1]) | set(ro[:-1]), set(names))
         # Only the exact lanes name steps (after the declaration); the live peer never sends a frame.
-        self.assertEqual(steps(source), ['NO_STEP'] + rw + ro)
+        self.assertEqual(steps(source), ['NO_STEP'] + contract + rw + ro)
+        # The jail's RW lane runs the refusal checks and asks with 'w'; the VM lane is as before.
+        self.assertIn('if (jail) contract_b();', source)
+        self.assertIn("need(event==(jail ? 'w' : 'W'));", source)
+        self.assertIn('else if(!label && files && !strcmp(files,"rw")) exact(sock, 1);', source)
+        self.assertIn('else {need(!label && files && !strcmp(files,"1")); exact(sock, 0);}', source)
+
+    def test_the_jail_rw_peer_checks_each_refusal(self):
+        # No runtime test: it needs a user namespace or a FUSE mount. Pin the
+        # statements instead, so a dropped or weakened check fails here.
+        source = (INFRA / 'peer.c').read_text()
+        body = source[source.index('static void contract_b('):source.index('static void exact(')]
+        self.assertEqual(re.findall(r'need\((.*?)\);(?:\s|$)', body), [
+            'fd >= 0',
+            'truncating == -1 && beyond(errno)',
+            'truncate("/data/b", 0) == -1 && beyond(errno)',
+            'ftruncate(fd, 0) == -1 && beyond(errno)',
+            'appending == -1 && beyond(errno)',
+            'chmod("/data/b", 0644) == -1 && beyond(errno)',
+            'utimensat(AT_FDCWD, "/data/b", epoch, 0) == -1 && beyond(errno)',
+            'beyond(posix_fallocate(fd, 4 << 20, 4096))',
+            'mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && beyond(errno)',
+            'close(fd) == 0',
+        ])
+        for opened in ['int fd = open("/data/b", O_RDWR | O_CLOEXEC);',
+                       'int truncating = open("/data/b", O_RDWR | O_TRUNC | O_CLOEXEC);',
+                       'int appending = open("/data/b", O_WRONLY | O_APPEND | O_CLOEXEC);']:
+            self.assertIn(opened, body)
+        beyond = source[source.index('static int beyond('):source.index('static void contract_b(')]
+        self.assertIn('return e == ENOSYS || e == EOPNOTSUPP || e == EPERM || e == EACCES || e == EROFS'
+                      ' || e == ENODEV;', beyond)
+        # Past the 2 MiB write, so a growth the mediator let through changes B's length.
+        self.assertGreater(4 << 20, 7 + w.LARGE)
 
     def test_a_failed_step_sends_one_frame_and_reads_until_the_verifier_closes(self):
         with tempfile.TemporaryDirectory() as tmp:

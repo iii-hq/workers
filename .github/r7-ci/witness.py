@@ -19,9 +19,12 @@ LARGE = 2 * 1024 * 1024 + 37  # deterministic size of disposable test data only
 PEER_FAILED = b'r7-peer-failed'
 PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 'hide-sibling',
               b'05': 'write-request', b'06': 'held-inode-pwrite', b'07': 'refuse-write-b',
-              b'08': 'reread-request', b'09': 'reread-b'}
+              b'08': 'reread-request', b'09': 'reread-b', b'10': 'open-rw-b', b'11': 'refuse-truncate-b',
+              b'12': 'refuse-append-b', b'13': 'refuse-chmod-b', b'14': 'refuse-utimes-b',
+              b'15': 'refuse-fallocate-b', b'16': 'refuse-shared-map-b'}
 # exact-files: A RO and B RW on the VM. exact-ro: A and B RO on the jail.
-EXACT = {'exact-files': 'x86_64', 'exact-ro': 'aarch64'}
+# exact-rw: A RO and B RW on the jail.
+EXACT = {'exact-files': 'x86_64', 'exact-ro': 'aarch64', 'exact-rw': 'aarch64'}
 
 
 def remaining(until):
@@ -78,6 +81,11 @@ def open_at(stack, parent, name, flags, mode=0o600):
     fd = os.open(name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=parent)
     stack.callback(os.close, fd)
     return fd
+
+
+def owner(fd):
+    st = os.fstat(fd)
+    return st.st_mode, st.st_uid, st.st_gid
 
 
 def create_file(stack, directory, name, data):
@@ -168,6 +176,7 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
         if exact:
             a = create_file(stack, project, 'a', first)
             b = create_file(stack, project, 'b', second)
+            b_owner = owner(b)
             sibling = create_file(stack, project, 'sibling', guard_value)
         mark(71)  # Placement exchange and publisher observation.
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
@@ -224,10 +233,16 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             substitute = secrets.token_bytes(16)
             replacement = create_file(stack, project, 'b', substitute)
             payload = secrets.token_bytes(LARGE)
-            send_bytes(sock, b'W' + struct.pack('>I', len(payload)) + payload, until)
+            # On the jail the peer first runs its refusal checks on B; only a
+            # peer that ran them answers this request ('w', not 'W').
+            request = b'w' if scenario == 'exact-rw' else b'W'
+            send_bytes(sock, request + struct.pack('>I', len(payload)) + payload, until)
             require(peer_reply(sock, len(payload), until, step) == payload, 'peer did not read back the write')
             step('held-inode-bytes')
             confirm_bytes(b, second[:7] + payload)
+            if scenario == 'exact-rw':
+                step('unchanged-mode-b')
+                require(owner(b) == b_owner, 'granted file mode or owner changed')
             kept = [(b, second[:7] + payload), (replacement, substitute), (a, first), (sibling, guard_value)]
             step('unchanged-replacement')
             confirm_bytes(replacement, substitute)
@@ -272,6 +287,8 @@ def verify(scenario, ctrl, placement, until, *, mark=lambda _: None, step=lambda
             step('unchanged-after-stop')
             for fd, value in kept + [(guard, guard_value)]:
                 confirm_bytes(fd, value)
+            if scenario == 'exact-rw':
+                require(owner(b) == b_owner, 'granted file mode or owner changed')
         else:
             try:
                 uncovered = open_at(stack, project, name, os.O_DIRECTORY)

@@ -25,8 +25,8 @@ if [[ $scenario == live-folder ]]; then
 else
  mkdir -p /dev/shm
  mount -t tmpfs -o size=256m,nodev,nosuid,noexec,mode=1777 tmpfs /dev/shm
- # The jail launcher mounts each read-only exact file itself (no setuid helper).
- [[ $scenario != exact-ro || -c /dev/fuse ]]
+ # The jail launcher mounts each exact file itself (no setuid helper).
+ [[ ( $scenario != exact-ro && $scenario != exact-rw ) || -c /dev/fuse ]]
 fi
 phase=63
 cd /
