@@ -150,15 +150,6 @@ impl Process {
     ) -> Result<(), SandboxError> {
         todo!("B: watch every folder")
     }
-    #[cfg(target_os = "linux")]
-    pub(super) fn watch_folder(&self, health: &Arc<folder::Health>) -> Result<(), SandboxError> {
-        if !health.live() {
-            return Err(closed());
-        }
-        self.provider
-            .set(Arc::downgrade(health))
-            .map_err(|_| closed())
-    }
     pub(super) fn interrupted_start(&self) -> SandboxError {
         #[cfg(target_os = "linux")]
         self.mark_start(if self.provider_live() {
@@ -370,10 +361,6 @@ pub(super) fn supervise_child(
                 #[cfg(target_os = "linux")]
                 if let Some(exact) = &grants.exact {
                     let _ = exact.revoke();
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(folder) = &grants.folder {
-                    let _ = folder.invalidate();
                 }
             },
         )

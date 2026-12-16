@@ -124,8 +124,6 @@ struct LaunchGrants {
     pins: Pins,
     #[cfg(target_os = "linux")]
     exact: Option<Arc<crate::sealed::exact_file::Owner>>,
-    #[cfg(target_os = "linux")]
-    folder: Option<folder::VerifiedFolder>,
 }
 #[cfg(target_os = "linux")]
 impl Drop for LaunchGrants {
@@ -157,27 +155,13 @@ impl LaunchGrants {
                 }
                 return drained;
             }
-            if let Some(folder) = self.folder.as_mut() {
-                return folder.drain().await.is_ok();
-            }
         }
         true
     }
     fn folder_slots(&self) -> Vec<crate::sealed::boot_plan::FolderSlot> {
-        #[cfg(target_os = "linux")]
-        if let Some(folder) = &self.folder {
-            return vec![crate::sealed::boot_plan::FolderSlot {
-                guest_path: folder.guest_path.clone(),
-                read_only: true,
-            }];
-        }
         vec![]
     }
     fn send(&self, socket: std::os::unix::net::UnixDatagram, _run: &SealRun) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        if let Some(folder) = &self.folder {
-            return folder.send(socket, _run);
-        }
         handoff::send_mounts(socket, &self.pins)
     }
 }
@@ -189,24 +173,6 @@ impl WorkerVms {
         req: WorkerStartSealedRequest,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
         self.start_sealed_with(req, select, boot_command).await
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) async fn private_folder_session(
-        &self,
-        req: WorkerStartSealedRequest,
-        label: &Path,
-        parent: tokio::net::UnixStream,
-        output: tokio::net::UnixStream,
-    ) -> io::Result<()> {
-        self.authorize(&req.auth, Some(&req.state_key))
-            .map_err(io::Error::other)?;
-        if !matches!(&req.seal.mounts[..], [m] if m.read_only && m.kind == crate::wire::SealMountKind::Directory && label.as_os_str() == std::ffi::OsStr::new(&m.host_path))
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.private_folder_exchange(req, parent, output, select, boot_command)
-            .await
     }
 
     async fn start_sealed_with(
@@ -308,21 +274,9 @@ impl WorkerVms {
             MountAuthority::Project
         };
         let mounts = req.seal.mounts.as_slice();
-        #[cfg(target_os = "linux")]
-        let folder = match mounts {
-            [m] if m.kind == crate::wire::SealMountKind::Directory
-                && m.read_only
-                && self.folder_provider.is_some() =>
-            {
-                Some(m)
-            }
-            _ => None,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let folder: Option<&crate::wire::SealMount> = None;
-        // A read lease reserves the key, never a host write footprint. All other
-        // mount profiles must pass the unchanged file-grant checks.
-        let files = if folder.is_some() { &[][..] } else { mounts };
+        // TODO(B): folders go through start_folder_proxy. Until then the
+        // file-grant check refuses every directory (BoundaryUnavailable).
+        let files = mounts;
         attempting!(FileGrant);
         let grants = BootFileGrants::check(files, authority).map_err(|e| match e {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
@@ -339,11 +293,9 @@ impl WorkerVms {
             return Err(boot_error(LEGACY_NO_BUILD));
         }
         let mut selector = Some(select);
-        let selected = if folder.is_none() {
+        let selected = {
             attempting!(BoundarySelection);
             Some(selector.take().unwrap()()?)
-        } else {
-            None
         };
         // The VM mediates every exact host file; the jail mediates regular
         // files, read-only or read-write, through the same lane. Defense in
@@ -387,28 +339,12 @@ impl WorkerVms {
             pins,
             #[cfg(target_os = "linux")]
             exact: None,
-            #[cfg(target_os = "linux")]
-            folder: None,
         };
         // An abandoned task is not evidence that staging stopped writing.
         let mut scratch = PathBuf::new();
-        #[cfg(target_os = "linux")]
-        let mut admission_uncertain = false;
-        #[cfg(not(target_os = "linux"))]
         let admission_uncertain = false;
         let prepared = async {
             process.check_start()?;
-            #[cfg(target_os = "linux")]
-            if let Some(m) = folder {
-                attempting!(FolderEnrollment);
-                grants.folder = Some(
-                    self.verify_read_folder(run.clone(), m, &mut admission_uncertain, &process)
-                        .await?,
-                );
-                admission_uncertain = false;
-                let health = grants.folder.as_mut().unwrap().watch(&run)?;
-                process.watch_folder(&health)?;
-            }
             let selected = match selected {
                 Some(b) => b,
                 None => {
@@ -466,7 +402,7 @@ impl WorkerVms {
             #[cfg(target_os = "linux")]
             waiter.arm_filtered_jail(
                 selected,
-                grants.folder.is_some() || matches!(grants.pins, Pins::Exact(_)),
+                matches!(grants.pins, Pins::Exact(_)),
                 &workload.scratch,
                 &run,
             )?;
