@@ -80,16 +80,10 @@ pub(crate) struct SignInRestart {
 }
 
 impl SignInRestart {
-    /// What is left of the wait.
+    /// What is left of the wait: each listing of the launch's look is
+    /// bounded by it, and past it nothing restarts.
     fn left(&self) -> Duration {
         Duration::from_millis(self.until.saturating_sub(now_ms()))
-    }
-
-    /// How long one listing of the launch's look may take: what is left of
-    /// the wait, and never less than [`SIGN_IN_LOOK_MS`] (a wait that ran
-    /// out as the session was read idle still has it read once more).
-    fn look_limit(&self) -> Duration {
-        self.left().max(Duration::from_millis(SIGN_IN_LOOK_MS))
     }
 }
 
@@ -173,11 +167,14 @@ impl Worker {
     /// sign-in error when `restart` names it (`Worker::run_again`): Claude
     /// Code restarts even where it runs as the turn wants, so it reads the
     /// sign-in anew. Decided under the launch lock, from what holds then:
-    /// for a conversation on the global account, which account tmux says
-    /// that is now and that it is signed in (the notice names it); Claude
-    /// Code's daemon lists the session idle, or busy only on a dialog or a
-    /// prompt it waits on; and, right before anything of the session
-    /// changes, the turn still runs (not stopped, not replaced).
+    /// the account it runs on, as tmux says now (the global one, or the
+    /// pinned one in its folder), signed in and never in the folder
+    /// harness.config_dir names (the notice names it); Claude Code's daemon
+    /// lists the session idle, or busy only on a dialog Claude Code shows
+    /// on a refused sign-in, as its terminal shows it; and, right before
+    /// anything of the session changes and again before Claude Code starts,
+    /// the turn still runs (not stopped, not replaced) and the proxy saw no
+    /// limit or account failure for it.
     pub(crate) async fn ensure_claude_for(
         self: &Arc<Self>,
         id: &str,
@@ -190,8 +187,19 @@ impl Worker {
         if let Some(reason) = self.launch_refusal(id) {
             return Err(EnsureError::Failed(reason));
         }
-        // The folder the turn's account runs in, signed in as it.
-        let wanted = self.account_folder(id).await.map_err(EnsureError::Failed)?;
+        // The folder the turn's account runs in, signed in as it. One with
+        // no folder fails the turn that asked, if it still runs.
+        let asking = restart
+            .map(|r| r.turn_id.clone())
+            .or_else(|| self.with(id, |s| s.turn_id()).flatten());
+        let mut wanted = match self.account_folder(id).await {
+            Ok(wanted) => wanted,
+            Err(failure) => {
+                let message = failure.reason();
+                self.keep_failure(id, asking.as_deref(), failure);
+                return Err(EnsureError::Failed(message));
+            }
+        };
         let Some(launching) = self.with(id, |s| s.launching.clone()) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
@@ -200,22 +208,44 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
-        // The account a restart on its sign-in runs on: a pinned one is
-        // resolved by its id (`account_folder`); the global one is whichever
-        // tmux says now, signed in, not the one the turn's end found (a
-        // switch may have come since). A conversation with no account at
-        // all follows the global one (as `sign_in_end` reads it). tmux
-        // that does not answer in time is asked once more.
+        // What a restart on its sign-in runs on, resolved and checked
+        // together, as tmux says now, not as the turn's end found it (a
+        // switch may have come since): the pinned account, by its id, in
+        // its folder (the slot's while it is global); else whichever
+        // account is global, in the worker's own folder (a conversation
+        // with no account at all follows it, as `sign_in_end` reads it).
+        // It holds a sign-in, and the folder it restarts in is one tmux
+        // keeps: never the one harness.config_dir names. tmux that does
+        // not answer in time is asked once more.
         let mut sign_in_label = restart.map(|r| r.label.clone());
-        let follows_global =
-            self.with(id, |s| !s.account.as_ref().is_some_and(SessAccount::pinned)) == Some(true);
-        if let Some(restart) = restart
-            && follows_global
-        {
-            match self.sign_in_now_asking(None, 2).await {
+        if let Some(restart) = restart {
+            let pinned = self
+                .with(id, |s| {
+                    s.account.clone().filter(SessAccount::pinned).map(|a| a.id)
+                })
+                .flatten();
+            match self.sign_in_now_asking(pinned.as_deref(), 2).await {
                 Ok(place) => {
+                    if pinned.is_some() {
+                        wanted = match &place.home {
+                            crate::accounts::AccountHome::Global => None,
+                            crate::accounts::AccountHome::Folder(dir) => {
+                                (!crate::cli::folder::is_slot(dir)).then(|| dir.clone())
+                            }
+                        };
+                    }
+                    if wanted.is_none() && !self.own_folder_is_slot() {
+                        tracing::info!(session = %id, turn = %restart.turn_id, "Claude Code would restart in the folder harness.config_dir names, whose sign-in it refused: nothing restarts");
+                        return Err(EnsureError::SignInEnded(
+                            crate::cli::accounts::Failure::Api {
+                                message: crate::cli::accounts::own_folder_refused(
+                                    &self.config.config_dir,
+                                ),
+                            },
+                        ));
+                    }
                     if place.label != restart.label {
-                        tracing::info!(session = %id, turn = %restart.turn_id, was = %restart.label, now = %place.label, "the global Claude Code account changed before Claude Code restarted on its sign-in");
+                        tracing::info!(session = %id, turn = %restart.turn_id, was = %restart.label, now = %place.label, "the Claude Code account changed before Claude Code restarted on its sign-in");
                     }
                     self.with(id, |s| {
                         if let Some(turn) = s.turn.as_mut().filter(|t| t.id == restart.turn_id) {
@@ -225,7 +255,7 @@ impl Worker {
                     sign_in_label = Some(place.label);
                 }
                 Err(end) => {
-                    tracing::info!(session = %id, turn = %restart.turn_id, "the global Claude Code account has no sign-in to restart on any more");
+                    tracing::info!(session = %id, turn = %restart.turn_id, "the Claude Code account has no sign-in to restart on any more");
                     return Err(EnsureError::SignInEnded(end.into_failure()));
                 }
             }
@@ -251,10 +281,22 @@ impl Worker {
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         let running = match (&bg_id, self.pane(id)) {
             (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
-            (Some(bg_id), _) => bg::find(&config, bg_id)
-                .await
-                .map_err(|e| EnsureError::Failed(e.to_string()))?
-                .is_some(),
+            (Some(bg_id), _) => match restart {
+                // A restart on its sign-in asks within its wait: a daemon
+                // that does not answer by then holds it.
+                Some(restart) => match bg::find_strict_within(&config, bg_id, restart.left()).await
+                {
+                    Ok(row) => row.is_some(),
+                    Err(error) => {
+                        tracing::info!(session = %id, turn = %restart.turn_id, %error, "Claude Code's daemon could not say in time whether the session runs: nothing restarts");
+                        return Err(EnsureError::SignInHeld);
+                    }
+                },
+                None => bg::find(&config, bg_id)
+                    .await
+                    .map_err(|e| EnsureError::Failed(e.to_string()))?
+                    .is_some(),
+            },
             _ => false,
         };
         let moving = folder != wanted;
@@ -309,34 +351,55 @@ impl Worker {
         let mut ran_in = None;
         let busy = match &bg_id {
             Some(bg_id) if running && !fits => loop {
+                // A restart on its sign-in decides within its wait: past it,
+                // nothing restarts.
+                if restart.is_some_and(|r| r.left().is_zero()) {
+                    break true;
+                }
                 let look = self
-                    .restart_look_within(&config, bg_id, restart.map(SignInRestart::look_limit))
+                    .restart_look_within(&config, bg_id, restart.map(SignInRestart::left))
                     .await;
-                ran_in = look.cwd.or(ran_in);
+                ran_in = look.cwd.clone().or(ran_in);
                 let subagents = self.running_subagents(id);
                 if subagents > 0 {
                     tracing::info!(session = %id, subagents, "sub-agents of the session still run");
                 }
-                // A turn that failed on the sign-in, with Claude Code waiting
-                // only on a dialog or a prompt as its daemon lists it now:
-                // the restart goes on. Busy otherwise, or not listed in a
-                // row that can be read: it waits as any restart does.
-                let waits_only = sign_in && look.only_waits;
-                if waits_only {
-                    tracing::info!(session = %id, "Claude Code only waits on a dialog or a prompt after its sign-in error: it restarts");
-                }
-                if subagents == 0 && (!look.busy || waits_only) {
+                // A turn that failed on the sign-in restarts a Claude Code
+                // its daemon lists now (a row, not none) idle, or waiting
+                // only on a dialog Claude Code shows on a refused sign-in,
+                // as its terminal shows it (never a permission prompt, nor
+                // anything else a person decides). Busy otherwise, or not
+                // listed in a row that can be read: it waits as any
+                // restart does.
+                let quiet = match sign_in {
+                    false => !look.busy,
+                    true => {
+                        look.listed
+                            && (!look.busy
+                                || (look.only_waits
+                                    && self.waits_on_sign_in_dialog(id, bg_id).await))
+                    }
+                };
+                if subagents == 0 && quiet {
+                    // What a look read past the wait decides nothing.
+                    if restart.is_some_and(|r| r.left().is_zero()) {
+                        break true;
+                    }
+                    if sign_in && look.busy {
+                        tracing::info!(session = %id, "Claude Code only waits on its sign-in's dialog after its sign-in error: it restarts");
+                    }
                     break false;
                 }
                 // A restart on the sign-in looks again while its wait
                 // lasts: a Claude Code still ending the refused turn, or a
-                // daemon slow to answer, is not one at work yet.
-                if let Some(restart) = restart
-                    && !restart.left().is_zero()
-                    && self.turn_runs(id, &restart.turn_id)
-                {
-                    tokio::time::sleep(restart.left().min(Duration::from_millis(300))).await;
-                    continue;
+                // daemon slow to answer, is not one at work yet. Past it,
+                // it is held.
+                if let Some(restart) = restart {
+                    if !restart.left().is_zero() && self.turn_runs(id, &restart.turn_id) {
+                        tokio::time::sleep(restart.left().min(Duration::from_millis(300))).await;
+                        continue;
+                    }
+                    break true;
                 }
                 break subagents > 0
                     || (look.busy && !self.held_by_account_question(id, bg_id).await);
@@ -345,12 +408,10 @@ impl Worker {
         };
         let step = start_step(running, fits, busy);
         // A restart on its sign-in is the turn's that asked for it: stopped
-        // or replaced since, nothing of the session changes.
-        if let Some(restart) = restart
-            && !self.turn_runs(id, &restart.turn_id)
-        {
-            tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
-            return Err(EnsureError::SignInStopped);
+        // or replaced since, or ended by a limit or an account failure the
+        // proxy saw meanwhile, nothing of the session changes.
+        if let Some(restart) = restart {
+            self.restart_still_wanted(id, restart)?;
         }
         // A run again after a sign-in error never types into the process
         // that refused the sign-in.
@@ -444,6 +505,12 @@ impl Worker {
         // What was on its way to the previous session (stopped above, or
         // exited) never reaches the next one.
         self.give_up_steers(id, "Claude Code starts again").await;
+        // A Stop (or a limit) while the session stopped: nothing starts.
+        // The session is left as one that ended, which the next turn
+        // starts again as any.
+        if let Some(restart) = restart {
+            self.restart_still_wanted(id, restart)?;
+        }
         if moving {
             self.move_folder(id, &config, wanted.as_deref(), ran_in.as_deref())
                 .await
@@ -1412,6 +1479,32 @@ impl Worker {
         self.end_sign_in(id, turn_id, failure).await;
     }
 
+    /// Whether the restart on its sign-in `restart` asked for still goes on,
+    /// checked right before something of the session changes: not when its
+    /// turn was stopped or replaced (`SignInStopped`), nor when the proxy
+    /// saw a limit or an account failure for it meanwhile, which the turn
+    /// ends on (`SignInEnded`).
+    fn restart_still_wanted(&self, id: &str, restart: &SignInRestart) -> Result<(), EnsureError> {
+        if !self.turn_runs(id, &restart.turn_id) {
+            tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
+            return Err(EnsureError::SignInStopped);
+        }
+        let seen = self
+            .with(id, |s| {
+                s.turn
+                    .as_ref()
+                    .filter(|t| t.id == restart.turn_id)
+                    .and(s.failure.clone())
+                    .filter(|f| proxy_failure(Some(f)))
+            })
+            .flatten();
+        if let Some(failure) = seen {
+            tracing::info!(session = %id, turn = %restart.turn_id, code = failure.code(), "the proxy saw a limit or an account failure before Claude Code restarted on its sign-in: the turn ends on it");
+            return Err(EnsureError::SignInEnded(failure));
+        }
+        Ok(())
+    }
+
     /// Ends the turn `turn_id`, which was to run again after a sign-in
     /// error and does not, failed on `failure`: only that turn. Stopped
     /// meanwhile (a Stop while its launch decided, or tmux was asked), it
@@ -1425,7 +1518,11 @@ impl Worker {
         let stopped = self.with(id, |s| match &s.turn {
             Some(turn) if turn.id == turn_id && turn.stopping => true,
             Some(turn) if turn.id == turn_id => {
-                s.failure = Some(failure);
+                // A limit or an account failure the proxy saw meanwhile
+                // is what the turn ends on.
+                if !proxy_failure(s.failure.as_ref()) {
+                    s.failure = Some(failure);
+                }
                 false
             }
             _ => false,
@@ -1520,10 +1617,7 @@ impl Worker {
                 if turn.stopping {
                     return Commit::Stopped;
                 }
-                let won = matches!(
-                    s.failure,
-                    Some(Failure::Limit { .. } | Failure::Account { .. })
-                );
+                let won = proxy_failure(s.failure.as_ref());
                 if won || ends.is_some() {
                     if !won && let Some(failure) = ends {
                         s.failure = Some(failure);
@@ -2404,13 +2498,21 @@ enum Recovery {
     End { turn_id: String, cancelled: bool },
 }
 
+/// Whether `failure` is one the proxy saw (a usage limit, an account with no
+/// token): what a turn ends on rather than Claude Code's own error.
+fn proxy_failure(failure: Option<&crate::cli::accounts::Failure>) -> bool {
+    matches!(
+        failure,
+        Some(
+            crate::cli::accounts::Failure::Limit { .. }
+                | crate::cli::accounts::Failure::Account { .. }
+        )
+    )
+}
+
 /// How long a turn that runs again after a sign-in error waits for Claude
 /// Code's daemon to list the session idle before it restarts it.
-const SIGN_IN_IDLE_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
-
-/// The least one listing of a launch's look at Claude Code may take after a
-/// sign-in error's wait ([`SignInRestart::look_limit`]).
-const SIGN_IN_LOOK_MS: u64 = if cfg!(test) { 500 } else { 3_000 };
+pub(crate) const SIGN_IN_IDLE_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 
 /// The notice a turn leaves when the restart it wants (another model,
 /// effort, account folder or skip setting) waits for Claude Code to be idle.

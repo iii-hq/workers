@@ -88,6 +88,9 @@ pub struct RestartLook {
     pub only_waits: bool,
     /// The folder the daemon says it runs in.
     pub cwd: Option<String>,
+    /// The daemon listed it, running: a row says what it does. Not listed
+    /// (or no answer), nothing does.
+    pub listed: bool,
 }
 
 /// The start for a session that `running` or not, `fits` the turn (its
@@ -542,9 +545,10 @@ impl Worker {
     /// worker's own (no account, the global one, or a pin to the account
     /// that is global now), else the pinned account's folder, as tmux names
     /// it. An account tmux does not know, or one signed out, has no folder:
-    /// the turn fails with that account's failure (recorded on the session),
-    /// as a request the proxy could not sign would.
-    pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, String> {
+    /// its failure, which the caller records for the turn that asked
+    /// ([`Worker::keep_failure`]): the turn then fails with it, as a request
+    /// the proxy could not sign would. Nothing of the session changes here.
+    pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, Failure> {
         let Some(account) = self
             .with(id, |s| s.account.clone())
             .flatten()
@@ -558,19 +562,31 @@ impl Worker {
             Err(error) => {
                 let message = error.message();
                 tracing::warn!(session = %id, account = %account.id, %message, "the conversation's Claude Code account has no folder to run in");
-                let failure = Failure::Account {
+                Err(Failure::Account {
                     account: account.id.clone(),
                     unknown: matches!(error, AccountError::UnknownAccount(_)),
-                    message: message.clone(),
-                };
-                self.with(id, |s| {
-                    if s.failure.as_ref().is_none_or(|old| old.yields_to(&failure)) {
-                        s.failure = Some(failure);
-                    }
-                });
-                Err(message)
+                    message,
+                })
             }
         }
+    }
+
+    /// Records `failure` for the turn `turn_id` of conversation `id`, which
+    /// then ends on it: only while that turn is the running one, checked in
+    /// the same look at the session as the write (a turn that replaced it
+    /// meanwhile never ends on another's failure), and only over a failure
+    /// that says less ([`Failure::yields_to`]).
+    pub(crate) fn keep_failure(&self, id: &str, turn_id: Option<&str>, failure: Failure) {
+        let Some(turn_id) = turn_id else {
+            return;
+        };
+        self.with(id, |s| {
+            if s.turn.as_ref().is_some_and(|t| t.id == turn_id)
+                && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
+            {
+                s.failure = Some(failure);
+            }
+        });
     }
 
     /// Whether Claude Code is busy in the background session `bg` (in the
@@ -608,6 +624,7 @@ impl Worker {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
                 cwd: row.cwd,
+                listed: true,
             },
             Ok(None) => RestartLook::default(),
             Err(error) => {
@@ -1189,7 +1206,8 @@ mod tests {
             RestartLook {
                 busy: true,
                 only_waits: false,
-                cwd: None
+                cwd: None,
+                listed: true,
             }
         );
         let root = tempfile::tempdir().unwrap();
