@@ -141,6 +141,15 @@ impl Process {
         )
     }
 
+    /// Every folder of the run: live while all are live; lost at the first loss.
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code)] // TODO(B): replaces `watch_folder`.
+    pub(super) fn watch_folders(
+        &self,
+        _healths: &[Arc<folder::Health>],
+    ) -> Result<(), SandboxError> {
+        todo!("B: watch every folder")
+    }
     #[cfg(target_os = "linux")]
     pub(super) fn watch_folder(&self, health: &Arc<folder::Health>) -> Result<(), SandboxError> {
         if !health.live() {

@@ -84,35 +84,41 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
             // One bounded SCM_RIGHTS packet. receive_mounts verifies the count and
             // corroborates each declared kind, dev/inode and access against the fd.
             // No backend resource is created in this blocking task.
-            let expected_path = plan.filtered_guest_path.clone();
+            let folders: Vec<String> = plan.folders.iter().map(|f| f.guest_path.clone()).collect();
             let expected_run = plan.run.clone();
             let slots = plan.mediated_files.clone();
             let selected = plan.selected;
-            let mounts =
-                tokio::task::spawn_blocking(move || match (expected_path, slots.is_empty()) {
-                    (Some(path), true) => {
-                        handoff::filtered::receive(ends.mounts, &expected_run, &path)
-                            .map(handoff::ReceivedGrants::Filtered)
+            let mounts = tokio::task::spawn_blocking(move || {
+                if folders.is_empty() && slots.is_empty() {
+                    let files = handoff::receive_mounts(ends.mounts)?;
+                    if selected == SealBoundary::Vm && !files.is_empty() {
+                        return Err(io::Error::other(
+                            "external file descriptors are not VM grants",
+                        ));
                     }
-                    // Both boundaries mediate every exact file, in either mode.
-                    // Anything else falls through to rejection without
-                    // consuming this packet as ordinary file grants.
-                    (None, false) => handoff::exact::receive(ends.mounts, &expected_run, slots)
-                        .map(handoff::ReceivedGrants::Mediated),
-                    (None, true) => {
-                        let files = handoff::receive_mounts(ends.mounts)?;
-                        if selected == SealBoundary::Vm && !files.is_empty() {
-                            return Err(io::Error::other(
-                                "external file descriptors are not VM grants",
-                            ));
-                        }
-                        Ok(handoff::ReceivedGrants::Files(files))
-                    }
-                    _ => Err(io::Error::other("inconsistent private grant profile")),
-                })
-                .await
-                .map_err(|_| StartupFailure::Preparation)?
-                .map_err(|_| StartupFailure::MountAdmission)?;
+                    return Ok(handoff::ReceivedGrants::Files(files));
+                }
+                // Both boundaries mediate every folder and exact file. The plan
+                // chooses the packets, in the frozen order: FRV2, then EFM1.
+                // Neither is ever read as ordinary file grants.
+                let folders = if folders.is_empty() {
+                    vec![]
+                } else {
+                    handoff::filtered::receive(&ends.mounts, &expected_run, &folders)?
+                };
+                let files = if slots.is_empty() {
+                    None
+                } else {
+                    Some(handoff::exact::receive(&ends.mounts, &expected_run, slots)?)
+                };
+                Ok(handoff::ReceivedGrants::Mediated(handoff::MediatedGrants {
+                    folders,
+                    files,
+                }))
+            })
+            .await
+            .map_err(|_| StartupFailure::Preparation)?
+            .map_err(|_| StartupFailure::MountAdmission)?;
             match plan.selected {
                 SealBoundary::Vm => super::sealed_vm::install(plan, mounts, journal).await,
                 SealBoundary::Jail => super::sealed_jail::install(plan, mounts, journal).await,
@@ -138,12 +144,14 @@ fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     if let Some(refusal) = crate::sealed::root_step::refusal(&error) {
         return refusal;
     }
-    if error
+    // Typed refusals that name their cause pass through unchanged.
+    match error
         .get_ref()
         .and_then(|e| e.downcast_ref::<StartupFailure>())
-        == Some(&StartupFailure::ExactFilesNeedVm)
     {
-        return StartupFailure::ExactFilesNeedVm;
+        Some(StartupFailure::ExactFilesNeedVm) => return StartupFailure::ExactFilesNeedVm,
+        Some(StartupFailure::GuestCommandLine) => return StartupFailure::GuestCommandLine,
+        _ => (),
     }
     match error.kind() {
         io::ErrorKind::Unsupported => StartupFailure::Unsupported,

@@ -9,6 +9,8 @@
 //! handshake for the reserved instance may turn a start into a ready reply.
 
 pub(crate) mod boot_plan;
+#[allow(dead_code)] // TODO(B): admission and adapter::info use the caps.
+pub(crate) mod caps;
 #[cfg(target_os = "linux")]
 pub(crate) mod cgroup;
 pub(crate) mod control;

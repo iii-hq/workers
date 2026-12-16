@@ -51,6 +51,9 @@ fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
         crate::sealed::supervisor::Error::Control(Error::Startup(
             StartupFailure::ExactFilesNeedVm,
         )) => SandboxError::BoundaryUnavailable(EXACT_FILES_NEED_VM.into()),
+        crate::sealed::supervisor::Error::Control(Error::Startup(
+            StartupFailure::GuestCommandLine,
+        )) => SandboxError::BoundaryUnavailable(crate::sealed::control::GUEST_COMMAND_LINE.into()),
         e => boot_error(e),
     }
 }
@@ -158,12 +161,14 @@ impl LaunchGrants {
         }
         true
     }
-    fn guest_path(&self) -> Option<String> {
+    fn folder_slots(&self) -> Vec<crate::sealed::boot_plan::FolderSlot> {
         #[cfg(target_os = "linux")]
         if let Some(folder) = &self.folder {
-            return Some(folder.guest_path.clone());
+            return vec![crate::sealed::boot_plan::FolderSlot {
+                guest_path: folder.guest_path.clone(),
+            }];
         }
-        None
+        vec![]
     }
     fn send(&self, socket: std::os::unix::net::UnixDatagram, _run: &SealRun) -> io::Result<()> {
         #[cfg(target_os = "linux")]
@@ -398,7 +403,8 @@ impl WorkerVms {
                         .await?,
                 );
                 admission_uncertain = false;
-                grants.folder.as_mut().unwrap().watch(&run, &process)?;
+                let health = grants.folder.as_mut().unwrap().watch(&run)?;
+                process.watch_folder(&health)?;
             }
             let selected = match selected {
                 Some(b) => b,
@@ -468,7 +474,7 @@ impl WorkerVms {
                 network: req.seal.network.clone(),
                 workload,
                 hidden_dirs: grants.pins.hidden_directories().collect(),
-                filtered_guest_path: grants.guest_path(),
+                folders: grants.folder_slots(),
                 mediated_files: Vec::new(),
             };
             attempting!(PrivateHandoff);
@@ -508,7 +514,7 @@ impl WorkerVms {
             parent.mounts.set_nonblocking(true).map_err(boot_error)?;
             #[cfg(target_os = "linux")]
             match exact_channels {
-                Some(ch) => handoff::exact::send(parent.mounts, &run, &plan.mediated_files, &ch),
+                Some(ch) => handoff::exact::send(&parent.mounts, &run, &plan.mediated_files, &ch),
                 None => grants.send(parent.mounts, &run),
             }
             .map_err(boot_error)?;

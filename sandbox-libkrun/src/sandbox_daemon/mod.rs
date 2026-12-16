@@ -392,6 +392,9 @@ fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>) -> AdapterInfo
         contract: ContractVersion::CURRENT,
         features: features.into_iter().map(String::from).collect(),
         boundaries: Some(boundaries.into_iter().map(String::from).collect()),
+        // TODO(B): `sealed::caps::LIMITS`, only once the multiplexed devices
+        // boot (P0): never advertise more than this adapter can boot.
+        seal_limits: None,
     }
 }
 

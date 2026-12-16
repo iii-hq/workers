@@ -262,6 +262,7 @@ mod tests {
             guest_path: "/data".into(),
             file: false,
             read_only: false,
+            entry: None,
         };
         let base = MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC;
         for file in [true, false] {

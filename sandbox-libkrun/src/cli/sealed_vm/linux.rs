@@ -29,6 +29,7 @@ use tokio::{
     time::timeout,
 };
 
+mod cmdline;
 mod confined;
 mod entry;
 mod filter;
@@ -292,11 +293,7 @@ pub(super) async fn install(
         exact,
         filtered,
         mut keep,
-    } = GrantPlan::prepare(
-        plan.filtered_guest_path.as_deref(),
-        &plan.mediated_files,
-        received,
-    )?;
+    } = GrantPlan::prepare(&plan.folders, &plan.mediated_files, received)?;
     attempting(VmStage::GuestEnvironment);
     use iii_supervisor::sealed_gate::{ARGV_ENV, BOOT_ID_ENV, encode_argv};
     let mut pairs: Vec<_> = work.env.into_iter().collect();

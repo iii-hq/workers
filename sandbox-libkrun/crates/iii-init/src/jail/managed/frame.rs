@@ -9,6 +9,12 @@ pub const FILTERED: &str = "filtered-read-v1";
 // `exact-files-v2:<modes>`: one private FUSE stage per exact file. `<modes>`
 // is `ro` or `rw` per slot, in slot order, joined by commas (1 to 64).
 pub const EXACT: &str = "exact-files-v2";
+// Frozen for R7 N mounts (TODO(A): parse and serve these, then remove
+// FILTERED and EXACT). The view tail is zero, one or two words, in this order:
+// `folders-v2:<K>` (1 to MAX_FOLDERS) for the one folders stage, then
+// `exact-files-v3:<modes>` (1 to MAX_EXACT_FILES) for the one files stage.
+pub const FOLDERS_V2: &str = "folders-v2";
+pub const EXACT_V3: &str = "exact-files-v3";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
@@ -128,6 +134,19 @@ pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
     (1..=64).contains(&read_only.len()).then_some(read_only)
 }
 
+/// The launcher's view tail for `folders` read-only folders and exact files
+/// of modes `read_only` (`true` is read-only), in the frozen order.
+pub fn view_args(folders: usize, read_only: &[bool]) -> Vec<String> {
+    let mut args = Vec::new();
+    if folders > 0 {
+        args.push(format!("{FOLDERS_V2}:{folders}"));
+    }
+    if !read_only.is_empty() {
+        args.push(format!("{EXACT_V3}:{}", exact_modes(read_only)));
+    }
+    args
+}
+
 /// Host half. Both private streams must have deadlines set by the installer.
 /// Receive the install confirmation and send the workload only after isolation.
 /// Neither leg can, on its own, construct an installed owner.
@@ -160,6 +179,16 @@ pub fn install_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_view_tail_lists_folders_then_files() {
+        assert!(view_args(0, &[]).is_empty());
+        assert_eq!(view_args(2, &[]), ["folders-v2:2"]);
+        assert_eq!(view_args(0, &[true, false]), ["exact-files-v3:ro,rw"]);
+        assert_eq!(
+            view_args(32, &[false]),
+            ["folders-v2:32", "exact-files-v3:rw"]
+        );
+    }
     #[test]
     fn exact_modes_are_one_strict_word_per_slot() {
         for modes in [

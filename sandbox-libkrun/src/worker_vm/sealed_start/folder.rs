@@ -86,7 +86,9 @@ pub(super) struct VerifiedFolder {
     pub(super) guest_path: String,
 }
 impl VerifiedFolder {
-    pub(super) fn watch(&mut self, run: &SealRun, process: &Process) -> Result<(), SandboxError> {
+    /// The loss signal of this folder's lease. The caller registers every
+    /// folder's health with the process (`Process::watch_folders`).
+    pub(super) fn watch(&mut self, run: &SealRun) -> Result<Arc<Health>, SandboxError> {
         let (lease, _) = self.grant.as_ref().ok_or_else(closed)?;
         lease.endpoint_for(run).map_err(boot_error)?;
         let signal = lease.loss_signal().map_err(boot_error)?;
@@ -94,9 +96,8 @@ impl VerifiedFolder {
         let health = Arc::new(Health(
             unsafe { AsyncFd::register(signal) }.map_err(boot_error)?,
         ));
-        process.watch_folder(&health)?;
-        self.health = Some(health);
-        Ok(())
+        self.health = Some(health.clone());
+        Ok(health)
     }
     pub(super) fn send(
         &self,
@@ -104,7 +105,7 @@ impl VerifiedFolder {
         run: &SealRun,
     ) -> io::Result<()> {
         let (lease, _) = self.grant.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        handoff::filtered::send(socket, run, &self.guest_path, lease)
+        handoff::filtered::send(&socket, run, &[(&self.guest_path, lease)])
     }
     pub(super) fn invalidate(&self) -> io::Result<()> {
         self.grant
@@ -197,6 +198,18 @@ impl WorkerVms {
     pub(crate) fn with_folder_provider(mut self, provider: Enrollment) -> Self {
         self.folder_provider = Some(provider);
         self
+    }
+    /// Every folder of one run, in plan order, from the one deployment
+    /// (`Deployed::obtain` with K folder pins). None is watched yet.
+    #[allow(dead_code)] // TODO(C): replaces `verify_read_folder`.
+    pub(super) async fn verify_read_folders(
+        &self,
+        _run: SealRun,
+        _mounts: &[&SealMount],
+        _uncertain: &mut bool,
+        _process: &Process,
+    ) -> Result<Vec<VerifiedFolder>, SandboxError> {
+        todo!("C: K folders from one deployment")
     }
     pub(super) async fn verify_read_folder(
         &self,

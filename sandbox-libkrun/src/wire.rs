@@ -142,6 +142,22 @@ pub struct AdapterInfo {
     /// the default. Empty when the host can make none. Since contract 1.7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundaries: Option<Vec<String>>,
+    /// The grants one sealed run takes. An adapter that sends none takes one
+    /// read-only folder alone, or at most 64 files (`{64, 1, false}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal_limits: Option<SealLimits>,
+}
+
+/// `AdapterInfo::seal_limits`. A folder grant is read-only; a file grant is
+/// read-only or writable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SealLimits {
+    /// Most file grants.
+    pub files: u32,
+    /// Most folder grants.
+    pub folders: u32,
+    /// Whether one run takes folder and file grants together.
+    pub mixed: bool,
 }
 
 /// Where the worker's code comes from.

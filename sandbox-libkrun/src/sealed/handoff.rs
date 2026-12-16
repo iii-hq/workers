@@ -159,8 +159,15 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 #[cfg(target_os = "linux")]
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
-    Filtered(filtered::ReadView),
-    Mediated(exact::View),
+    Mediated(MediatedGrants),
+}
+
+/// Every mediated grant of one run: `FRV2` (folders, in plan order), then
+/// `EFM1` (exact files). At least one of the two is present.
+#[cfg(target_os = "linux")]
+pub(crate) struct MediatedGrants {
+    pub(crate) folders: Vec<filtered::ReadView>,
+    pub(crate) files: Option<exact::View>,
 }
 
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller

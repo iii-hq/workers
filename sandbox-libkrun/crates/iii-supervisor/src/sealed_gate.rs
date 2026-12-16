@@ -39,6 +39,20 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     Ok(argv)
 }
 const VERSION: &str = "iii.seal/1";
+/// Most exact files (read-only or read-write) in one sealed run.
+pub const MAX_EXACT_FILES: usize = 1024;
+/// Most read-only folders in one sealed run.
+pub const MAX_FOLDERS: usize = 32;
+/// The one device (VM) or stage (jail) that serves every folder of a run.
+pub const FOLDERS_TAG: &str = "folders";
+/// The one device (VM) or stage (jail) that serves every exact file of a run.
+pub const FILES_TAG: &str = "files";
+/// The name of entry `i` under a `FOLDERS_TAG` or `FILES_TAG` root.
+pub fn entry_name(i: u32) -> String {
+    i.to_string()
+}
+// TODO(A): `iii.seal/2`, rows with `entry`, MAX_EXACT_FILES + MAX_FOLDERS + 1
+// slots, an 8 MiB plan and an O(n log n) overlap check.
 // 64 descriptor grants and an optional installer-owned workspace snapshot.
 const MAX_SLOTS: usize = 65;
 const MAX_PLAN: usize = 512 * 1024;
@@ -50,6 +64,9 @@ pub struct MountSpec {
     pub guest_path: String,
     pub file: bool,
     pub read_only: bool,
+    /// `Some(i)`: bind entry `entry_name(i)` of device `tag` onto
+    /// `guest_path`. `None`: mount device `tag` itself (the workspace snapshot).
+    pub entry: Option<u32>,
 }
 
 impl MountSpec {
@@ -60,6 +77,7 @@ impl MountSpec {
             guest_path: "/mnt/host-src".into(),
             file: false,
             read_only: true,
+            entry: None,
         }
     }
 }
@@ -238,6 +256,7 @@ impl<S: Read + Write> GuestGate<S> {
                 guest_path,
                 file,
                 read_only,
+                entry: None,
             })
             .collect();
         validate(&mounts)?;

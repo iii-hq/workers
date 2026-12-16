@@ -76,7 +76,7 @@ fn check(channels: &Channels) -> io::Result<()> {
 }
 
 pub(crate) fn send(
-    socket: UnixDatagram,
+    socket: &UnixDatagram,
     run: &SealRun,
     slots: &[ExactSlot],
     channels: &Channels,
@@ -86,21 +86,21 @@ pub(crate) fn send(
     metadata[..4].copy_from_slice(b"EFM1");
     metadata[4..].copy_from_slice(&generation(run, slots)?);
     packet::send(
-        &socket,
+        socket,
         &metadata,
         &[channels.0.as_raw_fd(), channels.1.as_raw_fd()],
     )
 }
 
 pub(crate) fn receive(
-    socket: UnixDatagram,
+    socket: &UnixDatagram,
     run: &SealRun,
     slots: Vec<ExactSlot>,
 ) -> io::Result<View> {
     let generation = generation(run, &slots)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut metadata = [0; 36];
-    let (n, rights) = packet::receive(&socket, &mut metadata)?;
+    let (n, rights) = packet::receive(socket, &mut metadata)?;
     if n != metadata.len() || &metadata[..4] != b"EFM1" || metadata[4..] != generation {
         return Err(invalid("inconsistent mediated grant handoff"));
     }
@@ -142,8 +142,8 @@ mod tests {
         let channels = (ctrl, data);
         for (instance, ro) in [(1, true), (2, true), (1, false)] {
             let (p, c) = UnixDatagram::pair()?;
-            send(p, &run(1), &slots(true), &channels)?;
-            let view = receive(c, &run(instance), slots(ro));
+            send(&p, &run(1), &slots(true), &channels)?;
+            let view = receive(&c, &run(instance), slots(ro));
             if instance != 1 || !ro {
                 assert!(view.is_err());
                 continue;
@@ -162,7 +162,7 @@ mod tests {
         let (p, _) = UnixDatagram::pair()?;
         assert!(
             send(
-                p,
+                &p,
                 &run(1),
                 &slots(true),
                 &(channels.0.try_clone()?, channels.0)
@@ -178,7 +178,7 @@ mod tests {
         let mut metadata = b"EFM1".to_vec();
         metadata.extend_from_slice(&generation(&run(1), &slots(false))?);
         packet::send(&p, &metadata, &[file.as_raw_fd(), file.as_raw_fd()])?;
-        assert!(receive(c, &run(1), slots(false)).is_err());
+        assert!(receive(&c, &run(1), slots(false)).is_err());
         Ok(())
     }
 }

@@ -118,6 +118,7 @@ fn exercise(fail_at: Option<&'static str>, release: bool) -> Vec<&'static str> {
         guest_path: format!("/data/{tag}"),
         file,
         read_only: file,
+        entry: None,
     });
     let (host, guest) = UnixStream::pair().unwrap();
     for end in [&host, &guest] {

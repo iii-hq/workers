@@ -258,6 +258,7 @@ mod tests {
             guest_path: format!("/data/{tag}"),
             file,
             read_only,
+            entry: None,
         }
     }
     #[test]

@@ -18,6 +18,13 @@ impl Client {
         slot.size()?; // Round trip for this generation, slot and immutable mode.
         Ok(Box::new(Export(slot)))
     }
+    /// The one `files` device: root inode 1 (0555, lookup only), entry
+    /// `"{i}"` is slot `i` at inode `i + 2`, in its own mode. Confirms every
+    /// slot before it returns.
+    #[allow(dead_code)] // TODO(A): replaces `export`.
+    pub(crate) fn export_set(self: &Arc<Self>) -> io::Result<Box<dyn DynFileSystem>> {
+        todo!("A: one DynFileSystem for every slot")
+    }
 }
 
 struct Export(Slot);

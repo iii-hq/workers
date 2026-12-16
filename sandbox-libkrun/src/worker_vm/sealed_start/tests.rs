@@ -43,7 +43,7 @@ async fn trusted_child() {
     // Like the real boot owner, end on lifeline EOF (the manager's stop) and
     // on nothing else.
     let stopped = async move { assert_eq!(life.read(&mut byte).await.unwrap(), 0) };
-    if plan.filtered_guest_path.is_some() && plan.selected == SealBoundary::Jail {
+    if !plan.folders.is_empty() && plan.selected == SealBoundary::Jail {
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
         let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
@@ -77,11 +77,14 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
     );
     assert!(std::env::var_os("III_SANDBOX_WORKER_TOKEN").is_none());
     let mut peer = UnixStream::connect(peer).await.unwrap();
-    let _view = if let Some(path) = &plan.filtered_guest_path {
+    let _view = if let [folder] = &plan.folders[..] {
+        let path = &folder.guest_path;
         assert_eq!(path, "/notas");
-        let (target, view) = handoff::filtered::receive(ends.mounts, &plan.run, path)
-            .unwrap()
-            .into_parts();
+        let (target, view) =
+            handoff::filtered::receive(&ends.mounts, &plan.run, std::slice::from_ref(path))
+                .unwrap()
+                .remove(0)
+                .into_parts();
         assert_eq!(&target, path);
         view.set_nonblocking(true).unwrap();
         let mut view = UnixStream::from_std(view).unwrap();

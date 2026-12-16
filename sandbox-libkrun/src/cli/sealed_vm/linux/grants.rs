@@ -1,6 +1,7 @@
 //! The read-view lane has exactly one preconnected endpoint, not a host path.
 use super::{MountSpec, ReceivedGrants, unsupported};
-use crate::sealed::boot_plan::ExactSlot;
+use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
+use crate::sealed::handoff::MediatedGrants;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,15 +35,31 @@ pub(super) struct GrantPlan {
     pub(super) keep: Vec<OwnedFd>,
 }
 impl GrantPlan {
+    // TODO(B): one `folders` and one `files` device for any mix (F8); A and C
+    // supply the two exports. Until then: one folder alone, or files alone.
     pub(super) fn prepare(
-        expected: Option<&str>,
+        folders: &[FolderSlot],
         slots: &[ExactSlot],
         received: ReceivedGrants,
     ) -> io::Result<Self> {
         let mut plan = Self::default();
-        match (expected, slots, received) {
-            (None, [], ReceivedGrants::Files(files)) if files.is_empty() => (),
-            (None, [_, ..], ReceivedGrants::Mediated(view)) if slots == view.slots => {
+        let received = match received {
+            ReceivedGrants::Files(files) if files.is_empty() => None,
+            ReceivedGrants::Files(_) => {
+                return Err(unsupported(
+                    "sealed grants differ from authorized boot plan",
+                ));
+            }
+            ReceivedGrants::Mediated(MediatedGrants { mut folders, files }) => {
+                if folders.len() > 1 {
+                    return Err(unsupported("more than one sealed VM folder"));
+                }
+                Some((folders.pop(), files))
+            }
+        };
+        match (folders, slots, received) {
+            ([], [], None) => (),
+            ([], [_, ..], Some((None, Some(view)))) if slots == view.slots => {
                 let (control, bytes) = view.channels;
                 for (i, slot) in slots.iter().enumerate() {
                     plan.specs.push(MountSpec {
@@ -50,6 +67,7 @@ impl GrantPlan {
                         guest_path: slot.guest_path.clone(),
                         file: true,
                         read_only: slot.read_only,
+                        entry: None,
                     });
                 }
                 plan.exact = Some(ExactFds {
@@ -60,10 +78,10 @@ impl GrantPlan {
                 plan.keep
                     .extend([OwnedFd::from(control), OwnedFd::from(bytes)]);
             }
-            (Some(expected), [], ReceivedGrants::Filtered(view)) => {
+            ([expected], [], Some((Some(view), None))) => {
                 // ReadView is constructed only by the checked run/path handoff.
                 let (guest_path, socket) = view.into_parts();
-                if guest_path != expected {
+                if guest_path != expected.guest_path {
                     return Err(unsupported(
                         "filtered grant destination differs from boot plan",
                     ));
@@ -73,6 +91,7 @@ impl GrantPlan {
                     guest_path,
                     file: false,
                     read_only: true,
+                    entry: None,
                 });
                 plan.filtered = Some(FilteredFd {
                     fd: socket.as_raw_fd(),

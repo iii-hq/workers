@@ -1,5 +1,6 @@
 use super::*;
 use crate::sealed::{
+    boot_plan::FolderSlot,
     handoff,
     mounts::{MountAuthority, PinnedMountSet, ProjectMountRoot},
 };
@@ -8,7 +9,7 @@ use iii_filesystem::{Context, FlatRead, ZeroCopyWriter};
 use std::os::unix::{fs::FileExt, net::UnixDatagram};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// Hand the production receiver the same private FRV1 frame as the issuer. This
+// Hand the production receiver the same private FRV2 frame as the issuer. This
 // tests only the VM side of the seam, not publisher eligibility or kernel setup.
 fn receive_view(endpoint: &UnixStream) -> ReceivedGrants {
     let run: SealRun = serde_json::from_value(
@@ -16,14 +17,17 @@ fn receive_view(endpoint: &UnixStream) -> ReceivedGrants {
     )
     .unwrap();
     let (tx, rx) = UnixDatagram::pair().unwrap();
-    let mut frame = b"FRV1".to_vec();
-    serde_json::to_writer(
-        &mut frame,
-        &serde_json::json!({"run":run, "guest_path":"/notas"}),
-    )
-    .unwrap();
-    handoff::packet::send(&tx, &frame, &[endpoint.as_raw_fd()]).unwrap();
-    ReceivedGrants::Filtered(handoff::filtered::receive(rx, &run, "/notas").unwrap())
+    handoff::filtered::send_endpoints(&tx, &run, &[("/notas", endpoint)]).unwrap();
+    ReceivedGrants::Mediated(handoff::MediatedGrants {
+        folders: handoff::filtered::receive(&rx, &run, &["/notas".into()]).unwrap(),
+        files: None,
+    })
+}
+
+fn folder(path: &str) -> [FolderSlot; 1] {
+    [FolderSlot {
+        guest_path: path.into(),
+    }]
 }
 
 // The real broker protocol, with a single in-memory note as its trusted source.
@@ -68,7 +72,7 @@ fn exact_filtered_slot_reads_new_note_without_backing_directory() {
     let published = Arc::new(AtomicBool::new(false));
     let notes = Notes(published.clone());
     let server = std::thread::spawn(move || iii_filesystem::serve_flat_read(host, notes));
-    let plan = GrantPlan::prepare(Some("/notas"), &[], receive_view(&endpoint)).unwrap();
+    let plan = GrantPlan::prepare(&folder("/notas"), &[], receive_view(&endpoint)).unwrap();
     drop(endpoint);
     assert!(plan.exact.is_none());
     let [socket] = <[_; 1]>::try_from(plan.keep).unwrap();
@@ -109,9 +113,9 @@ fn exact_filtered_slot_reads_new_note_without_backing_directory() {
 #[test]
 fn missing_stale_or_unexpected_filtered_grant_fails_closed() {
     let (host, endpoint) = UnixStream::pair().unwrap();
-    assert!(GrantPlan::prepare(None, &[], receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(Some("/other"), &[], receive_view(&endpoint)).is_err());
-    assert!(GrantPlan::prepare(Some("/notas"), &[], ReceivedGrants::Files(vec![])).is_err());
+    assert!(GrantPlan::prepare(&[], &[], receive_view(&endpoint)).is_err());
+    assert!(GrantPlan::prepare(&folder("/other"), &[], receive_view(&endpoint)).is_err());
+    assert!(GrantPlan::prepare(&folder("/notas"), &[], ReceivedGrants::Files(vec![])).is_err());
     std::io::Write::write_all(&mut &host, &[0; 9]).unwrap();
     assert!(grants::filtered_export(endpoint).is_err());
     let (host, endpoint) = UnixStream::pair().unwrap();
@@ -139,13 +143,13 @@ fn raw_nonempty_file_handoff_is_never_a_vm_grant() {
     handoff::send_mounts(tx, &pins).unwrap();
     assert!(
         GrantPlan::prepare(
-            None,
+            &[],
             &[],
             ReceivedGrants::Files(handoff::receive_mounts(rx).unwrap())
         )
         .is_err()
     );
-    let empty = GrantPlan::prepare(None, &[], ReceivedGrants::Files(vec![])).unwrap();
+    let empty = GrantPlan::prepare(&[], &[], ReceivedGrants::Files(vec![])).unwrap();
     assert!(empty.specs.is_empty() && empty.keep.is_empty());
 }
 
@@ -165,17 +169,20 @@ fn exact_handoff_requires_ordered_destinations_and_modes() {
     let channels = (c, d);
     let receive = || {
         let (tx, rx) = UnixDatagram::pair().unwrap();
-        handoff::exact::send(tx, &run, &slots, &channels).unwrap();
-        ReceivedGrants::Mediated(handoff::exact::receive(rx, &run, slots.to_vec()).unwrap())
+        handoff::exact::send(&tx, &run, &slots, &channels).unwrap();
+        ReceivedGrants::Mediated(handoff::MediatedGrants {
+            folders: vec![],
+            files: Some(handoff::exact::receive(&rx, &run, slots.to_vec()).unwrap()),
+        })
     };
     let mut changed = slots.clone();
     changed[1].read_only = true;
-    assert!(GrantPlan::prepare(None, &changed, receive()).is_err());
+    assert!(GrantPlan::prepare(&[], &changed, receive()).is_err());
     changed = slots.clone();
     changed.swap(0, 1);
-    assert!(GrantPlan::prepare(None, &changed, receive()).is_err());
-    assert!(GrantPlan::prepare(Some("/notes"), &slots, receive()).is_err());
-    let plan = GrantPlan::prepare(None, &slots, receive()).unwrap();
+    assert!(GrantPlan::prepare(&[], &changed, receive()).is_err());
+    assert!(GrantPlan::prepare(&folder("/notes"), &slots, receive()).is_err());
+    let plan = GrantPlan::prepare(&[], &slots, receive()).unwrap();
     assert_eq!(plan.keep.len(), 2);
     assert_eq!(plan.specs.len(), 2);
     for (i, s) in plan.specs.iter().enumerate() {

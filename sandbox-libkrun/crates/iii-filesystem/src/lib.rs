@@ -35,4 +35,6 @@ pub enum GrantMode {
 pub use backends::exact_file::ExactFileFs;
 
 #[cfg(target_os = "linux")]
+pub use backends::folder_set::FolderSetFs;
+#[cfg(target_os = "linux")]
 pub use backends::live_view::{LiveViewFs, require_idle, synthetic_statfs};

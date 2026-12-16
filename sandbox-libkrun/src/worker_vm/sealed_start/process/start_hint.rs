@@ -38,6 +38,7 @@ fn classify(e: &supervisor::Error) -> StartCode {
             F::MountAdmission => StartCode::FileGrant,
             // The same cause and code as the manager's refusal before launch.
             F::ExactFilesNeedVm => StartCode::BoundarySelection,
+            F::GuestCommandLine => StartCode::VmmSetup,
             F::Network => StartCode::NetworkSetup,
             F::RootStep => StartCode::NamespaceSetup,
             F::Unsupported | F::Preparation | F::JailUnsupported => StartCode::Unclassified,

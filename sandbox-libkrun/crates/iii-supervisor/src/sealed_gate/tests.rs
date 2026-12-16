@@ -39,6 +39,7 @@ fn slot(tag: &str, path: &str, file: bool) -> MountSpec {
         guest_path: path.into(),
         file,
         read_only: file,
+        entry: None,
     }
 }
 
