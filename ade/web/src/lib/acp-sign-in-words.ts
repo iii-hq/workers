@@ -50,3 +50,11 @@ export function signOutBody(name: string): string {
 }
 export const SIGN_OUT = 'Sign out'
 export const SIGNING_OUT = 'Signing out…'
+
+export function terminalLabel(name: string): string {
+  return `Sign-in terminal of ${name}`
+}
+export const LEAVE_TERMINAL = 'Press F6 to leave the terminal.'
+export const TYPE_HERE = 'Paste or type here…'
+export const SEND = 'Send'
+export const NOT_NOW = 'Not now'

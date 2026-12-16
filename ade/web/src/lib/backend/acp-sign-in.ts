@@ -1,7 +1,8 @@
 /**
  * acp-client's sign-in to an ACP agent and sign-out from it: the agent rows,
  * and one sign-in's state, read again and again with `status`. What the agent
- * wrote (link, message, code) comes under `secret`, which traces mask.
+ * wrote (link, message, code, a terminal's output) comes under `secret`, and
+ * what is typed goes under `secret_data`: traces mask both.
  */
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
@@ -10,6 +11,7 @@ export type AcpSignInPhase =
   | 'starting'
   | 'choose'
   | 'waiting'
+  | 'terminal'
   | 'checking'
   | 'done'
   | 'failed'
@@ -19,6 +21,12 @@ export interface AcpSignInMethod {
   id: string
   name: string
   description: string
+}
+
+/** What a sign-in's command printed, from position `start` of all of it. */
+export interface AcpTerminalOutput {
+  start: number
+  bytes: Uint8Array
 }
 
 export interface AcpSignInState {
@@ -35,6 +43,10 @@ export interface AcpSignInState {
   url: URL | null
   message: string | null
   code: string | null
+  /** The terminal's size, set by the device where the person last typed. */
+  cols: number | null
+  rows: number | null
+  output: AcpTerminalOutput | null
 }
 
 export interface AcpAgentRow {
@@ -54,10 +66,14 @@ export interface AcpAgentRow {
  */
 export const ACP_STATUS_TIMEOUT_MS = 35_000
 
+/** `input` is answered at once; a lost answer must not hold the next keys. */
+const INPUT_TIMEOUT_MS = 5_000
+
 const PHASES: ReadonlySet<string> = new Set<AcpSignInPhase>([
   'starting',
   'choose',
   'waiting',
+  'terminal',
   'checking',
   'done',
   'failed',
@@ -76,7 +92,12 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-function webLink(value: unknown): URL | null {
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** An http or https link, else null. */
+export function webLink(value: unknown): URL | null {
   const text = str(value)
   if (!text) return null
   // Not URL.canParse: Safari has it only from 17.
@@ -86,6 +107,15 @@ function webLink(value: unknown): URL | null {
   } catch {
     return null
   }
+}
+
+function terminalOutput(
+  secret: Record<string, unknown>,
+): AcpTerminalOutput | null {
+  const text = typeof secret.output === 'string' ? secret.output : null
+  const start = num(secret.output_start)
+  if (text === null || start === null) return null
+  return { start, bytes: Uint8Array.from(atob(text), (c) => c.charCodeAt(0)) }
 }
 
 function parseState(raw: unknown): AcpSignInState {
@@ -125,6 +155,9 @@ function parseState(raw: unknown): AcpSignInState {
     url: webLink(secret.url),
     message: str(secret.message),
     code: str(secret.code),
+    cols: num(r.cols),
+    rows: num(r.rows),
+    output: terminalOutput(secret),
   }
 }
 
@@ -175,13 +208,34 @@ export async function chooseAcpSignIn(
   )
 }
 
-/** Answers when the state is newer than `version`, or after 25 s. */
+/**
+ * Answers when the state is newer than `version`, or there is output after
+ * `outputOffset`, or after 25 s. With no offset it carries no output.
+ */
 export async function acpSignInStatus(
   id: string,
   version: number,
+  outputOffset: number | null = null,
 ): Promise<AcpSignInState> {
   return parseState(
-    await signInCall('acp-client::sign_in::status', { id, version }),
+    await signInCall('acp-client::sign_in::status', {
+      id,
+      version,
+      ...(outputOffset === null ? {} : { output_offset: outputOffset }),
+    }),
+  )
+}
+
+/** Types into a sign-in's terminal, sets its size, or both. */
+export async function sendAcpSignInInput(
+  id: string,
+  input: { data?: string; cols?: number; rows?: number },
+): Promise<void> {
+  const { data, ...size } = input
+  await (await getIiiClient()).call(
+    'acp-client::sign_in::input',
+    { id, ...(data === undefined ? {} : { secret_data: data }), ...size },
+    { timeoutMs: INPUT_TIMEOUT_MS },
   )
 }
 

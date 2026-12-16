@@ -50,6 +50,9 @@ function state(over: Partial<AcpSignInState> = {}): AcpSignInState {
     url: null,
     message: null,
     code: null,
+    cols: null,
+    rows: null,
+    output: null,
     ...over,
   }
 }
