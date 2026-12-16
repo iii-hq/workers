@@ -4,14 +4,30 @@
 //! One same-build frame on the child's private stdin pipe. Neither side logs JSON
 //! or wraps a serde error: even an unknown field or enum variant can contain a secret.
 
-use std::io::{self, Cursor};
+use std::io;
 
 #[cfg(any(target_os = "linux", test))]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::BootPlan;
 
-const LIMIT: usize = 2 * 1024 * 1024;
+// F7: room for 32 folders and 1024 exact files with 4 KiB paths each.
+const LIMIT: usize = 16 * 1024 * 1024;
+
+/// A frame buffer that refuses to grow past one frame.
+struct Bounded(Vec<u8>);
+impl io::Write for Bounded {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.0.len() + data.len() > 4 + LIMIT {
+            return Err(invalid());
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid sealed boot plan")
@@ -20,12 +36,11 @@ fn invalid() -> io::Error {
 impl BootPlan {
     /// Encode before spawning/writing; never send a prefix for a partial plan.
     pub(crate) fn encode_frame(&self) -> io::Result<Vec<u8>> {
-        let mut frame = vec![0; 4 + LIMIT];
-        let mut out = Cursor::new(&mut frame[4..]);
+        let mut out = Bounded(vec![0; 4]);
         serde_json::to_writer(&mut out, self).map_err(|_| invalid())?;
-        let len = out.position() as u32; // bounded by the fixed slice
+        let mut frame = out.0;
+        let len = (frame.len() - 4) as u32; // bounded by the writer
         frame[..4].copy_from_slice(&len.to_be_bytes());
-        frame.truncate(4 + len as usize);
         Ok(frame)
     }
 
@@ -102,6 +117,32 @@ mod tests {
             oversized.encode_frame().unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    /// F7: the largest mixed plan fits in one frame and comes back whole.
+    #[tokio::test]
+    async fn the_largest_mixed_plan_fits_one_frame() {
+        use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
+        use crate::sealed::caps::{MAX_EXACT_FILES, MAX_FOLDERS};
+        let path = |kind: &str, i: usize| format!("/{kind}{i}/{}", "p".repeat(4090));
+        let mut big = plan();
+        big.folders = (0..MAX_FOLDERS)
+            .map(|j| FolderSlot {
+                guest_path: path("f", j),
+            })
+            .collect();
+        big.mediated_files = (0..MAX_EXACT_FILES)
+            .map(|i| ExactSlot {
+                guest_path: path("e", i),
+                read_only: i % 2 == 0,
+            })
+            .collect();
+        let frame = big.encode_frame().unwrap();
+        assert!(frame.len() > 2 * 1024 * 1024);
+        let decoded = BootPlan::read_frame(&frame[..]).await.unwrap();
+        assert_eq!(decoded.folders.len(), MAX_FOLDERS);
+        assert_eq!(decoded.mediated_files.len(), MAX_EXACT_FILES);
+        assert_eq!(decoded.encode_frame().unwrap(), frame);
     }
 
     #[tokio::test]

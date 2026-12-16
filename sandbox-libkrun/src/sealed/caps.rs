@@ -8,6 +8,7 @@ use crate::wire::{SealLimits, SealMount, SealMountKind};
 pub(crate) use iii_supervisor::sealed_gate::{MAX_EXACT_FILES, MAX_FOLDERS};
 
 /// `adapter::info.seal_limits`: `{"files":1024,"folders":32,"mixed":true}`.
+#[allow(dead_code)] // TODO(integration): adapter::info advertises it.
 pub(crate) const LIMITS: SealLimits = SealLimits {
     files: MAX_EXACT_FILES as u32,
     folders: MAX_FOLDERS as u32,
