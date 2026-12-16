@@ -3,7 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { AcpSignInState } from '@/lib/backend/acp-sign-in'
+import type {
+  AcpSignInState,
+  AcpTerminalOutput,
+} from '@/lib/backend/acp-sign-in'
 
 /* acp-client's sign-in functions, as fakes: no engine, no agent. */
 const calls = vi.hoisted(() => ({
@@ -34,6 +37,50 @@ vi.mock('@/lib/iii-client', () => ({
 const copy = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('@/lib/clipboard', () => ({ copyTextToClipboard: copy }))
 
+type TerminalProps = Parameters<typeof import('./AcpSignInTerminal').default>[0]
+/* The terminal view as a stub: its props, and a reader the test drives. */
+const view = vi.hoisted(() => ({
+  props: null as TerminalProps | null,
+  mounts: 0,
+  offset: 0,
+  taken: [] as [AcpTerminalOutput, number, number][],
+  /** The reader is given once this settles: a view still loading. */
+  gate: Promise.resolve(),
+}))
+vi.mock('./AcpSignInTerminal', async () => {
+  const { useEffect } = await import('react')
+  return {
+    default: function Stub(props: TerminalProps) {
+      view.props = props
+      useEffect(() => {
+        view.mounts++
+        let mounted = true
+        void view.gate.then(() => {
+          if (mounted)
+            props.onReader({
+              offset: () => view.offset,
+              take: (output, cols, rows) =>
+                view.taken.push([output, cols, rows]),
+            })
+        })
+        return () => {
+          mounted = false
+          props.onReader(null)
+        }
+      }, [])
+      return (
+        <div
+          data-terminal=""
+          data-live={String(props.live)}
+          data-first={String(props.first)}
+        >
+          <textarea aria-label="Terminal input" />
+        </div>
+      )
+    },
+  }
+})
+
 import { AcpSignInDialog } from './AcpSignInDialog'
 
 const target = { agent: 'codex', name: 'Codex' }
@@ -57,6 +104,18 @@ function state(over: Partial<AcpSignInState> = {}): AcpSignInState {
   }
 }
 
+const term = state({
+  state: 'terminal',
+  version: 2,
+  otherWays: true,
+  cols: 80,
+  rows: 24,
+})
+const output = (start: number, text: string): AcpTerminalOutput => ({
+  start,
+  bytes: new TextEncoder().encode(text),
+})
+
 const withLink = state({
   state: 'waiting',
   version: 2,
@@ -70,6 +129,7 @@ const withLink = state({
 type Pending = {
   id: string
   version: number
+  offset: number | null
   resolve: (s: AcpSignInState) => void
   reject: (e: unknown) => void
 }
@@ -79,11 +139,16 @@ let root: Root | null = null
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   statuses = []
+  view.props = null
+  view.mounts = 0
+  view.offset = 0
+  view.taken = []
+  view.gate = Promise.resolve()
   calls.startAcpSignIn.mockResolvedValue(state())
   calls.acpSignInStatus.mockImplementation(
-    (id: string, version: number) =>
+    (id: string, version: number, offset: number | null = null) =>
       new Promise((resolve, reject) =>
-        statuses.push({ id, version, resolve, reject }),
+        statuses.push({ id, version, offset, resolve, reject }),
       ),
   )
   calls.cancelAcpSignIn.mockResolvedValue(state({ state: 'cancelled' }))
@@ -99,14 +164,14 @@ afterEach(() => {
   copy.mockClear()
 })
 
-async function render(first?: AcpSignInState) {
+async function render(first?: AcpSignInState, Dialog = AcpSignInDialog) {
   if (first) calls.startAcpSignIn.mockResolvedValue(first)
   const onOpenChange = vi.fn()
   const onEnded = vi.fn()
   const show = (t: typeof target, open: boolean) =>
     root?.render(
       <TooltipProvider delay={0}>
-        <AcpSignInDialog
+        <Dialog
           target={t}
           open={open}
           onOpenChange={onOpenChange}
@@ -122,6 +187,8 @@ async function render(first?: AcpSignInState) {
     onEnded,
     /** Hidden, still reading, as Settings closes it. */
     close: () => act(async () => show(current, false)),
+    /** Shown again with what it shows already. */
+    open: () => act(async () => show(current, true)),
     /** A new Sign in click: a new target. */
     reopen: () => {
       current = { ...target }
@@ -137,6 +204,8 @@ const button = (label: string) =>
   [...dialog().querySelectorAll('button')].find(
     (b) => b.textContent?.trim() === label,
   ) as HTMLButtonElement | undefined
+const terminal = () =>
+  document.body.querySelector<HTMLElement>('[data-terminal]')
 const statusLines = () =>
   [...dialog().querySelectorAll('[role="status"]')].map((e) => e.textContent)
 
@@ -572,5 +641,167 @@ describe('signing in to an ACP agent', () => {
     await act(async () => x.click())
     await act(async () => pending[0]?.(ended))
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(3)
+  })
+  it('the_terminal_gets_its_output', async () => {
+    view.offset = 5
+    await render(term)
+    expect(text()).toContain("Finish the sign-in in Codex's own command below.")
+    expect(text()).toContain('You can close this window: the sign-in goes on.')
+    // Asked before the view loaded, then again at once with its position.
+    expect(statuses.map((s) => [s.version, s.offset])).toEqual([
+      [2, null],
+      [2, 5],
+    ])
+    // Output does not move the version: the answer is not newer, yet read.
+    await answer({ ...term, output: output(5, 'menu') })
+    expect(view.taken).toEqual([[output(5, 'menu'), 80, 24]])
+    expect(statuses.at(-1)).toMatchObject({ version: 2, offset: 5 })
+  })
+
+  it('a_closed_window_reads_no_output', async () => {
+    const { close } = await render(term)
+    await close()
+    expect(terminal()).toBeNull()
+    await answer({ ...term, output: output(0, 'menu') })
+    expect(view.taken).toEqual([])
+    expect(statuses.at(-1)?.offset).toBeNull()
+  })
+
+  it('a_view_that_loads_after_the_end_still_reads', async () => {
+    vi.useFakeTimers()
+    let load = () => {}
+    view.gate = new Promise((resolve) => {
+      load = resolve
+    })
+    const failed = state({
+      state: 'failed',
+      version: 3,
+      cols: 80,
+      rows: 24,
+      message: 'The sign-in command ended with code 1.',
+    })
+    await render(term)
+    await answer(failed)
+    expect(statuses).toHaveLength(1)
+    await act(async () => load())
+    expect(statuses.at(-1)).toMatchObject({ id: 's1', version: 0, offset: 0 })
+    await act(async () => statuses.at(-1)?.reject(new Error('timeout')))
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
+    expect(statuses).toHaveLength(3)
+    await act(async () =>
+      statuses.at(-1)?.resolve({ ...failed, output: output(0, 'bye') }),
+    )
+    expect(view.taken).toEqual([[output(0, 'bye'), 80, 24]])
+    expect(text()).toContain('The sign-in command ended with code 1.')
+  })
+
+  it('keeps the terminal when the command failed, with the reason and Try again', async () => {
+    await render(term)
+    expect(terminal()?.dataset.live).toBe('true')
+    await answer(
+      state({
+        state: 'failed',
+        version: 3,
+        cols: 80,
+        rows: 24,
+        message: 'The sign-in command ended with code 1.',
+      }),
+    )
+    expect(terminal()?.dataset.live).toBe('false')
+    expect(view.mounts).toBe(1)
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+      'The sign-in command ended with code 1.',
+    )
+    expect(button('Try again')).toBeDefined()
+  })
+
+  it('keeps the terminal in the check, and drops it when done', async () => {
+    await render(term)
+    await answer(state({ state: 'checking', version: 3, cols: 80, rows: 24 }))
+    expect(terminal()?.dataset.live).toBe('false')
+    expect(view.mounts).toBe(1)
+    expect(statusLines()).toContain('Checking that Codex works…')
+    expect(button('Close')).toBeDefined()
+    expect(button('Cancel')).toBeUndefined()
+    await answer(state({ state: 'done', version: 4, cols: 80, rows: 24 }))
+    expect(terminal()).toBeNull()
+    expect(text()).toContain('Codex is signed in')
+  })
+
+  it('a new sign-in gets a terminal of its own', async () => {
+    await render(term)
+    await answer(state({ state: 'failed', version: 3, cols: 80, rows: 24 }))
+    calls.startAcpSignIn.mockResolvedValue({ ...term, id: 's2' })
+    await act(async () => button('Try again')?.click())
+    expect(view.props?.id).toBe('s2')
+    expect(view.mounts).toBe(2)
+  })
+
+  it('a first answer of terminal gives first: false', async () => {
+    await render(term)
+    expect(terminal()?.dataset.first).toBe('false')
+  })
+
+  it('a window that saw the sign-in begin gives first: true', async () => {
+    await render()
+    await answer({ ...term, version: 3 })
+    expect(terminal()?.dataset.first).toBe('true')
+  })
+
+  it('F6 moves the focus to Cancel, to Close in the check, and to Try again after the end', async () => {
+    await render(term)
+    await act(async () => view.props?.onLeave())
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    await answer(state({ state: 'checking', version: 3, cols: 80, rows: 24 }))
+    await act(async () => view.props?.onLeave())
+    expect(document.activeElement?.textContent).toBe('Close')
+    await answer(state({ state: 'failed', version: 4, cols: 80, rows: 24 }))
+    await act(async () => view.props?.onLeave())
+    expect(document.activeElement?.textContent).toBe('Try again')
+  })
+
+  it('opened again with a terminal, the focus is not in it', async () => {
+    const { close, open } = await render(term)
+    await close()
+    await open()
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(terminal()).not.toBeNull()
+    expect(terminal()?.contains(document.activeElement)).toBe(false)
+    expect(document.activeElement?.textContent).toBe('Cancel')
+  })
+
+  it('cancels before it starts another way from the terminal', async () => {
+    let cancelled: (s: AcpSignInState) => void = () => undefined
+    calls.cancelAcpSignIn.mockReturnValue(
+      new Promise((resolve) => {
+        cancelled = resolve
+      }),
+    )
+    await render(term)
+    await act(async () => button('Try another way')?.click())
+    expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    await act(async () => cancelled(state({ state: 'cancelled', version: 3 })))
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('says when the terminal cannot be loaded, and Cancel still works', async () => {
+    vi.resetModules()
+    vi.doMock('./AcpSignInTerminal', () => {
+      throw new Error('Failed to fetch a chunk')
+    })
+    try {
+      const { AcpSignInDialog: Fresh } = await import('./AcpSignInDialog')
+      const { onOpenChange } = await render(term, Fresh)
+      await act(async () => undefined)
+      expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(
+        'The terminal could not be loaded. Reload the page.',
+      )
+      await act(async () => button('Cancel')?.click())
+      expect(calls.cancelAcpSignIn).toHaveBeenCalledWith('s1')
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    } finally {
+      vi.doUnmock('./AcpSignInTerminal')
+    }
   })
 })

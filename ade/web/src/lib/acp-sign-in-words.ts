@@ -58,3 +58,8 @@ export const LEAVE_TERMINAL = 'Press F6 to leave the terminal.'
 export const TYPE_HERE = 'Paste or type here…'
 export const SEND = 'Send'
 export const NOT_NOW = 'Not now'
+export function finishInCommand(name: string): string {
+  return `Finish the sign-in in ${name}'s own command below.`
+}
+export const TERMINAL_NOT_LOADED =
+  'The terminal could not be loaded. Reload the page.'

@@ -63,6 +63,10 @@ const DIALOG_VARIANT = {
   default: '',
   palette:
     'flex h-full max-h-none max-w-none min-w-0 flex-col gap-0 overflow-hidden rounded-none p-0 tracking-[-0.006em] antialiased ring-0 sm:mt-[12vh] sm:mb-auto sm:h-[min(32rem,76vh)] sm:w-[min(42rem,92vw)] sm:max-w-none sm:rounded-xl sm:ring-1',
+  /** `screen`: the whole screen at every width, growing down from the top,
+   *  so a height set for a phone's keyboard keeps it at the top. */
+  screen:
+    'm-0 flex h-full max-h-none max-w-none min-w-0 flex-col overflow-hidden rounded-none sm:max-w-none',
 } as const
 
 function DialogContent({

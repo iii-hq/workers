@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import {
+  lazy,
+  type RefObject,
+  Suspense,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
@@ -7,6 +15,8 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import * as W from '@/lib/acp-sign-in-words'
 import {
   type AcpSignInState,
@@ -20,6 +30,27 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { cn } from '@/lib/utils'
+import type { TerminalReader } from './AcpSignInTerminal'
+
+function TerminalNotLoaded() {
+  return (
+    <p role="alert" className="text-sm text-alert">
+      {W.TERMINAL_NOT_LOADED}
+    </p>
+  )
+}
+
+/* xterm and its css load only when a sign-in shows a terminal. */
+const AcpSignInTerminal = lazy(() =>
+  import('./AcpSignInTerminal').catch(() => ({ default: TerminalNotLoaded })),
+)
+
+/** Mounted inside the popup, so the ref is set when the hook reads it. */
+function FitToViewport({ popup }: { popup: RefObject<HTMLElement | null> }) {
+  useVisualViewportFit(popup)
+  return null
+}
 
 type View =
   | { kind: 'starting' }
@@ -29,6 +60,12 @@ type View =
   | { kind: 'error'; message: string }
 
 const ENDED: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled'])
+/** The last screen of the command stays through the check and a failure. */
+const WITH_TERMINAL: ReadonlySet<string> = new Set([
+  'terminal',
+  'checking',
+  'failed',
+])
 const WOKE = Symbol('woke')
 const RETRY_MS = 1_000
 
@@ -69,6 +106,16 @@ export function AcpSignInDialog({
   onEndedRef.current = onEnded
   /** The sign-in whose end was told, so a later answer does not tell it again. */
   const toldRef = useRef<string | null>(null)
+  /** The terminal view's reader, while it shows. */
+  const readerRef = useRef<TerminalReader | null>(null)
+  /** The run whose loop is reading now; 0 when none is. */
+  const readingRef = useRef(0)
+  /** Where F6 and the first focus go while the terminal shows. */
+  const leaveRef = useRef<HTMLButtonElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  /** The sign-in this window saw before its terminal: its size counts. */
+  const [begun, setBegun] = useState<string | null>(null)
+  const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
   const ids = useId()
 
   const show = (run: number, next: AcpSignInState) => {
@@ -79,6 +126,7 @@ export function AcpSignInDialog({
       return
     currentRef.current = next
     setView({ kind: 'state', s: next })
+    if (next.state !== 'terminal') setBegun(next.id)
     if (ENDED.has(next.state) && toldRef.current !== next.id) {
       toldRef.current = next.id
       onEndedRef.current()
@@ -113,30 +161,79 @@ export function AcpSignInDialog({
     await follow(run, agent)
   }
 
+  /** Output does not move the version: it is read from any answer. */
+  const feed = (next: AcpSignInState) => {
+    if (next.output && next.cols !== null && next.rows !== null)
+      readerRef.current?.take(next.output, next.cols, next.rows)
+  }
+
   /** Reads the current sign-in until it ends, or a newer run starts. */
   const follow = async (run: number, agent: string) => {
     const live = () => run === runRef.current
-    while (live()) {
-      const current = currentRef.current as AcpSignInState | null
-      if (!current || ENDED.has(current.state)) return
-      try {
-        const next = await wait(acpSignInStatus(current.id, current.version))
-        if (next !== WOKE) show(run, next)
-      } catch (err) {
-        if (!live()) return
-        if (acpSignInIsOver(err)) {
-          const ready = await listAcpAgents().then(
-            (rows) =>
-              rows.some((r) => r.agent === agent && r.state === 'ready'),
-            () => false,
+    readingRef.current = run
+    try {
+      while (live()) {
+        const current = currentRef.current as AcpSignInState | null
+        if (!current || ENDED.has(current.state)) return
+        try {
+          // Without a view (closed, or still loading) no output is asked for.
+          const next = await wait(
+            acpSignInStatus(
+              current.id,
+              current.version,
+              readerRef.current?.offset() ?? null,
+            ),
           )
+          if (next === WOKE || !live()) continue
+          feed(next)
+          show(run, next)
+        } catch (err) {
           if (!live()) return
-          setView({ kind: 'over', ready })
-          toldRef.current = current.id
-          onEndedRef.current()
-          return
+          if (acpSignInIsOver(err)) {
+            const ready = await listAcpAgents().then(
+              (rows) =>
+                rows.some((r) => r.agent === agent && r.state === 'ready'),
+              () => false,
+            )
+            if (!live()) return
+            setView({ kind: 'over', ready })
+            toldRef.current = current.id
+            onEndedRef.current()
+            return
+          }
+          await wait(new Promise((resolve) => setTimeout(resolve, RETRY_MS)))
         }
-        await wait(new Promise((resolve) => setTimeout(resolve, RETRY_MS)))
+      }
+    } finally {
+      if (readingRef.current === run) readingRef.current = 0
+    }
+  }
+
+  const onReader = (reader: TerminalReader | null) => {
+    readerRef.current = reader
+    if (!reader) return
+    // The loop asks again with the reader's position.
+    if (readingRef.current === runRef.current) {
+      wakeRef.current?.()
+      return
+    }
+    void readEnded(reader)
+  }
+
+  /** The output of a sign-in that ended before its view loaded. */
+  const readEnded = async (reader: TerminalReader) => {
+    const run = runRef.current
+    const id = currentRef.current?.id
+    const mine = () => run === runRef.current && readerRef.current === reader
+    while (id && mine()) {
+      try {
+        // Version 0: answered at once, with all the output kept.
+        const next = await acpSignInStatus(id, 0, 0)
+        if (mine()) feed(next)
+        return
+      } catch (err) {
+        if (acpSignInIsOver(err)) return
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
       }
     }
   }
@@ -240,21 +337,46 @@ export function AcpSignInDialog({
       <Button size="lg" variant="secondary" onClick={close}>
         {W.CLOSE}
       </Button>
-      <Button size="lg" onClick={() => void begin(agent)}>
+      <Button ref={leaveRef} size="lg" onClick={() => void begin(agent)}>
         {W.TRY_AGAIN}
       </Button>
     </div>
   )
 
   const method = s ? (chosen ?? s.methods[0]?.id ?? null) : null
+  const terminal =
+    s && s.cols !== null && s.rows !== null && WITH_TERMINAL.has(s.state)
+      ? { id: s.id, cols: s.cols, rows: s.rows }
+      : null
+  // On touch the window fills the screen, so it can follow the keyboard.
+  const fill = touch && terminal !== null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <FormDialogContent
+        ref={popupRef}
         data-acp-sign-in={agent}
-        className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"
+        // Not the terminal's hidden field: it would keep Escape from the window.
+        initialFocus={terminal ? leaveRef : undefined}
+        variant={fill ? 'screen' : 'default'}
+        className={
+          fill
+            ? undefined
+            : terminal
+              ? 'w-[min(46rem,calc(100vw-2rem))] [--dialog-max-width:46rem]'
+              : 'w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]'
+        }
       >
-        <div className="flex max-h-[min(40rem,calc(100dvh-2rem))] flex-col gap-4 overflow-y-auto p-5">
+        {fill ? <FitToViewport popup={popupRef} /> : null}
+        <div
+          className={cn(
+            'flex flex-col gap-4 overflow-y-auto p-5',
+            fill
+              ? // A field scrolled into view keeps the row of keys under it in view.
+                'min-h-0 flex-1 scroll-pb-12'
+              : 'max-h-[min(40rem,calc(100dvh-2rem))]',
+          )}
+        >
           {/* The title alone says how it ended: a screen reader hears it change. */}
           <div aria-live="polite" className="flex flex-col gap-1 pr-8">
             <FormDialogTitle>
@@ -378,6 +500,44 @@ export function AcpSignInDialog({
             </div>
           ) : null}
 
+          {terminal ? (
+            <>
+              {phase === 'terminal' ? (
+                <p className="text-sm text-ink">{W.finishInCommand(name)}</p>
+              ) : null}
+              {/* Never shorter than what it holds: the keys stay clear of the buttons. */}
+              <div
+                className={cn(
+                  'flex min-h-fit flex-col',
+                  fill ? 'flex-1' : 'h-[min(24rem,50dvh)]',
+                )}
+              >
+                <Suspense
+                  fallback={
+                    <p role="status" className="text-sm text-ink-faint">
+                      {W.starting(name)}
+                    </p>
+                  }
+                >
+                  <AcpSignInTerminal
+                    key={terminal.id}
+                    id={terminal.id}
+                    name={name}
+                    cols={terminal.cols}
+                    rows={terminal.rows}
+                    live={phase === 'terminal'}
+                    first={phase === 'terminal' && begun === terminal.id}
+                    onReader={onReader}
+                    onLeave={() => leaveRef.current?.focus()}
+                  />
+                </Suspense>
+              </div>
+              {phase === 'terminal' ? (
+                <p className="text-xs text-ink-faint">{W.CLOSE_GOES_ON}</p>
+              ) : null}
+            </>
+          ) : null}
+
           {phase === 'checking' ? (
             <p role="status" className="text-sm text-ink-faint">
               {W.checking(name)}
@@ -388,9 +548,10 @@ export function AcpSignInDialog({
           (phase === 'starting' ||
             phase === 'choose' ||
             phase === 'waiting' ||
+            phase === 'terminal' ||
             phase === 'checking') ? (
             <div className="flex items-center justify-end gap-2">
-              {phase === 'waiting' && s.otherWays ? (
+              {(phase === 'waiting' || phase === 'terminal') && s.otherWays ? (
                 <Button
                   size="lg"
                   variant="secondary"
@@ -404,11 +565,21 @@ export function AcpSignInDialog({
               ) : null}
               {/* In the check the agent has signed in: too late to cancel. */}
               {phase === 'checking' ? (
-                <Button size="lg" variant="secondary" onClick={close}>
+                <Button
+                  ref={leaveRef}
+                  size="lg"
+                  variant="secondary"
+                  onClick={close}
+                >
                   {W.CLOSE}
                 </Button>
               ) : (
-                <Button size="lg" variant="secondary" onClick={cancel}>
+                <Button
+                  ref={leaveRef}
+                  size="lg"
+                  variant="secondary"
+                  onClick={cancel}
+                >
                   {W.CANCEL}
                 </Button>
               )}

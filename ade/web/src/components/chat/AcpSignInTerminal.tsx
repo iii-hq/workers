@@ -238,13 +238,14 @@ export default function AcpSignInTerminal({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex flex-1 flex-col gap-2">
+      {/* Sized by the window, not by xterm's rows, and never below a few rows: what is under it stays clear. */}
       {/* biome-ignore lint/a11y/useSemanticElements: xterm draws into it, and a fieldset is a form control group */}
       <div
         ref={box}
         role="group"
         aria-label={W.terminalLabel(name)}
-        className="min-h-0 flex-1 overflow-auto rounded-md"
+        className="min-h-24 flex-1 overflow-auto rounded-md contain-size"
       />
       {link ? (
         <div className="flex flex-col gap-2 rounded-md border border-edge bg-panel-raised p-3">
