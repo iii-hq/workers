@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! reader (this thread) --(id, request)--> queue --> WORKERS threads --> reply
-//! control thread: R or EOF on fd 0 -> close the queue, stop reading
-//!                 (a request still in the socket buffer never runs)
-//! end of reading -> queued and running requests finish -> stream shut
+//! control thread: R or EOF on fd 0 -> revoke: drop the queued requests,
+//!                 stop reading (none still in the socket buffer runs);
+//!                 DRAIN_WRITE later, a reply still unread fails
+//! end of reading -> the requests already started finish -> stream shut
 //!                -> every handle and directory closes -> Ok (exit 0)
 //! ```
 use super::tree::{Errno, Tree};
@@ -33,10 +34,14 @@ struct Shared {
     stream: UnixStream,
     in_flight: Mutex<HashSet<u64>>,
     queue: Queue,
+    /// Every worker has ended (`run` sets it).
+    drained: Mutex<bool>,
+    done: Condvar,
 }
 
 /// Requests read but not yet taken by a worker. The revoke and the end of
-/// the queue are set under its lock: no request enters after the revoke.
+/// the queue are set under its lock: at the revoke the queued requests are
+/// dropped (never started, never answered) and no request enters after it.
 #[derive(Default)]
 struct Queue {
     state: Mutex<Jobs>,
@@ -70,10 +75,14 @@ impl Queue {
         self.ready.notify_one();
         true
     }
-    /// The next job; `None` once the reader ended and the queue is empty.
+    /// The next job; `None` once revoked, or once the reader ended and the
+    /// queue is empty.
     fn take(&self) -> Option<(u64, Request)> {
         let mut g = lock(&self.state);
         loop {
+            if g.revoked {
+                return None;
+            }
             if let Some(job) = g.items.pop_front() {
                 self.room.notify_one();
                 return Some(job);
@@ -88,8 +97,13 @@ impl Queue {
         lock(&self.state).revoked
     }
     fn revoke(&self) {
-        lock(&self.state).revoked = true;
+        {
+            let mut g = lock(&self.state);
+            g.revoked = true;
+            g.items.clear();
+        }
         self.room.notify_all();
+        self.ready.notify_all();
     }
     fn end(&self) {
         lock(&self.state).ended = true;
@@ -113,13 +127,26 @@ impl Shared {
     fn stop(&self) {
         let _ = self.stream.shutdown(Shutdown::Read);
     }
-    /// Revoke: no new request, also none already in the socket buffer; a
-    /// reply the view does not read in time ends the stream instead of the
-    /// drain.
+    /// Revoke: no new request starts, also none queued or still in the
+    /// socket buffer; a reply the view does not read in time ends the stream
+    /// instead of the drain.
     fn revoke(&self) {
         self.queue.revoke();
         let _ = self.stream.set_write_timeout(Some(DRAIN_WRITE));
         self.stop();
+    }
+    /// After the revoke: a reply write already blocked then does not see
+    /// the new send timeout. If the workers have not ended `DRAIN_WRITE`
+    /// later, shut the stream's write side: that write fails at once.
+    fn bound_drain(&self) {
+        let ended = lock(&self.drained);
+        let (ended, _) = self
+            .done
+            .wait_timeout_while(ended, DRAIN_WRITE, |ended| !*ended)
+            .unwrap_or_else(|e| e.into_inner());
+        if !*ended {
+            let _ = self.stream.shutdown(Shutdown::Write);
+        }
     }
 }
 
@@ -137,6 +164,8 @@ impl Server {
             stream: stream.try_clone()?,
             in_flight: Mutex::default(),
             queue: Queue::default(),
+            drained: Mutex::new(false),
+            done: Condvar::new(),
         });
         // Every thread is fully started before `start` returns: the
         // caller's syscall filter comes next, and glibc aborts a thread that
@@ -161,6 +190,7 @@ impl Server {
                 // `R`, any other byte, an error or EOF: revoke.
                 let _ = (&control).read(&mut [0]);
                 watch.revoke();
+                watch.bound_drain();
             })?;
         started.wait();
         Ok(Self {
@@ -201,6 +231,8 @@ impl Server {
         for w in workers {
             clean &= w.join().is_ok();
         }
+        *lock(&shared.drained) = true;
+        shared.done.notify_all();
         let _ = shared.stream.shutdown(Shutdown::Both);
         shared.tree.close_all();
         if clean {

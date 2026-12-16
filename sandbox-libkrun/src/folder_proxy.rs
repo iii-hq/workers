@@ -15,8 +15,9 @@
 //! takes a `ROOTS_BYTE` drops its fds. fd 1 is the TreeFs stream; fd 2 is
 //! the manager's stderr. No environment; no_new_privs; own process group.
 //! After the roots check, the proxy writes `K` on fd 0 (ready). An `R` byte
-//! or a hang-up on fd 0 revokes: no new op is admitted, the ops in flight
-//! end, every handle closes, and the process exits 0 (the drain receipt).
+//! or a hang-up on fd 0 revokes: no new op starts (the queued ones are
+//! dropped unanswered), the ops already started end, every handle closes,
+//! and the process exits 0 (the drain receipt).
 
 mod confine; // C
 mod read; // C

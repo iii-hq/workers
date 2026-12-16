@@ -57,8 +57,10 @@ Every id is prefixed with `sandbox-libkrun::`.
 
 `adapter::info` reports wire contract 1.8. The overlay mode advertises
 `worker.seal` only when a sealed backend works on this host (the sealed VM's
-prerequisites, else the jail's); the legacy mode never does. The feature
-comes with two routes:
+prerequisites, else the jail's); the legacy mode never does. Without it,
+`adapter::info.seal_unavailable` lists why, one line per failed check,
+prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
+the overlay rootfs mode`). The feature comes with two routes:
 
 | Route | What it does |
 |-------|--------------|
@@ -109,6 +111,8 @@ process starts.
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
   (for example dirty pages of a shared mapping) when a run stops is lost.
+  A file the worker unlinks or renames over stays usable through the
+  descriptors it holds, when it has no other link.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are

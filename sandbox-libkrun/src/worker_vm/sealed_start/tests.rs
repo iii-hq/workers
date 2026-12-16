@@ -85,7 +85,20 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
     );
     assert!(std::env::var_os("III_SANDBOX_WORKER_TOKEN").is_none());
     let mut peer = UnixStream::connect(peer).await.unwrap();
-    let pins = handoff::receive_mounts(ends.mounts).unwrap();
+    // A run with folders: hold the proxy's TreeFs stream like the view, for
+    // as long as this boot runs.
+    let (pins, mut view) = match handoff::receive_grants(
+        ends.mounts,
+        &plan.run,
+        &plan.folders,
+        plan.mediated_files.clone(),
+        plan.selected,
+    )
+    .unwrap()
+    {
+        handoff::ReceivedGrants::Files(pins) => (pins, None),
+        handoff::ReceivedGrants::Mediated(grants) => (Vec::new(), Some(grants)),
+    };
     peer.write_u8(pins.len() as u8).await.unwrap();
     for pin in &pins {
         peer.write_u8(u8::from(pin.slot().read_only)).await.unwrap();
@@ -115,10 +128,17 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
     })
     .await;
     if let Ok((released, mut peer)) = result {
-        let byte = tokio::select! { _ = released.forward() => None, b = peer.read_u8() => b.ok() };
-        // 'E': the workload ends by itself; control closes as the boot owner exits.
-        if byte == Some(b'E') {
-            return;
+        let mut forward = std::pin::pin!(released.forward());
+        loop {
+            let byte = tokio::select! { _ = &mut forward => None, b = peer.read_u8() => b.ok() };
+            match byte {
+                // 'V': the view ends (the VMM, or the jail's view helper), while
+                // the boot owner still runs, as it does before it retires its leaf.
+                Some(b'V') => drop(view.take()),
+                // 'E': the workload ends by itself; control closes as the boot owner exits.
+                Some(b'E') => return,
+                _ => break,
+            }
         }
     }
     // In particular control EOF is NOT positive wait: only the manager's exact-child
@@ -292,6 +312,15 @@ fn launch(
     req: &WorkerStartSealedRequest,
     peer: &UnixListener,
 ) -> tokio::task::JoinHandle<Result<WorkerStartSealedResponse, SandboxError>> {
+    launch_on(vms, req, peer, SealBoundary::Jail)
+}
+
+fn launch_on(
+    vms: &Arc<WorkerVms>,
+    req: &WorkerStartSealedRequest,
+    peer: &UnixListener,
+    boundary: SealBoundary,
+) -> tokio::task::JoinHandle<Result<WorkerStartSealedResponse, SandboxError>> {
     let (vms, req, peer) = (
         vms.clone(),
         req.clone(),
@@ -300,7 +329,7 @@ fn launch(
     tokio::spawn(async move {
         vms.start_sealed_with(
             req,
-            || Ok(SealBoundary::Jail),
+            move || Ok(boundary),
             move |ends| inert_command(ends, &peer),
         )
         .await
@@ -364,46 +393,119 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
     .unwrap();
 }
 
-/// Exact files, read-only or read-write, pass the jail's S305 gate into the
-/// mediated admission, which needs the provisioned placement (none here).
-/// None reaches spawn.
+/// Rev 3.4, the managed route (no provisioned placement, like `from_env`):
+/// exact files, read-only or read-write, are admitted by the host folder
+/// rules on both boundaries and reach the boot child; a scoped token never
+/// gets a writable one. Then one mixed run: two folders and two files.
 #[tokio::test]
-async fn exact_files_on_a_jail_are_mediated_in_either_mode() {
+async fn exact_files_on_the_managed_route_reach_the_boot_child() {
     use std::sync::atomic::AtomicUsize;
+    if !isolated("exact_files_on_the_managed_route_reach_the_boot_child") {
+        return;
+    }
     let f = Fixture::new();
     let vms = f.manager();
-    for (read_only, scoped) in [(true, false), (true, true), (false, false), (false, true)] {
-        let selections = Arc::new(AtomicUsize::new(0));
-        let counted = selections.clone();
-        let error = vms
-            .start_sealed_with(
-                f.req("files", Some(("a", read_only)), scoped),
-                move || {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    Ok(SealBoundary::Jail)
-                },
-                |_| panic!("boot descriptors created for exact files on a jail"),
-            )
-            .await
-            .unwrap_err();
-        if scoped && !read_only {
-            // A scoped caller never gets a writable file, on any boundary.
-            assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
-            assert_eq!(selections.load(Ordering::SeqCst), 0);
-        } else {
-            // The VM's own lane: the exact-file placement, never a direct bind.
-            assert_eq!(
-                error.to_string(),
-                SandboxError::SourceRejected(
-                    crate::sealed::mounts::MountError::IneligiblePlacement.to_string()
+    assert!(!vms.has_exact_project());
+    let start = |req: WorkerStartSealedRequest, boundary: SealBoundary| {
+        let (selected, reached) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (s, r) = (selected.clone(), reached.clone());
+        let vms = vms.clone();
+        async move {
+            let error = vms
+                .start_sealed_with(
+                    req,
+                    move || {
+                        s.fetch_add(1, Ordering::SeqCst);
+                        Ok(boundary)
+                    },
+                    move |_| {
+                        r.fetch_add(1, Ordering::SeqCst);
+                        Err(io::Error::other("no boot child in this test"))
+                    },
                 )
-                .to_string()
-            );
-            assert_eq!(selections.load(Ordering::SeqCst), 1);
+                .await
+                .unwrap_err();
+            (
+                error,
+                selected.load(Ordering::SeqCst),
+                reached.load(Ordering::SeqCst),
+            )
         }
-        assert!(vms.slot(&vm_id("files")).is_err());
-        // No staging or reservation: at most the empty state directory.
-        assert!(std::fs::read_dir(&vms.base).map_or(true, |mut d| d.next().is_none()));
+    };
+    let cases = [(true, false), (true, true), (false, false), (false, true)];
+    for (i, boundary) in [SealBoundary::Vm, SealBoundary::Jail]
+        .into_iter()
+        .enumerate()
+    {
+        for (j, (read_only, scoped)) in cases.into_iter().enumerate() {
+            let key = format!("files{i}{j}");
+            let req = f.req(&key, Some(("a", read_only)), scoped);
+            let (error, selected, reached) = start(req, boundary).await;
+            if scoped && !read_only {
+                assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
+                assert_eq!((selected, reached), (0, 0));
+            } else {
+                assert_eq!((selected, reached), (1, 1), "{error}");
+            }
+            assert!(vms.slot(&vm_id(&key)).is_err());
+        }
+    }
+    // A mixed run: a read-only and a writable folder, a read-only and a
+    // writable file.
+    for dir in ["notes", "drafts"] {
+        std::fs::create_dir(f.root.join(dir)).unwrap();
+    }
+    let mut req = f.req("mixed", None, false);
+    for (i, (name, kind, read_only)) in [
+        ("notes", SealMountKind::Directory, true),
+        ("drafts", SealMountKind::Directory, false),
+        ("a", SealMountKind::File, true),
+        ("b", SealMountKind::File, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        req.seal.mounts.push(SealMount {
+            host_path: f.root.join(name).to_str().unwrap().into(),
+            guest_path: format!("/data/{i}"),
+            kind,
+            read_only,
+        });
+    }
+    let (error, selected, reached) = start(req, SealBoundary::Vm).await;
+    assert_eq!((selected, reached), (1, 1), "{error}");
+    // Rev 3.4: a writable folder must not hold an exact file of the run; a
+    // read-only one may.
+    std::fs::write(f.root.join("drafts/c"), b"c").unwrap();
+    std::fs::write(f.root.join("notes/c"), b"c").unwrap();
+    for (key, outer, read_only) in [("nested-rw", "drafts", false), ("nested-ro", "notes", true)] {
+        let mut req = f.req(key, None, false);
+        for (i, (name, kind, read_only)) in [
+            (outer.to_string(), SealMountKind::Directory, read_only),
+            (format!("{outer}/c"), SealMountKind::File, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            req.seal.mounts.push(SealMount {
+                host_path: f.root.join(name).to_str().unwrap().into(),
+                guest_path: format!("/data/{i}"),
+                kind,
+                read_only,
+            });
+        }
+        let (error, selected, reached) = start(req, SealBoundary::Jail).await;
+        if read_only {
+            assert_eq!((selected, reached), (1, 1), "{error}");
+        } else {
+            assert!(
+                error
+                    .to_string()
+                    .contains("a writable folder must not contain another grant"),
+                "{error}"
+            );
+            assert_eq!((selected, reached), (1, 0));
+        }
     }
 }
 
@@ -655,6 +757,87 @@ async fn seal_events_after_reap_answers_the_final_page() {
     .unwrap();
 }
 
+/// A live fake folder proxy of this process (a zombie has no command line).
+fn proxy_running() -> bool {
+    let me = std::process::id().to_string();
+    std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let path = entry.path();
+        let parent = std::fs::read_to_string(path.join("stat"))
+            .ok()
+            .and_then(|stat| {
+                let (_, rest) = stat.rsplit_once(") ")?;
+                rest.split(' ').nth(1).map(str::to_owned)
+            });
+        parent.as_deref() == Some(me.as_str())
+            && std::fs::read(path.join("cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains("fake_proxy_served"))
+    })
+}
+
+/// Rev 3.3: a run with folders ends in order, by itself or by a stop, on
+/// the VM and the jail. The view closes the stream, the proxy exits 0: no
+/// provider loss, so the run keeps its final page and its receipt.
+#[tokio::test]
+async fn a_run_with_folders_keeps_its_final_page() {
+    if !isolated("a_run_with_folders_keeps_its_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        for dir in ["notes", "drafts"] {
+            std::fs::create_dir(f.root.join(dir)).unwrap();
+        }
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
+            for by_itself in [false, true] {
+                let key = format!("{boundary:?}-{by_itself}").to_lowercase();
+                let mut req = f.req(&key, None, false);
+                req.seal.mounts = [(true, "notes"), (false, "drafts")]
+                    .into_iter()
+                    .map(|(read_only, dir)| SealMount {
+                        host_path: f.root.join(dir).to_str().unwrap().into(),
+                        guest_path: format!("/{dir}"),
+                        kind: SealMountKind::Directory,
+                        read_only,
+                    })
+                    .collect();
+                let mut start = launch_on(&vms, &req, &listener, boundary);
+                let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+                peer.write_u8(b'R').await.unwrap();
+                let run = start.await.unwrap().unwrap().run;
+                let vm = booted(&key, vms.slot(&run.vm_id).unwrap()).unwrap();
+                let process = vm.sealed.as_ref().unwrap();
+                received(&mut notices, &run).await;
+                if by_itself {
+                    // The view ends first; the proxy exits 0 in a live run.
+                    peer.write_u8(b'V').await.unwrap();
+                    while proxy_running() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    assert!(process.live().is_ok(), "{key}: the proxy's end was a loss");
+                    peer.write_u8(b'E').await.unwrap();
+                    while process.live().is_ok() {
+                        tokio::task::yield_now().await;
+                    }
+                } else {
+                    stop(&vms, &run).await;
+                }
+                let page = vms
+                    .seal_events(query(&req, &run))
+                    .await
+                    .unwrap_or_else(|e| panic!("{key}: {e}"));
+                assert_eq!((page.events.len(), page.next), (1, 1), "{key}");
+                assert!(vm.ended.borrow().is_some(), "{key}");
+                assert!(process.wait().await.is_ok(), "{key}: a provider loss");
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 /// A poll in flight when the run ends by itself is routed to the final page:
 /// the run ended in order, so the answer is never S300.
 #[tokio::test]
@@ -769,4 +952,92 @@ async fn a_project_token_sealed_run_is_leased() {
     })
     .await
     .unwrap();
+}
+
+/// The reasons are pure: the mode lines first, then one line per backend
+/// and the delegated cgroup; never empty while anything stops a start, and
+/// never a host path.
+#[test]
+fn reasons_name_each_cause_once_and_no_host_path() {
+    assert!(reasons(false, false, None).is_empty());
+    assert_eq!(reasons(true, false, None), [MODE_OFF]);
+    assert_eq!(reasons(false, true, None), [NO_INIT]);
+    assert_eq!(reasons(true, true, None), [MODE_OFF, NO_INIT]);
+    let own = Missing {
+        vm: "missing KVM device".into(),
+        jail: "refuses to run as root".into(),
+        cgroup: None,
+    };
+    assert_eq!(
+        reasons(false, false, Some(&own)),
+        ["vm: missing KVM device", "jail: refuses to run as root"]
+    );
+    let cgroup = "delegation is not on cgroup v2".to_string();
+    let shared = Missing {
+        vm: cgroup.clone(),
+        jail: cgroup.clone(),
+        cgroup: Some(cgroup),
+    };
+    assert_eq!(
+        reasons(false, true, Some(&shared)),
+        [
+            NO_INIT,
+            "vm: needs the delegated cgroup (see cgroup)",
+            "jail: needs the delegated cgroup (see cgroup)",
+            "cgroup: delegation is not on cgroup v2",
+        ]
+    );
+    for mode_off in [false, true] {
+        for no_init in [false, true] {
+            for backend in [None, Some(&own), Some(&shared)] {
+                let why = reasons(mode_off, no_init, backend);
+                assert_eq!(why.is_empty(), !mode_off && !no_init && backend.is_none());
+                assert!(
+                    why.iter()
+                        .all(|l| !l.contains("/sys/") && !l.contains("/proc/"))
+                );
+            }
+        }
+    }
+    // This host's own reasons, whatever they are.
+    for line in unavailable().into_iter().flatten() {
+        assert!(
+            !line.contains("/sys/") && !line.contains("/proc/"),
+            "{line}"
+        );
+    }
+}
+
+/// `adapter::info` and a sealed start read one source: outside the overlay
+/// mode a start without `build` is refused before any backend, with the
+/// reasons that info shows.
+#[tokio::test]
+async fn a_sealed_start_refuses_where_info_says_worker_seal_is_unavailable() {
+    match select() {
+        Ok(_) => assert!(unavailable().is_none()),
+        Err(e) => assert!(
+            e.to_string().contains(&unavailable().unwrap().join("; ")),
+            "{e}"
+        ),
+    }
+    if crate::cli::overlay::overlay_active() {
+        return; // A real start here would boot a backend.
+    }
+    let f = Fixture::new();
+    let vms = f.manager();
+    let error = vms
+        .start_sealed(f.req("legacy", None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, SandboxError::BoundaryUnavailable(_)),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("worker.seal needs the overlay rootfs mode"),
+        "{error}"
+    );
+    assert!(vms.slot(&vm_id("legacy")).is_err());
 }

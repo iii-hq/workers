@@ -10,7 +10,7 @@ use super::*;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 
-const DEPTH: usize = 64;
+pub(super) const DEPTH: usize = 64;
 pub(super) const NODE_LIMIT: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -25,6 +25,72 @@ struct Id {
 pub(super) struct Witness {
     label: PathBuf,
     chain: Vec<Id>,
+    /// A host-admitted exact file (rev 3.4): it is compared by the host rule
+    /// and audited against the host file system list, also when a later
+    /// generation or build reads it from the ledger.
+    #[serde(default, skip_serializing_if = "is_false")]
+    host: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+/// A summary of held scopes. `may_conflict` is false only when `exclude`
+/// passes for every held scope, so most candidates need no scan of all of
+/// them: a 5000-file run is O(n * depth), not O(n^2). Matches by
+/// (device, inode) cover the exact identity matches.
+#[derive(Default)]
+pub(super) struct Held {
+    /// (dev, ino) of each held leaf.
+    leaves: std::collections::HashSet<(u64, u64)>,
+    /// (dev, ino) of each part of each held chain.
+    parts: std::collections::HashSet<(u64, u64)>,
+    /// (dev, mount) of each leaf that is not a host leaf.
+    plain: std::collections::HashSet<(u64, u64)>,
+    /// The mounts of each device: of all held leaves, and of host leaves.
+    mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    host_mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    /// A held scope with no chain: every compare scans.
+    empty: bool,
+}
+
+impl Held {
+    pub(super) fn insert(&mut self, w: &Witness) {
+        let Some(a) = w.chain.last() else {
+            self.empty = true;
+            return;
+        };
+        self.leaves.insert((a.dev, a.ino));
+        self.parts.extend(w.chain.iter().map(|x| (x.dev, x.ino)));
+        if !w.host {
+            self.plain.insert((a.dev, a.mount));
+        }
+        self.mounts.entry(a.dev).or_default().insert(a.mount);
+        if w.host {
+            self.host_mounts.entry(a.dev).or_default().insert(a.mount);
+        }
+    }
+
+    /// False only if `held.exclude(c, missing)` is `Ok` for every held scope.
+    pub(super) fn may_conflict(&self, c: &Witness, missing: bool) -> bool {
+        let Some(b) = c.chain.last() else {
+            return true;
+        };
+        let other_mount = |m: &std::collections::HashMap<u64, std::collections::HashSet<u64>>| {
+            m.get(&b.dev)
+                .is_some_and(|s| s.iter().any(|&x| x != b.mount))
+        };
+        self.empty
+            // A held scope at or above the candidate.
+            || c.chain.iter().any(|x| self.leaves.contains(&(x.dev, x.ino)))
+            // The candidate at or above a held scope.
+            || (!missing && self.parts.contains(&(b.dev, b.ino)))
+            // Two plain scopes on different devices or mounts.
+            || (!c.host && self.plain.iter().any(|&k| k != (b.dev, b.mount)))
+            // A host pair on the same device and another mount.
+            || other_mount(if c.host { &self.mounts } else { &self.host_mounts })
+    }
 }
 
 fn unknown() -> SandboxError {
@@ -121,7 +187,14 @@ impl Witness {
         if label.as_os_str() != path.as_os_str() {
             return Err(unknown());
         }
-        Ok((Self { label, chain }, file))
+        Ok((
+            Self {
+                label,
+                chain,
+                host: false,
+            },
+            file,
+        ))
     }
 
     pub(super) fn directory(path: &Path) -> Result<Self, SandboxError> {
@@ -143,16 +216,35 @@ impl Witness {
         Ok(w)
     }
 
+    /// Rev 3.4: a host-admitted exact file, compared and audited by the host
+    /// rules.
+    #[cfg(target_os = "linux")]
+    pub(super) fn host_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
+        let mut w = Self::pinned(path, pin)?;
+        w.host = true;
+        Ok(w)
+    }
+
     pub(super) fn validate(&self, vms: &WorkerVms, budget: &mut usize) -> Result<(), SandboxError> {
         if vms.admit(&self.label)? != self.label {
             return Err(unknown());
         }
-        let (now, fd) = Self::locate(&self.label)?;
+        let (mut now, fd) = Self::locate(&self.label)?;
+        now.host = self.host;
         if &now != self {
             return Err(unknown());
         }
         #[cfg(target_os = "linux")]
-        {
+        if self.host {
+            let kind = nix::sys::statfs::fstatfs(&fd)
+                .map_err(|_| unknown())?
+                .filesystem_type();
+            if let Some(refusal) = host_filesystem_refusal(kind) {
+                return Err(refusal);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if !self.host {
             // These local filesystems do not allow ordinary directory hard links. Do not
             // assume the same semantics from inode numbers supplied by FUSE or a server.
             let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -197,12 +289,50 @@ impl Witness {
         Ok(())
     }
 
+    /// Rev 3.4: the control (the adapter base) against a host-admitted leaf.
+    #[cfg(target_os = "linux")]
+    pub(super) fn exclude_host_leaf(&self, leaf: &Self) -> Result<(), SandboxError> {
+        self.host_rule(leaf, false)
+    }
+
+    /// Rev 3.4: the rule when either scope is a host-admitted leaf.
+    /// - Another device: disjoint, unless one chain holds the other (a mount
+    ///   of that file system inside it), which is refused. Identities match
+    ///   by (device, inode), so a bind view of the same directory matches.
+    /// - The same device and mount: the `exclude` rule.
+    /// - The same device on another mount (a bind alias): unknown.
+    fn host_rule(&self, other: &Self, missing_suffix: bool) -> Result<(), SandboxError> {
+        let a = self.chain.last().ok_or_else(unknown)?;
+        let b = other.chain.last().ok_or_else(unknown)?;
+        let overlap =
+            || refused("writable scopes refer to the same object or overlapping subtrees");
+        if a.dev != b.dev {
+            let same = |x: &Id, y: &Id| (x.dev, x.ino) == (y.dev, y.ino);
+            if other.chain.iter().any(|x| same(x, a))
+                || (!missing_suffix && self.chain.iter().any(|x| same(x, b)))
+            {
+                return Err(overlap());
+            }
+            return Ok(());
+        }
+        if a.mount != b.mount {
+            return Err(unknown());
+        }
+        if other.chain.contains(a) || (!missing_suffix && self.chain.contains(b)) {
+            return Err(overlap());
+        }
+        Ok(())
+    }
+
     /// A missing suffix can be made in an ancestor *of* a seal, but never below the seal.
     pub(super) fn exclude(
         &self,
         candidate: &Self,
         missing_suffix: bool,
     ) -> Result<(), SandboxError> {
+        if self.host || candidate.host {
+            return self.host_rule(candidate, missing_suffix);
+        }
         let a = self.chain.last().ok_or_else(unknown)?;
         let b = candidate.chain.last().ok_or_else(unknown)?;
         if a.mount != b.mount || a.dev != b.dev {
@@ -215,6 +345,18 @@ impl Witness {
         }
         Ok(())
     }
+}
+
+/// Rev 3.4: a host-admitted leaf may be on any local file system except
+/// those whose names or identities are not stable, and overlayfs.
+#[cfg(target_os = "linux")]
+fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxError> {
+    let name = crate::sealed::mounts::unstable_filesystem(kind)
+        .or((kind == nix::sys::statfs::OVERLAYFS_SUPER_MAGIC).then_some("overlayfs"))?;
+    Some(SandboxError::BoundaryUnavailable(format!(
+        "a writable exact file: filesystem {name} is not supported \
+         (names and identities are not stable)"
+    )))
 }
 
 fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), SandboxError> {
@@ -277,6 +419,223 @@ fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), Sa
                 budget,
                 depth + 1,
             )?;
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod host_tests {
+    use super::*;
+
+    fn at(dev: u64, ino: u64, mount: u64) -> Id {
+        Id { dev, ino, mount }
+    }
+    fn witness(chain: Vec<Id>, host: bool) -> Witness {
+        Witness {
+            label: PathBuf::from("/synthetic"),
+            chain,
+            host,
+        }
+    }
+    /// The adapter state: `/` (dev 1) > home > base, all on mount 1.
+    fn state() -> Witness {
+        witness(vec![at(1, 2, 1), at(1, 10, 1), at(1, 20, 1)], false)
+    }
+    fn leaf(chain: Vec<Id>) -> Witness {
+        witness(chain, true)
+    }
+    fn overlap(e: SandboxError) -> bool {
+        e.to_string().contains("overlapping subtrees")
+    }
+    fn unknown_topology(e: SandboxError) -> bool {
+        e.to_string().contains("alias-free directory topology")
+    }
+
+    #[test]
+    fn another_device_is_disjoint_unless_one_chain_holds_the_other() {
+        // `/data` is its own file system (dev 2): disjoint.
+        let data = leaf(vec![at(1, 2, 1), at(2, 2, 2), at(2, 5, 2)]);
+        state().exclude_host_leaf(&data).unwrap();
+        // A file system mounted inside the state (dev 3 at base/mnt).
+        let inside = leaf(vec![
+            at(1, 2, 1),
+            at(1, 10, 1),
+            at(1, 20, 1),
+            at(3, 2, 3),
+            at(3, 7, 3),
+        ]);
+        assert!(overlap(state().exclude_host_leaf(&inside).unwrap_err()));
+        // A bind view of the state on another mount still matches by
+        // (device, inode).
+        let view = leaf(vec![at(4, 2, 4), at(1, 20, 5), at(4, 9, 4)]);
+        assert!(overlap(state().exclude_host_leaf(&view).unwrap_err()));
+    }
+
+    #[test]
+    fn the_same_device_and_mount_keeps_the_exclude_rule() {
+        let project = leaf(vec![at(1, 2, 1), at(1, 10, 1), at(1, 30, 1), at(1, 31, 1)]);
+        state().exclude_host_leaf(&project).unwrap();
+        let in_state = leaf(vec![at(1, 2, 1), at(1, 10, 1), at(1, 20, 1), at(1, 21, 1)]);
+        assert!(overlap(state().exclude_host_leaf(&in_state).unwrap_err()));
+        // Two writable scopes of one run: the same file, or two files.
+        assert!(overlap(project.exclude(&project, false).unwrap_err()));
+        let other = leaf(vec![at(1, 2, 1), at(1, 10, 1), at(1, 30, 1), at(1, 32, 1)]);
+        project.exclude(&other, false).unwrap();
+    }
+
+    #[test]
+    fn the_same_device_on_another_mount_is_unknown() {
+        let alias = leaf(vec![at(1, 2, 1), at(1, 40, 5), at(1, 41, 5)]);
+        assert!(unknown_topology(
+            state().exclude_host_leaf(&alias).unwrap_err()
+        ));
+        // Also between scopes, in either order.
+        let project = leaf(vec![at(1, 2, 1), at(1, 30, 1), at(1, 31, 1)]);
+        assert!(unknown_topology(
+            project.exclude(&alias, false).unwrap_err()
+        ));
+        assert!(unknown_topology(
+            alias.exclude(&project, false).unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn a_host_leaf_takes_the_host_rule_against_any_scope() {
+        // A held host leaf on dev 2 against a build output on dev 1 (a
+        // missing suffix): disjoint.
+        let held = leaf(vec![at(1, 2, 1), at(2, 2, 2), at(2, 5, 2)]);
+        let build = witness(vec![at(1, 2, 1), at(1, 10, 1), at(1, 50, 1)], false);
+        held.exclude(&build, true).unwrap();
+        // A build output above the held leaf: only a missing suffix passes.
+        let above = witness(vec![at(1, 2, 1), at(2, 2, 2)], false);
+        held.exclude(&above, true).unwrap();
+        assert!(overlap(held.exclude(&above, false).unwrap_err()));
+        // Two scopes that are not host leaves keep today's rule.
+        let direct = witness(vec![at(1, 2, 1), at(2, 2, 2), at(2, 5, 2)], false);
+        assert!(unknown_topology(direct.exclude(&build, true).unwrap_err()));
+    }
+
+    #[test]
+    fn a_host_leaf_is_kept_in_the_ledger_with_its_kind() {
+        let plain = serde_json::to_string(&state()).unwrap();
+        assert!(!plain.contains("host"), "{plain}");
+        let back: Witness = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back, state());
+        let host = leaf(vec![at(1, 2, 1), at(1, 31, 1)]);
+        let back: Witness = serde_json::from_str(&serde_json::to_string(&host).unwrap()).unwrap();
+        assert_eq!(back, host);
+    }
+
+    /// Every pair of a small universe: when the index clears a candidate,
+    /// `exclude` passes for the held scope. Each index clause only grows
+    /// with the held set, so pairs prove it for any set.
+    #[test]
+    fn the_held_index_never_clears_a_refused_pair() {
+        let ids: Vec<Id> = (1..=2)
+            .flat_map(|dev| (1..=3).flat_map(move |ino| (1..=2).map(move |m| at(dev, ino, m))))
+            .collect();
+        let mut chains: Vec<Vec<Id>> = ids.iter().map(|&a| vec![a]).collect();
+        for &a in &ids {
+            for &b in &ids {
+                chains.push(vec![a, b]);
+            }
+        }
+        let witnesses: Vec<Witness> = chains
+            .iter()
+            .flat_map(|c| [witness(c.clone(), false), witness(c.clone(), true)])
+            .collect();
+        let mut cleared = 0;
+        for h in &witnesses {
+            let mut index = Held::default();
+            index.insert(h);
+            for c in &witnesses {
+                for missing in [false, true] {
+                    if !index.may_conflict(c, missing) {
+                        cleared += 1;
+                        assert!(h.exclude(c, missing).is_ok(), "{h:?} {c:?} {missing}");
+                    }
+                }
+            }
+        }
+        assert!(cleared > 0);
+    }
+
+    /// 5000 synthetic leaves in one folder: each is cleared by the index, so
+    /// the batch is linear; the same leaf again is refused by the scan.
+    #[test]
+    fn five_thousand_leaves_compare_in_linear_time() {
+        let file = |i: u64| {
+            leaf(vec![
+                at(1, 2, 1),
+                at(1, 10, 1),
+                at(1, 30, 1),
+                at(1, 1000 + i, 1),
+            ])
+        };
+        let start = std::time::Instant::now();
+        let mut batch = super::super::Exclusions::new();
+        for i in 0..5000 {
+            let w = file(i);
+            assert!(!batch.index.may_conflict(&w, false));
+            batch.compare(&w, false).unwrap();
+            batch.hold(w);
+        }
+        assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    /// The largest witness fits the ledger's row: a `PATH_MAX` label of
+    /// 6-byte escapes and `DEPTH` maximal identities.
+    #[test]
+    fn the_largest_witness_fits_one_ledger_row() {
+        let w = Witness {
+            label: PathBuf::from("\u{1}".repeat(libc::PATH_MAX as usize - 1)),
+            chain: vec![at(u64::MAX, u64::MAX, u64::MAX); DEPTH],
+            host: true,
+        };
+        let row = serde_json::to_vec(&w).unwrap().len() + 1;
+        assert!(row <= super::super::ledger::WITNESS_ROW, "{row}");
+    }
+
+    #[test]
+    fn a_host_leaf_refuses_unstable_file_systems_and_overlayfs() {
+        use nix::sys::statfs::FsType;
+        let refused = [
+            (0x4d44, "vfat/msdos"),
+            (0x2011_BAB0, "exfat"),
+            (0xFF53_4D42, "cifs"),
+            (0x517B, "smb"),
+            (0xFE53_4D42, "smb2"),
+            (0x5346_544E, "ntfs"),
+            (0x7366_746E, "ntfs3"),
+            (0x6573_5546, "fuse"),
+            (0x794c_7630, "overlayfs"),
+        ];
+        for (magic, name) in refused {
+            let error = host_filesystem_refusal(FsType(magic)).unwrap();
+            assert!(matches!(error, SandboxError::BoundaryUnavailable(_)));
+            assert!(
+                error.to_string().contains(&format!(
+                    "filesystem {name} is not supported (names and identities are not stable)"
+                )),
+                "{error}"
+            );
+        }
+        // ext4, xfs, btrfs, tmpfs, zfs, f2fs and nfs are allowed.
+        for magic in [
+            0xEF53,
+            0x5846_5342,
+            0x9123_683E,
+            0x0102_1994,
+            0x2FC1_2FC1,
+            0xF2F5_2010,
+            0x6969,
+        ] {
+            assert!(
+                host_filesystem_refusal(FsType(magic)).is_none(),
+                "{magic:#x}"
+            );
         }
     }
 }

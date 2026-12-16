@@ -302,3 +302,155 @@ fn unknown_topologies_and_records_remain_exclusions() {
     assert!(build(&vms, "project", "writer", &b).is_err());
     assert!(old.exists());
 }
+
+/// Runs `name` alone in a fresh test process, so the raised soft
+/// `RLIMIT_NOFILE` stays out of the other tests. True in that process.
+#[cfg(target_os = "linux")]
+fn forked(name: &str) -> bool {
+    if std::env::var("MOUNT_CLAIMS_CASE").as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("MOUNT_CLAIMS_CASE", name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+/// R7 rev 3, no caps: `n` writable host files in one run, reserved within
+/// `bound`; the record holds every scope and reads back; a second run is
+/// compared against it; the same file in another run is refused.
+#[cfg(target_os = "linux")]
+fn reserve_many(n: usize, bound: std::time::Duration) {
+    use crate::sealed::mounts::mediated::{EligibleFiles, HostFile};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if let Err(e) = crate::sealed::exact_file::reserve_descriptors(n + 2) {
+        eprintln!("skipped: {e}");
+        return;
+    }
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let dir = root.join("files");
+    fixture::directory(&dir);
+    let file = |name: String| {
+        let path = dir.join(name);
+        let pin = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let m = pin.metadata().unwrap();
+        let mount = SealMount {
+            host_path: path.to_str().unwrap().into(),
+            guest_path: format!("/data/{}", path.file_name().unwrap().to_str().unwrap()),
+            kind: SealMountKind::File,
+            read_only: false,
+        };
+        let host = HostFile {
+            pin,
+            identity: (m.dev(), m.ino()),
+            chain: vec![],
+        };
+        (mount, host, path)
+    };
+    let set = |files: Vec<(SealMount, HostFile, PathBuf)>| {
+        let (mut mounts, mut hosts, mut labels) = (vec![], vec![], vec![]);
+        for (m, h, l) in files {
+            mounts.push(m);
+            hosts.push(h);
+            labels.push(l);
+        }
+        let set = EligibleFiles::host(&mounts, MountAuthority::Project, hosts).unwrap();
+        (set, labels)
+    };
+    let (many, labels) = set((0..n).map(|i| file(format!("f{i}"))).collect());
+    let start = std::time::Instant::now();
+    let reservation = vms
+        .reserve_sealed_generation(
+            "project",
+            "many",
+            ReservationPins::Host(&many),
+            &labels,
+            None,
+        )
+        .unwrap();
+    let took = start.elapsed();
+    eprintln!("{n} files reserved in {took:?}");
+    assert!(took < bound, "{n} files reserved in {took:?}");
+    let records = ledger::seals(&vms.base).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records.into_iter().next().unwrap().scopes().unwrap().len(),
+        n
+    );
+    let (one, label) = set(vec![file("other".into())]);
+    let start = std::time::Instant::now();
+    drop(
+        vms.reserve_sealed_generation("project", "one", ReservationPins::Host(&one), &label, None)
+            .unwrap(),
+    );
+    let took = start.elapsed();
+    assert!(took < bound, "one file against {n} reserved in {took:?}");
+    let first = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&labels[0])
+        .unwrap();
+    let m = first.metadata().unwrap();
+    let again = EligibleFiles::host(
+        &[SealMount {
+            host_path: labels[0].to_str().unwrap().into(),
+            guest_path: "/data/again".into(),
+            kind: SealMountKind::File,
+            read_only: false,
+        }],
+        MountAuthority::Project,
+        vec![HostFile {
+            pin: first,
+            identity: (m.dev(), m.ino()),
+            chain: vec![],
+        }],
+    )
+    .unwrap();
+    let refused = vms
+        .reserve_sealed_generation(
+            "project",
+            "again",
+            ReservationPins::Host(&again),
+            &labels[..1],
+            None,
+        )
+        .err()
+        .unwrap();
+    assert!(refused.to_string().contains("overlapping"), "{refused}");
+    drop(reservation);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn five_thousand_host_files_reserve_in_one_run() {
+    if forked("five_thousand_host_files_reserve_in_one_run") {
+        reserve_many(5000, std::time::Duration::from_secs(2));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ten_thousand_host_files_reserve_in_one_run() {
+    if forked("ten_thousand_host_files_reserve_in_one_run") {
+        reserve_many(10_000, std::time::Duration::from_secs(4));
+    }
+}

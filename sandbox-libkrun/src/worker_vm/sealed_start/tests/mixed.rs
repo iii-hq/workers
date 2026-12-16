@@ -6,9 +6,10 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-fn folder(i: usize, read_only: bool) -> SealMount {
+/// Folder `i` under the fixture's project root.
+fn folder(f: &Fixture, i: usize, read_only: bool) -> SealMount {
     SealMount {
-        host_path: format!("/fixture/notes/{i}"),
+        host_path: f.root.join(format!("notes/{i}")).to_str().unwrap().into(),
         guest_path: format!("/notas/{i}"),
         kind: SealMountKind::Directory,
         read_only,
@@ -53,27 +54,51 @@ async fn refused(
 }
 
 /// No caps (R1, R2): K folders, read-only, writable or both, with N exact
-/// files, on the VM and the jail. Each run passes admission and selects its
-/// boundary once; the files' placement is the first refusal here, before any
-/// pin, proxy or process.
+/// files, on the VM and the jail. Each run passes folder admission (rev
+/// 3.3: before selection) and selects its boundary once. Rev 3.4: the host
+/// folder rules admit the files; the first refusal is the write
+/// reservation's control (this fixture's adapter state is not a trusted
+/// directory), before any proxy or process. No grant count is refused.
 #[tokio::test]
 async fn mixed_admission_matrix() {
     let f = Fixture::new();
+    for i in 0..40 {
+        std::fs::create_dir_all(f.root.join(format!("notes/{i}"))).unwrap();
+    }
     let vms = f.manager();
-    let placement =
-        || SandboxError::SourceRejected(MountError::IneligiblePlacement.to_string()).to_string();
+    let placement = |_| {
+        SandboxError::BuildDirRefused(
+            "cannot prove a controlled, alias-free directory topology".into(),
+        )
+        .to_string()
+    };
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
         for k in [0, 1, 3, 40] {
             for modes in [[true, true], [false, false], [true, false]] {
                 for n in [2, 1500] {
-                    let mut mounts: Vec<_> = (0..k).map(|i| folder(i, modes[i % 2])).collect();
+                    let mut mounts: Vec<_> = (0..k).map(|i| folder(&f, i, modes[i % 2])).collect();
                     mounts.extend((0..n).map(|i| file(&f, i, i % 2 == 0)));
                     let (error, selected) = refused(&vms, &f, mounts, boundary).await;
-                    assert_eq!(error.to_string(), placement(), "{k} folders, {n} files");
+                    assert_eq!(error.to_string(), placement(n), "{k} folders, {n} files");
                     assert_eq!(selected, 1);
                 }
             }
         }
+    }
+}
+
+/// Rev 3.3: folder admission refuses before backend selection.
+#[tokio::test]
+async fn a_folder_is_admitted_before_selection() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.root.join("notes/0")).unwrap();
+    let vms = f.manager();
+    for (i, files) in [(1, 0), (1, 2)] {
+        let mut mounts = vec![folder(&f, 0, true), folder(&f, i, false)];
+        mounts.extend((0..files).map(|j| file(&f, j, true)));
+        let (error, selected) = refused(&vms, &f, mounts, SealBoundary::Vm).await;
+        assert!(matches!(error, SandboxError::SourceRejected(_)), "{error}");
+        assert_eq!(selected, 0);
     }
 }
 
@@ -127,9 +152,9 @@ async fn folders_alone_start_one_proxy_and_reach_the_boot_child() {
 fn every_directory_is_a_folder_in_its_own_mode() {
     let f = Fixture::new();
     let mounts = [
-        folder(0, true),
+        folder(&f, 0, true),
         file(&f, 0, true),
-        folder(1, false),
+        folder(&f, 1, false),
         file(&f, 1, false),
     ];
     let (folders, files) = admitted_mounts(&mounts);

@@ -2275,6 +2275,12 @@ pub fn sealed_backend_supported() -> bool {
     sealed_start::supported()
 }
 
+/// Why a sealed start finds no backend on this host, one line per cause
+/// (`vm: `, `jail: `, `cgroup: `); `None` when it finds one.
+pub fn sealed_backend_unavailable() -> Option<Vec<String>> {
+    sealed_start::unavailable()
+}
+
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
 pub fn vm_id(state_key: &str) -> String {
     hex::encode(Sha256::digest(state_key))[..32].to_string()

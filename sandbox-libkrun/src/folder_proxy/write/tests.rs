@@ -832,11 +832,59 @@ fn a_handle_keeps_its_file_after_the_workers_own_unlink() {
     assert_eq!(written(write(&e.t, w, 3, b"def")), 3);
     assert_eq!(data(&e.t, r), b"abcdef");
     fsync(&e.t, w, false).unwrap();
-    // The node itself is gone: a walk of it is stale.
-    assert_eq!(err(size(&e.t, f, 0)), errno::STALE);
+    // GETATTR and SETATTR of the node (the view sends no handle) reach the
+    // open file: fstat, ftruncate, fchmod, futimens.
+    assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 6);
+    assert_eq!(attr(size(&e.t, f, 2)).size, 2);
+    assert_eq!(attr(chmod_node(&e.t, f, 0o600)).mode & 0o777, 0o600);
+    let t = Time { sec: 7, nsec: 0 };
+    let a = attr(setattr(&e.t, f, set::MTIME, 0, 0, NOW, t));
+    assert_eq!(a.mtime.sec, 7);
+    assert_eq!(data(&e.t, r), b"ab");
     // A new file of the same name is not the detached one.
     fs::write(e.rw.join("f"), b"new").unwrap();
-    assert_eq!(data(&e.t, r), b"abcdef");
+    assert_eq!(data(&e.t, r), b"ab");
+    assert_eq!(attr(super::super::read::getattr(&e.t, f)).size, 2);
+    // A truncate needs a handle opened for write.
+    e.t.release(w).unwrap();
+    assert_eq!(err(size(&e.t, f, 0)), errno::STALE);
+    assert_eq!(attr(chmod_node(&e.t, f, 0o644)).mode & 0o777, 0o644);
+    e.t.release(r).unwrap();
+    assert_eq!(err(super::super::read::getattr(&e.t, f)), errno::STALE);
+}
+
+/// A file with another link stays a walked handle after the unlink: it
+/// never reads the object through a name outside the folder.
+#[test]
+fn a_handle_on_a_file_with_another_link_is_stale_after_the_unlink() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"store").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let r = open(&e.t, f, RDONLY).unwrap();
+    fs::hard_link(e.rw.join("f"), e.rw2.join("outside")).unwrap();
+    unlink(&e.t, RW, b"f").unwrap();
+    assert_eq!(super::super::read::read(&e.t, r, 0, 8), Err(errno::STALE));
+    assert_eq!(err(super::super::read::getattr(&e.t, f)), errno::STALE);
+}
+
+/// A rename between two links of one file is a host no-op: the records
+/// and the handles stay as they are.
+#[test]
+fn a_rename_between_two_links_of_one_file_changes_nothing() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"one").unwrap();
+    fs::hard_link(e.rw.join("a"), e.rw.join("b")).unwrap();
+    let (a, b) = (
+        lookup(&e.t, RW, b"a").unwrap(),
+        lookup(&e.t, RW, b"b").unwrap(),
+    );
+    let hb = open(&e.t, b, RDONLY).unwrap();
+    rename(&e.t, (RW, b"a"), (RW, b"b"), 0).unwrap();
+    assert!(e.rw.join("a").exists() && e.rw.join("b").exists());
+    assert_eq!(e.t.walk(a).unwrap().name, b"a");
+    assert_eq!(e.t.walk(b).unwrap().name, b"b");
+    assert_eq!(data(&e.t, hb), b"one");
+    assert_eq!(lookup(&e.t, RW, b"a").unwrap(), a);
 }
 
 #[test]

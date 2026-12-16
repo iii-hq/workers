@@ -113,24 +113,99 @@ fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
 }
 
-fn select() -> Result<SealBoundary, SandboxError> {
+/// Why neither backend runs here: each one's first failed check, and the
+/// delegated cgroup's error when it is missing (both need it).
+#[derive(Debug, Default)]
+struct Missing {
+    vm: String,
+    jail: String,
+    cgroup: Option<String>,
+}
+
+/// The VM, else the jail.
+fn backend() -> Result<SealBoundary, Missing> {
+    let vm = crate::cli::sealed_vm::unavailable();
     #[cfg(target_os = "linux")]
-    {
-        if crate::cli::sealed_vm::supported() {
-            return Ok(SealBoundary::Vm);
-        }
-        if crate::cli::sealed_jail::supported() {
-            return Ok(SealBoundary::Jail);
-        }
+    if vm.is_none() {
+        return Ok(SealBoundary::Vm);
     }
-    Err(SandboxError::BoundaryUnavailable(
-        "no supported sealed worker backend".into(),
-    ))
+    let jail = crate::cli::sealed_jail::unavailable();
+    #[cfg(target_os = "linux")]
+    if jail.is_none() {
+        return Ok(SealBoundary::Jail);
+    }
+    #[cfg(target_os = "linux")]
+    let cgroup = crate::sealed::cgroup::delegated()
+        .err()
+        .map(|e| e.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let cgroup = None;
+    Err(Missing {
+        vm: vm.unwrap_or_default(),
+        jail: jail.unwrap_or_default(),
+        cgroup,
+    })
+}
+
+const MODE_OFF: &str = "worker.seal needs the overlay rootfs mode: III_ROOTFS_MODE turns it off";
+const NO_INIT: &str =
+    "worker.seal needs the overlay rootfs mode: this build has no embedded iii-init";
+
+/// `adapter::info.seal_unavailable` and the start's refusal, one line per
+/// cause: the rootfs mode (a sealed start stages in the overlay mode only),
+/// then `vm: `, `jail: ` and `cgroup: `. A backend that fails only on the
+/// delegated cgroup points at the `cgroup` line. Empty = nothing stops it.
+fn reasons(mode_off: bool, no_init: bool, backend: Option<&Missing>) -> Vec<String> {
+    let mut lines: Vec<String> = [(mode_off, MODE_OFF), (no_init, NO_INIT)]
+        .into_iter()
+        .filter(|&(missing, _)| missing)
+        .map(|(_, line)| line.to_string())
+        .collect();
+    if let Some(m) = backend {
+        for (name, why) in [("vm", &m.vm), ("jail", &m.jail)] {
+            lines.push(if Some(why) == m.cgroup.as_ref() {
+                format!("{name}: needs the delegated cgroup (see cgroup)")
+            } else {
+                format!("{name}: {why}")
+            });
+        }
+        lines.extend(m.cgroup.as_ref().map(|e| format!("cgroup: {e}")));
+    }
+    lines
+}
+
+/// The one source for `adapter::info` and a sealed start: the backend, or
+/// every reason why not.
+fn readiness() -> Result<SealBoundary, Vec<String>> {
+    let backend = backend();
+    let why = reasons(
+        !crate::cli::overlay::overlay_enabled(),
+        !iii_filesystem::init::has_init(),
+        backend.as_ref().err(),
+    );
+    match backend {
+        Ok(selected) if why.is_empty() => Ok(selected),
+        _ => Err(why),
+    }
+}
+
+fn select() -> Result<SealBoundary, SandboxError> {
+    readiness().map_err(|why| {
+        SandboxError::BoundaryUnavailable(format!(
+            "no supported sealed worker backend: {}",
+            why.join("; ")
+        ))
+    })
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
 pub(super) fn supported() -> bool {
     select().is_ok()
+}
+
+/// Why `select` refuses here; `None` when it selects a backend.
+pub(super) fn unavailable() -> Option<Vec<String>> {
+    readiness().err()
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
@@ -307,10 +382,7 @@ impl LaunchGrants {
         socket: std::os::unix::net::UnixDatagram,
         run: &SealRun,
         folders: &[crate::sealed::boot_plan::FolderSlot],
-        exact: Option<(
-            &[crate::sealed::boot_plan::ExactSlot],
-            &handoff::exact::Channels,
-        )>,
+        exact: Option<(&[crate::sealed::boot_plan::ExactSlot], &ExactChannels)>,
     ) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if self.tree.is_some() || exact.is_some() {
@@ -328,6 +400,12 @@ impl LaunchGrants {
         handoff::send_mounts(socket, &self.pins)
     }
 }
+
+#[cfg(target_os = "linux")]
+use handoff::exact::Channels as ExactChannels;
+/// No exact-file channels off Linux: `send` always gets `None`.
+#[cfg(not(target_os = "linux"))]
+type ExactChannels = std::convert::Infallible;
 
 impl WorkerVms {
     pub(crate) async fn start_sealed(
@@ -467,6 +545,15 @@ impl WorkerVms {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
+        // Rev 3.3: the run's descriptors, then R10 for every folder, before
+        // backend selection. The pins go to the proxy unchanged.
+        #[cfg(target_os = "linux")]
+        let admitted = if folders.is_empty() {
+            None
+        } else {
+            attempting!(FolderEnrollment);
+            Some(self.admit_run_folders(&folders, files.len())?)
+        };
         attempting!(SourceAdmission);
         let source = Source::of(&req.source);
         if source.executable.is_some() && req.build.is_none() {
@@ -484,9 +571,17 @@ impl WorkerVms {
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
         let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
+        // Rev 3.4, before the proxy starts: a writable folder must not hold
+        // an exact file (or the placement), on both routes.
+        #[cfg(target_os = "linux")]
+        if let (Some(admitted), Pins::Exact(eligible)) = (&admitted, &pins) {
+            admitted.check_exact_overlap(eligible.chains())?;
+        }
         let labels: Vec<_> = files.iter().map(|m| PathBuf::from(&m.host_path)).collect();
         let evidence = match &pins {
             Pins::Direct(p) => mount_claims::ReservationPins::Direct(p),
+            #[cfg(target_os = "linux")]
+            Pins::Exact(e) if e.is_host() => mount_claims::ReservationPins::Host(e),
             #[cfg(target_os = "linux")]
             Pins::Exact(e) => mount_claims::ReservationPins::Eligible(e),
             #[cfg(target_os = "linux")]
@@ -522,12 +617,12 @@ impl WorkerVms {
             process.check_start()?;
             // One proxy serves every folder, all or none (R9).
             #[cfg(target_os = "linux")]
-            if !folders.is_empty() {
+            if let Some(admitted) = admitted {
                 attempting!(FolderEnrollment);
-                let (proxy, tree) = self.start_folder_proxy(&run, &folders).await?;
-                let health = grants.folders.insert(proxy).watch()?;
+                let (proxy, tree) = self.start_folder_proxy(&run, admitted).await?;
+                let lease = grants.folders.insert(proxy).watch()?;
                 grants.tree = Some(tree);
-                process.watch_folders(&[health])?;
+                process.watch_folders(&[lease])?;
             }
             process.check_start()?;
             let image = req
@@ -749,6 +844,16 @@ impl WorkerVms {
         // Both sealed boundaries mediate every exact file.
         #[cfg(target_os = "linux")]
         if !files.is_empty() {
+            let Some(placement) = self.project_placement.as_ref() else {
+                // Rev 3.4, the managed route: no provisioned placement. Each
+                // file by the host folder rules, served by the same owner.
+                crate::sealed::exact_file::reserve_descriptors(files.len())
+                    .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
+                return Ok((
+                    source,
+                    Pins::Exact(self.admit_host_files(files, authority)?),
+                ));
+            };
             // F10b: the exact files' own project, never the source root.
             let exact_root = self
                 .exact_root
@@ -756,10 +861,6 @@ impl WorkerVms {
                 .or(self.roots.first().map(PathBuf::as_path))
                 .ok_or_else(|| denied(MountError::OutsideRoot))?;
             let root = ProjectMountRoot::open(exact_root).map_err(denied)?;
-            let placement = self
-                .project_placement
-                .as_ref()
-                .ok_or_else(|| denied(MountError::IneligiblePlacement))?;
             let home = dirs::home_dir().ok_or_else(|| denied(MountError::StateUnavailable))?;
             let mut other = vec![File::open(&home).map_err(boot_error)?];
             for path in [home.join(".iii"), home.join(".iii/cache")] {
