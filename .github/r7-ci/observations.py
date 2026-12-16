@@ -4,6 +4,7 @@ Never signal a process or accept a PID, cgroup path or filename from the
 candidate. The harness's ready/stop reports and the kernel observations are
 both required; neither is a standalone attestation of arbitrary guest code.
 """
+import errno
 import hashlib
 import os
 import re
@@ -68,10 +69,14 @@ def field_at(directory, name):
 
 def exited(pidfd):
     """A pidfd polls readable once its process has exited. poll(), not
-    select(): the verifier may hold more than FD_SETSIZE descriptors."""
+    select(): the verifier may hold more than FD_SETSIZE descriptors. An
+    invalid descriptor fails, as select() did."""
     poller = select.poll()
     poller.register(pidfd, select.POLLIN)
-    return bool(poller.poll(0))
+    events = poller.poll(0)
+    if any(e & select.POLLNVAL for _, e in events):
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    return bool(events)
 
 
 class LeafWitness:

@@ -665,6 +665,13 @@ class NMounts(unittest.TestCase):
 class LeafWitnessDescriptors(unittest.TestCase):
     """The real LeafWitness while the verifier holds every many-files grant open."""
 
+    def test_exited_fails_closed_on_an_invalid_descriptor(self):
+        r, wr = os.pipe()
+        os.close(wr)
+        os.close(r)
+        with self.assertRaises(OSError):
+            obs.exited(r)
+
     def test_the_leaf_witness_works_above_fd_setsize(self):
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -732,14 +739,17 @@ class PeerFrame(unittest.TestCase):
         self.assertEqual(before, ['LIST_FOLDER', 'HIDE_NOTE', 'READ_NOTE', 'NO_STEP'])
         self.assertEqual(after, ['NOTE_REQUEST', 'LIST_FOLDER_AGAIN', 'REFUSE_NOTE_WRITE', 'HIDE_PROTECTED',
                                  'READ_NEW_NOTE', 'NO_STEP'])
-        self.assertEqual(label, ['HIDE_PROTECTED', 'NO_STEP'])
+        self.assertEqual(label, ['SELECT_LANE', 'NO_STEP'])
         self.assertEqual(many, ['READ_FILE', 'REFUSE_WRITE_FILE', 'HIDE_SIBLING', 'FILES_REQUEST', 'WRITE_FILE',
                                 'REREAD_FILE', 'NO_STEP'])
-        named = set(contract + read_ab + write_b + ro + before + after + label + many) - {'NO_STEP'}
+        named = set(contract + read_ab + write_b + ro + before + after + label + many + ['SELECT_LANE']) - {'NO_STEP'}
         self.assertEqual(named, set(names))
-        # Every step is set in one of these functions (after the declaration).
+        # Every step is set in one of these functions (after the declaration),
+        # or in main() before the lane is chosen.
+        main = steps('int main(', 'need(n==0); return 0;')
+        self.assertEqual(main, ['SELECT_LANE'])
         self.assertEqual(len(re.findall(r'step = ([A-Z_]+);', source)),
-                         1 + len(contract + read_ab + write_b + ro + before + after + label + many))
+                         1 + len(contract + read_ab + write_b + ro + before + after + label + many + main))
         # The jail's RW checks and its 'w' request; the composed lanes.
         self.assertIn('if (jail) contract_b();', source)
         self.assertIn("need(event==(jail ? 'w' : 'W'));", source)
@@ -751,6 +761,8 @@ class PeerFrame(unittest.TestCase):
     def test_the_peer_selects_each_lane_from_the_harness_env(self):
         source = (INFRA / 'peer.c').read_text()
         main = source[source.index('int main('):]
+        # A wrong env is a framed failure, before any lane runs.
+        self.assertLess(main.index('peer = sock; step = SELECT_LANE;'), main.index('if(label && !folders'))
         for line in ['if(label && !folders && !files && !many_files) live(sock, label, 1);',
                      'else if(label && folders && !files && !many_files) {need(count_is(folders, FOLDERS)); '
                      'live(sock, label, FOLDERS);}',

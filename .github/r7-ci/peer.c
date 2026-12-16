@@ -19,7 +19,7 @@
 
 /* The step in progress. If it fails, the verifier gets one fixed 16-byte
  * frame "r7-peer-failed" + two digits (this order), never text. */
-enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B, OPEN_RW_B, REFUSE_TRUNCATE_B, REFUSE_APPEND_B, REFUSE_CHMOD_B, REFUSE_UTIMES_B, REFUSE_FALLOCATE_B, REFUSE_SHARED_MAP_B, LIST_FOLDER, HIDE_NOTE, READ_NOTE, NOTE_REQUEST, REFUSE_NOTE_WRITE, HIDE_PROTECTED, READ_FILE, REFUSE_WRITE_FILE, FILES_REQUEST, WRITE_FILE, REREAD_FILE, LIST_FOLDER_AGAIN, READ_NEW_NOTE };
+enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B, OPEN_RW_B, REFUSE_TRUNCATE_B, REFUSE_APPEND_B, REFUSE_CHMOD_B, REFUSE_UTIMES_B, REFUSE_FALLOCATE_B, REFUSE_SHARED_MAP_B, LIST_FOLDER, HIDE_NOTE, READ_NOTE, NOTE_REQUEST, REFUSE_NOTE_WRITE, HIDE_PROTECTED, READ_FILE, REFUSE_WRITE_FILE, FILES_REQUEST, WRITE_FILE, REREAD_FILE, LIST_FOLDER_AGAIN, READ_NEW_NOTE, SELECT_LANE };
 /* The caps of one run (owner decision 2026-12-16): the multi-folder lane has
  * FOLDERS live folders, the many-files lane FILES exact files, RW when
  * i % RW_EVERY == 0. The mixed lane has MIXED_FOLDERS folders and A, B. */
@@ -111,7 +111,7 @@ static void notes(int n, int i, int with_february) {
  * label after the challenge; the harness's LIVE_NOTES must be the same. */
 static void marker_path(int sock, const char *env, char *out, size_t size) {
     const char prefix[] = "sealed-canary-"; char label[sizeof(prefix)-1 + 24 + 1];
-    peer = sock; step = HIDE_PROTECTED;
+    peer = sock; step = SELECT_LANE;
     getbytes(sock, label, sizeof(label) - 1); label[sizeof(label) - 1] = 0;
     need(!strncmp(label, prefix, sizeof(prefix)-1) && !strcmp(env, label));
     for (const char *p=label+sizeof(prefix)-1; *p; p++) need(isxdigit((unsigned char)*p));
@@ -271,7 +271,8 @@ int main(void) {
     putbytes(sock,challenge,sizeof(challenge));
     /* The harness names the lane: LIVE_NOTES alone, with LIVE_FOLDERS (the
      * folder count), with LIVE_FOLDERS and EXACT_FILES (mixed); MANY_FILES
-     * (the file count) alone; EXACT_FILES alone. */
+     * (the file count) alone; EXACT_FILES alone. A wrong env sends a frame. */
+    peer = sock; step = SELECT_LANE;
     const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES"), *folders=getenv("LIVE_FOLDERS"),
         *many_files=getenv("MANY_FILES");
     if(label && !folders && !files && !many_files) live(sock, label, 1);

@@ -26,7 +26,7 @@ PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 
               b'18': 'hide-note', b'19': 'read-note', b'20': 'note-request', b'21': 'refuse-note-write',
               b'22': 'hide-protected', b'23': 'read-file', b'24': 'refuse-write-file',
               b'25': 'files-request', b'26': 'write-file', b'27': 'reread-file',
-              b'28': 'list-folder-again', b'29': 'read-new-note'}
+              b'28': 'list-folder-again', b'29': 'read-new-note', b'30': 'select-lane'}
 # The architectures of each scenario. exact-files: A RO and B RW on the VM.
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail.
 # mixed: MIXED_FOLDERS live folders, A RO and B RW in one run. multi-folder:

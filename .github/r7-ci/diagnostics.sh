@@ -78,7 +78,7 @@ r7_accept_steps=(
   open-rw-b refuse-truncate-b refuse-append-b refuse-chmod-b refuse-utimes-b
   refuse-fallocate-b refuse-shared-map-b
   list-folder hide-note read-note note-request refuse-note-write hide-protected
-  read-file refuse-write-file files-request write-file reread-file list-folder-again read-new-note
+  read-file refuse-write-file files-request write-file reread-file list-folder-again read-new-note select-lane
   held-write held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
   unchanged-sibling folder-notes unchanged-guard deny-listener leaf-alive unchanged-after-stop
 )
