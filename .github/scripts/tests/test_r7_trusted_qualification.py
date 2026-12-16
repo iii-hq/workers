@@ -22,6 +22,7 @@ CASES = {
     ('aarch64', 'live-folder'): ('Live notas/* (jail)', 'ubuntu-24.04-arm'),
     ('x86_64', 'exact-files'): ('Exact files (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'exact-ro'): ('Exact files RO (jail)', 'ubuntu-24.04-arm'),
+    ('aarch64', 'exact-rw'): ('Exact files RW (jail)', 'ubuntu-24.04-arm'),
 }
 JAIL_TEXT = '''# Written by `iii-jail install`. Lets the iii sandbox launcher create a
 # user namespace and keep its capabilities there.
@@ -83,9 +84,10 @@ class PlanTests(unittest.TestCase):
         def plan(scenario):
             return subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
                                   env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
-        exact, live, ro = plan('exact-files'), plan('live-folder'), plan('exact-ro')
-        self.assertEqual((exact.returncode, live.returncode, ro.returncode), (0, 0, 0))
+        exact, live, ro, rw = plan('exact-files'), plan('live-folder'), plan('exact-ro'), plan('exact-rw')
+        self.assertEqual((exact.returncode, live.returncode, ro.returncode, rw.returncode), (0, 0, 0, 0))
         self.assertEqual(ro.stdout, exact.stdout)
+        self.assertEqual(rw.stdout, exact.stdout)
         common, full = exact.stdout.splitlines(), live.stdout.splitlines()
         self.assertEqual(len(full), len(set(full)))
         self.assertTrue(set(common) < set(full))
@@ -126,7 +128,7 @@ class PlanTests(unittest.TestCase):
     def test_the_image_has_no_python_fuse_dependencies(self):
         # python3 stays for the base verifier (execute.py, witness.py,
         # observations.py); nothing builds or loads a Python FUSE binding.
-        for scenario in ('exact-files', 'exact-ro', 'live-folder'):
+        for scenario in ('exact-files', 'exact-ro', 'exact-rw', 'live-folder'):
             with self.subTest(scenario=scenario):
                 run = subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
                                      env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
@@ -190,7 +192,8 @@ class PlanTests(unittest.TestCase):
 
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())
-        for args in [(), ('x86_64',), ('aarch64', 'exact-files'), ('x86_64', 'exact-ro'), ('amd64', 'live-folder'),
+        for args in [(), ('x86_64',), ('aarch64', 'exact-files'), ('x86_64', 'exact-ro'), ('x86_64', 'exact-rw'),
+                     ('amd64', 'live-folder'),
                      ('x86_64', 'all'), ('x86_64', 'live-folder', 'extra')]:
             with self.subTest(args=args):
                 self.assertNotEqual(self.plan(*args).returncode, 0)
@@ -413,15 +416,16 @@ class ControllerTests(unittest.TestCase):
         for (arch, scenario), expected in {('x86_64', 'live-folder'): [tun, kvm, fuse],
                                            ('aarch64', 'live-folder'): [tun, fuse],
                                            ('x86_64', 'exact-files'): [tun, kvm],
-                                           ('aarch64', 'exact-ro'): [tun, fuse]}.items():
+                                           ('aarch64', 'exact-ro'): [tun, fuse],
+                                           ('aarch64', 'exact-rw'): [tun, fuse]}.items():
             with self.subTest(arch=arch, scenario=scenario):
                 r = subprocess.run(['/bin/bash', '-euc', 'arch=$1 scenario=$2; ' + block + '\nprintf "%s\\n" "${devices[@]}"',
                                     'test', arch, scenario], env={'PATH': os.defpath}, capture_output=True, text=True,
                                    timeout=5)
                 self.assertEqual((r.returncode, r.stdout.splitlines()), (0, expected), r.stderr)
-        # The read-only jail lane needs the device in the unit, and no fusermount3.
+        # The jail's exact lanes need the device in the unit, and no fusermount3.
         accept = (INFRA / 'accept.sh').read_text()
-        self.assertIn('[[ $scenario != exact-ro || -c /dev/fuse ]]', accept)
+        self.assertIn('[[ ( $scenario != exact-ro && $scenario != exact-rw ) || -c /dev/fuse ]]', accept)
         self.assertEqual(accept.count('fusermount3'), 1)
 
     def test_only_the_jail_lane_relaxes_proc_for_the_acceptance_unit(self):
