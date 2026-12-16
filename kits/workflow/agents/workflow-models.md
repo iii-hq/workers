@@ -24,7 +24,7 @@ Each stage gets the smallest model that does its job well:
 | openai | gpt-6.2-astra, gpt-6-astra, gpt-6.2-sol | gpt-6.2-sol, gpt-6.1-sol, gpt-6-sol | gpt-6.1-terra, gpt-6.2-sol | gpt-6.1-terra, gpt-6.2-sol | gpt-6-luna, gpt-6.1-terra |
 | gemini | gemini-4-neon, gemini-4-carbon | gemini-4-hydrogen, gemini-4-neon | gemini-4-hydrogen, gemini-4-neon | gemini-4-hydrogen, gemini-4-neon | gemini-3.8-flash, gemini-4-hydrogen |
 | xai | grok-4.7, grok-4.6 | grok-4.7, grok-4.6 | grok-4.7, grok-4.6 | grok-4.7, grok-4.6 | grok-4.7, grok-4.6 |
-| deepseek | deepseek-flash, deepseek-v4-pro | deepseek-flash, deepseek-v4-pro | deepseek-flash, deepseek-v4-pro | deepseek-flash, deepseek-v4-pro | deepseek-flash, deepseek-v4-pro |
+| deepseek | deepseek-flash | deepseek-flash | deepseek-flash | deepseek-flash | deepseek-flash |
 | zai | glm-5.3, glm-5.2 | glm-5.3, glm-5.2 | glm-5.3, glm-5.2 | glm-5.3, glm-5.2 | glm-5.3, glm-5.2 |
 | kimi | kimi-k3.1-pro, kimi-k3 | kimi-k3.1-pro, kimi-k3 | kimi-k3.1-pro, kimi-k3 | kimi-k3.1-pro, kimi-k3 | kimi-k3.1-pro, kimi-k3 |
 | openrouter | openrouter/anthropic/claude-fable-5.2, openrouter/openai/gpt-6.2-astra | openrouter/openai/gpt-6.2-sol, openrouter/anthropic/claude-opus-5.5 | openrouter/openai/gpt-6.1-terra, openrouter/anthropic/claude-sonnet-5.5 | openrouter/openai/gpt-6.1-terra, openrouter/anthropic/claude-sonnet-5.5 | openrouter/anthropic/claude-haiku-5.5, openrouter/openai/gpt-6-luna |
