@@ -60,8 +60,42 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
     }
 }
 
+/// Runs the test `name` of this module alone in a fresh copy of this test
+/// binary, with the same environment. `true` in that copy.
+///
+/// The placement lock is a flock, held by its open file description. Every
+/// child that another test of this process forks gets a copy of the
+/// description, and the lock stays held until that child's exec. Under load
+/// that window outlived the drop.
+fn alone(name: &str) -> bool {
+    const CASE: &str = "PRIVATE_FOLDERS_CASE";
+    if std::env::var(CASE).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CASE, name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[tokio::test]
 async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
+    if !alone("manager_control_exact_pins_used_once_and_placement_lock_retained") {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let state = tempfile::Builder::new()
@@ -123,12 +157,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     assert!(admit(&manager).is_err());
     drop(grants);
     drop(reservation);
-    // The placement lock is a flock on its own open description. A child
-    // that a parallel test forks holds a copy of it until its exec.
-    let end = std::time::Instant::now() + LIMIT;
-    while admit(&manager).is_err() && std::time::Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The drop releases the lock at once: no other test forks in this process.
     assert!(admit(&manager).is_ok());
 }
 

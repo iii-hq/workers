@@ -395,27 +395,25 @@ pub fn adapter_info() -> AdapterInfo {
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
-        crate::worker_vm::sealed_backend_unavailable().map_or(Ok(()), Err),
+        crate::worker_vm::sealed_backend_unavailable(),
     )
 }
 
-/// `seal_unavailable` in the legacy rootfs mode.
-const SEAL_NEEDS_OVERLAY: &str = "worker.seal needs the overlay rootfs mode";
-
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
 /// so only it advertises `worker.build`, and the mounts that go with one.
-/// `boundaries`: what `sandbox::create` makes on this host now. `backend`: a
-/// sealed start finds a backend here, or why not; it stages in the overlay
-/// mode only.
+/// `boundaries`: what `sandbox::create` makes on this host now.
+/// `seal_unavailable`: why a sealed start refuses here (the rootfs mode
+/// first, then the backends), as the start reads it; `None` = it selects a
+/// backend.
 fn adapter_info_for(
     overlay: bool,
     boundaries: Vec<&'static str>,
-    backend: Result<(), Vec<String>>,
+    seal_unavailable: Option<Vec<String>>,
 ) -> AdapterInfo {
-    let seal_unavailable = match (overlay, backend) {
-        (false, _) => Some(vec![SEAL_NEEDS_OVERLAY.to_string()]),
-        (true, backend) => backend.err(),
-    };
+    // The start refuses outside the overlay mode; its reasons say so.
+    let seal_unavailable = seal_unavailable.or_else(|| {
+        (!overlay).then(|| vec!["worker.seal needs the overlay rootfs mode".to_string()])
+    });
     let seal = seal_unavailable.is_none();
     let mut features = vec![
         FEATURE_SCOPED_AUTH,
@@ -907,12 +905,8 @@ mod registration_tests {
     }
 
     /// A sealed backend found, or none with one reason.
-    fn backend(found: bool) -> Result<(), Vec<String>> {
-        if found {
-            Ok(())
-        } else {
-            Err(vec!["vm: missing KVM device".into()])
-        }
+    fn backend(found: bool) -> Option<Vec<String>> {
+        (!found).then(|| vec!["vm: missing KVM device".into()])
     }
 
     #[test]
@@ -1005,26 +999,40 @@ mod registration_tests {
         assert_eq!(limits(true, vec![], true), serde_json::Value::Null);
     }
 
-    /// `seal_unavailable` is sent exactly when `worker.seal` is not: the
-    /// legacy mode's one reason, else the backends' reasons as they are.
+    /// `seal_unavailable` is sent exactly when `worker.seal` is not, with
+    /// the start's reasons as they are (the mode line, then the backends').
     #[test]
     fn adapter_info_says_why_worker_seal_is_missing() {
-        let why = |overlay, backend| {
-            let info = adapter_info_for(overlay, vec!["vm"], backend);
+        let why = |overlay, reasons| {
+            let info = adapter_info_for(overlay, vec!["vm"], reasons);
             let seal = info.features.iter().any(|f| f == FEATURE_WORKER_SEAL);
             assert_eq!(seal, info.seal_unavailable.is_none());
             serde_json::to_value(info).unwrap()["seal_unavailable"].clone()
         };
-        assert_eq!(why(true, Ok(())), serde_json::Value::Null);
-        let reasons = vec![
+        assert_eq!(why(true, None), serde_json::Value::Null);
+        let backends = vec![
             "vm: missing KVM device".to_string(),
             "jail: needs the delegated cgroup (see cgroup)".to_string(),
             "cgroup: delegation is not on cgroup v2".to_string(),
         ];
-        assert_eq!(why(true, Err(reasons.clone())), serde_json::json!(reasons));
-        let legacy = serde_json::json!(["worker.seal needs the overlay rootfs mode"]);
-        assert_eq!(why(false, Ok(())), legacy);
-        assert_eq!(why(false, Err(reasons)), legacy);
+        assert_eq!(
+            why(true, Some(backends.clone())),
+            serde_json::json!(backends)
+        );
+        let legacy = [
+            vec![
+                "worker.seal needs the overlay rootfs mode: this build has no embedded iii-init"
+                    .to_string(),
+            ],
+            backends,
+        ]
+        .concat();
+        assert_eq!(why(false, Some(legacy.clone())), serde_json::json!(legacy));
+        // Never `worker.seal` outside the overlay mode, and never silent.
+        assert_eq!(
+            why(false, None),
+            serde_json::json!(["worker.seal needs the overlay rootfs mode"])
+        );
     }
 
     /// Only the overlay mode boots a build, a binary package's included, and

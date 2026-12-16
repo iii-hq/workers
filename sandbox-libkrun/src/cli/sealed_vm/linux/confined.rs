@@ -276,9 +276,9 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
         ))?;
     }
     if let Some(exact) = &cfg.exact {
-        for fd in exact.channels {
-            iii_filesystem::require_idle(fd)?;
-        }
+        // The owner's hello is already queued on the control lane, and
+        // Client::new checks it. Only the byte lane must be idle.
+        iii_filesystem::require_idle(exact.channels[1])?;
     }
     Ok(())
 }
@@ -453,7 +453,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         ));
     }
     progress(b'S')?;
-    filter::install()?;
+    filter::install(cfg.folders.is_some())?;
     progress(b'F')?;
     if let Some(fd) = cfg.folders {
         // SAFETY: this exec owns the unique, checked, retained stream.

@@ -10,8 +10,9 @@ use super::*;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 
-const DEPTH: usize = 64;
-pub(super) const NODE_LIMIT: usize = 8192;
+/// The most identities in a chain: a path below `PATH_MAX` bytes has at most
+/// `PATH_MAX / 2` parts, plus `/`. The only depth bound (R7 rev 3).
+pub(super) const LEVELS: usize = libc::PATH_MAX as usize / 2 + 1;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Id {
@@ -30,10 +31,77 @@ pub(super) struct Witness {
     /// generation or build reads it from the ledger.
     #[serde(default, skip_serializing_if = "is_false")]
     host: bool,
+    /// A file directly in a provisioned exact-file placement in /dev/shm,
+    /// outside the host roots: admitted by its placement, not by the roots.
+    #[serde(default, skip_serializing_if = "is_false")]
+    placement: bool,
+}
+
+/// Whether `label` names a file directly in a placement, a folder directly
+/// in /dev/shm (`EligibleFiles::admit`).
+fn in_placement(label: &Path) -> bool {
+    label.parent().and_then(Path::parent) == Some(Path::new("/dev/shm"))
 }
 
 fn is_false(flag: &bool) -> bool {
     !flag
+}
+
+/// A summary of held scopes. `may_conflict` is false only when `exclude`
+/// passes for every held scope, so most candidates need no scan of all of
+/// them: a 5000-file run is O(n * depth), not O(n^2). Matches by
+/// (device, inode) cover the exact identity matches.
+#[derive(Default)]
+pub(super) struct Held {
+    /// (dev, ino) of each held leaf.
+    leaves: std::collections::HashSet<(u64, u64)>,
+    /// (dev, ino) of each part of each held chain.
+    parts: std::collections::HashSet<(u64, u64)>,
+    /// (dev, mount) of each leaf that is not a host leaf.
+    plain: std::collections::HashSet<(u64, u64)>,
+    /// The mounts of each device: of all held leaves, and of host leaves.
+    mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    host_mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    /// A held scope with no chain: every compare scans.
+    empty: bool,
+}
+
+impl Held {
+    pub(super) fn insert(&mut self, w: &Witness) {
+        let Some(a) = w.chain.last() else {
+            self.empty = true;
+            return;
+        };
+        self.leaves.insert((a.dev, a.ino));
+        self.parts.extend(w.chain.iter().map(|x| (x.dev, x.ino)));
+        if !w.host {
+            self.plain.insert((a.dev, a.mount));
+        }
+        self.mounts.entry(a.dev).or_default().insert(a.mount);
+        if w.host {
+            self.host_mounts.entry(a.dev).or_default().insert(a.mount);
+        }
+    }
+
+    /// False only if `held.exclude(c, missing)` is `Ok` for every held scope.
+    pub(super) fn may_conflict(&self, c: &Witness, missing: bool) -> bool {
+        let Some(b) = c.chain.last() else {
+            return true;
+        };
+        let other_mount = |m: &std::collections::HashMap<u64, std::collections::HashSet<u64>>| {
+            m.get(&b.dev)
+                .is_some_and(|s| s.iter().any(|&x| x != b.mount))
+        };
+        self.empty
+            // A held scope at or above the candidate.
+            || c.chain.iter().any(|x| self.leaves.contains(&(x.dev, x.ino)))
+            // The candidate at or above a held scope.
+            || (!missing && self.parts.contains(&(b.dev, b.ino)))
+            // Two plain scopes on different devices or mounts.
+            || (!c.host && self.plain.iter().any(|&k| k != (b.dev, b.mount)))
+            // A host pair on the same device and another mount.
+            || other_mount(if c.host { &self.mounts } else { &self.host_mounts })
+    }
 }
 
 fn unknown() -> SandboxError {
@@ -119,7 +187,7 @@ impl Witness {
             let std::path::Component::Normal(name) = c else {
                 return Err(unknown());
             };
-            if chain.len() >= DEPTH {
+            if chain.len() >= LEVELS {
                 return Err(unknown());
             }
             trusted(&file, true)?;
@@ -135,6 +203,7 @@ impl Witness {
                 label,
                 chain,
                 host: false,
+                placement: false,
             },
             file,
         ))
@@ -168,12 +237,27 @@ impl Witness {
         Ok(w)
     }
 
-    pub(super) fn validate(&self, vms: &WorkerVms, budget: &mut usize) -> Result<(), SandboxError> {
-        if vms.admit(&self.label)? != self.label {
+    /// A file of a provisioned placement (`ReservationPins::Eligible`).
+    #[cfg(target_os = "linux")]
+    pub(super) fn placement_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
+        let mut w = Self::pinned(path, pin)?;
+        w.placement = true;
+        Ok(w)
+    }
+
+    pub(super) fn validate(&self, vms: &WorkerVms) -> Result<(), SandboxError> {
+        // Each label by its own admission; `locate` proves the canonical form.
+        let admitted = if self.placement {
+            in_placement(&self.label)
+        } else {
+            vms.admit(&self.label)? == self.label
+        };
+        if !admitted {
             return Err(unknown());
         }
         let (mut now, fd) = Self::locate(&self.label)?;
         now.host = self.host;
+        now.placement = self.placement;
         if &now != self {
             return Err(unknown());
         }
@@ -209,7 +293,6 @@ impl Witness {
         audit(
             &fd,
             *self.chain.last().ok_or_else(unknown)?,
-            budget,
             self.chain.len(),
         )
     }
@@ -302,23 +385,50 @@ fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxErro
     )))
 }
 
-fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), SandboxError> {
-    use nix::errno::Errno;
-    use nix::fcntl::{OFlag, openat};
-    use std::ffi::{CStr, OsStr};
-    use std::os::fd::IntoRawFd;
+/// Every object at or under `fd` is trusted and on the root's device and
+/// mount. Depth-first with an explicit stack, one descriptor per level and
+/// no recursion. No count bound (R7 rev 3: the host is the limit); `depth`
+/// (the parts above `fd`) plus the levels below stay within `LEVELS`, as for
+/// any path.
+fn audit(fd: &File, root: Id, depth: usize) -> Result<(), SandboxError> {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
-    if *budget == 0 || depth > DEPTH {
+    if depth > LEVELS {
         return Err(unknown());
     }
-    *budget -= 1;
+    let Some(names) = visit(fd, root)? else {
+        return Ok(());
+    };
+    let mut stack = vec![(fd.try_clone().map_err(state_io)?, names)];
+    while let Some((dir, names)) = stack.last_mut() {
+        let Some(name) = names.pop() else {
+            stack.pop();
+            continue;
+        };
+        let child = index_child(dir, OsStr::from_bytes(&name))?;
+        if depth + stack.len() > LEVELS {
+            return Err(unknown());
+        }
+        if let Some(names) = visit(&child, root)? {
+            stack.push((child, names));
+        }
+    }
+    Ok(())
+}
+
+/// Checks one object of an audit; for a directory, also its entry names.
+fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use std::ffi::CStr;
+    use std::os::fd::IntoRawFd;
     trusted(fd, false)?;
     let here = identity(fd.as_fd())?;
     if here.dev != root.dev || here.mount != root.mount {
         return Err(unknown());
     }
     if !fd.metadata().map_err(state_io)?.is_dir() {
-        return Ok(());
+        return Ok(None);
     }
     // Independent stream for metadata enumeration, relative to the verified directory FD;
     // no regular file is opened for access and no stream changes a mount's file offset.
@@ -343,25 +453,21 @@ fn audit(fd: &File, root: Id, budget: &mut usize, depth: usize) -> Result<(), Sa
             .ok_or_else(unknown)?,
     );
     let _ = stream_fd.into_raw_fd();
+    let mut names = Vec::new();
     loop {
         Errno::clear();
         // SAFETY: exclusive access to live stream, consume each name before the next read.
         let ent = unsafe { libc::readdir(stream.0.as_ptr()) };
         if ent.is_null() {
             return if Errno::last_raw() == 0 {
-                Ok(())
+                Ok(Some(names))
             } else {
                 Err(unknown())
             };
         }
         let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
-            audit(
-                &index_child(fd, OsStr::from_bytes(name))?,
-                root,
-                budget,
-                depth + 1,
-            )?;
+            names.push(name.to_vec());
         }
     }
 }
@@ -378,6 +484,7 @@ mod host_tests {
             label: PathBuf::from("/synthetic"),
             chain,
             host,
+            placement: false,
         }
     }
     /// The adapter state: `/` (dev 1) > home > base, all on mount 1.
@@ -467,6 +574,79 @@ mod host_tests {
         let host = leaf(vec![at(1, 2, 1), at(1, 31, 1)]);
         let back: Witness = serde_json::from_str(&serde_json::to_string(&host).unwrap()).unwrap();
         assert_eq!(back, host);
+    }
+
+    /// Every pair of a small universe: when the index clears a candidate,
+    /// `exclude` passes for the held scope. Each index clause only grows
+    /// with the held set, so pairs prove it for any set.
+    #[test]
+    fn the_held_index_never_clears_a_refused_pair() {
+        let ids: Vec<Id> = (1..=2)
+            .flat_map(|dev| (1..=3).flat_map(move |ino| (1..=2).map(move |m| at(dev, ino, m))))
+            .collect();
+        let mut chains: Vec<Vec<Id>> = ids.iter().map(|&a| vec![a]).collect();
+        for &a in &ids {
+            for &b in &ids {
+                chains.push(vec![a, b]);
+            }
+        }
+        let witnesses: Vec<Witness> = chains
+            .iter()
+            .flat_map(|c| [witness(c.clone(), false), witness(c.clone(), true)])
+            .collect();
+        let mut cleared = 0;
+        for h in &witnesses {
+            let mut index = Held::default();
+            index.insert(h);
+            for c in &witnesses {
+                for missing in [false, true] {
+                    if !index.may_conflict(c, missing) {
+                        cleared += 1;
+                        assert!(h.exclude(c, missing).is_ok(), "{h:?} {c:?} {missing}");
+                    }
+                }
+            }
+        }
+        assert!(cleared > 0);
+    }
+
+    /// 5000 synthetic leaves in one folder: each is cleared by the index, so
+    /// the batch is linear; the same leaf again is refused by the scan.
+    #[test]
+    fn five_thousand_leaves_compare_in_linear_time() {
+        let file = |i: u64| {
+            leaf(vec![
+                at(1, 2, 1),
+                at(1, 10, 1),
+                at(1, 30, 1),
+                at(1, 1000 + i, 1),
+            ])
+        };
+        let start = std::time::Instant::now();
+        let mut batch = super::super::Exclusions::new();
+        for i in 0..5000 {
+            let w = file(i);
+            assert!(!batch.index.may_conflict(&w, false));
+            batch.compare(&w, false).unwrap();
+            batch.hold(w);
+        }
+        assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    /// The largest witness fits the ledger's row: a `PATH_MAX` label of
+    /// 6-byte escapes and `LEVELS` maximal identities.
+    #[test]
+    fn the_largest_witness_fits_one_ledger_row() {
+        let w = Witness {
+            label: PathBuf::from("\u{1}".repeat(libc::PATH_MAX as usize - 1)),
+            chain: vec![at(u64::MAX, u64::MAX, u64::MAX); LEVELS],
+            host: true,
+            placement: true,
+        };
+        let row = serde_json::to_vec(&w).unwrap().len() + 1;
+        assert!(row <= super::super::ledger::WITNESS_ROW, "{row}");
     }
 
     #[test]

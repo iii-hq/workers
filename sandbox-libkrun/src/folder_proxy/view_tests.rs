@@ -325,3 +325,44 @@ fn a_view_fault_close_sends_abort_and_the_proxy_ends_with_a_fault() {
     drop(TreeViewFs::new(stream).unwrap());
     assert_eq!(served.join().unwrap().unwrap(), End::Closed);
 }
+
+/// R7 rev 3, no caps: a writable folder with 20,000 entries and a path 70
+/// folders deep lists, reads and writes; a nested `.iii` stays hidden and
+/// cannot be made.
+#[test]
+fn a_big_deep_writable_folder_has_no_count_or_depth_cap() {
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a");
+    fs::create_dir(&a).unwrap();
+    for i in 0..20_000 {
+        fs::write(a.join(format!("f{i}")), b"").unwrap();
+    }
+    let parts: Vec<String> = (0..70).map(|i| format!("d{i}")).collect();
+    let deep = parts.join("/");
+    fs::create_dir_all(a.join(&deep)).unwrap();
+    fs::write(a.join(&deep).join("leaf"), b"deep").unwrap();
+    fs::create_dir_all(a.join("x/.iii")).unwrap();
+    let (v, _manager) = view(&[(&a, false)]);
+    let ext = Extensions::default;
+
+    let names = list(&v, walk(&v, "0").unwrap());
+    assert_eq!(names.len(), 20_002, "20,000 files, d0 and x");
+    let leaf = walk(&v, &format!("0/{deep}/leaf")).unwrap();
+    assert_eq!(read_all(&v, leaf), b"deep");
+    let bottom = walk(&v, &format!("0/{deep}")).unwrap();
+    let flags = (libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC) as u32;
+    let (e, h, _) = v
+        .create(CTX, bottom, &c("new"), 0o644, false, flags, 0o022, ext())
+        .unwrap();
+    v.release(CTX, e.inode, 0, h.unwrap(), false, false, None)
+        .unwrap();
+    assert!(a.join(&deep).join("new").exists());
+
+    let x = walk(&v, "0/x").unwrap();
+    assert_eq!(errno(lookup(&v, x, ".iii")), libc::ENOENT);
+    assert!(list(&v, x).is_empty());
+    assert_eq!(
+        errno(v.mkdir(CTX, bottom, &c(".iii"), 0o755, 0, ext())),
+        libc::EACCES
+    );
+}
