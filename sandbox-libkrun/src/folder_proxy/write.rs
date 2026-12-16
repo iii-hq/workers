@@ -124,8 +124,12 @@ pub(super) fn create(
         Ok(fd) => {
             let file = File::from(fd);
             // Exactly the asked mode: the proxy's umask plays no part.
-            file.set_permissions(Permissions::from_mode(mode))
-                .map_err(io)?;
+            if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
+                if let Ok(st) = stat(&file) {
+                    undo_new(&dir, name, &st, 0);
+                }
+                return Err(io(e));
+            }
             (file, true)
         }
         Err(libc::EEXIST) if flags & libc::O_EXCL as u32 == 0 => {
