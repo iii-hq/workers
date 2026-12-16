@@ -1569,9 +1569,9 @@ class ProfileContractTests(unittest.TestCase):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
         # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand. 0.2.6 shrank it.
-        self.assertLessEqual(len(body), 13840)
+        self.assertLessEqual(len(body), 13868)
         # 0.2.6: the whole file too, front matter included (16,681 bytes before this release's edits).
-        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 16651)
+        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 16679)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
         # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus
         # workflow-strict (loaded only under strict_limits=on), the honest caps and the synthesis redo: 409,857; plus
@@ -1579,7 +1579,7 @@ class ProfileContractTests(unittest.TestCase):
         # plus the search until dry (workflow-discover, loaded only for such a search, and one line of authoring), a
         # whole label call and the redo's scope in synth, and one clause each in the program and the list: 420,225;
         # plus the search's review fixes (whole reads of tally and cover, a pass no finder answered): 420,649.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420936)
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420964)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -1677,6 +1677,8 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("Standards = ", self.annex)
         self.assertEqual([part for part in lead_ins[1:] if part in self.core], [])
         # A session that never loads the program still has what working alone needs, in the core or a module.
+        # 0.2.6: two of four measured sessions never loaded the ticket module from its line in Modules alone.
+        self.assertIn("1. **Scout**, in one reply: `workflow-ticket` when the goal names a ticket, `shell::exec", self.core)
         self.assertHasAll(self.core, ["\n## Alone\n", "1. **Scout**, in one reply:", "**On your own, never** commit, "
                                       "branch, merge, push, open a pull request or write on one, deploy,",
                                       "run it yourself, in that turn, as `workflow-git` says"])
