@@ -76,17 +76,24 @@ fn unmount(p: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+/// The failing step's name in the launcher's one error line.
+fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
+}
 /// A FUSE mount with every `FLAGS` restriction.
 fn restricted_fuse(f: &File) -> io::Result<bool> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(f.as_raw_fd(), s.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+        return at("statfs", Err(io::Error::last_os_error()));
     }
     let flags = FsFlags::ST_RDONLY | FsFlags::ST_NOEXEC | FsFlags::ST_NODEV | FsFlags::ST_NOSUID;
-    Ok(unsafe { s.assume_init() }.f_type == 0x65735546 && fstatvfs(f)?.flags().contains(flags))
+    Ok(unsafe { s.assume_init() }.f_type == 0x65735546
+        && at("statvfs", fstatvfs(f).map_err(io::Error::from))?
+            .flags()
+            .contains(flags))
 }
 pub(super) fn verify_root(f: &File) -> io::Result<()> {
-    if !restricted_fuse(f)? || !f.metadata()?.is_dir() {
+    if !restricted_fuse(f)? || !at("root attributes", f.metadata())?.is_dir() {
         return Err(unsupported("expected restricted read-only FUSE directory"));
     }
     Ok(())
@@ -134,13 +141,16 @@ impl Stage {
                 View::Filtered => "root".to_owned(),
                 _ => i.to_string(),
             });
-            fs::create_dir(&path)?;
+            at(format_args!("stage {i} directory"), fs::create_dir(&path))?;
             let under = pin(&path)?;
-            let device = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open("/dev/fuse")?;
+            let device = at(
+                "open /dev/fuse",
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open("/dev/fuse"),
+            )?;
             let m = device.metadata()?;
             if !m.file_type().is_char_device() || m.rdev() != libc::makedev(10, 229) {
                 return Err(unsupported("expected kernel /dev/fuse"));
@@ -155,7 +165,10 @@ impl Stage {
                     format!("private user namespace FUSE mount: {e}"),
                 )
             })?;
-            sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd())?;
+            at(
+                format_args!("send stage {i} device"),
+                sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd()),
+            )?;
             drop(device); // helper loss must disconnect kernel requests
             mounted.push((path, under));
         }
@@ -163,9 +176,10 @@ impl Stage {
         // with every device in hand.
         let slots = mounted
             .into_iter()
-            .map(|(path, under)| {
+            .enumerate()
+            .map(|(i, (path, under))| {
                 let root = pin(&path)?;
-                verify_root(&root)?;
+                at(format_args!("stage {i} root"), verify_root(&root))?;
                 if mnt(&root)? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
                 }
@@ -208,9 +222,13 @@ impl Stage {
         Self::prepare_dirs(args)?;
         self.slots
             .iter()
-            .map(|s| {
-                let root = local_dir(s.root.as_raw_fd())?;
-                verify_root(&root)?;
+            .enumerate()
+            .map(|(i, s)| {
+                let root = at(
+                    format_args!("guest stage {i}"),
+                    local_dir(s.root.as_raw_fd()),
+                )?;
+                at(format_args!("guest stage {i} root"), verify_root(&root))?;
                 if mnt(&root)? == mnt(&s.root)? {
                     return Err(unsupported("filtered mount was not cloned privately"));
                 }
@@ -247,15 +265,19 @@ impl Stage {
 /// The one entry of an exact-file stage: a regular file on that very FUSE
 /// mount, opened without following a link.
 pub(super) fn leaf(root: &File) -> io::Result<File> {
-    let leaf: File = openat2(
-        root,
-        "file",
-        OpenHow::new()
-            .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    let leaf: File = at(
+        "exact file lookup",
+        openat2(
+            root,
+            "file",
+            OpenHow::new()
+                .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+                .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        )
+        .map_err(io::Error::from),
     )?
     .into();
-    if !leaf.metadata()?.is_file() || mnt(&leaf)? != mnt(root)? {
+    if !at("exact file attributes", leaf.metadata())?.is_file() || mnt(&leaf)? != mnt(root)? {
         return Err(unsupported(
             "exact file stage does not serve one regular file",
         ));
@@ -265,10 +287,13 @@ pub(super) fn leaf(root: &File) -> io::Result<File> {
 /// As the VM guest: the target shows the leaf's inode on a new, restricted
 /// read-only FUSE mount.
 pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path) -> io::Result<()> {
-    let actual = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(dst)?;
+    let actual = at(
+        "exact file target",
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(dst),
+    )?;
     if !restricted_fuse(&actual)?
         || !actual.metadata()?.is_file()
         || identity(leaf)? != identity(&actual)?
