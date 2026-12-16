@@ -438,3 +438,26 @@ fn an_owner_of_50k_slots_states_every_mode() -> io::Result<()> {
     skip_hello(&mut ctrl, &access)?;
     owner.drain()
 }
+
+/// The VMM's client takes the owner's hello and nothing more: a byte queued
+/// after it, or an owner that hung up, is no lane.
+#[test]
+fn the_vmms_client_needs_a_quiet_live_owner_after_the_hello() -> io::Result<()> {
+    for case in ["quiet", "more", "gone"] {
+        let (mut ctrl, c) = UnixStream::pair()?;
+        let (data, d) = UnixStream::pair()?;
+        ctrl.write_all(&hello(G, &[0]))?;
+        match case {
+            "more" => ctrl.write_all(b"x")?,
+            "gone" => drop(
+                ctrl.try_clone()
+                    .map(|s| s.shutdown(std::net::Shutdown::Both))?,
+            ),
+            _ => (),
+        }
+        let opened = Client::new(G, (c, d), vec![GrantMode::ReadOnly]);
+        assert_eq!(opened.is_ok(), case == "quiet", "{case}");
+        drop((ctrl, data));
+    }
+    Ok(())
+}

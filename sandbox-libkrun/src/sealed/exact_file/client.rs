@@ -183,6 +183,9 @@ impl Client {
         if granted != modes {
             return Err(errno(libc::EACCES));
         }
+        // The owner says nothing more until the first request: anything
+        // queued after its hello, or a hang-up, is no lane.
+        iii_filesystem::require_idle(wire.control.as_raw_fd())?;
         Ok(Self::with(generation, wire, modes))
     }
     /// `count` slots, each in the mode the owner's hello states: the jail's
