@@ -95,7 +95,16 @@ impl Worker {
     /// to answer: the conversation still runs there, in the folder of its
     /// account.
     async fn question_is_ours(self: &Arc<Self>, id: &str, bg: &str) -> Result<bool, String> {
-        let wanted = self.account_folder(id).await?;
+        // An account with no folder fails the turn that asked, if it still runs.
+        let asking = self.with(id, |s| s.turn_id()).flatten();
+        let wanted = match self.account_folder(id).await {
+            Ok(wanted) => wanted,
+            Err(failure) => {
+                let message = failure.reason();
+                self.keep_failure(id, asking.as_deref(), failure);
+                return Err(message);
+            }
+        };
         let Some((folder, bg_id)) = self.with(id, |s| (s.config_dir.clone(), s.bg.clone())) else {
             return Err("conversation gone".into());
         };
@@ -266,6 +275,19 @@ impl Worker {
                 self.fail_on_account_question(id, turn_id, &pane.id, Some(&reason))
                     .await
             }
+        }
+    }
+
+    /// Whether the background session `bg` of the conversation shows, now,
+    /// a dialog Claude Code shows on a refused sign-in
+    /// ([`pane::sign_in_dialog`]): its login choice or the account
+    /// question, never a permission prompt or another choice of the
+    /// person's. A terminal that shows nothing yet (a client attached
+    /// anew) is not. Attaches to look.
+    pub async fn waits_on_sign_in_dialog(self: &Arc<Self>, id: &str, bg: &str) -> bool {
+        match self.attach(id, bg).await {
+            Ok(pane) => pane::sign_in_dialog(&pane.screen()),
+            Err(_) => false,
         }
     }
 

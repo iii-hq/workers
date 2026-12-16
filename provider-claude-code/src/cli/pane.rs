@@ -331,6 +331,21 @@ pub fn account_question(screen: &str) -> Option<AccountQuestion> {
     None
 }
 
+/// Whether the dialog at the bottom of the terminal is one Claude Code
+/// shows on a refused sign-in: its choice of how to sign in ("Select login
+/// method:"), or the account question ([`account_question`]). A permission
+/// dialog never is, nor any other choice that waits on the person.
+pub fn sign_in_dialog(screen: &str) -> bool {
+    static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^\s*select\s+login\s+method\b").unwrap()
+    });
+    if permission_dialog(screen).is_some() {
+        return false;
+    }
+    account_question(screen).is_some()
+        || open_dialog(screen).is_some_and(|dialog| LOGIN.is_match(&dialog))
+}
+
 /// The option the dialog's `❯` points at, as drawn after it, without its
 /// number ("1. Yes" is "Yes"; options laid out on one line end at a wide
 /// gap).
@@ -603,6 +618,39 @@ mod tests {
     // Prevents: the prompt's `❯` in the account question taken for the
     // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy
     // Ponto conversation on the VPS, 2026-12-13).
+    /// Claude Code's choice of how to sign in, at the bottom of a session.
+    pub(crate) const LOGIN: &str = "⏺ Done.\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Select login method:\n\n ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise\n   2. Anthropic Console account · API usage billing\n\n enter to confirm · esc to exit\n";
+
+    /// A permission dialog at the bottom of a session.
+    pub(crate) const PERMISSION: &str = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+
+    // Prevents: a restart after a refused sign-in taking a Claude Code that
+    // waits on a permission decision (or any other choice of the person's)
+    // for one that waits on its sign-in: only its login choice and the
+    // account question are.
+    #[test]
+    fn only_the_sign_in_dialogs_read_as_one() {
+        for screen in [LOGIN, BELONGS, COPY] {
+            assert!(sign_in_dialog(screen), "{screen}");
+        }
+        // A permission dialog whose command's description reads like the
+        // login choice is still a permission dialog.
+        let described = PERMISSION.replace(
+            "   Run the tests",
+            "   Select login method on the staging site",
+        );
+        for screen in [
+            PERMISSION,
+            &described,
+            "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit",
+            "⏺ Run /login, then Select login method: Claude account.\n──\n❯ \n──\n? for shortcuts",
+            "❯ \n? for shortcuts",
+            "",
+        ] {
+            assert!(!sign_in_dialog(screen), "{screen}");
+        }
+    }
+
     #[test]
     fn the_account_question_is_a_dialog_not_the_prompt() {
         assert!(shows_prompt(BELONGS));

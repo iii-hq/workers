@@ -240,15 +240,31 @@
   own sign-in errors are left out, with a line that claims nothing failed,
   and one that only mentions "/login" (a page) stays. The launch looks
   again at Claude Code while the 10-second wait lasts (each listing
-  bounded by what is left of it, never less than 3 seconds), so one still
-  ending the refused turn as it looks restarts once idle instead of
-  failing the turn. tmux not answering the restart's question in time is
-  asked once more. A Stop while the launch decides or tmux is asked ends
-  the turn cancelled, not failed. Claude Code's error lines are those its
+  bounded by what is left of it, and by nothing more: a listing that
+  answers after it restarts nothing), so one still ending the refused turn
+  as it looks restarts once idle instead of failing the turn; with its
+  terminal's client gone, the check that the session still runs is bounded
+  the same way (it could take 20 seconds). A session the daemon does not
+  list is not taken for an idle one. "Only waits on a dialog" now means a
+  dialog Claude Code shows on a refused sign-in (its "Select login method"
+  choice, or the account question), read from its terminal: one waiting on
+  a permission prompt, or any other choice of the person's, is never
+  stopped. tmux not answering the restart's question in time is asked once
+  more. A Stop while the launch decides, tmux is asked or Claude Code stops
+  for the restart ends the turn cancelled, not failed, and starts nothing.
+  A usage limit or an account failure the proxy saw while the restart asked
+  tmux ends the turn on it: never overwritten by the account's signed-out
+  words, never followed by a restart. A pinned account is asked for again
+  at the restart, folder and sign-in together: one made global meanwhile in
+  a worker whose `harness.config_dir` names a folder of its own fails the
+  turn, before anything stops, rather than restart there. An account with
+  no folder fails only the turn that asked for it, never a new one that
+  replaced it while tmux was asked. Claude Code's error lines are those its
   error opens, or follows a label that ends in ": " ("Step 2 · Please run
-  /login first" is not one), and a failed `Agent` result in Claude Code
-  2.1.348's words ("Agent terminated early due to an API error: Failed to
-  authenticate. API Error: 401 …") says its sign-in was refused.
+  /login first" is not one); in a failed `Agent` result each one, in Claude
+  Code 2.1.348's words ("Agent terminated early due to an API error: Failed
+  to authenticate. API Error: 401 …"), says its sign-in was refused, and
+  the result's other lines (what the sub-agent did first) stay.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

@@ -357,13 +357,13 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            // A sub-agent of Claude Code's that met its sign-in error: a
-            // failed one (`is_error`, as Claude Code writes a sub-agent's
-            // end on an API error) whose text has a line of Claude Code's
-            // own sign-in errors says its sign-in was refused; otherwise
-            // its text stays, but for each such line, left out (a line
-            // about a "/login" page stays). Claude Code's words reach no
-            // one (`accounts.rs`).
+            // A sub-agent of Claude Code's that met its sign-in error: each
+            // line of Claude Code's own sign-in errors in its text says,
+            // for a failed one (`is_error`, as Claude Code writes a
+            // sub-agent's end on an API error), that its sign-in was
+            // refused, else that it was left out; every other line stays
+            // (what it did before, a line about a "/login" page). Claude
+            // Code's words reach no one (`accounts.rs`).
             let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
                 let mut raw = b["content"].clone();
                 without_sign_in_texts(&mut raw, b["is_error"] == true);
@@ -698,12 +698,12 @@ impl Worker {
 const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
 
 /// A sub-agent's result `content` without Claude Code's own sign-in words:
-/// for one that `failed`, each text block with a line of its sign-in errors
-/// ("Agent terminated early due to an API error: Failed to authenticate.
-/// API Error: 401 …", as Claude Code 2.1.348 ends a sub-agent its sign-in
-/// failed) replaced by words that say the sign-in was refused and where
-/// sign-ins are managed; else only each such line, by a line that says it
-/// was left out.
+/// each line of its sign-in errors ("Agent terminated early due to an API
+/// error: Failed to authenticate. API Error: 401 …", as Claude Code 2.1.348
+/// ends a sub-agent its sign-in failed) replaced, every other line kept
+/// (what the sub-agent did before): for one that `failed`, by words that
+/// say the sign-in was refused and where sign-ins are managed; else by a
+/// line that says it was left out.
 fn without_sign_in_texts(content: &mut Value, failed: bool) {
     let blocks: Box<dyn Iterator<Item = &mut Value>> = match content {
         Value::Array(blocks) => Box::new(blocks.iter_mut()),
@@ -718,15 +718,11 @@ fn without_sign_in_texts(content: &mut Value, failed: bool) {
             },
             _ => continue,
         };
-        if failed
-            && text
-                .lines()
-                .any(crate::cli::accounts::is_claude_codes_sign_in_line)
-        {
-            *text = crate::cli::accounts::SIGN_IN_REFUSED.to_string();
-        } else if let std::borrow::Cow::Owned(kept) =
-            crate::cli::accounts::without_sign_in_lines(text)
-        {
+        let words = match failed {
+            true => crate::cli::accounts::SIGN_IN_REFUSED,
+            false => crate::cli::accounts::SIGN_IN_LINE_LEFT_OUT,
+        };
+        if let std::borrow::Cow::Owned(kept) = crate::cli::accounts::sign_in_lines_as(text, words) {
             *text = kept;
         }
     }

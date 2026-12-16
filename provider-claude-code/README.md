@@ -696,31 +696,44 @@ which account is global and that it is signed in (once more when tmux does
 not answer in time; a conversation with no account at all follows the
 global one), so a switch while the turn waited restarts it on the new
 global account (or, signed out, fails the turn saying so) and never names
-the old one. A conversation that runs
+the old one; for a pinned one, it asks tmux again for that account's
+folder and sign-in. A conversation that runs
 in a `harness.config_dir` of its own (not `~/.claude`) is not restarted on
-`~/.claude`'s sign-in, which it does not read: the turn fails saying which
+`~/.claude`'s sign-in, which it does not read, nor in its own folder
+(a pinned account that became global meanwhile runs there): the turn
+fails, before anything stops, saying which
 folder's sign-in was refused, and to point `harness.config_dir` at a
 signed-in Claude Code folder or remove it so conversations follow Claude
 Code accounts in the iii app or the ADE.
 Nothing is ever typed into the Claude Code that refused the sign-in: the
 worker waits up to 10 seconds for its daemon to list the session idle (each
 `claude agents` bounded by what is left of them; one that does not answer
-in time counts as still at work), and one that only waits on a dialog or a
-prompt (`waitingFor`) restarts all the same, as long as its daemon still
-lists it so when the restart is decided, under the launch's lock. The
-launch looks again while those 10 seconds last (each listing bounded by
-what is left of them, and never less than 3 seconds), so a Claude Code
-still ending the refused turn as it looks is not taken for one at work.
+in time counts as still at work), and one that only waits on a dialog
+Claude Code shows on a refused sign-in (its "Select login method" choice,
+or the question about the account a session belongs to, read from its
+terminal) restarts all the same, as long as its daemon still lists it so
+when the restart is decided, under the launch's lock. One that waits on a
+permission prompt, or any other choice of the person's, is at work. The
+launch looks again while those 10 seconds last (each listing, and the
+check that the session still runs, bounded by what is left of them), so a
+Claude Code still ending the refused turn as it looks is not taken for one
+at work; a session the daemon does not list is not taken for an idle one,
+and nothing read after the 10 seconds restarts anything.
 One still at work at the end (a running sub-agent, a turn of its own, back
-at work after its dialog) is never cut: the turn fails, retryable, saying so
+at work after its dialog, a permission prompt) is never cut: the turn
+fails, retryable, saying so
 ("…could not restart on the account's sign-in yet: retry this conversation
 once it finishes."). A Stop meanwhile, even one that comes just before the
-restart or while tmux is asked, ends the turn cancelled and restarts
-nothing; a new message
+restart, while tmux is asked or while Claude Code stops for the restart,
+ends the turn cancelled and starts nothing (the next turn starts Claude
+Code as any); a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
 meanwhile waits in the harness's queue. A usage limit or an account
-failure the proxy saw while tmux was asked ends the turn on it instead.
+failure the proxy saw while tmux was asked, at the turn's end or at the
+restart, ends the turn on it instead, and nothing restarts. An account
+with no folder fails only the turn that asked for it, never one that
+replaced it meanwhile.
 Once per turn: a second sign-in error, or an account with no sign-in there,
 fails the turn (`llm.generation_failed`, retryable) saying where to sign
 the account in: "The Claude Code account Work is signed out. Sign it in
@@ -742,11 +755,12 @@ opens the line, or follows a label that ends in ": " ("Not logged in ·",
 "Invalid API key ·", "OAuth token revoked ·", "Login expired ·", "Please
 run /login · API Error: 401 …", "Failed to authenticate. API Error: 401
 …", a 401 "API Error" about the sign-in, "Agent terminated early … error
-type authentication_failed"). A failed one (`is_error`, as Claude Code
+type authentication_failed"). In a failed one (`is_error`, as Claude Code
 2.1.348 ends a foreground sub-agent whose sign-in failed: "Agent
 terminated early due to an API error: Failed to authenticate. API Error:
-401 …") with such a line says its sign-in was refused; otherwise each such
-line is left out with a line that says so and claims nothing failed. A
+401 …") each such line says its sign-in was refused, and what it did
+before stays; otherwise each such line is left out with a line that says
+so and claims nothing failed. A
 line that only mentions "/login" (a page, a route, "Step 2 · Please run
 /login first") stays. Other text that names a sign-in ("gh: not logged in (HTTP
 500)" from a background task) stays as it is. An iii agent's sub-agent

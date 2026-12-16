@@ -1497,20 +1497,19 @@ mod tests {
         assert_eq!(w.account_folder("global").await.unwrap(), None);
         assert_eq!(w.account_folder("on-the-global").await.unwrap(), None);
         assert_eq!(w.account_folder("none").await.unwrap(), None);
-        // An account tmux does not know, or one signed out: the turn fails
-        // with the account's failure card, as before.
-        let reason = w.account_folder("gone").await.unwrap_err();
-        assert!(reason.contains("\"nobody\""), "{reason}");
-        let failure = w.with("gone", |s| s.failure.clone()).flatten().unwrap();
+        // An account tmux does not know, or one signed out: the account's
+        // failure, for the turn that asked to fail on (its card, as
+        // before); the lookup itself writes nothing on the session.
+        let failure = w.account_folder("gone").await.unwrap_err();
+        assert!(failure.reason().contains("\"nobody\""), "{failure:?}");
         assert_eq!(failure.code(), crate::cli::accounts::UNKNOWN_ACCOUNT_CODE);
-        assert!(w.account_folder("signed-out").await.is_err());
-        let failure = w
-            .with("signed-out", |s| s.failure.clone())
-            .flatten()
-            .unwrap();
+        let failure = w.account_folder("signed-out").await.unwrap_err();
         assert!(
             matches!(failure, Failure::Account { ref account, unknown: false, .. } if account == "old")
         );
+        for id in ["gone", "signed-out"] {
+            assert_eq!(w.with(id, |s| s.failure.clone()).flatten(), None);
+        }
 
         // The account `pinned` runs on became global: the slot now.
         let w = worker_with_accounts(dir.path(), "personal");
