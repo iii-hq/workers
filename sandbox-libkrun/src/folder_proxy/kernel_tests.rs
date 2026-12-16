@@ -14,6 +14,8 @@ use std::thread;
 /// The view reports owner 0 and the mount needs `default_permissions`
 /// (the server enables FUSE_ALLOW_IDMAP), so a non-root test reaches the
 /// proxy only through the "other" bits: the host side opens them.
+/// A test artifact: this host uid is not 0, but the jail's worker is uid 0
+/// and gets the owner bits.
 fn open_to_all(p: &Path, mode: u32) {
     fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
 }
