@@ -359,7 +359,7 @@ fn fetch_response() -> Value {
             "html": {"type": "string"},
             "content": {"type": "string", "description": "markdown/text render when `format` requested"},
             "format": {"type": "string"},
-            "metadata": {"type": "object", "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix)"},
+            "metadata": {"type": "object", "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes"},
             "links": {"type": "array", "items": {"type": "string"}, "description": "with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit"},
             "captured_xhr": {"type": "array", "items": {"type": "object"}},
             "results": {"type": "array", "items": {"type": "object"}},

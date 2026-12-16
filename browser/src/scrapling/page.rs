@@ -208,8 +208,32 @@ pub fn serialize_page(
 }
 
 pub(crate) fn budget_page_derived_fields(out: &mut Map<String, Value>, budget: usize) {
+    const REST: [&str; 4] = ["extracted", "content", "links", "html"];
     let mut remaining = budget;
-    for key in ["metadata", "extracted", "content", "links", "html"] {
+    // At most half when another field needs the budget, so a page's tags never empty its content.
+    let share = if REST.iter().any(|key| out.contains_key(*key)) {
+        budget / 2
+    } else {
+        budget
+    };
+    if let Some(Value::Object(metadata)) = out.get_mut("metadata") {
+        let mut fits = |value: &Value| {
+            let len = value.as_str().map_or(0, str::len);
+            let fits = budget - remaining + len <= share;
+            if fits {
+                remaining -= len;
+            }
+            fits
+        };
+        for value in metadata.values_mut() {
+            match value {
+                Value::Object(og) => og.retain(|_, value| fits(value)),
+                value if !fits(value) => *value = Value::Null,
+                _ => {}
+            }
+        }
+    }
+    for key in REST {
         match out.get_mut(key) {
             // A cut URL is a wrong URL: keep the leading whole ones, drop the rest unmarked.
             Some(Value::Array(links)) if key == "links" => {
@@ -332,7 +356,8 @@ pub fn page_metadata(doc: &dom::Doc, base: &str) -> Value {
             {
                 canonical_url = element
                     .attr("href")
-                    .and_then(|href| normalize_link(base, href));
+                    .and_then(|href| normalize_link(base, href))
+                    .filter(|url| url.len() <= METADATA_STRING_MAX);
             }
             _ => {}
         }
@@ -873,6 +898,48 @@ mod tests {
         );
         assert_eq!(links(44), json!(["https://example.com/a1"]));
         assert_eq!(links(0), json!([]));
+    }
+
+    #[test]
+    fn metadata_takes_half_the_safe_budget_and_never_a_cut_value() {
+        let og: String = (0..40)
+            .map(|i| {
+                format!(
+                    r#"<meta property="og:k{i:02}" content="{}">"#,
+                    "v".repeat(2_000)
+                )
+            })
+            .collect();
+        let page = PageData {
+            html: format!(
+                r#"<html lang="en"><head><title>A title</title><link rel="canonical" href="/canonical">{og}</head><body>{}</body></html>"#,
+                "x".repeat(50_000)
+            ),
+            ..page()
+        };
+        let out = |payload: Value, budget: usize| {
+            serialize_page(&page, &payload, false, Some(budget)).unwrap()
+        };
+        let both = out(
+            json!({"format": "text", "include_metadata": true}),
+            SAFE_BODY_BUDGET,
+        );
+        assert_eq!(both["metadata"]["og"].as_object().unwrap().len(), 16);
+        assert!(both["content"].as_str().unwrap().len() > SAFE_BODY_BUDGET / 2);
+        let alone = out(json!({"include_metadata": true}), SAFE_BODY_BUDGET);
+        assert_eq!(alone["metadata"]["og"].as_object().unwrap().len(), 32);
+        // 7 bytes of title, then 2 of language; the 29-byte URL does not fit.
+        assert_eq!(
+            out(json!({"include_metadata": true}), 20)["metadata"],
+            json!({"title": "A title", "description": null, "language": "en", "canonical_url": null, "og": {}})
+        );
+    }
+
+    #[test]
+    fn a_canonical_url_over_the_string_limit_is_null() {
+        let html = format!(r#"<link rel="canonical" href="/{}">"#, "c".repeat(3_000));
+        let meta = page_metadata(&dom::parse(&html), "https://example.com/");
+        assert_eq!(meta["canonical_url"], Value::Null);
     }
 
     #[test]
