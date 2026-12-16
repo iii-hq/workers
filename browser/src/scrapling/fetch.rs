@@ -48,7 +48,7 @@ const TOTAL_BUDGET_MULTIPLIER: u32 = 3;
 const MAX_REDIRECTS: i64 = 100;
 /// Cap on a single response body. Without it one URL can OOM the worker and
 /// take every live browser session with it.
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Headers that must not survive a redirect to a different origin. reqwest
 /// strips these itself when it follows redirects; we follow them by hand (to

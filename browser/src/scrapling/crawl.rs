@@ -18,6 +18,7 @@ use url::Position;
 
 use crate::config::SecurityMode;
 use crate::scrapling::dom;
+use crate::scrapling::fetch::MAX_BODY_BYTES;
 use crate::scrapling::page::{PageData, serialize_page};
 use crate::scrapling::robots::{self, Robots};
 
@@ -347,7 +348,10 @@ fn path_ok(link: &str, opts: &CrawlOpts) -> bool {
 /// Absolutise against the page URL and drop the `#fragment`, so `p#a` and
 /// `p#b` collapse onto one already-seen URL (crawl.py uses `urldefrag`).
 pub fn normalize_link(base: &str, href: &str) -> Option<String> {
-    let base = url::Url::parse(base).ok()?;
+    join_link(&url::Url::parse(base).ok()?, href)
+}
+
+fn join_link(base: &url::Url, href: &str) -> Option<String> {
     let mut joined = base.join(href).ok()?;
     joined.set_fragment(None);
     if !matches!(joined.scheme(), "http" | "https") {
@@ -370,14 +374,22 @@ pub fn document_base(doc: &dom::Doc, page_url: &str) -> String {
 /// Every `<a href>` on the page, absolutised, fragment-stripped and kept once,
 /// in document order.
 pub fn doc_links(doc: &dom::Doc, base: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
+    let Ok(base) = url::Url::parse(base) else {
+        return Vec::new();
+    };
+    let (mut seen, mut bytes) = (HashSet::new(), 0);
     dom::descendant_elements(doc.root())
         .into_iter()
         .filter(|element| element.name() == "a")
         .filter_map(|element| element.attr("href"))
         .map(str::trim)
         .filter(|href| !href.is_empty() && !href.starts_with('#'))
-        .filter_map(|href| normalize_link(base, href))
+        .filter_map(|href| join_link(&base, href))
+        // The page sets the base: a long one would turn short links into gigabytes.
+        .take_while(|link| {
+            bytes += link.len();
+            bytes <= MAX_BODY_BYTES
+        })
         .filter(|link| seen.insert(link.clone()))
         .collect()
 }
@@ -1303,6 +1315,15 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_long_base_href_cannot_multiply_the_links_without_limit() {
+        let anchors: String = (0..100)
+            .map(|i| format!(r#"<a href="{i}">x</a>"#))
+            .collect();
+        let html = format!(r#"<base href="/{}/">{anchors}"#, "b".repeat(1 << 20));
+        assert_eq!(extract_links(&html, "https://e.com/").len(), 31);
     }
 
     #[tokio::test]

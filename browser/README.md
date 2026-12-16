@@ -422,7 +422,11 @@ which reads back what a crawl retained). They share one response envelope —
 — so the parse layer above is reachable inline, without a second call. In safe
 mode these fields share a 64 KiB budget, spent in the order `metadata`,
 `extracted`, `content`, `links`, `html`; `links` keeps whole URLs and drops the
-rest without a marker. When the
+rest without a marker. `metadata` takes at most half of the budget when another
+of these fields is asked for, and a value that does not fit whole is `null` (an
+`og` key is left out). In every mode a metadata string is cut at 2,048 bytes
+with a marker, a longer `canonical_url` is `null`, `og` keeps 64 keys, and a
+page's links are read up to 32 MiB of URLs. When the
 `Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
 read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
 In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
@@ -489,7 +493,7 @@ queued is checked: a page that redirects to a disallowed URL is still fetched.
 per round, with a `warnings` entry. `ignore_robots: true` turns this off.
 Items carry `metadata` and `links`
 when the crawl asks for them (`include_metadata`, `include_links`). Compat mode
-cuts them only in live `browser::on-crawl-item` events (64 KiB, whole URLs),
+applies the 64 KiB budget to them only in live `browser::on-crawl-item` events,
 and they count toward the retention caps below. The RPC response carries
 `stats` and only a ≤10-item sample; `crawl: { id, items_function, function_id,
 retained, dropped_events }` says where the rest is:

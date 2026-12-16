@@ -205,7 +205,7 @@
       },
       "metadata": {
         "type": "object",
-        "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix)"
+        "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes"
       },
       "links": {
         "type": "array",
