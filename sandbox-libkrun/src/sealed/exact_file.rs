@@ -11,5 +11,13 @@ mod host;
 pub(crate) use client::Client;
 pub(crate) use host::Owner;
 
+/// Raise this process's soft `RLIMIT_NOFILE` for `files` exact files (a pin
+/// and an owner copy each). Refuses when the hard limit is below
+/// `2 * files + 256`.
+#[allow(dead_code)] // TODO(A)
+pub(crate) fn reserve_descriptors(_files: usize) -> std::io::Result<()> {
+    todo!("A: raise the soft limit or refuse")
+}
+
 #[cfg(test)]
 mod tests;
