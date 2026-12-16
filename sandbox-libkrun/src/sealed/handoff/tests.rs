@@ -180,3 +180,146 @@ fn exec_inherits_only_child_ends_alongside_lifeline() {
         assert!(boot.wait().await.unwrap().success());
     });
 }
+
+mod receive_grants {
+    use super::*;
+    use crate::sealed::boot_plan::ExactSlot;
+    use crate::wire::{SealBoundary, SealRun};
+    use std::os::unix::net::UnixDatagram;
+
+    fn run() -> SealRun {
+        serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"b".repeat(32)}),
+        )
+        .unwrap()
+    }
+    fn files() -> Vec<ExactSlot> {
+        vec![
+            ExactSlot {
+                guest_path: "/data/a".into(),
+                read_only: true,
+            },
+            ExactSlot {
+                guest_path: "/data/b".into(),
+                read_only: false,
+            },
+        ]
+    }
+    fn folders() -> Vec<String> {
+        vec!["/notas/0".into(), "/notas/1".into()]
+    }
+    struct Issuer {
+        views: Vec<(UnixStream, UnixStream)>,
+        lanes: exact::Channels,
+        _peers: (UnixStream, UnixStream),
+    }
+    fn issuer() -> Issuer {
+        let (control, peer_control) = UnixStream::pair().unwrap();
+        let (bytes, peer_bytes) = UnixStream::pair().unwrap();
+        Issuer {
+            views: (0..2).map(|_| UnixStream::pair().unwrap()).collect(),
+            lanes: (control, bytes),
+            _peers: (peer_control, peer_bytes),
+        }
+    }
+    impl Issuer {
+        fn frv2(&self, socket: &UnixDatagram) {
+            let paths = folders();
+            let views: Vec<_> = paths
+                .iter()
+                .zip(&self.views)
+                .map(|(p, (_, v))| (p.as_str(), v))
+                .collect();
+            filtered::send_endpoints(socket, &run(), &views).unwrap();
+        }
+        fn efm1(&self, socket: &UnixDatagram) {
+            exact::send(socket, &run(), &files(), &self.lanes).unwrap();
+        }
+    }
+    fn mfd1(socket: UnixDatagram) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ProjectMountRoot::open(temp.path()).unwrap();
+        let set = PinnedMountSet::admit(&root, &[], MountAuthority::Scoped, &[]).unwrap();
+        send_mounts(socket, &set).unwrap();
+    }
+    fn receive(
+        rx: UnixDatagram,
+        folders: &[String],
+        files: Vec<ExactSlot>,
+    ) -> io::Result<ReceivedGrants> {
+        receive_grants(rx, &run(), folders, files, SealBoundary::Vm)
+    }
+
+    /// F6: FRV2 then EFM1 on the one socket, read in that order.
+    #[test]
+    fn a_mixed_run_reads_folders_then_files() {
+        let issuer = issuer();
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.frv2(&tx);
+        issuer.efm1(&tx);
+        let Ok(ReceivedGrants::Mediated(grants)) = receive(rx, &folders(), files()) else {
+            panic!("mixed grants");
+        };
+        assert_eq!(grants.folders.len(), 2);
+        assert!(grants.files.unwrap().slots == files());
+    }
+    /// The plan chooses the packets: another order, or a packet the plan
+    /// does not name, fails the start.
+    #[test]
+    fn packets_out_of_the_plans_order_fail_closed() {
+        let issuer = issuer();
+        // EFM1 before FRV2.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.efm1(&tx);
+        issuer.frv2(&tx);
+        assert!(receive(rx, &folders(), files()).is_err());
+        // FRV2 where the plan has only files.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.frv2(&tx);
+        assert!(receive(rx, &[], files()).is_err());
+        // EFM1 where the plan has only folders.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.efm1(&tx);
+        assert!(receive(rx, &folders(), vec![]).is_err());
+        // The files packet is missing.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.frv2(&tx);
+        drop(tx);
+        assert!(receive(rx, &folders(), files()).is_err());
+        // MFD1 is never a mediated grant.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        mfd1(tx);
+        assert!(receive(rx, &folders(), vec![]).is_err());
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        mfd1(tx);
+        assert!(receive(rx, &[], files()).is_err());
+        // Nor is a mediated packet an empty MFD1.
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.efm1(&tx);
+        assert!(receive(rx, &[], vec![]).is_err());
+    }
+    /// MFD1 alone when the plan has no folder and no exact file.
+    #[test]
+    fn a_plan_without_mediated_grants_reads_only_mfd1() {
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        mfd1(tx);
+        let Ok(ReceivedGrants::Files(plain)) = receive(rx, &[], vec![]) else {
+            panic!("plain grants");
+        };
+        assert!(plain.is_empty());
+        // Each kind alone, as before.
+        let issuer = issuer();
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.frv2(&tx);
+        let Ok(ReceivedGrants::Mediated(g)) = receive(rx, &folders(), vec![]) else {
+            panic!("folders");
+        };
+        assert!(g.folders.len() == 2 && g.files.is_none());
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        issuer.efm1(&tx);
+        let Ok(ReceivedGrants::Mediated(g)) = receive(rx, &[], files()) else {
+            panic!("files");
+        };
+        assert!(g.folders.is_empty() && g.files.is_some());
+    }
+}

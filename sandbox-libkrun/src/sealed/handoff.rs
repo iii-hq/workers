@@ -237,6 +237,38 @@ impl MediatedGrants {
     }
 }
 
+/// Every grant of one run, in the frozen order (F6): `FRV2` if the plan has
+/// folders, then `EFM1` if it has exact files; `MFD1` only if it has neither.
+/// The plan chooses the packets: a mediated grant is never read as ordinary
+/// file grants, and a VM run takes no external file descriptor. Blocking.
+#[cfg(target_os = "linux")]
+pub(crate) fn receive_grants(
+    socket: UnixDatagram,
+    run: &crate::wire::SealRun,
+    folders: &[String],
+    files: Vec<super::boot_plan::ExactSlot>,
+    selected: crate::wire::SealBoundary,
+) -> io::Result<ReceivedGrants> {
+    if folders.is_empty() && files.is_empty() {
+        let files = receive_mounts(socket)?;
+        if selected == crate::wire::SealBoundary::Vm && !files.is_empty() {
+            return Err(invalid("external file descriptors are not VM grants"));
+        }
+        return Ok(ReceivedGrants::Files(files));
+    }
+    let folders = if folders.is_empty() {
+        vec![]
+    } else {
+        filtered::receive(&socket, run, folders)?
+    };
+    let files = if files.is_empty() {
+        None
+    } else {
+        Some(exact::receive(&socket, run, files)?)
+    };
+    Ok(ReceivedGrants::Mediated(MediatedGrants { folders, files }))
+}
+
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller
 /// must abort the start on error. Consumes the socket even if the packet is malformed.
 #[cfg(target_os = "linux")]

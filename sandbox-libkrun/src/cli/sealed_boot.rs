@@ -81,40 +81,15 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
         lifecycle::supervise(control, run, plan.selected, move |journal| async move {
-            // One bounded SCM_RIGHTS packet. receive_mounts verifies the count and
-            // corroborates each declared kind, dev/inode and access against the fd.
-            // No backend resource is created in this blocking task.
+            // Bounded SCM_RIGHTS packets in the plan's order (FRV2, EFM1, or
+            // MFD1 alone), each checked against the plan and the run. No
+            // backend resource is created in this blocking task.
             let folders: Vec<String> = plan.folders.iter().map(|f| f.guest_path.clone()).collect();
             let expected_run = plan.run.clone();
             let slots = plan.mediated_files.clone();
             let selected = plan.selected;
             let mounts = tokio::task::spawn_blocking(move || {
-                if folders.is_empty() && slots.is_empty() {
-                    let files = handoff::receive_mounts(ends.mounts)?;
-                    if selected == SealBoundary::Vm && !files.is_empty() {
-                        return Err(io::Error::other(
-                            "external file descriptors are not VM grants",
-                        ));
-                    }
-                    return Ok(handoff::ReceivedGrants::Files(files));
-                }
-                // Both boundaries mediate every folder and exact file. The plan
-                // chooses the packets, in the frozen order: FRV2, then EFM1.
-                // Neither is ever read as ordinary file grants.
-                let folders = if folders.is_empty() {
-                    vec![]
-                } else {
-                    handoff::filtered::receive(&ends.mounts, &expected_run, &folders)?
-                };
-                let files = if slots.is_empty() {
-                    None
-                } else {
-                    Some(handoff::exact::receive(&ends.mounts, &expected_run, slots)?)
-                };
-                Ok(handoff::ReceivedGrants::Mediated(handoff::MediatedGrants {
-                    folders,
-                    files,
-                }))
+                handoff::receive_grants(ends.mounts, &expected_run, &folders, slots, selected)
             })
             .await
             .map_err(|_| StartupFailure::Preparation)?
