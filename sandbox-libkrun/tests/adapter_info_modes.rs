@@ -13,7 +13,7 @@ use sandbox_libkrun::sandbox_daemon::adapter_info;
 use sandbox_libkrun::wire::{
     FEATURE_BINARY, FEATURE_BUILD, FEATURE_MOUNTS, FEATURE_PRUNE, FEATURE_WORKER_SEAL,
 };
-use sandbox_libkrun::worker_vm::sealed_backend_supported;
+use sandbox_libkrun::worker_vm::{sealed_backend_supported, sealed_backend_unavailable};
 
 fn advertises_build() -> bool {
     let info = adapter_info();
@@ -24,6 +24,28 @@ fn advertises_build() -> bool {
         advertises(FEATURE_WORKER_SEAL),
         build && sealed_backend_supported()
     );
+    // And why not, exactly when it is not advertised.
+    assert_eq!(
+        info.seal_unavailable.is_none(),
+        advertises(FEATURE_WORKER_SEAL)
+    );
+    if !build {
+        assert_eq!(
+            info.seal_unavailable.as_deref(),
+            Some(&["worker.seal needs the overlay rootfs mode".to_string()][..])
+        );
+    } else if let Some(reasons) = &info.seal_unavailable {
+        assert_eq!(Some(reasons), sealed_backend_unavailable().as_ref());
+        assert!(!reasons.is_empty());
+        for r in reasons {
+            assert!(
+                ["vm: ", "jail: ", "cgroup: "]
+                    .iter()
+                    .any(|p| r.starts_with(p)),
+                "{r}"
+            );
+        }
+    }
     // A binary package boots only a build, and only a start with build boots on
     // the data a destroy without prune kept. Mounts need the overlay mode too.
     assert_eq!(advertises(FEATURE_BINARY), build);

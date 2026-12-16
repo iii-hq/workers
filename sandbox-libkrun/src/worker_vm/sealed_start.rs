@@ -113,24 +113,55 @@ fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
 }
 
-fn select() -> Result<SealBoundary, SandboxError> {
+/// The VM, else the jail; or why neither runs here, one line per cause:
+/// `vm: ...`, `jail: ...` and, when the delegated cgroup both need is
+/// missing, `cgroup: ...`. A backend that fails only on that cgroup points
+/// at the `cgroup` line.
+fn availability() -> Result<SealBoundary, Vec<String>> {
+    let vm = crate::cli::sealed_vm::unavailable();
     #[cfg(target_os = "linux")]
-    {
-        if crate::cli::sealed_vm::supported() {
-            return Ok(SealBoundary::Vm);
-        }
-        if crate::cli::sealed_jail::supported() {
-            return Ok(SealBoundary::Jail);
-        }
+    if vm.is_none() {
+        return Ok(SealBoundary::Vm);
     }
-    Err(SandboxError::BoundaryUnavailable(
-        "no supported sealed worker backend".into(),
-    ))
+    let jail = crate::cli::sealed_jail::unavailable();
+    #[cfg(target_os = "linux")]
+    if jail.is_none() {
+        return Ok(SealBoundary::Jail);
+    }
+    #[cfg(target_os = "linux")]
+    let cgroup = crate::sealed::cgroup::delegated()
+        .err()
+        .map(|e| e.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let cgroup: Option<String> = None;
+    let mut reasons: Vec<String> = [("vm", vm), ("jail", jail)]
+        .into_iter()
+        .filter_map(|(name, why)| {
+            let why = why?;
+            Some(if Some(&why) == cgroup.as_ref() {
+                format!("{name}: needs the delegated cgroup (see cgroup)")
+            } else {
+                format!("{name}: {why}")
+            })
+        })
+        .collect();
+    reasons.extend(cgroup.map(|e| format!("cgroup: {e}")));
+    Err(reasons)
+}
+
+fn select() -> Result<SealBoundary, SandboxError> {
+    availability()
+        .map_err(|_| SandboxError::BoundaryUnavailable("no supported sealed worker backend".into()))
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
 pub(super) fn supported() -> bool {
     select().is_ok()
+}
+
+/// Why `select` finds no backend here; `None` when it finds one.
+pub(super) fn unavailable() -> Option<Vec<String>> {
+    availability().err()
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
