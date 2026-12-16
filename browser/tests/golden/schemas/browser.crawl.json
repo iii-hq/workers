@@ -122,6 +122,14 @@
       "include_html": {
         "type": "boolean"
       },
+      "include_metadata": {
+        "type": "boolean",
+        "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"
+      },
+      "include_links": {
+        "type": "boolean",
+        "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"
+      },
       "impersonate": {
         "type": "string"
       },

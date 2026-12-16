@@ -895,6 +895,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn safe_bulk_rows_carry_their_own_metadata_and_whole_links() {
+        let payload = json!({"urls": ["https://e.com/a", "https://e.com/b", "https://e.com/c"], "include_metadata": true, "include_links": true});
+        let out = fetch_targets(&payload, 3, Some(3 * 16), |url| async move {
+            if url.ends_with('b') {
+                return Err("boom".to_string());
+            }
+            Ok(PageData {
+                url,
+                html: r#"<a href="/x1">1</a><a href="/x2">2</a>"#.into(),
+                ..Default::default()
+            })
+        })
+        .await
+        .unwrap();
+        let results = out["results"].as_array().unwrap();
+        let none = json!({"title": null, "description": null, "language": null, "canonical_url": null, "og": {}});
+        // 16 bytes per page: one 16-byte URL
+        for row in [&results[0], &results[2]] {
+            assert_eq!(
+                (&row["metadata"], &row["links"]),
+                (&none, &json!(["https://e.com/x1"]))
+            );
+        }
+        assert_eq!(
+            results[1],
+            json!({"url": "https://e.com/b", "error": "boom"})
+        );
+    }
+
+    #[tokio::test]
     async fn safe_bulk_divides_the_budget_between_converted_documents() {
         let out = fetch_targets(
             &json!({"urls": ["a", "b"], "format": "markdown"}),

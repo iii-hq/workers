@@ -320,12 +320,27 @@ fn content_out_props() -> Vec<(&'static str, Value)> {
     ]
 }
 
-// selectors/include_html + content_out: shared tail of every fetch-family request.
+// Opt-in page facts read from the page as fetched, before any cleanup.
+fn page_info_props() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "include_metadata",
+            json!({"type": "boolean", "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"}),
+        ),
+        (
+            "include_links",
+            json!({"type": "boolean", "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"}),
+        ),
+    ]
+}
+
+// selectors/include_html/page_info + content_out: shared tail of every fetch-family request.
 fn common_out_props() -> Vec<(&'static str, Value)> {
     let mut props = vec![
         ("selectors", selectors()),
         ("include_html", json!({"type": "boolean"})),
     ];
+    props.extend(page_info_props());
     props.extend(content_out_props());
     props
 }
@@ -344,6 +359,8 @@ fn fetch_response() -> Value {
             "html": {"type": "string"},
             "content": {"type": "string", "description": "markdown/text render when `format` requested"},
             "format": {"type": "string"},
+            "metadata": {"type": "object", "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null"},
+            "links": {"type": "array", "items": {"type": "string"}, "description": "with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit"},
             "captured_xhr": {"type": "array", "items": {"type": "object"}},
             "results": {"type": "array", "items": {"type": "object"}},
             "error": {"type": "string"},
@@ -582,8 +599,9 @@ fn crawl_request() -> Value {
         ),
     ];
     props.extend(content_out_props());
+    props.push(("include_html", json!({"type": "boolean"})));
+    props.extend(page_info_props());
     props.extend([
-        ("include_html", json!({"type": "boolean"})),
         ("impersonate", json!({"type": "string"})),
         (
             "crawl_id",

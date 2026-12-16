@@ -18,6 +18,7 @@ use url::Position;
 
 use crate::config::SecurityMode;
 use crate::scrapling::dom;
+use crate::scrapling::fetch::MAX_BODY_BYTES;
 use crate::scrapling::page::{PageData, serialize_page};
 use crate::scrapling::robots::{self, Robots};
 
@@ -30,6 +31,8 @@ const MAX_DOWNLOAD_DELAY_SECS: f64 = 300.0;
 const ROBOTS_SKIPPED_MAX: usize = 100;
 /// Spec rule 20: robots.txt requests per crawl.
 const MAX_ROBOTS_ORIGINS: usize = 50;
+/// A longer `<base href>` is ignored: each link and canonical tag of the page would copy or parse it.
+const MAX_BASE_BYTES: usize = 2_048;
 const PATH_PATTERN_SIZE_LIMIT: usize = 256 * 1024;
 const PATH_PATTERN_NEST_LIMIT: u32 = 50;
 
@@ -347,7 +350,10 @@ fn path_ok(link: &str, opts: &CrawlOpts) -> bool {
 /// Absolutise against the page URL and drop the `#fragment`, so `p#a` and
 /// `p#b` collapse onto one already-seen URL (crawl.py uses `urldefrag`).
 pub fn normalize_link(base: &str, href: &str) -> Option<String> {
-    let base = url::Url::parse(base).ok()?;
+    join_link(&url::Url::parse(base).ok()?, href)
+}
+
+fn join_link(base: &url::Url, href: &str) -> Option<String> {
     let mut joined = base.join(href).ok()?;
     joined.set_fragment(None);
     if !matches!(joined.scheme(), "http" | "https") {
@@ -356,15 +362,44 @@ pub fn normalize_link(base: &str, href: &str) -> Option<String> {
     Some(joined.to_string())
 }
 
-/// Every `<a href>` on the page, absolutised and fragment-stripped.
-pub fn extract_links(html: &str, base: &str) -> Vec<String> {
-    let doc = dom::parse(html);
+/// The first `<base href>` resolved against the page URL, when it is http(s);
+/// otherwise the page URL.
+pub fn document_base(doc: &dom::Doc, page_url: &str) -> String {
+    dom::descendant_elements(doc.root())
+        .into_iter()
+        .filter(|element| element.name() == "base")
+        .find_map(|element| element.attr("href"))
+        .and_then(|href| normalize_link(page_url, href))
+        .filter(|base| base.len() <= MAX_BASE_BYTES)
+        .unwrap_or_else(|| page_url.to_string())
+}
+
+/// Every `<a href>` on the page, absolutised, fragment-stripped and kept once,
+/// in document order.
+pub fn doc_links(doc: &dom::Doc, base: &str) -> Vec<String> {
+    let Ok(base) = url::Url::parse(base) else {
+        return Vec::new();
+    };
+    let (mut seen, mut bytes) = (HashSet::new(), 0);
     dom::descendant_elements(doc.root())
         .into_iter()
         .filter(|element| element.name() == "a")
         .filter_map(|element| element.attr("href"))
-        .filter_map(|href| normalize_link(base, href))
+        .map(str::trim)
+        .filter(|href| !href.is_empty() && !href.starts_with('#'))
+        .filter_map(|href| join_link(&base, href))
+        // The page sets the base: a long one would turn short links into gigabytes.
+        .take_while(|link| {
+            bytes += link.len();
+            bytes <= MAX_BODY_BYTES
+        })
+        .filter(|link| seen.insert(link.clone()))
         .collect()
+}
+
+pub fn extract_links(html: &str, page_url: &str) -> Vec<String> {
+    let doc = dom::parse(html);
+    doc_links(&doc, &document_base(&doc, page_url))
 }
 
 pub fn fetch_payload(payload: &Value, url: &str) -> Value {
@@ -657,6 +692,12 @@ fn reduce_page(url: &str, page: Value, include_html: bool) -> Value {
     }
     if include_html && page.get("html").is_some_and(|value| !value.is_null()) {
         item.insert("html".into(), page["html"].clone());
+    }
+    // Present only when the crawl asked (spec rule 20).
+    for key in ["metadata", "links"] {
+        if let Some(value) = page.get(key) {
+            item.insert(key.into(), value.clone());
+        }
     }
     Value::Object(item)
 }
@@ -1254,14 +1295,64 @@ mod tests {
                <a href="mailto:x@y.z">4</a>"#,
             "https://e.com/start",
         );
+        // #x stripped -> same url, kept once
+        assert_eq!(links, vec!["https://e.com/a", "https://o.com/b"]);
+    }
+
+    #[test]
+    fn links_resolve_against_the_first_http_base_href() {
+        let html = r#"<base href="/docs/"><base href="/other/"><a href="x">1</a><a href=" #top">2</a><a href="">3</a><a href="x#y">4</a><area href="/area"><a href="http:/x">5</a><a href="http://münchen.example/">6</a>"#;
         assert_eq!(
-            links,
+            extract_links(html, "https://e.com/start"),
             vec![
-                "https://e.com/a",
-                "https://e.com/a", // #x stripped -> same url, deduped by `seen`
-                "https://o.com/b",
+                "https://e.com/docs/x",
+                "http://x/",
+                "http://xn--mnchen-3ya.example/"
             ]
         );
+        for bad in ["javascript:alert(1)", "data:text/html,hi", "ftp://f.com/"] {
+            let html = format!(r#"<base href="{bad}"><a href="x">1</a>"#);
+            assert_eq!(
+                extract_links(&html, "https://e.com/start"),
+                vec!["https://e.com/x"],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_base_href_cannot_multiply_the_links_without_limit() {
+        let page = |base: usize, links: usize| {
+            let anchors: String = (0..links)
+                .map(|i| format!(r#"<a href="{i}">x</a>"#))
+                .collect();
+            extract_links(
+                &format!(r#"<base href="/{}/">{anchors}"#, "b".repeat(base)),
+                "https://e.com/",
+            )
+        };
+        let links = page(2_000, 20_000);
+        assert!((16_000..17_000).contains(&links.len()), "{}", links.len());
+        assert_eq!(page(2_100, 1), ["https://e.com/0"]);
+    }
+
+    #[tokio::test]
+    async fn frontier_resolves_links_against_base_href() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 1, "concurrency": 1}));
+        let off_site = [
+            (
+                "https://e.com/",
+                r#"<base href="https://other.com/"><a href="/a">a</a>"#,
+            ),
+            ("https://e.com/a", ""),
+        ];
+        assert_eq!(run_on(&o, &off_site, &json!({})).await.crawled, 1);
+        let sub = [
+            ("https://e.com/", r#"<base href="/sub/"><a href="a">a</a>"#),
+            ("https://e.com/sub/a", ""),
+        ];
+        let out = run_on(&o, &sub, &json!({})).await;
+        assert_eq!((out.crawled, out.errors), (2, 0));
     }
 
     #[test]
@@ -1699,6 +1790,64 @@ mod tests {
                 "extracted": {"h": "Hi"},
             })]
         );
+    }
+
+    #[tokio::test]
+    async fn crawl_items_carry_metadata_and_links_when_asked() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 0}));
+        let site = [(
+            "https://e.com/",
+            r#"<html lang="en"><head><title>Home</title></head><body><a href="/a">a</a></body></html>"#,
+        )];
+        let out = run_on(
+            &o,
+            &site,
+            &json!({"include_metadata": true, "include_links": true}),
+        )
+        .await;
+        assert_eq!(
+            out.items,
+            vec![json!({"url": "https://e.com/", "status": 200,
+                "metadata": {"title": "Home", "description": null, "language": "en", "canonical_url": null, "og": {}},
+                "links": ["https://e.com/a"]})]
+        );
+        assert_eq!(
+            out.items[0].as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["url", "status", "metadata", "links"]
+        );
+    }
+
+    #[tokio::test]
+    async fn safe_crawl_samples_keep_whole_links() {
+        let o = opts(json!({
+            "start_urls": ["https://e.com/a", "https://e.com/b", "https://e.com/c"],
+            "concurrency": 1,
+            "max_depth": 0,
+        }));
+        let html: String = (0..1500)
+            .map(|i| format!(r#"<a href="/p{i:04}">x</a>"#))
+            .collect();
+        let out = run(
+            &o,
+            &json!({"include_links": true}),
+            Some(crate::scrapling::page::SAFE_BODY_BUDGET),
+            |url| {
+                let html = html.clone();
+                async move { Ok::<_, String>(page(&url, &html)) }
+            },
+            no_robots,
+            |_| Box::pin(async {}),
+        )
+        .await;
+        assert_eq!(out.items.len(), 3);
+        for item in &out.items {
+            let links = item["links"].as_array().unwrap();
+            assert_eq!(
+                links.len(),
+                crate::scrapling::page::SAFE_BODY_BUDGET / 3 / 19
+            ); // 1,149
+            assert_eq!(links.last().unwrap(), "https://e.com/p1148");
+        }
     }
 
     #[tokio::test]

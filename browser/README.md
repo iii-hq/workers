@@ -416,8 +416,18 @@ worker's hardcoded cap.
 Ten more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
-(from `selectors`), `content`+`format` (`markdown`/`text`) and `html` — so the
-parse layer above is reachable inline, without a second call. When the
+(from `selectors`), `content`+`format` (`markdown`/`text`), `html`, `metadata`
+(`include_metadata`: title, description, language, canonical_url, og) and
+`links` (`include_links`: absolute http(s) `<a href>` targets, no duplicates)
+— so the parse layer above is reachable inline, without a second call. In safe
+mode these fields share a 64 KiB budget, spent in the order `metadata`,
+`extracted`, `content`, `links`, `html`; `links` keeps whole URLs and drops the
+rest without a marker. `metadata` takes at most half of the budget when another
+of these fields is asked for, and a value that does not fit whole is `null` (an
+`og` key is left out). In every mode a metadata string is cut at 2,048 bytes
+with a marker, a longer `canonical_url` is `null`, `og` keeps 64 keys, and a
+page's links are read up to 32 MiB of URLs. A `<base href>` over 2,048 bytes is
+ignored. When the
 `Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
 read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
 In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
@@ -465,7 +475,8 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 
 `crawl` walks links breadth-first from `start_urls`, extracting per page. It
 stays on the seed domain by default (`www.` folded), strips URL fragments when
-deduping, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
+deduping, resolves relative links against the page's `<base href>` when it has
+one, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
 seed and of `allowed_domains` entries are followed too unless
 `include_subdomains: false`; `same_domain: false` follows links to any host.
 `include_paths` and `exclude_paths` are regexes searched in each link's
@@ -481,8 +492,11 @@ the whole origin, with a `warnings` entry. A URL whose path and query pass
 queued is checked: a page that redirects to a disallowed URL is still fetched.
 `Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
 per round, with a `warnings` entry. `ignore_robots: true` turns this off.
-The RPC response carries `stats`
-and only a ≤10-item sample; `crawl: { id, items_function, function_id,
+Items carry `metadata` and `links`
+when the crawl asks for them (`include_metadata`, `include_links`). Compat mode
+applies the 64 KiB budget to them only in live `browser::on-crawl-item` events,
+and they count toward the retention caps below. The RPC response carries
+`stats` and only a ≤10-item sample; `crawl: { id, items_function, function_id,
 retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
