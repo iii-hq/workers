@@ -7,11 +7,15 @@
 //! outer 1 (root) --lookup "j"--> ((j+1)<<48)|1 = root of folder j
 //! ((j+1)<<48)|n  <--pack/unpack-->  folder j, inner node or handle n
 //! ```
+//!
+//! The set does not know its folders' backend: any inner filesystem whose
+//! root is inode 1 (the FUSE root) serves one folder. Today that is
+//! [`LiveViewFs`], the client of the issuer's read protocol.
 
 use super::live_view::{LiveViewFs, synthetic_statfs};
 use crate::{
-    AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, OpenOptions, SetattrValid,
-    ZeroCopyReader, ZeroCopyWriter, stat64, statvfs64,
+    AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, GetxattrReply,
+    ListxattrReply, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter, stat64, statvfs64,
 };
 use std::{ffi::CStr, io, time::Duration};
 
@@ -49,13 +53,13 @@ fn root_attr() -> stat64 {
     a
 }
 
-pub struct FolderSetFs {
-    folders: Vec<LiveViewFs>,
+pub struct FolderSetFs<F = LiveViewFs> {
+    folders: Vec<F>,
 }
 
-impl FolderSetFs {
+impl<F: DynFileSystem> FolderSetFs<F> {
     /// 1 to 32 folders, in plan order.
-    pub fn new(folders: Vec<LiveViewFs>) -> io::Result<Self> {
+    pub fn new(folders: Vec<F>) -> io::Result<Self> {
         if !(1..=MAX_FOLDERS).contains(&folders.len()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -66,7 +70,7 @@ impl FolderSetFs {
     }
 
     /// The folder of a non-root outer inode and its inner node.
-    fn folder(&self, outer: u64) -> io::Result<(usize, &LiveViewFs, u64)> {
+    fn folder(&self, outer: u64) -> io::Result<(usize, &F, u64)> {
         (outer >> INNER_BITS)
             .checked_sub(1)
             .and_then(|j| usize::try_from(j).ok())
@@ -90,7 +94,7 @@ impl FolderSetFs {
     }
 }
 
-impl DynFileSystem for FolderSetFs {
+impl<F: DynFileSystem> DynFileSystem for FolderSetFs<F> {
     fn lookup(&self, ctx: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
         if parent == ROOT {
             let j = self.entry(name).ok_or_else(|| err(libc::ENOENT))?;
@@ -274,6 +278,48 @@ impl DynFileSystem for FolderSetFs {
         for folder in &self.folders {
             folder.destroy();
         }
+    }
+
+    // Read-only calls of one folder go to that folder, handle checked.
+    fn readlink(&self, ctx: Context, node: u64) -> io::Result<Vec<u8>> {
+        let (_, folder, inner) = self.folder(node)?;
+        folder.readlink(ctx, inner)
+    }
+    fn getxattr(
+        &self,
+        ctx: Context,
+        node: u64,
+        name: &CStr,
+        size: u32,
+    ) -> io::Result<GetxattrReply> {
+        if node == ROOT {
+            return Err(err(libc::ENOSYS));
+        }
+        let (_, folder, inner) = self.folder(node)?;
+        folder.getxattr(ctx, inner, name, size)
+    }
+    fn listxattr(&self, ctx: Context, node: u64, size: u32) -> io::Result<ListxattrReply> {
+        if node == ROOT {
+            return Err(err(libc::ENOSYS));
+        }
+        let (_, folder, inner) = self.folder(node)?;
+        folder.listxattr(ctx, inner, size)
+    }
+    fn flush(&self, ctx: Context, node: u64, h: u64, lock_owner: u64) -> io::Result<()> {
+        let (j, folder, inner) = self.folder(node)?;
+        folder.flush(ctx, inner, Self::handle(j, h)?, lock_owner)
+    }
+    fn fsync(&self, ctx: Context, node: u64, datasync: bool, h: u64) -> io::Result<()> {
+        let (j, folder, inner) = self.folder(node)?;
+        folder.fsync(ctx, inner, datasync, Self::handle(j, h)?)
+    }
+    fn fsyncdir(&self, ctx: Context, node: u64, datasync: bool, h: u64) -> io::Result<()> {
+        let (j, folder, inner) = self.folder(node)?;
+        folder.fsyncdir(ctx, inner, datasync, Self::handle(j, h)?)
+    }
+    fn lseek(&self, ctx: Context, node: u64, h: u64, offset: u64, whence: u32) -> io::Result<u64> {
+        let (j, folder, inner) = self.folder(node)?;
+        folder.lseek(ctx, inner, Self::handle(j, h)?, offset, whence)
     }
 
     // Always read-only, whatever a folder would answer.

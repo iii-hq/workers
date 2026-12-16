@@ -288,8 +288,99 @@ fn the_root_is_lookup_only_and_the_set_is_read_only() {
 #[test]
 fn one_to_thirty_two_folders() {
     let view = || LiveViewFs::from_endpoint(UnixStream::pair().unwrap().0);
-    assert!(FolderSetFs::new(vec![]).is_err());
+    assert!(FolderSetFs::<LiveViewFs>::new(vec![]).is_err());
     assert!(FolderSetFs::new((0..MAX_FOLDERS + 1).map(|_| view()).collect()).is_err());
     let fs = FolderSetFs::new((0..MAX_FOLDERS).map(|_| view()).collect()).unwrap();
     assert_eq!(fs.folders.len(), MAX_FOLDERS);
+}
+
+/// Another backend: a tree with a directory `d` (2), its file `f` (3) and a
+/// link `l` (4). Handles name the node they open.
+struct Tree;
+impl Tree {
+    fn attr(node: u64) -> stat64 {
+        // SAFETY: stat64 consists of integer fields.
+        let mut a: stat64 = unsafe { std::mem::zeroed() };
+        a.st_ino = node;
+        a.st_mode = match node {
+            1 | 2 => libc::S_IFDIR | 0o555,
+            3 => libc::S_IFREG | 0o444,
+            _ => libc::S_IFLNK | 0o777,
+        };
+        a
+    }
+}
+impl DynFileSystem for Tree {
+    fn lookup(&self, _: Context, parent: u64, name: &CStr) -> io::Result<Entry> {
+        let node = match (parent, name.to_bytes()) {
+            (1, b"d") => 2,
+            (2, b"f") => 3,
+            (1, b"l") => 4,
+            _ => return Err(err(libc::ENOENT)),
+        };
+        Ok(Entry {
+            inode: node,
+            generation: 0,
+            attr: Self::attr(node),
+            attr_flags: 0,
+            attr_timeout: ZERO,
+            entry_timeout: ZERO,
+        })
+    }
+    fn getattr(&self, _: Context, node: u64, _: Option<u64>) -> io::Result<(stat64, Duration)> {
+        Ok((Self::attr(node), ZERO))
+    }
+    fn open(
+        &self,
+        _: Context,
+        node: u64,
+        _: bool,
+        _: u32,
+    ) -> io::Result<(Option<u64>, OpenOptions)> {
+        Ok((Some(node * 10), OpenOptions::DIRECT_IO))
+    }
+    fn readlink(&self, _: Context, node: u64) -> io::Result<Vec<u8>> {
+        assert_eq!(node, 4);
+        Ok(b"f".to_vec())
+    }
+    fn flush(&self, _: Context, node: u64, h: u64, _: u64) -> io::Result<()> {
+        assert_eq!(h, node * 10);
+        Ok(())
+    }
+    fn fsync(&self, _: Context, node: u64, _: bool, h: u64) -> io::Result<()> {
+        assert_eq!(h, node * 10);
+        Ok(())
+    }
+    fn lseek(&self, _: Context, node: u64, h: u64, offset: u64, _: u32) -> io::Result<u64> {
+        assert_eq!(h, node * 10);
+        Ok(offset)
+    }
+}
+
+#[test]
+fn the_set_composes_any_backend_with_a_fuse_root() {
+    let fs = FolderSetFs::new(vec![Tree, Tree]).unwrap();
+    let d = fs.lookup(CTX, ROOT, c"1").unwrap();
+    assert_eq!(d.inode, outer(1, 1));
+    let dir = fs.lookup(CTX, d.inode, c"d").unwrap();
+    assert_eq!((dir.inode, dir.attr.st_ino), (outer(1, 2), outer(1, 2)));
+    let f = fs.lookup(CTX, dir.inode, c"f").unwrap();
+    assert_eq!(f.inode, outer(1, 3));
+    let (h, _) = fs.open(CTX, f.inode, false, RO).unwrap();
+    let h = h.unwrap();
+    assert_eq!(h, outer(1, 30));
+    fs.flush(CTX, f.inode, h, 0).unwrap();
+    fs.fsync(CTX, f.inode, false, h).unwrap();
+    assert_eq!(fs.lseek(CTX, f.inode, h, 9, 0).unwrap(), 9);
+    // The same handle on folder 0's node of the same number: refused.
+    assert_eq!(errno(fs.flush(CTX, outer(0, 3), h, 0)), libc::EBADF);
+    assert_eq!(errno(fs.lseek(CTX, outer(0, 3), h, 9, 0)), libc::EBADF);
+    let l = fs.lookup(CTX, d.inode, c"l").unwrap();
+    assert_eq!(fs.readlink(CTX, l.inode).unwrap(), b"f");
+    // Still read-only, whatever the backend.
+    assert_eq!(
+        errno(fs.mkdir(CTX, dir.inode, c"n", 0o755, 0, Extensions::default())),
+        libc::EROFS
+    );
+    assert_eq!(errno(fs.getxattr(CTX, ROOT, c"user.a", 0)), libc::ENOSYS);
 }
