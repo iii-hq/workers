@@ -6,10 +6,17 @@ use iii_filesystem::TreeViewFs;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
+
+/// The view reports owner 0 and the mount needs `default_permissions`
+/// (the server enables FUSE_ALLOW_IDMAP), so a non-root test reaches the
+/// proxy only through the "other" bits: the host side opens them.
+fn open_to_all(p: &Path, mode: u32) {
+    fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+}
 
 fn errno<T>(r: io::Result<T>) -> Option<i32> {
     r.err().and_then(|e| e.raw_os_error())
@@ -70,13 +77,16 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
     for d in [&rw, &other, &mnt] {
         fs::create_dir(d).unwrap();
     }
+    open_to_all(&rw, 0o777);
+    open_to_all(&other, 0o777);
     fs::write(rw.join("shared"), b"store").unwrap();
+    open_to_all(&rw.join("shared"), 0o666);
     fs::hard_link(rw.join("shared"), dir.path().join("outside")).unwrap();
 
     let (view, manager, served) = proxy(&[(&rw, false), (&other, false)]);
     let fs = TreeViewFs::new(view).unwrap();
-    // No default_permissions: the view reports owner 0; the proxy decides.
-    let (mut mount, device) = FuseMount::new(&mnt, "rw,nosuid,nodev,noexec");
+    let options = "rw,nosuid,nodev,noexec,default_permissions";
+    let (mut mount, device) = FuseMount::new(&mnt, options);
     let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
     let top = mnt.join("0");
 
@@ -130,9 +140,12 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
 
     // Rename, mkdir, unlink, rmdir.
     fs::create_dir(top.join("d")).unwrap();
+    open_to_all(&rw.join("d"), 0o777);
     fs::rename(top.join("a"), top.join("d/b")).unwrap();
     assert!(!rw.join("a").exists());
     assert_eq!(fs::read(rw.join("d/b")).unwrap(), b"hello");
+    // protected_hardlinks would refuse the link before the view does.
+    open_to_all(&rw.join("d/b"), 0o666);
 
     // No symlink, hard link or FIFO; no `.iii`; no rename between folders.
     let link = std::os::unix::fs::symlink("/etc/passwd", top.join("l"));
