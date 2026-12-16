@@ -445,13 +445,15 @@ wait_for_model() {
 # in the router catalog". Ask each provider's models endpoint once, before
 # installing anything, and name the secret to replace. Only a refusal fails:
 # an outage or a timeout is the provider's, and the steps below report it.
-# The headers go to curl on stdin, so the key is never in a process argument.
+# The headers go to curl on stdin, so the key is never in a process argument,
+# and `-q` keeps a .curlrc (a trace file, say) from seeing them. A long
+# Retry-After cannot hold the run past --retry-max-time.
 check_provider_key() {
   local provider=$1 secret=$2 url=$3 status
   shift 3
   log "Preflight: $provider accepts the CI's $secret"
-  status=$(printf '%s\n' "$@" | curl -sS -o /dev/null -w '%{http_code}' \
-    --max-time 20 --retry 2 --retry-connrefused --retry-delay 2 \
+  status=$(printf '%s\n' "$@" | curl -q -sS -o /dev/null -w '%{http_code}' \
+    --max-time 20 --retry 2 --retry-connrefused --retry-delay 2 --retry-max-time 60 \
     -H @- "$url" 2>>"$log_dir/provider-key-preflight.log") || status=000
   case "$status" in
     2??) ok "$provider accepted $secret (HTTP $status)" ;;
