@@ -10,6 +10,7 @@ use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -19,11 +20,7 @@ use std::collections::HashSet;
 /// `None` for any other shape: guessing a host would send the operator's key
 /// somewhere they did not configure.
 pub fn models_url(api_url: &str) -> Option<String> {
-    let trimmed = api_url.split(['?', '#']).next()?.trim_end_matches('/');
-    trimmed
-        .strip_suffix("/chat/completions")
-        .or_else(|| trimmed.strip_suffix("/responses"))
-        .map(|base| format!("{base}/models"))
+    sibling_url(api_url, &["/chat/completions", "/responses"], "models")
 }
 
 /// Substrings marking a non-chat modality (embeddings, audio, image, …).
@@ -235,6 +232,7 @@ mod tests {
             "https://proxy.example/custom",
             "https://proxy.example/custom#/responses",
             "https://proxy.example/v1",
+            "https://responses",
             "",
         ] {
             assert_eq!(models_url(api_url), None, "{api_url}");

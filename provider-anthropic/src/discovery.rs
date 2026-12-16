@@ -11,6 +11,7 @@ use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -21,12 +22,7 @@ use serde_json::Value;
 /// `None` for any other shape: guessing a host would send the operator's key
 /// somewhere they did not configure.
 pub fn models_url(api_url: &str) -> Option<String> {
-    api_url
-        .split(['?', '#'])
-        .next()?
-        .trim_end_matches('/')
-        .strip_suffix("/messages")
-        .map(|base| format!("{base}/models?limit=1000"))
+    sibling_url(api_url, &["/messages"], "models").map(|url| format!("{url}?limit=1000"))
 }
 
 /// `capabilities.<path...>.supported` from a live row; absent stays None so
@@ -263,6 +259,7 @@ mod tests {
             "https://proxy.example/custom",
             "https://proxy.example/custom#/messages",
             "https://proxy.example/v1",
+            "https://messages",
             "",
         ] {
             assert_eq!(models_url(api_url), None, "{api_url}");

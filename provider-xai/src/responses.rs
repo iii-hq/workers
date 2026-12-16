@@ -29,16 +29,17 @@ use tokio::sync::mpsc;
 /// that origin and swap the trailing path segment to `responses` rather than
 /// silently jumping to the public xAI endpoint.
 pub fn responses_url(api_url: &str) -> String {
-    let (path, rest) = api_url.split_at(api_url.find(['?', '#']).unwrap_or(api_url.len()));
-    let path = path.trim_end_matches('/');
-    if let Some(base) = path.strip_suffix("/chat/completions") {
-        return format!("{base}/responses{rest}");
-    }
-    match path.rsplit_once('/') {
-        // A bare origin splits inside `https://`: there is no segment to swap.
-        Some((base, _last)) if !base.ends_with('/') => format!("{base}/responses{rest}"),
-        _ => format!("{path}/responses{rest}"),
-    }
+    let Ok(mut url) = reqwest::Url::parse(api_url) else {
+        return api_url.to_string();
+    };
+    let path = url.path().trim_end_matches('/');
+    let base = path
+        .strip_suffix("/chat/completions")
+        .or_else(|| path.rsplit_once('/').map(|(base, _last)| base))
+        .unwrap_or_default();
+    let path = format!("{base}/responses");
+    url.set_path(&path);
+    url.into()
 }
 
 /// Build the `/v1/responses` request body. `tools` are xAI server-side tool
@@ -492,6 +493,10 @@ mod tests {
         assert_eq!(
             responses_url("https://proxy.internal/v1/chat/completions/?x=1"),
             "https://proxy.internal/v1/responses?x=1"
+        );
+        assert_eq!(
+            responses_url("https://chat/completions/?tenant=a"),
+            "https://chat/responses?tenant=a"
         );
     }
 
