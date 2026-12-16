@@ -129,7 +129,7 @@ impl Copy<'_> {
                 "the build stopped",
             ));
         }
-        if self.entries % DISK_CHECK_EVERY == 0
+        if self.entries.is_multiple_of(DISK_CHECK_EVERY)
             && let Some(reason) = crate::cli::jail_build::disk_low(&self.dest)?
         {
             return Err(io::Error::other(reason));
