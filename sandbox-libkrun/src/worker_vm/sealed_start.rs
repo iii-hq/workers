@@ -33,6 +33,8 @@ mod folder;
 ))]
 mod platform_tests;
 mod process;
+#[cfg(target_os = "linux")]
+mod proxy;
 pub(super) use process::Process;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -166,6 +168,7 @@ impl LaunchGrants {
         if let Some(folder) = &self.folder {
             return vec![crate::sealed::boot_plan::FolderSlot {
                 guest_path: folder.guest_path.clone(),
+                read_only: true,
             }];
         }
         vec![]

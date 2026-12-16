@@ -48,6 +48,14 @@ fn main() -> anyhow::Result<()> {
         return Ok(sandbox_libkrun::run_inherited_folder_host()?);
     }
     #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-proxy")) {
+        anyhow::ensure!(
+            std::env::args_os().nth(2).is_none(),
+            "unexpected folder-proxy arguments"
+        );
+        return Ok(sandbox_libkrun::run_inherited_folder_proxy()?);
+    }
+    #[cfg(target_os = "linux")]
     if let Some(code) = sandbox_libkrun::try_fuse_server_early() {
         std::process::exit(code);
     }

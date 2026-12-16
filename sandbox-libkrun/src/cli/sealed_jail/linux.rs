@@ -506,6 +506,7 @@ mod tests {
         // Only the planned slots, and never with a folder or as raw files.
         let folder = [FolderSlot {
             guest_path: "/notas".into(),
+            read_only: true,
         }];
         for (filtered, plan, received) in [
             (&[][..], &planned[..1], mediated(&planned)),
