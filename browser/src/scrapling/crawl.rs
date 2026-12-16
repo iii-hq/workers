@@ -31,6 +31,8 @@ const MAX_DOWNLOAD_DELAY_SECS: f64 = 300.0;
 const ROBOTS_SKIPPED_MAX: usize = 100;
 /// Spec rule 20: robots.txt requests per crawl.
 const MAX_ROBOTS_ORIGINS: usize = 50;
+/// A longer `<base href>` is ignored: each link and canonical tag of the page would copy or parse it.
+const MAX_BASE_BYTES: usize = 2_048;
 const PATH_PATTERN_SIZE_LIMIT: usize = 256 * 1024;
 const PATH_PATTERN_NEST_LIMIT: u32 = 50;
 
@@ -368,6 +370,7 @@ pub fn document_base(doc: &dom::Doc, page_url: &str) -> String {
         .filter(|element| element.name() == "base")
         .find_map(|element| element.attr("href"))
         .and_then(|href| normalize_link(page_url, href))
+        .filter(|base| base.len() <= MAX_BASE_BYTES)
         .unwrap_or_else(|| page_url.to_string())
 }
 
@@ -1319,11 +1322,18 @@ mod tests {
 
     #[test]
     fn a_long_base_href_cannot_multiply_the_links_without_limit() {
-        let anchors: String = (0..100)
-            .map(|i| format!(r#"<a href="{i}">x</a>"#))
-            .collect();
-        let html = format!(r#"<base href="/{}/">{anchors}"#, "b".repeat(1 << 20));
-        assert_eq!(extract_links(&html, "https://e.com/").len(), 31);
+        let page = |base: usize, links: usize| {
+            let anchors: String = (0..links)
+                .map(|i| format!(r#"<a href="{i}">x</a>"#))
+                .collect();
+            extract_links(
+                &format!(r#"<base href="/{}/">{anchors}"#, "b".repeat(base)),
+                "https://e.com/",
+            )
+        };
+        let links = page(2_000, 20_000);
+        assert!((16_000..17_000).contains(&links.len()), "{}", links.len());
+        assert_eq!(page(2_100, 1), ["https://e.com/0"]);
     }
 
     #[tokio::test]

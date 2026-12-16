@@ -426,7 +426,8 @@ rest without a marker. `metadata` takes at most half of the budget when another
 of these fields is asked for, and a value that does not fit whole is `null` (an
 `og` key is left out). In every mode a metadata string is cut at 2,048 bytes
 with a marker, a longer `canonical_url` is `null`, `og` keeps 64 keys, and a
-page's links are read up to 32 MiB of URLs. When the
+page's links are read up to 32 MiB of URLs. A `<base href>` over 2,048 bytes is
+ignored. When the
 `Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
 read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
 In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
