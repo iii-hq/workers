@@ -81,7 +81,8 @@ pub struct SealPolicy {
 
 impl SealPolicy {
     /// Validate all declarations before invoking the trusted resolver. No policy
-    /// is returned unless every distinct name has a supported, pinned peer.
+    /// is returned unless every distinct name has a supported, pinned peer: a
+    /// unicast IPv4 address outside the alias pool and host loopback.
     pub fn compile(
         destinations: &[SealDestination],
         mut resolve: impl FnMut(&str) -> io::Result<IpAddr>,
@@ -105,9 +106,15 @@ impl SealPolicy {
         }
         let mut names = Vec::with_capacity(ports_by_name.len());
         for (name, ports) in ports_by_name {
+            let ip = unicast_v4(resolve(name)?)?;
+            // Host loopback holds the engine's operator listener. Only the
+            // exact gateway grant reaches it, never a name.
+            if ip.is_loopback() {
+                return Err(invalid("seal name resolves to host loopback"));
+            }
             names.push(NamedPeer {
                 name: name.to_owned(),
-                ip: unicast_v4(resolve(name)?)?,
+                ip,
                 ports,
             });
         }

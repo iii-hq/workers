@@ -3,16 +3,17 @@
 
 //! One volatile supervisor per reserved boot. Its control reader is the only owner of
 //! ready state and history. No lookup by PID, reconstruction from disk or reconnection.
-
-#![allow(dead_code)] // Internal seam for WorkerVms; not an advertised start path.
+//! A run that ended in order keeps its history, read to EOF, as its final page.
 
 use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
 use iii_network::seal as journal;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::control;
 use crate::wire::{
@@ -23,6 +24,13 @@ use crate::wire::{
 mod history;
 #[cfg(test)]
 mod tests;
+
+/// After the confirmed reap, how long the rest of the stream may take to reach EOF.
+const DRAIN_AFTER_REAP: Duration = Duration::from_secs(1);
+/// How long a finished run serves its final page.
+pub(crate) const FINAL_PAGE_TTL: Duration = Duration::from_secs(120);
+/// How long a read of a reaped run waits for its drain to end: twice its bound.
+pub(crate) const FINAL_PAGE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -40,6 +48,16 @@ pub(crate) enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// What the process owner sends after a positive wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reaped {
+    /// The manager stopped the run, or its boot owner exited 0, and no grant
+    /// provider was lost: its control stream ended in order.
+    InOrder,
+    /// Any other end, such as the boot owner's own failure: no final page.
+    Lost,
+}
+
 /// Supplied by the process owner, before any release. `request` must synchronously
 /// initiate an idempotent stop of the *captured instance* (not a VM-id lookup), without
 /// blocking or spawning a cancellable cleanup future. An independent waiter owns the
@@ -48,13 +66,13 @@ type Result<T> = std::result::Result<T, Error>;
 #[must_use]
 pub(crate) struct StopAndReap {
     request: Option<Box<dyn FnOnce() + Send>>,
-    reaped: oneshot::Receiver<()>,
+    reaped: oneshot::Receiver<Reaped>,
 }
 
 impl StopAndReap {
     pub(crate) fn new(
         request: impl FnOnce() + Send + 'static,
-        reaped: oneshot::Receiver<()>,
+        reaped: oneshot::Receiver<Reaped>,
     ) -> Self {
         Self {
             request: Some(Box::new(request)),
@@ -75,6 +93,43 @@ impl Drop for StopAndReap {
     }
 }
 
+#[derive(Clone)]
+enum Final {
+    /// Live, or its reap or drain is pending: no evidence yet.
+    Pending,
+    /// Read to EOF and reaped in order; served until the instant.
+    Ready(Arc<history::History>, Instant),
+    /// No final page: the stream failed, the reap is unconfirmed or the end was not in order.
+    Withheld,
+}
+
+/// The final page of one run. It outlives the run's supervisor.
+#[derive(Clone)]
+pub(crate) struct Ending(watch::Receiver<Final>);
+
+impl Ending {
+    /// The page after `request.after` of a run whose reap is confirmed and whose stream
+    /// was read to EOF. Waits up to `wait` for that end; `Closed` when no page holds.
+    /// The caller must already have authorized auth/state_key and selected the slot.
+    pub(crate) async fn page(
+        &self,
+        request: &WorkerSealEventsRequest,
+        wait: Duration,
+    ) -> Result<WorkerSealEventsResponse> {
+        let mut state = self.0.clone();
+        let ended = timeout(wait, state.wait_for(|f| !matches!(f, Final::Pending))).await;
+        let Ok(Ok(ended)) = ended else {
+            return Err(Error::Closed);
+        };
+        match &*ended {
+            Final::Ready(history, until) if Instant::now() < *until => {
+                history.snapshot(&request.run, request.after)
+            }
+            _ => Err(Error::Closed),
+        }
+    }
+}
+
 enum Query {
     Confirm(
         SealRun,
@@ -92,9 +147,13 @@ enum Query {
 /// the monitor is detached, not aborted, and completes teardown without the caller.
 #[must_use]
 pub(crate) struct Supervisor {
+    /// Its drop is the cancel; `close` (tests) sends it.
+    #[cfg_attr(not(test), allow(dead_code))]
     cancel: oneshot::Sender<()>,
     queries: mpsc::Sender<Query>,
+    #[cfg_attr(not(test), allow(dead_code))]
     finished: JoinHandle<Result<()>>,
+    ending: Ending,
 }
 
 impl Supervisor {
@@ -116,75 +175,22 @@ impl Supervisor {
         let (cancel, cancelled) = oneshot::channel();
         let (queries, requests) = mpsc::channel(8);
         let (ready, started) = oneshot::channel();
+        let (end, ending) = watch::channel(Final::Pending);
+        let link = Link {
+            teardown,
+            cancelled,
+            requests: Some(requests),
+            reaped: None,
+        };
         let finished = tokio::spawn(async move {
-            let mut teardown = teardown;
-            let mut ready = Some(ready);
-            let drive = async {
-                let run =
-                    journal::SealRun::try_from(&expected).map_err(|_| control::Error::Protocol)?;
-                let handshake = async {
-                    let pending = control::await_install(io, run).await?;
-                    if pending.boundary() != selected {
-                        return Err(Error::Mismatch);
-                    }
-                    Ok(pending.release().await?)
-                };
-                if Instant::now() >= deadline {
-                    return Err(control::Error::Timeout.into());
-                }
-                let parent = timeout_at(deadline, handshake)
-                    .await
-                    .map_err(|_| control::Error::Timeout)??;
-                // timeout_at can poll a ready reply first when both it and the timer wake.
-                if Instant::now() >= deadline {
-                    return Err(control::Error::Timeout.into());
-                }
-                let (run, boundary) = parent.receipt();
-                let receipt = WorkerStartSealedResponse {
-                    run: run
-                        .clone()
-                        .try_into()
-                        .map_err(|_| control::Error::Protocol)?,
-                    boundary,
-                };
-                let history = history::History::new(receipt);
-                if !ready.take().is_some_and(|tx| tx.send(Ok(())).is_ok()) {
-                    return Err(Error::Closed);
-                }
-                serve(parent, history, requests, notices).await
-            };
-            // Dropping drive closes the private endpoint AND the query receiver before
-            // requesting stop. No evidence can be read while a slow reap is pending.
-            let (failure, waited) = tokio::select! {
-                biased;
-                r = &mut teardown.reaped => (if r.is_ok() { Error::Closed } else { Error::Unreaped }, Some(r)),
-                _ = cancelled => (Error::Closed, None),
-                result = drive => (result.err().unwrap_or(Error::Closed), None),
-            };
-            if matches!(waited, Some(Ok(()))) {
-                // Already positively reaped; never signal a recycled PID.
-                teardown.request.take();
-            } else {
-                teardown.stop();
-            }
-            if let Some(ready) = ready {
-                let _ = ready.send(Err(failure));
-            } else if !matches!(failure, Error::Closed) {
-                tracing::warn!(error = %failure, "sealed supervision ended");
-            }
-            let status = match waited {
-                Some(r) => r,
-                None => (&mut teardown.reaped).await,
-            };
-            status.map_err(|_| {
-                tracing::error!("sealed worker reap unconfirmed; reconciliation required");
-                Error::Unreaped
-            })
+            let handshake = handshake(io, expected, selected, deadline);
+            link.supervise(handshake, ready, notices, end).await
         });
         let supervisor = Self {
             cancel,
             queries,
             finished,
+            ending: Ending(ending),
         };
         async move {
             started.await.map_err(|_| Error::Closed)??;
@@ -212,6 +218,11 @@ impl Supervisor {
             .await
     }
 
+    /// This run's final page; keep it past this owner.
+    pub(crate) fn ending(&self) -> Ending {
+        self.ending.clone()
+    }
+
     async fn query<T>(&self, make: impl FnOnce(oneshot::Sender<Result<T>>) -> Query) -> Result<T> {
         let (tx, rx) = oneshot::channel();
         self.queries
@@ -222,36 +233,210 @@ impl Supervisor {
     }
 
     /// Success confirms reap only, never a complete journal or clean worker exit.
+    #[cfg(test)]
     pub(crate) async fn close(self) -> Result<()> {
         let _ = self.cancel.send(());
         self.finished.await.map_err(|_| Error::Unreaped)?
     }
 }
 
-async fn serve<S: AsyncRead + Unpin>(
-    mut parent: control::Parent<S>,
-    mut history: history::History,
-    mut requests: mpsc::Receiver<Query>,
-    notices: broadcast::Sender<WorkerSealBreach>,
-) -> Result<()> {
-    loop {
-        // Keep the SAME in-flight frame across queries, including a partial length prefix.
-        let read = parent.next_page();
-        tokio::pin!(read);
-        loop {
-            tokio::select! {
-                biased;
-                result = &mut read => {
-                    let (p, page) = result?;
-                    history.ingest(page, &notices)?;
-                    parent = p;
-                    break;
-                }
-                query = requests.recv() => match query.ok_or(Error::Closed)? {
-                    Query::Confirm(run, selected, reply) => { let _ = reply.send(history.confirm(&run, selected)); }
-                    Query::Events(run, after, reply) => { let _ = reply.send(history.snapshot(&run, after)); }
-                },
+/// Install and release within `deadline`; no history exists before the receipt.
+async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    expected: SealRun,
+    selected: SealBoundary,
+    deadline: Instant,
+) -> Result<(control::Parent<S>, history::History)> {
+    let run = journal::SealRun::try_from(&expected).map_err(|_| control::Error::Protocol)?;
+    let handshake = async {
+        let pending = control::await_install(io, run).await?;
+        if pending.boundary() != selected {
+            return Err(Error::Mismatch);
+        }
+        Ok(pending.release().await?)
+    };
+    if Instant::now() >= deadline {
+        return Err(control::Error::Timeout.into());
+    }
+    let parent = timeout_at(deadline, handshake)
+        .await
+        .map_err(|_| control::Error::Timeout)??;
+    // timeout_at can poll a ready reply first when both it and the timer wake.
+    if Instant::now() >= deadline {
+        return Err(control::Error::Timeout.into());
+    }
+    let (run, boundary) = parent.receipt();
+    let receipt = WorkerStartSealedResponse {
+        run: run
+            .clone()
+            .try_into()
+            .map_err(|_| control::Error::Protocol)?,
+        boundary,
+    };
+    Ok((parent, history::History::new(receipt)))
+}
+
+/// The monitor's hold on the run: its stop and reap, and its live queries.
+struct Link {
+    teardown: StopAndReap,
+    cancelled: oneshot::Receiver<()>,
+    /// `None` once the run is no longer live: from then on no query is answered.
+    requests: Option<mpsc::Receiver<Query>>,
+    reaped: Option<std::result::Result<Reaped, oneshot::error::RecvError>>,
+}
+
+impl Link {
+    async fn supervise<S: AsyncRead + AsyncWrite + Unpin>(
+        mut self,
+        handshake: impl Future<Output = Result<(control::Parent<S>, history::History)>>,
+        ready: oneshot::Sender<Result<()>>,
+        notices: broadcast::Sender<WorkerSealBreach>,
+        end: watch::Sender<Final>,
+    ) -> Result<()> {
+        let started = tokio::select! {
+            biased;
+            r = &mut self.teardown.reaped => {
+                let failure = if r.is_ok() { Error::Closed } else { Error::Unreaped };
+                self.reaped = Some(r);
+                Err(failure)
             }
+            _ = &mut self.cancelled => Err(Error::Closed),
+            result = handshake => result,
+        };
+        let (parent, mut history) = match started {
+            Ok(started) => {
+                if ready.send(Ok(())).is_err() {
+                    drop(started);
+                    return self.close(false, None, &end).await;
+                }
+                started
+            }
+            Err(failure) => {
+                self.end_serving();
+                let _ = ready.send(Err(failure));
+                return self.close(false, None, &end).await;
+            }
+        };
+        let (parent, write) = parent.split();
+        let (clean, failure) = self.drain(parent, write, &mut history, &notices).await;
+        if let Some(failure) = failure {
+            tracing::warn!(error = %failure, "sealed supervision ended");
+        }
+        self.close(clean, Some(history), &end).await
+    }
+
+    /// Serve queries and read pages until the run is no longer live, then read on
+    /// to EOF: until its reap is confirmed, the run may still send pages. Returns
+    /// whether the stream ended in EOF with every page valid, and any failure to log.
+    async fn drain<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        &mut self,
+        parent: control::Parent<R>,
+        mut write: W,
+        history: &mut history::History,
+        notices: &broadcast::Sender<WorkerSealBreach>,
+    ) -> (bool, Option<Error>) {
+        let mut drained_by = None;
+        let mut parent = Some(parent);
+        loop {
+            // Keep the SAME in-flight frame across queries, including a partial length prefix.
+            let read = parent.take().expect("one reader").next_page();
+            tokio::pin!(read);
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    r = &mut self.teardown.reaped, if self.reaped.is_none() => {
+                        self.reaped = Some(r);
+                        self.end_serving();
+                        let by = Instant::now() + DRAIN_AFTER_REAP;
+                        drained_by = Some(by);
+                        // The child is gone; end our side too, for any EOF still owed.
+                        let _ = timeout_at(by, write.shutdown()).await;
+                    }
+                    _ = &mut self.cancelled, if self.requests.is_some() => self.end_serving(),
+                    () = sleep_until(drained_by.unwrap_or_else(Instant::now)), if drained_by.is_some() => {
+                        return (false, Some(control::Error::Timeout.into()));
+                    }
+                    result = &mut read => break result,
+                    query = recv(&mut self.requests), if self.requests.is_some() => match query {
+                        Some(query) => answer(query, history),
+                        None => self.end_serving(),
+                    },
+                }
+            };
+            match result {
+                Ok((next, page)) => {
+                    if let Err(e) = history.ingest(page, notices) {
+                        return (false, Some(e));
+                    }
+                    parent = Some(next);
+                }
+                // EOF between pages: while live, the run's own end or a lost
+                // stream, which its exit tells apart; after the stop, its end.
+                Err(control::Error::Disconnected) => {
+                    if self.requests.is_some() {
+                        tracing::debug!("sealed control stream ended while live");
+                    }
+                    return (true, None);
+                }
+                Err(e) => return (false, Some(e.into())),
+            }
+        }
+    }
+
+    /// No evidence while the reap is pending: refuse every live query, then request
+    /// the stop, unless the run is already reaped.
+    fn end_serving(&mut self) {
+        if self.requests.take().is_none() {
+            return;
+        }
+        if matches!(self.reaped, Some(Ok(_))) {
+            // Already positively reaped; never signal a recycled PID.
+            self.teardown.request.take();
+        } else {
+            self.teardown.stop();
+        }
+    }
+
+    /// End the run and wait for its reap. A stream read cleanly to EOF of a run reaped
+    /// in order is its final page; any other end has none.
+    async fn close(
+        mut self,
+        clean: bool,
+        history: Option<history::History>,
+        end: &watch::Sender<Final>,
+    ) -> Result<()> {
+        self.end_serving();
+        let status = match self.reaped.take() {
+            Some(r) => r,
+            None => (&mut self.teardown.reaped).await,
+        };
+        end.send_replace(match history {
+            Some(history) if clean && status == Ok(Reaped::InOrder) => {
+                Final::Ready(Arc::new(history), Instant::now() + FINAL_PAGE_TTL)
+            }
+            _ => Final::Withheld,
+        });
+        status.map(|_| ()).map_err(|_| {
+            tracing::error!("sealed worker reap unconfirmed; reconciliation required");
+            Error::Unreaped
+        })
+    }
+}
+
+async fn recv(requests: &mut Option<mpsc::Receiver<Query>>) -> Option<Query> {
+    match requests {
+        Some(requests) => requests.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn answer(query: Query, history: &history::History) {
+    match query {
+        Query::Confirm(run, selected, reply) => {
+            let _ = reply.send(history.confirm(&run, selected));
+        }
+        Query::Events(run, after, reply) => {
+            let _ = reply.send(history.snapshot(&run, after));
         }
     }
 }

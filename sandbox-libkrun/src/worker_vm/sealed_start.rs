@@ -1,8 +1,10 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Private direct routes. The capability is deliberately not registered. A run has one
-//! reservation, one trusted boot child and one private control stream, never a reconnect.
+//! Direct routes of `worker.seal`: `worker::start-sealed` and `worker::seal-events`. A run
+//! has one reservation, one trusted boot child and one private control stream, never a
+//! reconnect. Every run the route starts is leased; a private manager session instead ends
+//! with its own socket.
 
 use super::*;
 use crate::sealed::{
@@ -82,6 +84,11 @@ fn select() -> Result<SealBoundary, SandboxError> {
     Err(SandboxError::BoundaryUnavailable(
         "no supported sealed worker backend".into(),
     ))
+}
+
+/// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
+pub(super) fn supported() -> bool {
+    select().is_ok()
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
@@ -175,7 +182,6 @@ impl LaunchGrants {
 }
 
 impl WorkerVms {
-    #[allow(dead_code)] // Direct adapter route; registration is separate.
     pub(crate) async fn start_sealed(
         &self,
         req: WorkerStartSealedRequest,
@@ -207,7 +213,21 @@ impl WorkerVms {
         select: impl FnOnce() -> Result<SealBoundary, SandboxError> + Send + 'static,
         command: impl FnOnce(handoff::BootEndpoints) -> io::Result<Command> + Send + 'static,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
-        self.tracked_start(req, select, command).1.await
+        let receipt = self.tracked_start(req, select, command).1.await?;
+        // The route's caller can die, whatever its token: a run nothing follows
+        // stops after the grace. Armed before the receipt leaves, so the caller's
+        // log follower holds it from its first call.
+        if let Ok(Slot::Booted(vm)) = self.lookup(&receipt.run.vm_id, receipt.run.instance.get()) {
+            self.lease_sealed(vm, &receipt.run.vm_id);
+        }
+        Ok(receipt)
+    }
+
+    /// Leave a sealed run to its lease, once.
+    fn lease_sealed(&self, vm: Arc<Vm>, vm_id: &str) {
+        if !vm.leased.swap(true, Ordering::SeqCst) {
+            tokio::spawn(lease(vm, vm_id.to_string(), self.lease_grace));
+        }
     }
 
     pub(crate) fn tracked_start<S, C>(
@@ -600,8 +620,7 @@ impl WorkerVms {
             process.stop();
             process.wait().await?;
         } else if leased {
-            vm.leased.store(true, Ordering::SeqCst);
-            tokio::spawn(lease(vm, run.vm_id, self.lease_grace));
+            self.lease_sealed(vm, &run.vm_id);
         }
         result
     }
@@ -665,7 +684,8 @@ impl WorkerVms {
         ))
     }
 
-    #[allow(dead_code)] // Direct adapter route; no recovery of seals from disk.
+    /// Direct adapter route; no recovery of seals from disk. A finished run answers
+    /// from its final page, kept in its slot until the next start of the key.
     pub(crate) async fn seal_events(
         &self,
         req: WorkerSealEventsRequest,
@@ -679,7 +699,9 @@ impl WorkerVms {
             self.lookup(&req.run.vm_id, req.run.instance.get())?,
         )?;
         let process = vm.sealed.as_ref().ok_or_else(closed)?;
-        let supervisor = process.live()?;
+        let Ok(supervisor) = process.live() else {
+            return process.final_page(&req).await;
+        };
         let page = supervisor.events(&req).await.map_err(boot_error)?;
         // A racing stop invalidates even a query which was already in flight.
         process.live()?;

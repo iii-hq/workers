@@ -241,8 +241,11 @@ pub(crate) fn test_seal() -> (Arc<SealedNetwork>, Arc<crate::seal::SealJournal>)
         "host": "echo.test", "port": 43210
     }))
     .unwrap();
-    let policy =
-        SealPolicy::compile(&[grant], |_| Ok(std::net::Ipv4Addr::LOCALHOST.into())).unwrap();
+    // TEST-NET-3: never dialled by these tests, and never host loopback.
+    let policy = SealPolicy::compile(&[grant], |_| {
+        Ok(std::net::Ipv4Addr::new(203, 0, 113, 9).into())
+    })
+    .unwrap();
     let journal = Arc::new(SealJournal::new(run, 4).unwrap());
     (
         Arc::new(SealedNetwork::new(policy, journal.clone())),

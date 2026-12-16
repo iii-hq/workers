@@ -334,6 +334,21 @@ impl<S> Parent<S> {
     }
 }
 
+impl<S: AsyncRead + AsyncWrite> Parent<S> {
+    /// The receiver and the write side apart: shut the write side down to end
+    /// the stream, and still read every page the child sent before its EOF.
+    pub(crate) fn split(self) -> (Parent<tokio::io::ReadHalf<S>>, tokio::io::WriteHalf<S>) {
+        let (io, write) = tokio::io::split(self.io);
+        let parent = Parent {
+            io,
+            run: self.run,
+            boundary: self.boundary,
+            next: self.next,
+        };
+        (parent, write)
+    }
+}
+
 /// The installer has completed the workload release. Supervise `forward` alongside the
 /// owned worker; failure, cancellation or parent EOF requires stopping it.
 pub(crate) struct Released<S> {

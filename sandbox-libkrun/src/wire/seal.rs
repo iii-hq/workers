@@ -15,6 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use super::{WorkerBuildRef, WorkerMount, WorkerSource, validate_mounts};
 
+/// The only `III_*` names of a sealed start's `env` that reach the guest: the run token
+/// it presents to the sealed engine listener, its namespace, its configuration name and
+/// its compose folder. Never `III_FX` or `III_INTERFACE`: the ceiling goes to the engine,
+/// not to the guest.
+pub const SEALED_GUEST_ENV: [&str; 4] = [
+    "III_TOKEN",
+    "III_NAMESPACE",
+    "III_CONFIG_NAME",
+    "III_COMPOSE_DIR",
+];
+
+/// The host as a sealed guest sees it (network slot zero, VM and jail alike). A
+/// localhost `engine_url` is rewritten to it; the engine grant names it.
+pub const SEALED_ENGINE_GATEWAY: &str = "100.96.0.1";
+
 /// Fresh per-start correlation value, not a credential.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]

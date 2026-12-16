@@ -2204,6 +2204,11 @@ fn unused_name(dir: &Path, name: &str) -> PathBuf {
         .expect("an unused name")
 }
 
+/// Whether a sealed start finds a backend on this host: a sealed VM, else a jail.
+pub fn sealed_backend_supported() -> bool {
+    sealed_start::supported()
+}
+
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
 pub fn vm_id(state_key: &str) -> String {
     hex::encode(Sha256::digest(state_key))[..32].to_string()

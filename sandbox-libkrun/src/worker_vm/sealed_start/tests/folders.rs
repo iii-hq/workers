@@ -483,7 +483,8 @@ async fn private_fhr1_receipts_require_the_exact_live_run_and_two_confirmed_exit
                 g.drained.send(true).unwrap();
                 ended.wait_for(Option::is_some).await.unwrap();
                 assert!(vm.reaped.load(Ordering::SeqCst));
-                assert!(g.manager.seal_events(events).await.is_err());
+                // The session's loss stopped the run in order: its final page.
+                assert!(g.manager.seal_events(events).await.is_ok());
                 assert_eq!(delivery.read(&mut [0]).await.unwrap(), 0);
                 return;
             }
@@ -536,7 +537,9 @@ async fn private_fhr1_receipts_require_the_exact_live_run_and_two_confirmed_exit
             assert_eq!(delivery.read(&mut [0]).await.unwrap(), 0, "{case:?}: extra receipt");
             assert!(vm.reaped.load(Ordering::SeqCst));
             assert_eq!(vm.ended.borrow().is_none(), matches!(case, Case::FailedDrain | Case::MissingUnmount));
-            assert!(g.manager.seal_events(events).await.is_err());
+            // A final page only after a confirmed reap of a stop with no provider loss.
+            let final_page = !matches!(case, Case::LostProvider | Case::FailedDrain | Case::MissingUnmount);
+            assert_eq!(g.manager.seal_events(events).await.is_ok(), final_page, "{case:?}");
         }).await.unwrap_or_else(|_| panic!("{case:?} timed out"));
     }
 }

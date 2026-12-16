@@ -39,11 +39,16 @@ impl<S: AsyncRead + Unpin> Parent<S> {
         // Idle is normal. Once a frame starts, bound the time to finish it.
         let first = self.io.read_u8().await.map_err(|_| Error::Disconnected)?;
         let prefix = [first];
+        // EOF inside a frame is a cut page, never a clean end of the stream.
         let frame = bounded(
             Instant::now() + FRAME_TIME,
             recv(&mut prefix.as_slice().chain(&mut self.io)),
         )
-        .await?;
+        .await
+        .map_err(|e| match e {
+            Error::Disconnected => Error::Protocol,
+            e => e,
+        })?;
         let Frame::Events(page) = frame else {
             return Err(Error::Protocol);
         };

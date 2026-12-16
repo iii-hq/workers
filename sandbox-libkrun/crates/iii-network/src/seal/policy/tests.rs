@@ -122,3 +122,30 @@ fn every_name_requires_a_supported_pin() {
     });
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
 }
+
+/// Host loopback holds the engine's operator listener. Only the exact gateway
+/// grant reaches it, never a name, whatever loopback address it resolves to.
+#[test]
+fn a_name_resolving_to_loopback_is_refused() {
+    for pin in ["127.0.0.1", "127.0.0.53", "127.255.255.254"] {
+        let error =
+            SealPolicy::compile(&[grant("engine.test", 49134)], |_| Ok(pin.parse().unwrap()))
+                .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{pin}");
+        assert!(!error.to_string().contains("engine.test"), "{error}");
+    }
+    // One loopback name refuses the whole seal, before any later name resolves.
+    let mut lookups = Vec::new();
+    let result = SealPolicy::compile(&[grant("a.test", 80), grant("b.test", 80)], |name| {
+        lookups.push(name.to_owned());
+        Ok(Ipv4Addr::LOCALHOST.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(lookups, ["a.test"]);
+    // The gateway literal still routes to host loopback.
+    let policy = SealPolicy::compile(&[grant("100.96.0.1", 49134)], |_| unreachable!()).unwrap();
+    assert_eq!(
+        policy.route((GW, 49134).into(), GW),
+        Ok((Ipv4Addr::LOCALHOST, 49134).into())
+    );
+}

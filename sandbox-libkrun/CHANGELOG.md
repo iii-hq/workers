@@ -37,6 +37,20 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   host, a sealed start (`vm` or `jail`) without a matching copy stops before
   any exec with code 18 and the root-step hint. `iii-jail uninstall` removes
   both copies and both profiles.
+- **Sealed starts through the engine.** `adapter::info` advertises
+  `worker.seal` in the overlay mode only when a sealed backend works on the
+  host, and registers `worker::start-sealed` and `worker::seal-events`. The
+  guest gets only `III_TOKEN`, `III_NAMESPACE`, `III_CONFIG_NAME` and
+  `III_COMPOSE_DIR` of the caller's `III_*` names, and the engine URL
+  through the gateway `100.96.0.1`. Every run that the route starts is
+  leased. After a stop the adapter reads the run's control stream to EOF;
+  once the reap is confirmed, and when the boot owner obeyed the stop within
+  its grace or exited 0, that history is the final page. It answers
+  `worker::seal-events` until the next start of the key, or 120 s; a read
+  before the reap waits for it, up to 30 s. A lost
+  control stream, a cut page or any other end has no final page (S300).
+  Refusals not yet sent at the stop are not in it. A host name that
+  resolves to a loopback address is refused at setup.
 - **Live tests.** `integration-jail` (`tests/sandbox_boundary_live.rs`) runs
   the jail experiment's checks on either boundary: refused and forwarded
   flows with their events, file changes that leave the image as it was, the

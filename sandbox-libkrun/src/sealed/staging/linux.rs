@@ -16,7 +16,7 @@ use crate::cli::{
     bundle_download, local_worker,
     project::{ProjectInfo, WORKER_MANIFEST},
 };
-use crate::wire::WorkerSource;
+use crate::wire::{SEALED_ENGINE_GATEWAY, SEALED_GUEST_ENV, WorkerSource};
 
 pub(super) type Result<T> = std::result::Result<T, SandboxError>;
 pub(super) fn rejected() -> SandboxError {
@@ -192,7 +192,7 @@ fn valid_text(text: &str, auth: &str) -> bool {
     text.len() <= 120 * 1024 && !text.contains('\0') && (auth.is_empty() || !text.contains(auth))
 }
 
-fn worker_env(
+pub(super) fn worker_env(
     req: &WorkerStartSealedRequest,
     project: &ProjectInfo,
     image_env: Vec<(String, String)>,
@@ -216,10 +216,17 @@ fn worker_env(
     // Only worker data. Neither image config nor caller env sets adapter/init
     // controls, authority, or engine routing. Network grants travel separately.
     values.retain(|key, _| !key.starts_with("III_"));
+    // The guest's identity on the sealed engine listener, from the request
+    // alone: never a manifest or image value, and no other `III_*` name.
+    for key in SEALED_GUEST_ENV {
+        if let Some(value) = req.env.get(key) {
+            values.insert(key.into(), value.clone());
+        }
+    }
     // Both sealed owners use network slot zero. This is URL translation only:
     // it does not add a gateway/port grant (or any other destination).
     let engine_url =
-        crate::cli::vm_boot::maybe_rewrite_localhost(&req.engine_url, Some("100.96.0.1"));
+        crate::cli::vm_boot::maybe_rewrite_localhost(&req.engine_url, Some(SEALED_ENGINE_GATEWAY));
     let env = local_worker::build_local_env(&engine_url, &req.worker_name, &values);
     let size: usize = env.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
     if env.len() > 512 || size > 256 * 1024 {
