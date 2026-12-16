@@ -117,6 +117,14 @@ process starts.
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are
   refused; see Known limits.
+- **Between live runs and builds.** The first one wins. A run is refused when
+  a writable exact file of it is in a live run's writable folder, or a
+  writable folder of it holds a live run's writable exact file, or is in, at
+  or above a live build's writable directory. A build is refused when it
+  writes in, at or above a live run's writable folder. The error is S501
+  "a writable grant overlaps a live sealed run's writable grant"; it names
+  no path of the other run. Writable folders of two runs may overlap, and a
+  read-only exact file may be in another run's writable folder.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or

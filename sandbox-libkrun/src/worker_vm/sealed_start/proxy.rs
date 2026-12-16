@@ -117,6 +117,15 @@ impl AdmittedFolders {
         use super::folder::ExactOverlap;
         self.folders.check_exact_overlap(exact)
     }
+
+    /// Rev 3.6: the identity chain of each writable folder, for the ledger.
+    pub(super) fn writable_roots(&self) -> Result<Vec<mount_claims::FolderRoot>, SandboxError> {
+        self.folders
+            .iter()
+            .filter(|f| !f.read_only)
+            .map(|f| mount_claims::FolderRoot::of(&f.pin))
+            .collect()
+    }
 }
 
 impl WorkerVms {

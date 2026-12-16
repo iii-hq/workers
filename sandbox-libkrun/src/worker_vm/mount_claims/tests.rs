@@ -408,6 +408,7 @@ fn reserve_many(n: usize) -> Option<std::time::Duration> {
             "many",
             ReservationPins::Host(&many),
             &labels,
+            &[],
             None,
         )
         .unwrap();
@@ -422,8 +423,15 @@ fn reserve_many(n: usize) -> Option<std::time::Duration> {
     let (one, label) = set(vec![file("other".into())]);
     let start = std::time::Instant::now();
     drop(
-        vms.reserve_sealed_generation("project", "one", ReservationPins::Host(&one), &label, None)
-            .unwrap(),
+        vms.reserve_sealed_generation(
+            "project",
+            "one",
+            ReservationPins::Host(&one),
+            &label,
+            &[],
+            None,
+        )
+        .unwrap(),
     );
     let took = start.elapsed();
     assert!(took < HANG, "one file against {n} reserved in {took:?}");
@@ -454,6 +462,7 @@ fn reserve_many(n: usize) -> Option<std::time::Duration> {
             "again",
             ReservationPins::Host(&again),
             &labels[..1],
+            &[],
             None,
         )
         .err()
@@ -541,6 +550,7 @@ fn deep_and_big_grants_reserve_without_caps() {
             "host",
             ReservationPins::Host(&host),
             &labels,
+            &[],
             None,
         )
         .unwrap();

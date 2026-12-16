@@ -113,6 +113,79 @@ fn unknown() -> SandboxError {
     refused("cannot prove a controlled, alias-free directory topology")
 }
 
+/// Rev 3.6: a live run's writable folder root, by its identity chain (`/`
+/// first, the root last). No label and no tree audit: it is matched only by
+/// (device, inode) containment, so a bind view of the root matches too.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(in crate::worker_vm) struct FolderRoot {
+    chain: Vec<Id>,
+}
+
+fn same(x: &Id, y: &Id) -> bool {
+    (x.dev, x.ino) == (y.dev, y.ino)
+}
+
+impl FolderRoot {
+    /// The chain of the folder `pin`, walking up with `..` (mounts are
+    /// crossed) until `..` is the directory itself.
+    #[cfg(target_os = "linux")]
+    pub(in crate::worker_vm) fn of(pin: &File) -> Result<Self, SandboxError> {
+        use nix::fcntl::{OFlag, openat};
+        let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let up = |dir: &File, name: &str| {
+            openat(dir, name, flags, nix::sys::stat::Mode::empty())
+                .map(File::from)
+                .map_err(|_| unknown())
+        };
+        let mut here = up(pin, ".")?;
+        let mut chain = vec![identity(here.as_fd())?];
+        while chain.len() <= LEVELS {
+            let parent = up(&here, "..")?;
+            let id = identity(parent.as_fd())?;
+            if chain.last() == Some(&id) {
+                chain.reverse();
+                return Ok(Self { chain });
+            }
+            chain.push(id);
+            here = parent;
+        }
+        Err(unknown())
+    }
+
+    /// A chain as `of` makes it; a stored one is refused otherwise.
+    pub(super) fn valid(&self) -> bool {
+        (1..=LEVELS).contains(&self.chain.len())
+    }
+
+    /// `w` is this root or below it.
+    pub(super) fn holds(&self, w: &Witness) -> bool {
+        let root = self.chain.last();
+        root.is_some_and(|r| w.chain.iter().any(|x| same(x, r)))
+    }
+
+    /// This root is `w` or below it.
+    pub(super) fn within(&self, w: &Witness) -> bool {
+        let leaf = w.chain.last();
+        leaf.is_some_and(|l| self.chain.iter().any(|x| same(x, l)))
+    }
+}
+
+/// The (device, inode) of each root of a set: `holds` in O(depth).
+pub(super) struct RootSet(std::collections::HashSet<(u64, u64)>);
+
+impl RootSet {
+    pub(super) fn of<'a>(roots: impl IntoIterator<Item = &'a FolderRoot>) -> Self {
+        let roots = roots.into_iter().filter_map(|r| r.chain.last());
+        Self(roots.map(|r| (r.dev, r.ino)).collect())
+    }
+
+    /// `w` is one of the roots or below one.
+    pub(super) fn holds(&self, w: &Witness) -> bool {
+        w.chain.iter().any(|x| self.0.contains(&(x.dev, x.ino)))
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn identity(fd: BorrowedFd<'_>) -> Result<Id, SandboxError> {
     let mut st = std::mem::MaybeUninit::<libc::statx>::uninit();
