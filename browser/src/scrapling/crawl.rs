@@ -546,6 +546,8 @@ where
                     if robots_skipped.len() < ROBOTS_SKIPPED_MAX {
                         robots_skipped.push(cut(&url, 500).to_string());
                     }
+                    // A page can queue many disallowed URLs; let other tasks run.
+                    tokio::task::yield_now().await;
                     continue;
                 }
             }
