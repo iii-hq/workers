@@ -163,10 +163,40 @@ stored value. The same file shape works as a one-time seed for a bare engine:
 
 An account logs in with its own `smtp.username` / `smtp.password`
 (`imap.username` / `imap.password` for the IMAP side). When an account carries
-no login, the worker falls back to `auth::get_token` under provider key
-`email::<account>` with shape
-`{ "type": "api_key", "username": "...", "password": "..." }`, for deployments
-that run a credentials vault. For Gmail, generate an app password at
+no login, the worker asks `auth::get_token` under provider key
+`email::<account>`, for deployments that run a credentials vault. It accepts
+two shapes:
+
+- A password: `{ "type": "api_key", "username": "...", "password": "..." }`.
+  IMAP logs in with `LOGIN`, SMTP with `PLAIN` or `LOGIN`.
+- An OAuth access token: `{ "type": "oauth", "username": "...",
+  "access_token": "...", "expires_at": 1767225600 }` (`"oauth2"` is accepted
+  as the type too; `expires_at`, Unix seconds, is optional; a store that
+  answers `{ "credential": { ... } }` is unwrapped). IMAP logs in with
+  `AUTHENTICATE XOAUTH2` and SMTP with `XOAUTH2`, which Gmail (scope
+  `https://mail.google.com/`) and Microsoft 365 support. Without `username`
+  the token logs in as the transport's configured `username`. A token is
+  never sent over plain text: an account with `smtp.starttls: false` refuses
+  it with `E615`, as IMAP refuses `imap.tls: false` for any login.
+
+An access token is short-lived, so the worker never keeps one: every new IMAP
+session (pooled read, or an `IDLE` supervisor's reconnect) and every
+`email::send` asks `auth::get_token` again. When the server refuses a token,
+or the token is within a minute of its `expires_at`, the worker asks
+`auth::get_token` once more and logs in with the answer if it is a different
+OAuth token that has not expired (a password answered then is not used).
+Otherwise a token that is still valid is used for the time it has left, a
+refused one fails, and an expired one is never sent;
+the login then fails with `E616` (IMAP) or `E620` (SMTP). A failed second
+`auth::get_token` call counts as no fresh token. A pooled read session whose
+token is a minute from `expires_at` is reopened before it is used (or, when
+the store had nothing fresher, kept until the token expires); an `IDLE`
+session is not, and if the server ends it when the token expires, the
+supervisor reconnects with a fresh one. Keeping the token valid,
+by refreshing it when `auth::get_token` is called, is the vault's job; this
+worker runs no OAuth flow and holds no refresh token.
+
+For Gmail without OAuth, generate an app password at
 https://myaccount.google.com/apppasswords — the worker accepts both spaced
 (`abcd efgh ijkl mnop`) and joined (`abcdefghijklmnop`) formats.
 
@@ -256,6 +286,14 @@ iii call auth::set_token \
   credential='{"type":"api_key","username":"you@example.com","password":"<app-password>"}'
 ```
 
+or, for an OAuth account, with the access token your sign-in flow obtained:
+
+```bash
+iii call auth::set_token \
+  provider=email::support \
+  credential='{"type":"oauth","username":"you@example.com","access_token":"<access-token>","expires_at":1767225600}'
+```
+
 `--manifest` prints the registry-publish JSON without touching the engine:
 
 ```bash
@@ -265,7 +303,7 @@ cargo run -- --manifest | jq .
 ### Tests
 
 ```bash
-cargo test                       # unit tests (config, manifest, new-mail event)
+cargo test                       # unit tests, plus XOAUTH2 and password logins against loopback fakes
 cargo test --test bdd            # cucumber: --manifest subprocess contract
 ```
 
@@ -297,17 +335,17 @@ cargo test --all-features
 | `E605` | Attachment over `limits.max_attachment_bytes` |
 | `E606` | Account has no configured login and the `auth::get_token` fallback failed |
 | `E607` | Account has no configured login and no credential is stored for it |
-| `E608` | Credential payload missing `username` / `password` |
+| `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
 | `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
-| `E614` | IMAP connect / TLS handshake failed |
-| `E615` | Plain (non-TLS) IMAP refused |
-| `E616` | IMAP login failed |
+| `E614` | IMAP connect / TLS handshake / greeting failed |
+| `E615` | Plain (non-TLS) IMAP refused, or an OAuth access token over SMTP with `starttls: false` |
+| `E616` | IMAP login failed (for an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |
-| `E620` | SMTP send failed |
+| `E620` | SMTP send failed, including a refused login (for an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E621` | Response channel close failed |
 | `E622` | Unknown flag name |
 | `E623` | IMAP `STORE` failed |
