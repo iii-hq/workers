@@ -80,6 +80,30 @@ fn unmount(p: &Path) -> io::Result<()> {
 pub(super) fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
 }
+/// For a stage root that does not open: what a statfs, a stat and a second
+/// path-only open of the same path say, so one failed start names the
+/// failing FUSE request.
+fn probed(path: &Path, e: io::Error) -> io::Error {
+    let errno = |ok: bool| {
+        if ok {
+            0
+        } else {
+            io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        }
+    };
+    let c = CString::new(path.as_os_str().as_bytes()).unwrap_or_default();
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a valid C path and writable outputs.
+    let statfs = errno(unsafe { libc::statfs(c.as_ptr(), fs.as_mut_ptr()) } == 0);
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: as above.
+    let stat = errno(unsafe { libc::stat(c.as_ptr(), st.as_mut_ptr()) } == 0);
+    let again = pin(path).err().and_then(|e| e.raw_os_error()).unwrap_or(0);
+    io::Error::new(
+        e.kind(),
+        format!("{e} (then statfs {statfs}, stat {stat}, open {again})"),
+    )
+}
 /// A FUSE mount with every `FLAGS` restriction.
 fn restricted_fuse(f: &File) -> io::Result<bool> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -178,7 +202,8 @@ impl Stage {
             .into_iter()
             .enumerate()
             .map(|(i, (path, under))| {
-                let root = at(format_args!("stage {i} root open"), pin(&path))?;
+                let root = pin(&path).map_err(|e| probed(&path, e))?;
+                let root = at(format_args!("stage {i} root open"), Ok(root))?;
                 at(format_args!("stage {i} root"), verify_root(&root))?;
                 if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
