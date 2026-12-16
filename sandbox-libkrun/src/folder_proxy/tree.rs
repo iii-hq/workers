@@ -344,7 +344,7 @@ impl Tree {
                 n
             }
         };
-        Ok(self.policy(node, folder, &st))
+        Ok(self.policy(node, &st))
     }
 
     /// FORGET: `count` fewer lookups. At 0, with no child recorded, the
@@ -382,8 +382,8 @@ impl Tree {
     /// RENAME: `host` renames on the host and returns the identities it
     /// saw at both names just before (source, target if any); then the node
     /// of `old` is `new` (RENAME_EXCHANGE: both swap), with no walk between.
-    /// The open handles of a replaced target are detached. Two links of
-    /// one file: the host changes nothing, nor do the records.
+    /// The open handles of a replaced target are detached (`detach`). Two
+    /// links of one file: the host changes nothing, nor do the records.
     pub(super) fn rename(
         &self,
         old: (u64, &[u8]),
@@ -396,16 +396,16 @@ impl Tree {
         if !exchange && target == Some(source) {
             return Ok(());
         }
-        let gone = self.renamed(old, new, exchange);
-        if let (Some(node), Some(id), false) = (gone, target, exchange) {
-            self.detach(node, id);
+        self.renamed(old, new, exchange);
+        if let (Some(id), false) = (target, exchange) {
+            self.detach(id);
         }
         Ok(())
     }
 
     /// UNLINK or RMDIR: `host` removes `name` on the host and returns the
     /// identity it saw there just before; then the record goes, with no
-    /// walk between. Its open handles are detached.
+    /// walk between. Its open handles are detached (`detach`).
     pub(super) fn remove(
         &self,
         parent: u64,
@@ -414,25 +414,24 @@ impl Tree {
     ) -> Result<(), Errno> {
         let _moving = write(&self.moves);
         let id = host()?;
-        if let Some(node) = self.removed(parent, name) {
-            self.detach(node, id);
-        }
+        self.removed(parent, name);
+        self.detach(id);
         Ok(())
     }
 
-    /// The handles and directories of `node` on the object `id` stop
-    /// walking, if the object has no link left: they keep their fd. A file
-    /// with another link (outside the folder, perhaps) keeps walking and is
-    /// `errno::STALE`.
-    fn detach(&self, node: u64, id: Id) {
+    /// The handles and directories on the object `id`, through any of its
+    /// nodes (links), stop walking if the object has no link left: they
+    /// keep their fd. A file with another link (outside the folder,
+    /// perhaps) keeps walking and is `errno::STALE`.
+    fn detach(&self, id: Id) {
         let gone = |fd: BorrowedFd<'_>| sys::stat(fd).is_ok_and(|st| st.nlink == 0);
         for h in lock(&self.handles).values_mut() {
-            if h.node == node && h.id == id && gone(h.file.as_fd()) {
+            if h.id == id && gone(h.file.as_fd()) {
                 h.detached = true;
             }
         }
         for d in lock(&self.dirs).values_mut() {
-            if d.node == node && d.id == id && gone(lock(&d.dir).as_fd()) {
+            if d.id == id && gone(lock(&d.dir).as_fd()) {
                 d.detached = true;
             }
         }
@@ -440,30 +439,36 @@ impl Tree {
 
     /// For GETATTR and SETATTR of a node whose walk is stale: the fd of one
     /// of its detached handles (`writable`: opened for write) or, without
-    /// `writable`, directories.
-    pub(super) fn detached(&self, node: u64, writable: bool) -> Option<(Folder, OwnedFd)> {
+    /// `writable`, directories. `None`: there is none.
+    pub(super) fn detached(
+        &self,
+        node: u64,
+        writable: bool,
+    ) -> Result<Option<(Folder, OwnedFd)>, Errno> {
         let file = lock(&self.handles)
             .values()
             .find(|h| h.node == node && h.detached && (h.writable || !writable))
             .map(|h| (h.folder, h.file.clone()));
         if let Some((folder, file)) = file {
-            return Some((folder, sys::dup(file.as_fd()).ok()?));
+            return Ok(Some((folder, sys::dup(file.as_fd())?)));
         }
         if writable {
-            return None;
+            return Ok(None);
         }
         let dir = lock(&self.dirs)
             .values()
             .find(|d| d.node == node && d.detached)
             .map(|d| (d.folder, d.dir.clone()));
-        let (folder, dir) = dir?;
-        let fd = sys::dup(lock(&dir).as_fd()).ok()?;
-        Some((folder, fd))
+        let Some((folder, dir)) = dir else {
+            return Ok(None);
+        };
+        let fd = sys::dup(lock(&dir).as_fd())?;
+        Ok(Some((folder, fd)))
     }
 
     /// After a host rename: the node of `old` now is `new` (RENAME_EXCHANGE:
-    /// both swap). Returns the node `new` named before, if any.
-    fn renamed(&self, old: (u64, &[u8]), new: (u64, &[u8]), exchange: bool) -> Option<u64> {
+    /// both swap). A replaced target keeps its record until FORGET.
+    fn renamed(&self, old: (u64, &[u8]), new: (u64, &[u8]), exchange: bool) {
         let mut nodes = lock(&self.nodes);
         let old_key = (old.0, old.1.to_vec());
         let new_key = (new.0, new.1.to_vec());
@@ -495,12 +500,11 @@ impl Tree {
         for node in emptied {
             Self::collect(&mut nodes, node);
         }
-        b
     }
 
-    /// After a host unlink or rmdir. Returns the node `name` named, if any.
-    fn removed(&self, parent: u64, name: &[u8]) -> Option<u64> {
-        lock(&self.nodes).names.remove(&(parent, name.to_vec()))
+    /// After a host unlink or rmdir.
+    fn removed(&self, parent: u64, name: &[u8]) {
+        lock(&self.nodes).names.remove(&(parent, name.to_vec()));
     }
 
     /// The folder of a recorded node.
@@ -513,17 +517,16 @@ impl Tree {
         Ok(self.roots[r.folder].folder)
     }
 
-    /// The policy's attributes of an object in `folder` (set-ID bits
-    /// cleared; write bits cleared in a read-only folder).
-    pub(super) fn attr(&self, node: u64, folder: Folder, fd: &OwnedFd) -> Result<Attr, Errno> {
-        Ok(self.policy(node, folder, &sys::stat(fd.as_fd())?))
+    /// The policy's attributes of an object: the host mode, set-ID and
+    /// write bits too. A chmod can then send set-ID bits back to keep them
+    /// (rev 3.5; the view mounts are nosuid), and a mode-checking kernel
+    /// answers a write in a read-only folder with the mount's EROFS, not
+    /// EACCES (rev 3.6b); the ro mount and the proxy refuse every write.
+    pub(super) fn attr(&self, node: u64, fd: &OwnedFd) -> Result<Attr, Errno> {
+        Ok(self.policy(node, &sys::stat(fd.as_fd())?))
     }
 
-    fn policy(&self, node: u64, folder: Folder, st: &Stat) -> Attr {
-        let mut mode = st.mode & !(libc::S_ISUID | libc::S_ISGID);
-        if folder.read_only {
-            mode &= !0o222;
-        }
+    fn policy(&self, node: u64, st: &Stat) -> Attr {
         Attr {
             node,
             size: st.size,
@@ -531,7 +534,7 @@ impl Tree {
             atime: time(st.atime),
             mtime: time(st.mtime),
             ctime: time(st.ctime),
-            mode,
+            mode: st.mode,
             nlink: st.nlink,
             blksize: st.blksize,
         }

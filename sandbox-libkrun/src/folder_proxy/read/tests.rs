@@ -65,8 +65,12 @@ fn top_has_one_entry_per_folder_and_no_listing() {
     let r0 = entry_of(lookup(&t, TOP, b"0"));
     let r1 = entry_of(lookup(&t, TOP, b"1"));
     assert_eq!((r0.node, r1.node), (2, 3));
-    assert_eq!(r0.mode & 0o222, 0, "a read-only folder shows no write bit");
-    assert_ne!(r1.mode & 0o200, 0);
+    // Each root shows its host mode, a read-only one too (rev 3.6b).
+    use std::os::unix::fs::MetadataExt;
+    for (r, host) in [(r0, &a), (r1, &b)] {
+        let host_mode = std::fs::metadata(host).unwrap().mode();
+        assert_eq!(r.mode, host_mode);
+    }
     for bad in [&b"2"[..], b"00", b"+1", b"a"] {
         assert_eq!(lookup(&t, TOP, bad), Err(libc::ENOENT));
     }

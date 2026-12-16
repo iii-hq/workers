@@ -53,7 +53,11 @@ fn main() -> anyhow::Result<()> {
             std::env::args_os().nth(2).is_none(),
             "unexpected folder-proxy arguments"
         );
-        return Ok(sandbox_libkrun::run_inherited_folder_proxy()?);
+        // 0: the view closed or a revoke drained; 3: a stream fault.
+        match sandbox_libkrun::run_inherited_folder_proxy()? {
+            0 => return Ok(()),
+            code => std::process::exit(code),
+        }
     }
     #[cfg(target_os = "linux")]
     if let Some(code) = sandbox_libkrun::try_fuse_server_early() {

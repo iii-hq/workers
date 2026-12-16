@@ -115,6 +115,8 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     fs::create_dir_all(a.join("x/y/z")).unwrap();
     fs::create_dir(&b).unwrap();
     fs::write(a.join("x/y/z/deep"), b"deep").unwrap();
+    fs::set_permissions(a.join("x/y/z/deep"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(b.join("top"), b"b").unwrap();
     for i in 0..500 {
         fs::write(a.join(format!("f{i:03}-{}", "n".repeat(200))), [i as u8]).unwrap();
@@ -136,7 +138,10 @@ fn read_only_folders_read_list_and_refuse_every_change() {
     assert_eq!(errno(lookup(&v, TOP, "2")), libc::ENOENT);
 
     let root = walk(&v, "0").unwrap();
-    assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o222, 0);
+    // The host modes, write bits too (rev 3.6b); the proxy refuses writes.
+    assert_eq!(lookup(&v, TOP, "0").unwrap().st_mode & 0o7777, 0o755);
+    let (s, _) = v.getattr(CTX, deep, None).unwrap();
+    assert_eq!(s.st_mode & 0o7777, 0o644);
     let w = v.open(CTX, deep, false, libc::O_WRONLY as u32);
     assert_eq!(errno(w), libc::EROFS);
     let t = v.open(CTX, deep, false, (libc::O_RDONLY | libc::O_TRUNC) as u32);
@@ -233,6 +238,32 @@ fn writable_folders_take_every_change_on_the_host() {
     a.st_uid = 1000;
     let chown = v.setattr(CTX, e.inode, a, None, SetattrValid::UID);
     assert_eq!(errno(chown), libc::EPERM);
+    // Adding a set-ID bit is EPERM; the mode stays (rev 3.5).
+    for set_id in [0o4755, 0o2755] {
+        a.st_mode = set_id;
+        let chmod = v.setattr(CTX, e.inode, a, None, SetattrValid::MODE);
+        assert_eq!(errno(chmod), libc::EPERM);
+        assert_eq!(fs::metadata(&host).unwrap().mode() & 0o7777, 0o600);
+    }
+    a.st_mode = 0o755;
+    v.setattr(CTX, e.inode, a, None, SetattrValid::MODE)
+        .unwrap();
+    assert_eq!(fs::metadata(&host).unwrap().mode() & 0o7777, 0o755);
+    // A g+s directory shows the bit; `chmod u+x` keeps it, a clear works.
+    let host_d = d.path().join("d");
+    fs::set_permissions(&host_d, fs::Permissions::from_mode(0o2655)).unwrap();
+    let (s, _) = v.getattr(CTX, dir.inode, None).unwrap();
+    assert_eq!(s.st_mode & 0o7777, 0o2655);
+    a.st_mode = s.st_mode | 0o100;
+    let (s, _) = v
+        .setattr(CTX, dir.inode, a, None, SetattrValid::MODE)
+        .unwrap();
+    assert_eq!(s.st_mode & 0o7777, 0o2755);
+    assert_eq!(fs::metadata(&host_d).unwrap().mode() & 0o7777, 0o2755);
+    a.st_mode = 0o755;
+    v.setattr(CTX, dir.inode, a, None, SetattrValid::MODE)
+        .unwrap();
+    assert_eq!(fs::metadata(&host_d).unwrap().mode() & 0o7777, 0o755);
 
     v.rename(CTX, dir.inode, &c("f"), root, &c("g"), 0).unwrap();
     assert_eq!(
@@ -296,6 +327,27 @@ fn a_revoked_proxy_fails_the_view_with_eio() {
     assert_eq!(errno(lookup(&v, TOP, "0")), libc::EIO);
     // A view dropped after the end does not hang.
     drop(v);
+}
+
+/// Rev 3.5: a reply to no request is the view's own fault. The view sends
+/// ABORT before it closes, and the proxy ends as a fault (exit 3), never as
+/// an orderly close.
+#[test]
+fn a_view_fault_close_sends_abort_and_the_proxy_ends_with_a_fault() {
+    use super::serve::End;
+    use iii_filesystem::tree_proto;
+    let d = tempfile::tempdir().unwrap();
+    let (stream, _manager, served, mut tap) = super::serve::tests::tapped(&[(d.path(), true)]);
+    let v = TreeViewFs::new(stream).unwrap();
+    lookup(&v, TOP, "0").unwrap();
+    // A frame "from the proxy" with an id the view never sent.
+    tree_proto::write_reply(&mut tap, 9_999, Ok(&tree_proto::Reply::Empty)).unwrap();
+    assert_eq!(served.join().unwrap().unwrap(), End::Fault);
+    assert_eq!(errno(lookup(&v, TOP, "0")), libc::EIO);
+    // The view's orderly close (drop) is not a fault.
+    let (stream, _manager, served) = proxy(&[(d.path(), true)]);
+    drop(TreeViewFs::new(stream).unwrap());
+    assert_eq!(served.join().unwrap().unwrap(), End::Closed);
 }
 
 /// R7 rev 3, no caps: a writable folder with 20,000 entries and a path 70

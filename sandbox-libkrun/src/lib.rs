@@ -63,9 +63,10 @@ pub fn try_fuse_server_early() -> Option<i32> {
 }
 
 /// Entry point of the per-run folder proxy exec (`__folder-proxy`) only.
+/// Returns the exit code: 0 for an orderly end, 3 for a stream fault.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub fn run_inherited_folder_proxy() -> std::io::Result<()> {
+pub fn run_inherited_folder_proxy() -> std::io::Result<i32> {
     folder_proxy::run_inherited()
 }
 
