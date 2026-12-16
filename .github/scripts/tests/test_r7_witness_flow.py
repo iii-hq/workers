@@ -646,8 +646,17 @@ class Guest:
         os.rmdir(rw / 'empty')
         self.done('rw-rmdir')
         self.at('rw-setid')
-        os.chmod(rw / 'created.txt', 0o4755 if t == 'setid' else 0o755)  # the product drops the set-ID bits
-        self.done('rw-setid')
+        created = rw / 'created.txt'
+        if t in ('setid-refused', 'setid-refused-changed'):
+            mode = stat.S_IMODE(created.stat().st_mode)  # EPERM: the mode stays
+            if t == 'setid-refused-changed':
+                os.chmod(created, 0o755)
+            self.line(check='rw-setid', setid='refused', mode=mode)
+        else:
+            # Transitional (until workers#2316): done, and the product drops the set-ID bits.
+            os.chmod(created, 0o4755 if t == 'setid' else 0o755)
+            self.line(check='rw-setid', setid={'setid-other': 'kept'}.get(t, 'cleared'),
+                      mode={'setid-bits': 0o4755, 'setid-mode': 0o644, 'setid-bool': True}.get(t, 0o755))
         for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
             self.ok(name)
         self.digest('rw-shared-read', rw / 'shared')
@@ -910,6 +919,23 @@ class Lanes(unittest.TestCase):
                     self.flow(scenario, machine)
                     self.assertEqual(self.steps, steps)
 
+    def test_set_id_is_refused_or_cleared_never_kept(self):
+        # EPERM with the mode unchanged passes; so does, until workers#2316
+        # merges, success with the bits cleared (the default flow).
+        self.flow('tree-rw', 'aarch64', tamper='setid-refused')
+        for tamper, message, step, phase in [
+            ('setid-refused-changed', 'host tree differs from the peer view', 'host-tree', 76),
+            ('setid-bits', 'unexpected peer result', 'rw-setid', 74),
+            ('setid-mode', 'unexpected peer result', 'rw-setid', 74),
+            ('setid-bool', 'unexpected peer result', 'rw-setid', 74),
+            ('setid-other', 'unexpected peer result', 'rw-setid', 74),
+        ]:
+            with self.subTest(tamper=tamper):
+                with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                    self.flow('tree-rw', 'x86_64', tamper=tamper)
+                self.assertEqual(self.steps[-1], step)
+                self.assertEqual(self.phases[-1], phase)
+
     def test_the_moved_file_may_take_one_write_of_the_pattern_at_zero(self):
         for tamper in ('one-write', 'part-write'):
             with self.subTest(tamper=tamper):
@@ -1088,6 +1114,33 @@ class Lanes(unittest.TestCase):
             # does a part of the cgroup tree the verifier cannot read.
             listed(2 ** 22 + 1)
             check('a process of the unit could not be inspected')
+            with self.assertRaises(obs.Check) as caught:
+                w.drained(cg, [str(tree)], None, time.monotonic() + 10)
+            self.assertEqual(caught.exception.note, 'drain pid=4194305 errno=ENOENT ' + ' '.join(
+                f'{k}=unreadable(ENOENT)' for k in ('name', 'state', 'uid', 'nspid', 'ppid', 'cmdline')))
+            # A live process that stays hidden: its pid, errno and facts, the cmdline escaped and bounded.
+            proc = run([sys.executable, '-c', 'import time; time.sleep(30)', 'a b#\\' + 'x' * 400])
+            listed(proc.pid)
+            with patch.object(w, 'hold', side_effect=PermissionError(13, 'x')), \
+                    self.assertRaises(obs.Check) as caught:
+                w.drained(cg, [str(tree)], None, time.monotonic() + 10)
+            self.assertEqual(str(caught.exception), 'a process of the unit could not be inspected')
+            note = caught.exception.note
+            head, _, cmdline = note.partition(' cmdline=')
+            uid = '\\x09'.join([str(os.getuid())] * 4)
+            self.assertRegex(head, rf'^drain pid={proc.pid} errno=EACCES name=[!-"$-~]+ state=[RS]\\x20\((running|sleeping)\) '
+                                   rf'uid={re.escape(uid)} nspid={proc.pid}(\\x09\d+)* ppid={os.getpid()}$')
+            self.assertTrue(cmdline.startswith(w.escape(sys.executable.encode()) + '\\x00-c\\x00import\\x20time;'))
+            self.assertIn('\\x00a\\x20b\\x23\\x5cxxx', cmdline)
+            self.assertLessEqual(len(cmdline), w.CMDLINE)
+            self.assertRegex(note, r'^[!-"$-~]+( [!-"$-~]+)*$')
+            proc.kill()
+            proc.wait()
+            # The cgroup tree: its errno only.
+            with patch.object(w, 'unit_processes', side_effect=PermissionError(13, 'x')), \
+                    self.assertRaises(obs.Check) as caught:
+                w.drained(cg, [str(tree)], None, time.monotonic() + 10)
+            self.assertEqual(caught.exception.note, 'drain cgroup=unreadable(EACCES)')
             listed()
             if os.geteuid() != 0:
                 (cg / 'owner/sub').mkdir()
@@ -1451,8 +1504,10 @@ class PeerFrame(unittest.TestCase):
             'step = RW_RENAME_DIR; need(rename("/data/rw/p/q", "/data/rw/a/q") == 0);',
             'step = RW_UNLINK; need(unlink("/data/rw/file-00") == 0);',
             'step = RW_RMDIR; need(rmdir("/data/rw/empty") == 0);',
-            'step = RW_SETID; need(chmod("/data/rw/created.txt", 04755) == 0);',
-            'need(stat("/data/rw/created.txt", &st) == 0 && (st.st_mode & 07777) == 0755);',
+            'step = RW_SETID; need(stat("/data/rw/created.txt", &st) == 0);\n'
+            '    mode_t was = st.st_mode & 07777; int rc = chmod("/data/rw/created.txt", 04755), e = errno;\n'
+            '    need(stat("/data/rw/created.txt", &st) == 0);\n'
+            '    need(rc == 0 ? (st.st_mode & 07777) == 0755 : rc == -1 && e == EPERM && (st.st_mode & 07777) == was);',
             'step = RW_SYMLINK; fails(symlink("created.txt", "/data/rw/link"), EPERM);',
             'step = RW_LINK; fails(link("/data/rw/created.txt", "/data/rw/hard"), EPERM);',
             'step = RW_MKFIFO; fails(mkfifo("/data/rw/fifo", 0600), EPERM);',

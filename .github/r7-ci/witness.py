@@ -1,4 +1,5 @@
 """Trusted functional verifier: the candidate transports receipts, not verdicts."""
+import errno
 import hashlib
 import json
 import os
@@ -69,6 +70,7 @@ BIG = {'x86_64': 1 << 30, 'aarch64': 256 << 20}  # big.bin: runner disk and time
 LINE = 512  # peer.c's LINE_SIZE
 LIVE = (b'v1', b'v2')  # tree-ro's live.txt before and after the host rewrites it in place
 DRAIN = 5  # seconds for the stopped run's processes to let go of the host files
+CMDLINE = 256  # bytes of an uninspectable process's escaped cmdline in the failure note
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 RW_TREE_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
@@ -353,6 +355,20 @@ class Lines:
             self.named(name)
             raise Check('peer did not read the granted bytes')
 
+    def setid(self, name):
+        """chmod 4755 on an RW file: refused (EPERM) with the mode unchanged, or
+        done with the set-ID bits cleared (0755). The peer checks the errno and
+        the mode before and after; the host checks the mode it reports."""
+        message = self.expect(name, ('setid', 'mode'))
+        mode = message['mode']
+        # Transitional: 'cleared' is today's VM answer. Remove it after
+        # workers#2316 (EPERM on the VM and the jail) merges.
+        if not (type(mode) is int and 0 <= mode <= 0o7777 and not mode & 0o6000 and
+                (message['setid'] == 'refused' or message['setid'] == 'cleared' and mode == 0o755)):
+            self.named(name)
+            raise Check('unexpected peer result')
+        return mode
+
     def tree(self, name, expected):
         """The peer's listing (path -> kind, SHA-256) must equal the host's view."""
         listing = {}
@@ -383,6 +399,7 @@ class Trees:
     def __init__(self, scenario, arch):
         self.scenario, self.stack = scenario, ExitStack()
         self.dirs, self.before, self.content = {}, {}, {}
+        self.setid_mode = None  # created.txt's mode after the peer's chmod 4755 (tree-rw)
         self.env = {'R7_TREE': TREE}
         try:
             self.tree = self.root(TREE)
@@ -546,8 +563,8 @@ class Trees:
 
 def unit_processes(parent, me):
     """Every process of the unit's cgroup tree but the verifier, from the
-    kernel's lists: a process that /proc hides is still listed here. None
-    when a part of the tree cannot be read."""
+    kernel's lists: a process that /proc hides is still listed here. An
+    OSError (or ValueError) when a part of the tree cannot be read."""
     pids, todo = set(), [str(parent)]
     while todo:
         directory = todo.pop()
@@ -558,8 +575,6 @@ def unit_processes(parent, me):
                 pids.update(int(word) for word in f.read().split())
         except FileNotFoundError:
             continue  # Removed while we read: no process in it.
-        except (OSError, ValueError):
-            return None
     pids.discard(me)
     return sorted(pids)
 
@@ -571,17 +586,13 @@ def mount_ns():
 def hold(pid, roots, allowed, mine):
     """How one process still holds a path at or below a root, for each of its
     live threads: 'mount' (another mount namespace, where paths differ),
-    'fd', 'cwd', 'root' or 'map'; 'hidden' when /proc does not show it; else
-    None. Only the exact project's own descriptor (allowed) is the harness's
-    by contract."""
+    'fd', 'cwd', 'root' or 'map'; else None. An OSError when /proc does not
+    show it (or it is gone: the next listing drops it). Only the exact
+    project's own descriptor (allowed) is the harness's by contract."""
     def below(path):
         path = path.removesuffix(' (deleted)')
         return any(path == r or path.startswith(r + '/') for r in roots)
-    try:
-        tasks = os.listdir(f'/proc/{pid}/task')
-    except OSError:
-        return 'hidden'  # Gone (the next listing drops it), or hidden from the verifier.
-    for tid in tasks:
+    for tid in os.listdir(f'/proc/{pid}/task'):
         task = f'/proc/{pid}/task/{tid}'
         try:
             with open(task + '/stat', 'rb') as f:
@@ -607,9 +618,44 @@ def hold(pid, roots, allowed, mine):
                         return 'map'
         except FileNotFoundError:
             continue  # The thread ended while we read.
-        except OSError:
-            return 'hidden'
     return None
+
+
+def escape(raw):
+    """Bytes as one token of printable ASCII: every other byte, space, `#` and
+    the backslash as \\xNN."""
+    return ''.join(chr(b) if 0x21 <= b <= 0x7e and b not in b'#\\' else f'\\x{b:02x}' for b in raw)
+
+
+def unseen(pid, error):
+    """Best-effort facts on a unit process that stayed uninspectable, for the
+    failure summary only (accept.detail); never part of a verdict. A fact
+    that cannot be read is unreadable(<errno>)."""
+    def name(number):
+        return errno.errorcode.get(number, str(number))
+    if pid is None:
+        return f'drain cgroup=unreadable({name(getattr(error, "errno", None) or errno.EINVAL)})'
+    facts = [f'drain pid={pid} errno={name(error.errno)}']
+    try:
+        with open(f'/proc/{pid}/status', 'rb') as f:
+            status = dict(line.partition(b':')[::2] for line in f.read(16384).splitlines())
+        for key in ('Name', 'State', 'Uid', 'NSpid', 'PPid'):
+            value = status.get(key.encode())
+            facts.append(f'{key.lower()}=' + ('absent' if value is None else escape(value.strip())[:64]))
+    except OSError as e:
+        facts += [f'{key}=unreadable({name(e.errno)})' for key in ('name', 'state', 'uid', 'nspid', 'ppid')]
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            text = ''
+            for b in f.read(CMDLINE):
+                part = escape(bytes([b]))
+                if len(text) + len(part) > CMDLINE:
+                    break
+                text += part
+        facts.append(f'cmdline={text or "empty"}')
+    except OSError as e:
+        facts.append(f'cmdline=unreadable({name(e.errno)})')
+    return ' '.join(facts)
 
 
 def drained(parent, roots, allowed, until):
@@ -622,14 +668,24 @@ def drained(parent, roots, allowed, until):
     mine = mount_ns()
     end = min(until, time.monotonic() + DRAIN)
     while True:
-        pids = unit_processes(parent, os.getpid())
-        found = ['hidden'] if pids is None else [k for pid in pids if (k := hold(pid, roots, allowed, mine))]
+        found = []  # (kind, pid, error)
+        try:
+            pids = unit_processes(parent, os.getpid())
+        except (OSError, ValueError) as e:
+            found.append(('hidden', None, e))
+            pids = []
+        for pid in pids:
+            try:
+                if kind := hold(pid, roots, allowed, mine):
+                    found.append((kind, pid, None))
+            except OSError as e:
+                found.append(('hidden', pid, e))
         if not found:
             return
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
-    kind = found[0]
+    kind, pid, error = found[0]
     if kind == 'mount':
         raise Check('a process runs in another mount namespace after stop')
     if kind == 'fd':
@@ -640,7 +696,12 @@ def drained(parent, roots, allowed, until):
         raise Check('a process has its root in a host folder after stop')
     if kind == 'map':
         raise Check('a process maps a host file after stop')
-    raise Check('a process of the unit could not be inspected')
+    failure = Check('a process of the unit could not be inspected')
+    try:
+        failure.note = unseen(pid, error)  # Why, for accept.detail only; the run still fails.
+    except Exception:
+        pass
+    raise failure
 
 
 def tree_ro(peer, trees, step):
@@ -675,8 +736,10 @@ def rw_expected(trees, seed):
 
 def tree_rw(peer, trees, seed, step):
     for name in ('rw-create', 'rw-mkdir', 'rw-write', 'rw-fsync', 'rw-truncate', 'rw-rename-file', 'rw-rename-dir',
-                 'rw-unlink', 'rw-rmdir', 'rw-setid', 'rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved',
-                 'rw-shared-write'):
+                 'rw-unlink', 'rw-rmdir'):
+        peer.ok(name)
+    trees.setid_mode = peer.setid('rw-setid')
+    for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
         peer.ok(name)
     peer.digest('rw-shared-read', sha(trees.content[(trees.outside, 'victim')]))
     peer.ok('move-open')
@@ -692,7 +755,7 @@ def tree_rw(peer, trees, seed, step):
 def tree_rw_after(trees, seed, expected, step):
     host = trees.after('rw')
     clean(host)
-    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == 0o755,
+    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == trees.setid_mode,
             'host tree differs from the peer view')
     # Outside: the victim, and the moved folder with at most ONE write of
     # 1 MiB or less into f after the move (the peer's one attempt, at 0).

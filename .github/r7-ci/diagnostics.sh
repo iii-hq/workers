@@ -99,14 +99,21 @@ r7_accept_steps=(
 # its phase equals the unit status; otherwise `unavailable`, never the bytes.
 # A diagnostic, not evidence. execute.py is not dumpable, so the same-UID
 # candidate cannot open its fd 3 through /proc; this check is the second guard.
+# A second line, the drain check's facts on a process it could not inspect
+# (`drain pid=... cmdline=...`, escaped by witness.py, no `#`), is printed
+# after the record only when the record is printed.
 # usage: r7_accept_detail <file> <unit status>
 r7_accept_detail() {
-  local LC_ALL=C record='' size
+  local LC_ALL=C record='' note='' size
   local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) step=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
+  local note_re='^drain( [a-z]+=[!-~]+){1,8}$'
   if [[ -f $1 && ! -L $1 ]]; then
     size=$(stat -c %s -- "$1")
-    if (( size > 0 && size <= 160 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 ]]; then
-      record=$(< "$1")
+    if (( size > 0 && size <= 930 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 && $(wc -l < "$1") -le 2 ]]; then
+      { IFS= read -r record; IFS= read -r note; } < "$1" || true
+      (( ${#record} <= 160 )) || record=''
+      # A second line that is not a note makes the whole file unavailable.
+      [[ -z $note || ( ${#note} -le 768 && $note =~ $note_re && $note != *'#'* ) ]] || record=''
     fi
   fi
   local phase='' check='' step='' known=no named=no item
@@ -121,6 +128,7 @@ r7_accept_detail() {
   done
   if [[ $known == yes && $named == yes && $phase == "$2" ]]; then
     printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
+    [[ -z $note ]] || printf 'R7 accept note (unit process facts, not evidence): %s\n' "$note"
   else
     printf 'R7 accept detail: unavailable\n'
   fi
