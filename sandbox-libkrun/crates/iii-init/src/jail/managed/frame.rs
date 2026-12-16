@@ -4,16 +4,16 @@ use std::io::{self, Read, Write};
 
 pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
-// Refused by the launcher since `FOLDERS_V2` and `EXACT_V3`. Kept only for
-// the host's old one-folder and one-stage-per-file words: remove when the
-// host sends `view_args`.
+// Refused by the launcher, as are `folders-v2` and `exact-files-v3`. Kept
+// only for the host's old words: remove when the host sends `view_args`.
 pub const FILTERED: &str = "filtered-read-v1";
 pub const EXACT: &str = "exact-files-v2";
-// The view tail is zero, one or two words, in this order: `folders-v2:<K>`
-// (1 to MAX_FOLDERS) for the one folders stage, then
-// `exact-files-v3:<modes>` (1 to MAX_EXACT_FILES) for the one files stage.
-pub const FOLDERS_V2: &str = "folders-v2";
-pub const EXACT_V3: &str = "exact-files-v3";
+// The view tail is zero, one or two words, in this order: `folders-v3:<K>`
+// for the one folders stage, then `exact-files-v4:<N>` for the one files
+// stage. Counts only, each at least 1 and with no cap: every entry's mode
+// travels in the gate plan.
+pub const FOLDERS_V3: &str = "folders-v3";
+pub const EXACT_V4: &str = "exact-files-v4";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
@@ -111,7 +111,8 @@ impl Work {
     }
 }
 
-/// The `<modes>` of `EXACT` (and of the files view argv): `true` is read-only.
+/// The `<modes>` of the old `EXACT` word: `true` is read-only. Remove with
+/// `EXACT`.
 pub fn exact_modes(read_only: &[bool]) -> String {
     let words: Vec<_> = read_only
         .iter()
@@ -120,30 +121,15 @@ pub fn exact_modes(read_only: &[bool]) -> String {
     words.join(",")
 }
 
-/// Strict: 1 to `MAX_EXACT_FILES` items, each `ro` or `rw`; nothing else.
-pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
-    let read_only = modes
-        .split(',')
-        .map(|word| match word {
-            "ro" => Some(true),
-            "rw" => Some(false),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (1..=iii_supervisor::sealed_gate::MAX_EXACT_FILES)
-        .contains(&read_only.len())
-        .then_some(read_only)
-}
-
-/// The launcher's view tail for `folders` read-only folders and exact files
-/// of modes `read_only` (`true` is read-only), in the frozen order.
-pub fn view_args(folders: usize, read_only: &[bool]) -> Vec<String> {
+/// The launcher's view tail for `folders` folders and `files` exact files,
+/// in the frozen order.
+pub fn view_args(folders: usize, files: usize) -> Vec<String> {
     let mut args = Vec::new();
     if folders > 0 {
-        args.push(format!("{FOLDERS_V2}:{folders}"));
+        args.push(format!("{FOLDERS_V3}:{folders}"));
     }
-    if !read_only.is_empty() {
-        args.push(format!("{EXACT_V3}:{}", exact_modes(read_only)));
+    if files > 0 {
+        args.push(format!("{EXACT_V4}:{files}"));
     }
     args
 }
@@ -182,32 +168,14 @@ mod tests {
     use super::*;
     #[test]
     fn the_view_tail_lists_folders_then_files() {
-        assert!(view_args(0, &[]).is_empty());
-        assert_eq!(view_args(2, &[]), ["folders-v2:2"]);
-        assert_eq!(view_args(0, &[true, false]), ["exact-files-v3:ro,rw"]);
+        assert!(view_args(0, 0).is_empty());
+        assert_eq!(view_args(2, 0), ["folders-v3:2"]);
+        assert_eq!(view_args(0, 2), ["exact-files-v4:2"]);
         assert_eq!(
-            view_args(32, &[false]),
-            ["folders-v2:32", "exact-files-v3:rw"]
+            view_args(300, 50_000),
+            ["folders-v3:300", "exact-files-v4:50000"]
         );
-    }
-    #[test]
-    fn exact_modes_are_one_strict_word_per_slot() {
-        for modes in [
-            vec![true],
-            vec![false],
-            vec![true, false, true],
-            vec![false; 1024],
-        ] {
-            let text = exact_modes(&modes);
-            assert_eq!(parse_exact_modes(&text), Some(modes));
-        }
         assert_eq!(exact_modes(&[true, false]), "ro,rw");
-        let many = vec!["ro"; 1025].join(",");
-        for bad in [
-            "", ",", "ro,", ",ro", "ro,,rw", "RO", "r", "rwx", "ro rw", " ro", "1", &many,
-        ] {
-            assert_eq!(parse_exact_modes(bad), None, "{bad:?}");
-        }
     }
     #[test]
     fn mock_pid1_receives_work_only_after_isolation_and_waits_for_release() {

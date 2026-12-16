@@ -123,17 +123,16 @@ struct Slot {
     under: File,
     root: File,
     path: PathBuf,
-    read_only: bool,
 }
-/// One stage of a `View`: its directory, FUSE source and superblock mode.
-fn plan(view: &View) -> Vec<(&'static str, &'static str, bool)> {
+/// The stages of a `View`: directory and FUSE source. No stage is
+/// read-only: each bind has its own entry's mode.
+fn plan(view: &View) -> Vec<(&'static str, &'static str)> {
     let mut stages = Vec::new();
     if view.folders > 0 {
-        stages.push((FOLDERS_TAG, "iii-folders", true));
+        stages.push((FOLDERS_TAG, "iii-folders"));
     }
-    if !view.files.is_empty() {
-        // The superblock is read-only iff every file is; each bind has its own.
-        stages.push((FILES_TAG, "iii-files", view.files.iter().all(|&ro| ro)));
+    if view.files > 0 {
+        stages.push((FILES_TAG, "iii-files"));
     }
     stages
 }
@@ -178,7 +177,7 @@ impl Stage {
         // Every device first, folders then files: a root's attributes wait
         // for its server, which starts with every device in hand.
         let mut mounted = Vec::with_capacity(stages.len());
-        for (name, source, read_only) in stages {
+        for (name, source) in stages {
             let path = dir.join(name);
             at(
                 format_args!("{name} stage directory"),
@@ -201,7 +200,7 @@ impl Stage {
                 "fd={},rootmode=40555,user_id=0,group_id=0,default_permissions",
                 device.as_raw_fd()
             );
-            mount(source, &path, Some("fuse"), flags(read_only), Some(&opts)).map_err(|e| {
+            mount(source, &path, Some("fuse"), flags(false), Some(&opts)).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!("private user namespace FUSE mount: {e}"),
@@ -212,16 +211,13 @@ impl Stage {
                 sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd()),
             )?;
             drop(device); // helper loss must disconnect kernel requests
-            mounted.push((name, path, under, read_only));
+            mounted.push((name, path, under));
         }
         let slots = mounted
             .into_iter()
-            .map(|(name, path, under, read_only)| {
+            .map(|(name, path, under)| {
                 let root = at(format_args!("{name} stage root open"), pin(&path))?;
-                at(
-                    format_args!("{name} stage root"),
-                    verify_root(&root, read_only),
-                )?;
+                at(format_args!("{name} stage root"), verify_root(&root, false))?;
                 if at(format_args!("{name} stage mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct stage mount"));
                 }
@@ -230,7 +226,6 @@ impl Stage {
                     under,
                     root,
                     path,
-                    read_only,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -277,7 +272,7 @@ impl Stage {
             )?;
             at(
                 format_args!("guest {name} stage root"),
-                verify_root(&root, s.read_only),
+                verify_root(&root, false),
             )?;
             if mnt(&root)? == mnt(&s.root)? {
                 return Err(unsupported("stage mount was not cloned privately"));
@@ -362,11 +357,11 @@ pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path, read_only: bool) -> io::
     }
     Ok(())
 }
-/// A folder: the target shows the entry's directory on a new, restricted,
-/// read-only FUSE mount.
-pub(super) fn verify_bind(source: &File, dst: &Path) -> io::Result<()> {
+/// A folder: the target shows the entry's directory on a new FUSE mount
+/// with every restriction of its mode.
+pub(super) fn verify_bind(source: &File, dst: &Path, read_only: bool) -> io::Result<()> {
     let actual = pin(dst)?;
-    verify_root(&actual, true)?;
+    verify_root(&actual, read_only)?;
     if identity(source)? != identity(&actual)? || mnt(source)? == mnt(&actual)? {
         return Err(unsupported("wrong folder bind identity"));
     }
@@ -450,24 +445,15 @@ mod tests {
         assert!(verify_root(&local, false).is_err());
     }
     #[test]
-    fn one_stage_per_kind_folders_first_read_only_iff_every_entry_is() {
-        let view = |folders, files: &[bool]| View {
-            folders,
-            files: files.to_vec(),
-        };
-        assert!(plan(&view(0, &[])).is_empty());
-        assert_eq!(plan(&view(32, &[])), [(FOLDERS_TAG, "iii-folders", true)]);
+    fn one_writable_stage_per_kind_folders_first() {
+        let view = |folders, files| View { folders, files };
+        assert!(plan(&view(0, 0)).is_empty());
+        assert_eq!(plan(&view(300, 0)), [(FOLDERS_TAG, "iii-folders")]);
         assert_eq!(
-            plan(&view(2, &[true, false])),
-            [
-                (FOLDERS_TAG, "iii-folders", true),
-                (FILES_TAG, "iii-files", false)
-            ]
+            plan(&view(2, 2)),
+            [(FOLDERS_TAG, "iii-folders"), (FILES_TAG, "iii-files")]
         );
-        assert_eq!(
-            plan(&view(0, &[true; 1024])),
-            [(FILES_TAG, "iii-files", true)]
-        );
+        assert_eq!(plan(&view(0, 50_000)), [(FILES_TAG, "iii-files")]);
     }
     #[test]
     fn a_stage_or_bind_has_exactly_its_slots_mode() {
