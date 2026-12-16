@@ -680,26 +680,41 @@ next message.
 No conversation asks for `/login`. When a turn ends on one of Claude Code's
 sign-in errors ("Not logged in", "Invalid API key", a revoked OAuth token,
 any `authentication_failed`, a 401 "Invalid bearer token", "Please run
-/login") and was not stopped, the worker asks `tmux::accounts::list` anew
-(never a cached token, for at most 3 seconds) where the conversation's
-account keeps its sign-in now: a pinned account's folder, or `~/.claude`
-when it is the global one; the global account's `~/.claude` for a
-conversation that follows it. Signed in there, Claude Code restarts there
-(moved first, as any move, when that is another folder; a session still at
-work is waited for up to 10 seconds, never stopped) and the same turn runs
-again, as `harness::retry` runs one, behind one notice in the Chat. This
-covers a sign-in that moved with a switch of the global account and a token
-swapped under a running Claude Code. Once per turn: a second sign-in error,
-or an account with no sign-in there, fails the turn (`llm.generation_failed`,
+/login"), or Claude Code did not even start on one (`claude --bg` answered
+"Not logged in · Please run /login"), and the turn was not stopped, the
+worker asks `tmux::accounts::list` anew (never a cached token, for at most
+3 seconds) where the conversation's account keeps its sign-in now: a pinned
+account's folder, or `~/.claude` when it is the global one; the global
+account's `~/.claude` for a conversation that follows it. Signed in there,
+Claude Code restarts there (moved first, as any move, when that is another
+folder) and the same turn runs again, as `harness::retry` runs one, behind
+one notice in the Chat. This covers a sign-in that moved with a switch of
+the global account and a token swapped under a running Claude Code.
+Nothing is ever typed into the Claude Code that refused the sign-in: the
+worker waits up to 10 seconds for its daemon to list the session idle, and
+one that only waits on a dialog or a prompt (`waitingFor`) restarts all the
+same. One still at work after that (a running sub-agent, a turn of its own)
+is never cut: the turn fails, retryable, saying so ("…could not restart on
+the account's sign-in yet: retry this conversation once it finishes.").
+A Stop meanwhile ends the turn cancelled; a new message meanwhile ends it
+failed ("…a new message came before this turn ran again: the new message
+runs instead.") and runs. Once per turn: a second sign-in error, or an
+account with no sign-in there, fails the turn (`llm.generation_failed`,
 retryable) saying where to sign the account in: "The Claude Code account
 Work is signed out. Sign it in from Claude Code accounts in the iii app or
 the ADE, then retry this conversation." (the global account's words say it
-is the global one; with tmux not answering, that the accounts couldn't be
-checked). Claude Code's own words never reach the Chat, the harness or an
-agent: not the turn's report or row, a notice, a command's output, or an
-`Agent` sub-agent's result. An iii agent's sub-agent gets the same; the
-agent retries it, once its account is signed in, with a `harness::spawn`
-into the same `session_id`.
+is the global one, "The global Claude Code account (default) is signed
+out…", an account named "Claude Code" going by its id; with tmux not
+answering, or not running on the engine, that the accounts couldn't be
+checked and why). Claude Code's own words never reach the Chat, the harness
+or an agent: not the turn's report or row, and, where they appear in Claude
+Code's own phrasing (a "/login" suggestion, "Not logged in ·", "Invalid API
+key ·", "OAuth token revoked ·"), not a notice, a command's output, a wake
+or any text of an `Agent` sub-agent's result. Other text that names a
+sign-in ("gh: not logged in (HTTP 500)" from a background task) stays as
+it is. An iii agent's sub-agent gets the same; the agent retries it, once
+its account is signed in, with a `harness::spawn` into the same
+`session_id`.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
@@ -790,16 +805,16 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `not configured: sign in with Claude Code …` | no vault credential and no local `claude` credential (`~/.claude/.credentials.json`, or the Keychain on macOS) | run the `oauth-claude-code` sign-in, or `claude` (login) |
+| `not configured: sign a Claude Code account in …` | no tmux worker holding the accounts, no vault credential and no local Claude Code credential (`~/.claude/.credentials.json`, or the Keychain on macOS) | run the tmux worker and sign an account in from Claude Code accounts in the iii app or the ADE, or run the `oauth-claude-code` sign-in |
 | local fallback is used on each request | `auth-credentials` vault not running | start the vault for shared/refreshing credentials, or keep relying on the local `claude` credential fallback |
 | `requires a Claude Pro/Max OAuth login … API keys belong on provider-anthropic` | credential is an API key | this provider is OAuth-only; use `provider-anthropic` for keys |
-| `Your Claude Code sign-in has expired …` | the local `claude` token expired and no refresh worker is registered | run `claude` once to refresh it, or register the `oauth-claude-code` refresh flow |
+| `Your Claude Code sign-in has expired …` | the sign-in read without the tmux worker (the vault, or `~/.claude`) expired and no refresh worker is registered | sign the account in again from Claude Code accounts in the iii app or the ADE (they need the tmux worker on this engine), or register the `oauth-claude-code` refresh flow |
 | `The Claude Code account "…" is not signed in …` / `… has expired and could not be renewed …` | the tmux worker holds the accounts and that one has no usable sign-in | sign in to that account again from Claude Code accounts in the iii app or the ADE |
 | `The Claude Code account "…" is busy renewing its sign-in …` | tmux was renewing that account's token | nothing: the router retries; send again if it gave up |
 | `This Claude Code account has reached its usage limit.` | the account's five-hour or weekly subscription limit (`error_details.usage_limit`) | wait for `resets_at_ms`, or switch the turn to another account |
 | `The Claude Code accounts could not be read (the tmux worker that holds the account "…" is not running) …` | a turn pinned to an account, with the tmux worker stopped (or its function list unreadable) | start the tmux worker; the router retries meanwhile |
 | the vault is never consulted | the tmux worker registers `tmux::accounts::credential`, so it holds the accounts | expected while the tmux worker runs; without it the provider is back on the vault / `~/.claude` path within 30 s |
-| `Claude Code rejected the current sign-in …` | Anthropic answered 401: the token was revoked, replaced, or is corrupted | run `claude` and `/login` again |
+| `Claude Code rejected the current sign-in …` | Anthropic answered 401 on the sign-in read without the tmux worker: the token was revoked, replaced, or is corrupted | sign the account in again from Claude Code accounts in the iii app or the ADE (they need the tmux worker on this engine) |
 | `Anthropic refused this request for the current Claude Code sign-in …` | Anthropic answered 403: the token is valid but not allowed this request | signing in again does not help; check the reason in parentheses, such as the plan's access to the model |
 | catalog shows only the curated fallback models | `GET /v1/models` refused the OAuth bearer (403), or returned nothing | expected — streaming still works, and the live list returns once the endpoint accepts the token |
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |

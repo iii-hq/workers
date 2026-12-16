@@ -292,6 +292,30 @@ pub fn sign_in_error(text: &str) -> Option<SignInError> {
         .then_some(SignInError::Refused)
 }
 
+/// Claude Code's own sign-in phrasing, lowercase: its "/login" suggestion,
+/// and the forms it shows its sign-in errors in ("Not logged in · Please run
+/// /login"). Other text that names a sign-in ("gh: not logged in (HTTP
+/// 500)" from a background task) is not Claude Code's.
+const CLAUDE_CODES_PHRASING: [&str; 5] = [
+    "run /login",
+    "not logged in ·",
+    "invalid api key ·",
+    "oauth token revoked ·",
+    "oauth token has been revoked ·",
+];
+
+/// Whether `text` carries Claude Code's own sign-in phrasing
+/// (`CLAUDE_CODES_PHRASING`): what is rewritten in notices, a command's
+/// output, a wake, a start that failed or a sub-agent's result. A turn's
+/// error entry from Claude Code (`isApiErrorMessage`) is read by
+/// [`sign_in_error`] instead.
+pub fn says_claude_codes_sign_in(text: &str) -> bool {
+    let text = text.to_lowercase();
+    CLAUDE_CODES_PHRASING
+        .iter()
+        .any(|words| text.contains(words))
+}
+
 /// A turn's end when the account `label` is signed out everywhere.
 pub fn signed_out(label: &str) -> String {
     format!(
@@ -335,16 +359,36 @@ pub fn refused_signed_in(label: &str) -> String {
     )
 }
 
+/// A turn's end when Claude Code, which refused the sign-in, still worked
+/// (a running sub-agent, a turn of its own) when the turn would run again:
+/// it is never cut, and nothing is typed into the process that refused it.
+pub fn restart_held(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label} and is still at work in the background, so it could not restart on the account's sign-in yet: retry this conversation once it finishes."
+    )
+}
+
+/// A turn's end when a new message came while it waited to run again after
+/// a sign-in error (`label`: the account, when known by then).
+pub fn replaced_before_running_again(label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!(
+            "Claude Code refused its sign-in on the Claude Code account {label}, and a new message came before this turn ran again: the new message runs instead."
+        ),
+        None => "Claude Code refused its sign-in, and a new message came before this turn ran again: the new message runs instead.".to_string(),
+    }
+}
+
 /// What stands in for Claude Code's sign-in words where no conversation is
 /// asked about (a notice, a command's output, a sub-agent's result).
 pub const SIGN_IN_REFUSED: &str = "Claude Code's sign-in was refused. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which show their state.";
 
-/// `text`, or [`SIGN_IN_REFUSED`] when it carries Claude Code's sign-in
-/// words.
+/// `text`, or [`SIGN_IN_REFUSED`] when it carries Claude Code's own sign-in
+/// phrasing ([`says_claude_codes_sign_in`]).
 pub fn without_sign_in_words(text: &str) -> std::borrow::Cow<'_, str> {
-    match sign_in_error(text) {
-        Some(_) => std::borrow::Cow::Borrowed(SIGN_IN_REFUSED),
-        None => std::borrow::Cow::Borrowed(text),
+    match says_claude_codes_sign_in(text) {
+        true => std::borrow::Cow::Borrowed(SIGN_IN_REFUSED),
+        false => std::borrow::Cow::Borrowed(text),
     }
 }
 
@@ -816,6 +860,10 @@ mod tests {
             refused_signed_in("Personal"),
             running_again("Personal", true),
             running_again("Personal", false),
+            restart_held("Personal"),
+            replaced_before_running_again(Some("Personal")),
+            replaced_before_running_again(None),
+            accounts_unchecked(crate::accounts::NO_TMUX),
             SIGN_IN_REFUSED.to_string(),
             AccountError::NotSignedIn("work".into()).message(),
             AccountError::NotSignedIn(crate::accounts::GLOBAL.into()).message(),
@@ -830,6 +878,34 @@ mod tests {
             SIGN_IN_REFUSED
         );
         assert_eq!(without_sign_in_words("Compacted."), "Compacted.");
+    }
+
+    // Prevents: text that only names a sign-in (a background task's `gh`,
+    // a route) taken for Claude Code's own words where they are rewritten:
+    // a notice, a command's output, a wake, a start, a sub-agent's result.
+    #[test]
+    fn only_claude_codes_own_phrasing_is_rewritten() {
+        for text in [
+            NOT_LOGGED_IN,
+            "Invalid API key · Please run /login",
+            "OAuth token revoked · Please run /login",
+            "Login expired · Please run /login",
+            "claude --bg did not start a session (failed): Not logged in · Please run /login",
+            "Not logged in · run claude to sign in",
+        ] {
+            assert!(says_claude_codes_sign_in(text), "{text}");
+            assert_eq!(without_sign_in_words(text), SIGN_IN_REFUSED, "{text}");
+        }
+        for text in [
+            "gh: not logged in (HTTP 500)",
+            "Error: not logged in to the registry",
+            "GET /login returned 500",
+            "Invalid API key for the weather service",
+            "authentication_error from the database",
+        ] {
+            assert!(!says_claude_codes_sign_in(text), "{text}");
+            assert_eq!(without_sign_in_words(text), text, "{text}");
+        }
     }
 
     /// tmux's accounts for the sign-in checks: Personal and Work, each with
@@ -1088,20 +1164,20 @@ mod tests {
                 [],
                 "delegated {delegated}: the turn goes on"
             );
-            assert_eq!(
-                crate::cli::worker::tests_support::notices(&w),
-                [running_again("Personal", true)]
-            );
-            let (failure, restart, turn) = w
-                .with("c1", |s| {
-                    (s.failure.clone(), s.sign_in_restart, s.turn.clone())
-                })
+            let (failure, turn) = w
+                .with("c1", |s| (s.failure.clone(), s.turn.clone()))
                 .unwrap();
             assert_eq!(failure, None);
-            assert!(restart, "the next start restarts Claude Code");
             let turn = turn.expect("the same turn runs");
             assert_eq!(turn.id, "t1");
-            assert!(turn.sign_in_retried && !turn.prompt_seen && !turn.untyped);
+            assert!(turn.sign_in_retried && turn.recovering);
+            assert!(!turn.prompt_seen && !turn.untyped);
+            assert_eq!(turn.sign_in_label.as_deref(), Some("Personal"));
+            // Said once Claude Code restarts (no Claude Code ran here).
+            eventually("the notice", || {
+                crate::cli::worker::tests_support::notices(&w) == [running_again("Personal", true)]
+            })
+            .await;
             assert!(!sends_into_a_session(&everything_written(&w)));
         }
     }
@@ -1204,19 +1280,18 @@ mod tests {
         assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 0);
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
 
-        // Stopping, then ended by Claude Code's own end: not run again.
+        // Stopping, then ended by Claude Code's own end on its sign-in
+        // error: cancelled, not run again, tmux not asked.
         running(&w, ("work", "global"), None);
         w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
         record_calls(&w);
         w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
         w.end_turn("c1", "completed", json!({}), false).await;
-        let report = calls(&w)
-            .into_iter()
-            .find(|(f, _)| f == "harness::turn::report")
-            .map(|(_, p)| p)
-            .unwrap();
-        assert_eq!(report["status"], "failed");
-        assert_eq!(report["reason"], refused_signed_in("Work"));
+        assert_eq!(
+            crate::cli::worker::tests_support::turn_reports(&w),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 0);
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
     }
 
@@ -1256,12 +1331,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (w, _) = sign_in_worker(root.path(), listing_of(Some("work"), &["work"]));
         running(&w, ("work", "global"), None);
-        w.with("c1", |s| s.turn.as_mut().unwrap().sign_in_retried = true);
         record_calls(&w);
+        // A failed end that quotes Claude Code (a dialog it showed, not its
+        // start, not its error entry): not run again, its words replaced.
         w.end_turn(
             "c1",
             "failed",
-            json!({ "reason": "Could not start Claude Code: Not logged in · Please run /login", "error_kind": "agent_exited" }),
+            json!({ "reason": "Claude Code showed: Invalid API key · Please run /login", "error_kind": "agent_exited" }),
             false,
         )
         .await;
@@ -1270,13 +1346,17 @@ mod tests {
             .find(|(f, _)| f == "harness::turn::report")
             .map(|(_, p)| p)
             .unwrap();
-        assert_eq!(report["reason"], refused_again("Work"));
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["reason"], refused_signed_in("Work"));
         assert_eq!(report["error_kind"], "agent_exited");
+        assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
 
-        // Notices, command output (a line, a block), a wake's notice.
+        // Notices, command output (a line, a block), next to text that only
+        // names a sign-in (a background task's `gh`), which stays.
         running(&w, ("work", "global"), None);
         record_calls(&w);
         w.notice("c1", "Not logged in · Please run /login").await;
+        w.notice("c1", "gh: not logged in (HTTP 500)").await;
         w.command_output("c1", "Invalid API key · Please run /login", false)
             .await;
         w.command_output(
@@ -1285,11 +1365,14 @@ mod tests {
             true,
         )
         .await;
-        // A sub-agent of Claude Code's that failed on its sign-in, and a
-        // tool's own error that only names a route.
+        // Sub-agents of Claude Code's that met the sign-in error, failed or
+        // not, in any of their texts; a tool's own error that only names a
+        // route, and a sub-agent's reply about users who are not logged in.
         w.with("c1", |s| {
             s.calls.insert("call_a".into(), "claude-code::Agent".into());
             s.calls.insert("call_b".into(), "claude-code::Bash".into());
+            s.calls.insert("call_c".into(), "claude-code::Task".into());
+            s.calls.insert("call_d".into(), "claude-code::Agent".into());
         });
         w.on_tool_results(
             "c1",
@@ -1298,29 +1381,37 @@ mod tests {
                   "content": [{ "type": "text", "text": "Agent terminated early due to an API error: Not logged in · Please run /login (error type authentication_failed)" }] },
                 { "type": "tool_result", "tool_use_id": "call_b", "is_error": true,
                   "content": "curl: GET /login returned 500" },
+                { "type": "tool_result", "tool_use_id": "call_c",
+                  "content": [{ "type": "text", "text": "Checked the page." },
+                              { "type": "text", "text": "Login expired · Please run /login" }] },
+                { "type": "tool_result", "tool_use_id": "call_d",
+                  "content": [{ "type": "text", "text": "Users who are not logged in now go to /login." }] },
             ]),
         )
         .await;
         let written = everything_written(&w);
         assert!(!written.contains("Please run /login"), "{written}");
-        assert!(
-            !written.to_lowercase().contains("not logged in"),
-            "{written}"
-        );
+        assert!(!written.contains("Not logged in ·"), "{written}");
         assert_eq!(
             crate::cli::worker::tests_support::notices(&w),
-            [SIGN_IN_REFUSED, SIGN_IN_REFUSED]
+            [
+                SIGN_IN_REFUSED,
+                "gh: not logged in (HTTP 500)",
+                SIGN_IN_REFUSED
+            ]
         );
         let results: Vec<Value> = calls(&w)
             .into_iter()
             .filter(|(f, p)| f == "session::append" && p["message"]["role"] == "function_result")
-            .map(|(_, p)| p["message"]["content"][0]["text"].clone())
+            .map(|(_, p)| p["message"]["content"].clone())
             .collect();
         assert_eq!(
             results,
             [
-                json!(SIGN_IN_REFUSED),
-                json!("curl: GET /login returned 500")
+                json!([{ "type": "text", "text": SIGN_IN_REFUSED }]),
+                json!([{ "type": "text", "text": "curl: GET /login returned 500" }]),
+                json!([{ "type": "text", "text": format!("Checked the page.\n{SIGN_IN_REFUSED}") }]),
+                json!([{ "type": "text", "text": "Users who are not logged in now go to /login." }]),
             ]
         );
     }
@@ -1337,8 +1428,19 @@ mod tests {
             r#"PATH=/usr/bin:/bin
 OUT='{}'
 case "$1" in
-  --bg) printf '%s\n' "$*" >> "$OUT/starts"; echo 'backgrounded · fake1234' ;;
-  agents) echo '[{{"id":"fake1234","pid":7,"kind":"background","sessionId":"0b1c2d3e-0000-4000-8000-000000000000","status":"idle"}}]' ;;
+  --bg)
+    printf '%s\n' "$*" >> "$OUT/starts"
+    left=$(cat "$OUT/fail_start" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then
+      echo $((left - 1)) > "$OUT/fail_start"
+      echo 'Not logged in · Please run /login'
+      exit 1
+    fi
+    echo 'backgrounded · fake1234' ;;
+  agents)
+    status=$(cat "$OUT/status" 2>/dev/null || echo idle)
+    waiting=$(cat "$OUT/waiting" 2>/dev/null || true)
+    echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]" ;;
   attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
 esac
 "#,
@@ -1470,6 +1572,243 @@ esac
         tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
         assert_eq!(read(&starts).lines().count(), 3);
         assert!(!sends_into_a_session(&everything_written(&w)));
+    }
+
+    /// A worker whose `claude` is [`fake_claude`], with `work` the global
+    /// account, signed in; its conversations run in `root/work`.
+    struct Live {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        w: Arc<Worker>,
+    }
+
+    impl Live {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("work")).unwrap();
+            fake_claude(&root);
+            let (w, _) = sign_in_worker(&root, listing_of(Some("work"), &["personal", "work"]));
+            record_calls(&w);
+            Self { _dir: dir, root, w }
+        }
+
+        /// The harness's turn `turn_id` of conversation `session`.
+        fn turn(&self, session: &str, turn_id: &str, text: &str) -> Value {
+            json!({
+                "session_id": session, "turn_id": turn_id, "harness": "claude-code",
+                "cwd": self.root.join("work").to_string_lossy(),
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+                "user_entry_id": format!("e_{turn_id}"),
+                "account": { "id": "work", "source": "global" },
+            })
+        }
+
+        /// What the fake Claude Code says next: `file` under `out`.
+        fn set(&self, file: &str, content: &str) {
+            std::fs::write(self.root.join("out").join(file), content).unwrap();
+        }
+
+        fn starts(&self) -> usize {
+            read(&self.root.join("out/starts")).lines().count()
+        }
+
+        fn typed(&self) -> String {
+            read(&self.root.join("out/typed"))
+        }
+
+        fn reports(&self) -> Vec<(String, String)> {
+            crate::cli::worker::tests_support::turn_reports(&self.w)
+        }
+
+        /// The end `turn_id` was reported with.
+        fn report(&self, turn_id: &str) -> Value {
+            calls(&self.w)
+                .into_iter()
+                .find(|(f, p)| f == "harness::turn::report" && p["turn_id"] == turn_id)
+                .map(|(_, p)| p)
+                .unwrap()
+        }
+
+        /// Turn `t1` of `c1`, its message typed into a running Claude Code,
+        /// which refuses the sign-in and ends the turn.
+        async fn refused(&self, text: &str) {
+            assert_eq!(
+                self.w.on_turn(self.turn("c1", "t1", text)).await,
+                json!({ "accepted": true })
+            );
+            eventually("the message is typed", || self.typed() == pasted(text)).await;
+            self.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        }
+    }
+
+    // Prevents: a turn whose Claude Code did not even start on its sign-in
+    // ("Not logged in" from `claude --bg`) failing at once, and one whose
+    // start keeps failing so running again for ever. The person's message
+    // is typed once, into the Claude Code that started on the second try.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_refused_its_sign_in_runs_the_turn_again_once() {
+        let live = Live::new();
+        live.set("fail_start", "1");
+        assert_eq!(
+            live.w
+                .on_turn(live.turn("c1", "t1", "Fix the login page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed after a second start", || {
+            live.typed() == pasted("Fix the login page.")
+        })
+        .await;
+        assert_eq!(live.starts(), 2);
+        assert!(live.reports().is_empty());
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            notices.contains(&running_again("Work", false)),
+            "{notices:?}"
+        );
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "completed".to_string())]
+        );
+
+        // Another conversation, whose Claude Code never starts: once more,
+        // then the turn fails, retryable, saying where to sign in.
+        live.set("fail_start", "9");
+        assert_eq!(
+            live.w.on_turn(live.turn("c2", "u1", "Ship it.")).await,
+            json!({ "accepted": true })
+        );
+        eventually("the turn fails", || live.reports().len() == 2).await;
+        assert_eq!(live.starts(), 4, "started twice, no more");
+        let failed = live.report("u1");
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["reason"], refused_again("Work"));
+        assert_eq!(failed["error_kind"], "agent_exited");
+        assert_eq!(failed["failure"]["retryable"], true);
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        assert_eq!(live.starts(), 4);
+        assert!(!sends_into_a_session(&everything_written(&live.w)));
+    }
+
+    // Prevents: a new message during the wait to run again replacing the
+    // turn, which then never ends for the harness, while the new one is
+    // closed as completed by the old one's end, or typed `continue`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_message_while_a_turn_waits_to_run_again_ends_the_old_one() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // Still finishing the refused turn, by its daemon's list.
+        live.set("status", "busy");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(live.reports().is_empty());
+        assert_eq!(
+            live.w
+                .on_turn(live.turn("c1", "t2", "Try the signup page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the old turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let old = live.report("t1");
+        assert_eq!(old["reason"], replaced_before_running_again(Some("Work")));
+        assert_eq!(old["failure"]["retryable"], true);
+        eventually("the new message is typed", || {
+            live.typed() == pasted("Fix the login page.") + &pasted("Try the signup page.")
+        })
+        .await;
+        // Past the wait: nothing ran again, the new turn still runs.
+        tokio::time::sleep(std::time::Duration::from_millis(1_800)).await;
+        assert_eq!(live.reports().len(), 1);
+        assert_eq!(live.starts(), 1);
+        assert!(!live.typed().contains(RETRY_PROMPT));
+        let (turn, restart) = live
+            .w
+            .with("c1", |s| (s.turn_id(), s.sign_in_restart))
+            .unwrap();
+        assert_eq!(turn.as_deref(), Some("t2"));
+        assert_eq!(restart, None);
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            !notices.contains(&running_again("Work", false)),
+            "no notice that it runs again: {notices:?}"
+        );
+    }
+
+    // Prevents: `continue` typed into the Claude Code that refused the
+    // sign-in (no restart, or into its login dialog), or that Claude Code
+    // cut while it works: the turn fails, to be retried, and nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_whose_claude_code_still_works_fails_instead_of_running_again() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("status", "busy");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code's Stop of that turn, late: it ends nothing.
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(live.reports().is_empty());
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let failed = live.report("t1");
+        assert_eq!(failed["reason"], restart_held("Work"));
+        assert_eq!(failed["failure"]["retryable"], true);
+        assert_eq!(live.starts(), 1, "never cut");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+        assert_eq!(live.w.with("c1", |s| s.sign_in_restart).unwrap(), None);
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            !notices.contains(&running_again("Work", false)),
+            "{notices:?}"
+        );
+        assert!(!sends_into_a_session(&everything_written(&live.w)));
+    }
+
+    // Prevents: a Claude Code that only waits on a dialog after its sign-in
+    // error (its login prompt) holding the turn: it restarts, and the turn
+    // runs again on the new process.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_whose_claude_code_waits_on_a_dialog_runs_again_on_a_restart() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("waiting", "login");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        assert_eq!(live.starts(), 2, "restarted");
+        assert!(live.reports().is_empty());
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "completed".to_string())]
+        );
+    }
+
+    // Prevents: a turn stopped while it waits to run again ending failed,
+    // or only after the Stop's grace (Claude Code already ended it).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_it_waits_to_run_again_ends_cancelled() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("status", "busy");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        let stopped = std::time::Instant::now();
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(live.starts(), 1);
+        assert!(!live.typed().contains(RETRY_PROMPT));
     }
 
     /// A worker on `root` whose tmux lists `personal` (global) and `team`,

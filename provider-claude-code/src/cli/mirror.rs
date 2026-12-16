@@ -357,18 +357,16 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            let mut content = map_result_content(&b["content"]);
-            // A sub-agent of Claude Code's that failed on its sign-in: its
-            // error is Claude Code's words, which reach no one (`accounts.rs`).
-            if b["is_error"] == true
-                && SUBAGENT_TOOLS.contains(&function.as_str())
-                && content[0]["text"]
-                    .as_str()
-                    .is_some_and(|t| crate::cli::accounts::sign_in_error(t).is_some())
-            {
-                content =
-                    json!([{ "type": "text", "text": crate::cli::accounts::SIGN_IN_REFUSED }]);
-            }
+            // A sub-agent of Claude Code's that met its sign-in error, failed
+            // or not: each text of its result in Claude Code's own sign-in
+            // phrasing reaches no one (`accounts.rs`), the others stay.
+            let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
+                let mut raw = b["content"].clone();
+                without_sign_in_texts(&mut raw);
+                map_result_content(&raw)
+            } else {
+                map_result_content(&b["content"])
+            };
             self.append(
                 id,
                 format!("cc_r_{call}"),
@@ -694,6 +692,28 @@ impl Worker {
 
 /// The tools that run Claude Code's own sub-agents, as the Chat names them.
 const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
+
+/// Every text block of a result's `content` that carries Claude Code's own
+/// sign-in phrasing, in words that say where its sign-ins are managed.
+fn without_sign_in_texts(content: &mut Value) {
+    let blocks: Box<dyn Iterator<Item = &mut Value>> = match content {
+        Value::Array(blocks) => Box::new(blocks.iter_mut()),
+        other => Box::new(std::iter::once(other)),
+    };
+    for block in blocks {
+        let text = match block {
+            Value::String(text) => text,
+            Value::Object(_) if block["type"] == "text" => match &mut block["text"] {
+                Value::String(text) => text,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if crate::cli::accounts::says_claude_codes_sign_in(text) {
+            *text = crate::cli::accounts::SIGN_IN_REFUSED.to_string();
+        }
+    }
+}
 
 /// The newest `"timestamp":"…"` in a stretch of a transcript.
 pub fn newest_timestamp(text: &str) -> Option<String> {

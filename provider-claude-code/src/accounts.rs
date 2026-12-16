@@ -192,6 +192,11 @@ pub fn rejected_message(account: &str) -> String {
 /// the iii app and the ADE show. Never Claude Code's own `/login`.
 pub const SIGN_IN_PLACE: &str = "Claude Code accounts in the iii app or the ADE";
 
+/// Why the accounts cannot be asked about on an engine without the tmux
+/// worker, which holds them.
+pub const NO_TMUX: &str =
+    "the Claude Code accounts need the tmux worker, which is not running on this engine";
+
 /// Where an account's sign-in lives now, for the `claude` that runs on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountHome {
@@ -538,7 +543,14 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
                 .engine
                 .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
                 .await
-                .map_err(|error| self.unavailable(ACCOUNTS_LIST_FN, error))?;
+                .map_err(|error| {
+                    // No tmux worker: nothing holds the accounts here.
+                    if is_function_not_found(&error) {
+                        self.forget_detection();
+                        return AccountError::Unavailable(NO_TMUX.into());
+                    }
+                    self.unavailable(ACCOUNTS_LIST_FN, error)
+                })?;
             let global = global_id(&raw);
             if let Ok(id) = &global {
                 *self.global.lock().expect("global lock") = Some((Instant::now(), id.clone()));
@@ -566,11 +578,14 @@ fn sign_in_place(
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str).map(str::trim) == Some(id.as_str()))
         .ok_or_else(|| AccountError::UnknownAccount(id.clone()))?;
+    // Named after the account people know it by; tmux's own name for the
+    // account it starts with ("Claude Code") would read "the Claude Code
+    // account Claude Code", so that one goes by its id.
     let label = row
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("claude code"))
         .unwrap_or(&id)
         .to_string();
     let signed_in = row.get("signed_in").and_then(Value::as_bool) == Some(true);
@@ -1530,6 +1545,7 @@ mod tests {
             { "id": "work", "name": "Work", "dir": "/accounts/work", "signed_in": true },
             { "id": "personal", "name": " ", "dir": "/accounts/personal", "signed_in": false },
             { "id": "odd", "name": "Odd", "signed_in": true },
+            { "id": "default", "name": "claude code", "dir": "/accounts/default", "signed_in": true },
         ] })));
         let answered = answer.clone();
         let engine = FakeEngine::new(move |_, _| Ok(answered.lock().unwrap().clone()));
@@ -1558,6 +1574,12 @@ mod tests {
                 false
             )
         );
+        // tmux's name for the account it starts with goes by its id: never
+        // "the Claude Code account Claude Code".
+        assert_eq!(
+            source.sign_in(Some("default")).await.unwrap().label,
+            "default"
+        );
         assert_eq!(
             source.sign_in(Some("gone")).await.unwrap_err(),
             AccountError::UnknownAccount("gone".into())
@@ -1567,7 +1589,7 @@ mod tests {
             Err(AccountError::Unavailable(_))
         ));
         // Asked anew each time, never a token.
-        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 5);
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 6);
         assert_eq!(engine.count(CREDENTIAL_FN), 0);
         // No global account: nobody's sign-in is the slot's.
         *answer.lock().unwrap() = json!({ "global": null, "accounts": [] });
@@ -1580,6 +1602,18 @@ mod tests {
             source.sign_in(None).await,
             Err(AccountError::Unavailable(_))
         ));
+        // No tmux worker on the engine: that is why.
+        let source = TmuxAccounts::new(FakeEngine::new(|_, _| {
+            Err(Error::Remote {
+                code: "function_not_found".into(),
+                message: "Function tmux::accounts::list not found".into(),
+                stacktrace: None,
+            })
+        }));
+        assert_eq!(
+            source.sign_in(None).await.unwrap_err(),
+            AccountError::Unavailable(NO_TMUX.into())
+        );
     }
 
     // Prevents: a usage limit hit in one account's folder named after

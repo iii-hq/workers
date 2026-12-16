@@ -76,6 +76,17 @@ impl AgentRow {
             && (self.status.as_deref().is_some_and(|s| s != "idle")
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
     }
+
+    /// [`Self::busy`] only because it waits on the person (a `waiting`
+    /// status, or something in `waitingFor`: a dialog, a prompt), not
+    /// working on a turn of its own.
+    pub fn only_waits(&self) -> bool {
+        self.busy()
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|s| s == "idle" || s == "waiting")
+    }
 }
 
 /// How a background session was started.

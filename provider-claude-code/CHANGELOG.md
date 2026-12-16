@@ -195,6 +195,26 @@
   own messages point at the accounts in the apps instead of the tmux worker.
   tmux 0.4.0 also waits for a conversation at work on the new account's
   folder before it switches.
+  A start of Claude Code that fails on its sign-in (`claude --bg` answering
+  "Not logged in · Please run /login") runs the turn again the same way, and
+  types the person's message once. Nothing is ever typed into the Claude
+  Code that refused the sign-in: one that only waits on a dialog or a
+  prompt restarts all the same, and one still at work after 10 seconds (a
+  running sub-agent, a turn of its own) is never cut: the turn fails,
+  retryable ("…could not restart on the account's sign-in yet: retry this
+  conversation once it finishes."). A Stop during that wait ends the turn
+  cancelled, and a new message during it ends the old turn failed, reported
+  to the harness, while the new one runs (it used to be replaced and never
+  reported, and the old turn's end closed the new one). Claude Code's late
+  end of the refused turn no longer closes it while it waits. In notices, a
+  command's output, a wake and a start's failure only Claude Code's own
+  sign-in phrasing is replaced ("gh: not logged in (HTTP 500)" from a
+  background task stays), and so is each text of a Claude Code `Agent`
+  sub-agent's result, failed or not. Without the tmux worker, the expired or
+  rejected sign-in errors and "not configured" no longer say to run `claude`
+  and `/login`: they point to Claude Code accounts in the iii app or the
+  ADE, which need the tmux worker. An account named "Claude Code" (tmux's
+  first one) is named by its id in these words.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
