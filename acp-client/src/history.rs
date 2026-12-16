@@ -559,6 +559,7 @@ impl Manager {
             session: None,
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
+            also: &[],
         };
         let (budget, grace) = (timings.history, timings.stop_grace);
         let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));

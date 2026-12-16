@@ -186,9 +186,10 @@ or a bulk `urls` list.
   `browser::sessions::stop`). Close sessions when done.
 - `browser::crawl` — breadth-first from `start_urls`, same-domain by
   default, capped by `max_pages` (20) and `max_depth` (2).
-  `include_subdomains: false` keeps only the seed host (`www.` ignored);
-  `same_domain: false` follows any host. `include_paths`/`exclude_paths` are
-  regexes on the link path (unanchored, exclude wins);
+  `include_subdomains: false` drops subdomains of the seed and of
+  `allowed_domains` (`www.` ignored); `same_domain: false` follows any host.
+  `include_paths`/`exclude_paths` are regexes on the link path (unanchored,
+  exclude wins);
   `include_paths: ["^/docs(/|$)"]` keeps a crawl under /docs. The response
   holds only a ≤10-item sample; page through every item with
   `browser::crawl::items { crawl_id: <crawl.id>, after?, limit? }` (retained

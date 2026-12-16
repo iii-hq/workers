@@ -349,7 +349,7 @@ async fn minus_32000_on_session_new_is_sign_in() {
     assert_eq!(cache.status, ProbeStatus::SignIn);
     assert_eq!(
         cache.detail.as_deref(),
-        Some("Run `fake login` in the terminal")
+        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
     );
 }
 
