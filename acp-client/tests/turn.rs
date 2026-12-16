@@ -494,7 +494,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Run `fake login` in the terminal"}])
+        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");

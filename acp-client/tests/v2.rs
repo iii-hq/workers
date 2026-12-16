@@ -156,7 +156,9 @@ async fn the_probe_asks_auth_status_on_v2_and_a_signed_out_answer_is_sign_in() {
             // The v2 `authMethods` entry's description.
             assert_eq!(
                 cache.detail.as_deref(),
-                Some("Run `fake login` in the terminal")
+                Some(
+                    "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"
+                )
             );
         }
     }
@@ -192,7 +194,9 @@ async fn an_unknown_auth_status_then_a_signed_out_notification_is_sign_in() {
         if status == acp_client::cache::ProbeStatus::SignIn {
             assert_eq!(
                 cache.detail.as_deref(),
-                Some("Run `fake login` in the terminal")
+                Some(
+                    "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"
+                )
             );
         }
         // A `session/new` refused for another reason: the notice still decides.
@@ -277,7 +281,7 @@ async fn a_v2_sign_in_notice_before_the_session_answer_is_sign_in_without_the_wa
     );
     assert_eq!(
         cache.detail.as_deref(),
-        Some("Run `fake login` in the terminal")
+        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
     );
     assert!(agent.log().iter().any(|f| f["method"] == "session/close"));
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");

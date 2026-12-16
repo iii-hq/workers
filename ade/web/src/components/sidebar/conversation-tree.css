@@ -444,9 +444,3 @@
   width: 18px;
   margin-left: 2px;
 }
-
-/* Rows without a caret keep the time where a caret row has its time. */
-.iii-ui-tree.conversation-tree:not([data-narrow])
-.iii-ui-tree-item__caret[data-slot] {
-  width: 18px;
-}

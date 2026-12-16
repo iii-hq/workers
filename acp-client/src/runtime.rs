@@ -377,6 +377,8 @@ pub(crate) struct Live {
     pub(crate) fingerprint: String,
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
+    /// The agent's sign-in count when the process started.
+    pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.

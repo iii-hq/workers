@@ -24,6 +24,7 @@ import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import {
   Avatar as ShadcnAvatar,
@@ -174,6 +175,7 @@ import { Input } from '@/components/ui/Input'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { List, ListGroup, ListGroupLabel, ListItem } from '@/components/ui/List'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { MarkdownPreview } from '@/components/ui/MarkdownPreview'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
@@ -196,8 +198,6 @@ import {
 } from '@/components/ui/Settings'
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { LiveBadge } from '@/components/ui/LiveBadge'
-import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
@@ -767,6 +767,26 @@ describe('@iii-dev/console-ui surface', () => {
     expect(recipesCss).toContain(
       '.iii-ui-tree-item__caret[aria-expanded="true"] > svg',
     )
+  })
+
+  it('disables pointer events only on the navigation tree caret placeholder', () => {
+    const recipesCss = readFileSync(
+      new URL('../styles/ui-recipes.css', import.meta.url),
+      'utf8',
+    )
+    const caretPointerRules = [
+      ...recipesCss.matchAll(
+        /^([^\n{}]*\.iii-ui-tree-item__caret[^\n{}]*)\s*\{([^{}]*)\}/gm,
+      ),
+    ]
+      .filter(([, , declarations]) =>
+        declarations.includes('pointer-events: none'),
+      )
+      .map(([, selector]) => selector.trim())
+
+    expect(caretPointerRules).toEqual([
+      '.iii-ui-tree-item__caret[data-caret-placeholder]',
+    ])
   })
 
   it('publishes the lift elevation as one composed token tinted per theme', () => {
