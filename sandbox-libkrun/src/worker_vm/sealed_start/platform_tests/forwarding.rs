@@ -89,6 +89,35 @@ pub(super) fn start_detail(said: &[u8]) -> String {
     }
 }
 
+/// The worker console lines under `home` (`console.log` records): the boot
+/// owner's stderr goes there, not to the manager's stderr.
+pub(super) fn console_lines(home: &std::path::Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut dirs = vec![(home.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && depth < 8 {
+                dirs.push((entry.path(), depth + 1));
+            } else if kind.is_file() && entry.file_name() == "console.log" {
+                let text = fs::read_to_string(entry.path()).unwrap_or_default();
+                for record in text.lines() {
+                    if let Some(line) = serde_json::from_str::<Value>(record)
+                        .ok()
+                        .and_then(|r| r["line"].as_str().map(str::to_owned))
+                    {
+                        out.extend_from_slice(line.as_bytes());
+                        out.push(b'\n');
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn printable(line: &str, max: usize) -> String {
     line.chars()
         .map(|c| {
@@ -136,6 +165,15 @@ fn only_normal_exits_can_finish_a_session() {
         "iii exact files: peer lost: a | iii exact files: peer lost: b"
     );
     assert_eq!(start_detail(b"Error: refused\n"), "Error: refused");
+    let home = tempfile::tempdir().unwrap();
+    let vm = home.path().join("a/b");
+    fs::create_dir_all(&vm).unwrap();
+    fs::write(
+        vm.join("console.log"),
+        "{\"stream\":\"stderr\",\"line\":\"iii jail: x\",\"ts_ms\":1}\nnot json\n",
+    )
+    .unwrap();
+    assert_eq!(console_lines(home.path()), b"iii jail: x\n");
 }
 
 // Every stage a waiter can report (the supervisors and the jail drain codes

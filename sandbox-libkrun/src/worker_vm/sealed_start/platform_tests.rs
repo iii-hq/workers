@@ -257,10 +257,13 @@ async fn drive(scenario: Scenario) -> Result<()> {
     .await;
     if refused {
         // A refused start names the boot owner's or the manager's own reason.
-        let said = said
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        return result.map_err(|e| anyhow::anyhow!("{e}; {}", start_detail(&said)));
+        let mut text = console_lines(home.path());
+        text.extend_from_slice(
+            &said
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        return result.map_err(|e| anyhow::anyhow!("{e}; {}", start_detail(&text)));
     }
     result
 }
