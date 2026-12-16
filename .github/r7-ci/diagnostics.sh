@@ -4,8 +4,6 @@
 r7_failure_label() {
   case "$1:$2" in
     peer:31) echo peer-identity;; peer:32) echo peer-compile;;
-    deps:31) echo deps-identity;; deps:33) echo deps-dns;;
-    deps:34) echo deps-venv;; deps:35) echo deps-install;;
     build:40) echo build-identity;; build:41) echo toolchain-dns;;
     build:42) echo toolchain-download;; build:43) echo toolchain-install;;
     build:44) echo checkout-init;; build:45) echo checkout-fetch;;
@@ -57,7 +55,7 @@ r7_accept_checks=(
   qualification-needs-an-unused-delegated-parent ready-leaf-has-no-live-processes
   sealed-leaf-disappeared-or-changed sealed-leaf-is-not-live short-february-write
   short-january-write unexpected-acceptance-identity-or-scenario unexpected-cgroup-membership
-  unexpected-exact-placement unexpected-kernel-record unexpected-publisher-dependencies
+  unexpected-exact-placement unexpected-kernel-record
   unexpected-replacement-leaf unexpected-sealed-leaf-name unexpected-witness-length
   unlisted-listener-received-traffic unrecognized-live-placement witness-bytes-changed
   wrong-architecture wrong-scenario wrong-start-receipt wrong-stop-receipt

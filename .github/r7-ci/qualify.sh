@@ -15,7 +15,8 @@ plan() {
 image_packages() {
   local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve)
   case "$1" in
-    live-folder) packages+=(fuse3 libfuse3-dev python3-dev python3-venv python3-setuptools python3-wheel cython3 python3-attr python3-outcome python3-sortedcontainers python3-sniffio python3-idna);;
+    # fusermount3 for the publisher mount; the product serves FUSE itself.
+    live-folder) packages+=(fuse3);;
     exact-files) ;;
     *) return 1;;
   esac
@@ -43,7 +44,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 base=/opt/r7-qualification
 if [[ $0 == "$src/qualify.sh" ]]; then
   mkdir -m 0755 "$base"
-  for f in qualify.sh diagnostics.sh grant.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$src/$f" "$base/$f"; done
+  for f in qualify.sh diagnostics.sh grant.sh build.sh accept.sh deps.sh transfer.py execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$src/$f" "$base/$f"; done
   exec /bin/bash "$base/qualify.sh" "$@"
 fi
 [[ $0 == "$base/qualify.sh" ]]
@@ -123,8 +124,8 @@ install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
 # The host adapter folder: the product root step runs <adapter folder>/iii-jail.
 install -d -m 0755 "$base/adapter"
-mkdir -p "$r"/{work,out,source,infra/site,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii,usr/local/lib/python3.12/dist-packages}
-for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c python-requirements.txt; do install -m 0555 "$base/$f" "$r/infra/$f"; done
+mkdir -p "$r"/{work,out,source,deps,run/r7,run/systemd/resolve,iii-note-project,iii-note-state,usr/local/libexec/iii}
+for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$base/$f" "$r/infra/$f"; done
 # Empty mount points only. Units bind F, or the product-installed files at
 # the same paths; the image itself never holds a launcher.
 jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm neutral=/infra/ns-reference
@@ -160,12 +161,6 @@ install -m 0555 "$base/deps/peer" "$r/infra/peer"
 # Capture the trusted, statically built fixture F before any other producer runs.
 install -m 0555 "$base/deps/ns-reference" "$base/ns-reference"
 install -m 0555 "$base/deps/ns-reference" "$r$neutral"
-if [[ $role == candidate && $scenario == live-folder ]]; then
-  stage=deps
-  r7_unit deps systemd-run "${common[@]}" "${build[@]}" "${prep[@]}" --unit=r7-deps /usr/bin/env -i HOME=/deps PATH=/usr/bin:/bin /bin/bash /infra/deps.sh live-folder
-  stage=deps-retirement
-  unit_gone r7-deps
-fi
 stage=device-setup
 accept_props=("${common[@]}" --unit=r7-accept -p PrivateNetwork=yes -p MemoryMax=6G -p 'Delegate=cpu memory pids' -p RuntimeMaxSec=180s)
 # The jail (every arch but x86_64) mounts a fresh procfs in its PID namespace,
@@ -176,7 +171,6 @@ devices=(/dev/net/tun)
 [[ $arch != x86_64 ]] || devices+=(/dev/kvm)
 if [[ $scenario == live-folder ]]; then
   devices+=(/dev/fuse)
-  [[ $role != candidate ]] || accept_props+=(-p "BindReadOnlyPaths=$base/deps/site:/infra/site")
 fi
 device_props=()
 for dev in "${devices[@]}"; do

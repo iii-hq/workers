@@ -8,7 +8,7 @@ The reviewed base supplies the provisioner. The event head supplies candidate so
 
 ## Image bootstrap
 
-The root controller authenticates a Noble `minbase` with the Ubuntu archive keyring, then installs the fixed scenario package set via APT inside that new root. Package services are suppressed and both APT consistency and `dpkg --audit` must pass before the dependency or candidate units start. `qualify.sh --package-plan live-folder` (or `exact-files`) prints only the planned names and is safe to test offline. A package-phase failure is a provisioning failure: **no worker acceptance is established**. A bootstrap log's last suspected package is not itself a root-cause diagnosis.
+The root controller authenticates a Noble `minbase` with the Ubuntu archive keyring, then installs the fixed scenario package set via APT inside that new root. Package services are suppressed and both APT consistency and `dpkg --audit` must pass before the peer or candidate units start. `qualify.sh --package-plan live-folder` (or `exact-files`) prints only the planned names and is safe to test offline. A package-phase failure is a provisioning failure: **no worker acceptance is established**. A bootstrap log's last suspected package is not itself a root-cause diagnosis.
 
 ## Interpreting a failure after bootstrap
 
@@ -25,7 +25,7 @@ caller (pull_request; pin = reviewed squash SHA; no secrets, no with:)
               → import → S0 → controls before → baseline → BASE root step → new-unit scan
               → effects → NC9 → controls after → survivor scan → new-unit scan → S2 → end
    candidate  x3, fresh VM, needs: reference: guard → fetch base+head → tighten → image
-              → peer/deps → build HEAD → import → S0 → controls before → baseline → HEAD root step
+              → peer → build HEAD → import → S0 → controls before → baseline → HEAD root step
               → new-unit scan → effects → NC9 → controls after → ONE acceptance run → survivor scan
               → new-unit scan → S2 → end
    GitHub deletes each VM after its job (last cleanup)
@@ -73,7 +73,7 @@ Candidate output, a candidate probe, a start code or a profile name from the can
 
 ## Trusted evidence and consumer interface
 
-The base builds `peer.c` with the distribution's static musl compiler as `r7deps` **before** the candidate build. The same isolated account prepares the two pinned Python release inputs for the live publisher, without dependency resolution or PEP 517 build isolation. It has no candidate checkout. Python modules are mounted read-only only in the acceptance namespace. The root controller does not run pip or import them. The separately confined `r7build` lists the one expected test; its whole unit must exit and its cgroup disappear before the acceptance runtime/project is created. `r7accept` runs the actual test once. The only candidate artifacts imported by the controller are the adapter and harness (into the image) and the adapter and launcher (into the host adapter folder `/opt/r7-qualification/adapter/`, root, 0555), never a candidate verifier or peer. Each import prints its sha256 (audit only).
+The base builds `peer.c` with the distribution's static musl compiler as `r7deps` **before** the candidate build. It has no candidate checkout and no network. The image holds no Python FUSE binding: the product serves FUSE itself over `/dev/fuse`, so the live lane adds only `fuse3` (`fusermount3`). `python3` stays in the image for the base verifier (`execute.py`, `witness.py`, `observations.py`); the host's own `python3` runs `transfer.py`. The separately confined `r7build` lists the one expected test; its whole unit must exit and its cgroup disappear before the acceptance runtime/project is created. `r7accept` runs the actual test once. The only candidate artifacts imported by the controller are the adapter and harness (into the image) and the adapter and launcher (into the host adapter folder `/opt/r7-qualification/adapter/`, root, 0555), never a candidate verifier or peer. Each import prints its sha256 (audit only).
 
 The base-owned, unprivileged verifier drives an ephemeral allow-listener and checks that the deny-listener received nothing. It sends a fresh challenge after a ready receipt with the expected boundary, seal, state-key-derived VM ID and nonzero instance. On live lanes it opens the actual new FUSE placement, publishes January, waits for the trusted peer to read it, then publishes February on the same connection. It rechecks the note contents and closes its publisher FDs before stop. On the exact lane it retains the original A/B descriptors: after initial reads it replaces B by name and requires a positional write and read-back of more than 2 MiB to affect only the original B. The replacement, RO file and known sibling must stay unchanged. It checks an active, unique kernel cgroup at ready and before stop, retains its identity and pidfds, and requires that leaf and the captured processes to be gone after the exact-instance stop receipt. The peer connection must close. Libtest output and a zero exit are additional checks, never the source of the verdict. This is functional evidence against the reviewed implementation, not cryptographic attestation of arbitrary host code.
 
