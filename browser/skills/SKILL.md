@@ -176,8 +176,8 @@ all but `browser::auto-fetch` also take a bulk `urls` list.
   `network_idle`, and a plain `wait`.
 - `browser::auto-fetch` — one `url`: HTTP first, Chromium only for a
   JavaScript shell or a refused page (403, 503, Cloudflare challenge). `tier`
-  says which ran; `warnings` says why the HTTP page was kept. Takes only `url`
-  and the output options.
+  says which one the result came from; `warnings` says why the HTTP page was
+  kept after Chromium was tried. Takes only `url` and the output options.
 - `browser::stealthy-fetch` — same, plus masking of the automation
   tells a page can read. Escalate here only when `dynamic-fetch` is detected.
 - `browser::screenshot-url` — page as image tiles (≤1024px wide, ≤6

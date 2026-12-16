@@ -34,7 +34,7 @@ cite returned URLs. Escalate to `browser::dynamic-fetch` only for \
 JavaScript-rendered pages, or `browser::stealthy-fetch` only for \
 anti-bot/Cloudflare pages after cheaper tiers fail. For one page that may \
 need JavaScript, `browser::auto-fetch` tries HTTP and switches to Chromium \
-itself; `tier` says which ran. Use \
+itself; `tier` says which one the result came from. Use \
 `browser::screenshot-url` to capture a URL; `browser::screenshot` captures an \
 existing interactive session. Use `browser::session-fetch` only for an \
 already-open session whose cookies/state must be reused; \

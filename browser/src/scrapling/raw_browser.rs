@@ -661,12 +661,13 @@ impl RawBrowser {
             None
         };
 
-        let (client, profile, remote) = if let Some(url) = &options.cdp_url {
+        // Drops run last to first: a cancelled start kills Chromium before its profile is removed.
+        let (profile, client, remote) = if let Some(url) = &options.cdp_url {
             (
+                None,
                 CdpClient::connect_websocket_url(url)
                     .await
                     .map_err(|e| e.to_string())?,
-                None,
                 true,
             )
         } else {
@@ -687,7 +688,7 @@ impl RawBrowser {
             let mut command =
                 launch_command(&executable, &profile.path, options, stealth, gate.as_ref());
             let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
-            (client, Some(profile), false)
+            (Some(profile), client, false)
         };
 
         initialize_root(&client, persistent && !remote).await?;

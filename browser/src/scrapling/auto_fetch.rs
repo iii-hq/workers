@@ -1,7 +1,9 @@
 //! `browser::auto-fetch`: when the plain HTTP page needs Chromium (spec 06).
 
 use std::future::Future;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::scrapling::documents;
@@ -33,6 +35,23 @@ pub enum Escalation {
 /// Spec rule 9: non-whitespace characters of the `main_content_only` text render, `None` over `PARSE_MAX`.
 pub fn visible_chars(html: &str) -> Option<usize> {
     (html.len() <= PARSE_MAX).then(|| doc_visible_chars(dom::parse(html)))
+}
+
+/// Markup as Chromium serializes it: every attribute value is in double quotes and every tag is closed.
+/// An unclosed one, which only raw text can hold, runs to the end: that keeps the search linear.
+static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?isx) <!--.*?(?:-->|\z)
+        | <script[\s>].*?(?:</script>|\z) | <style[\s>].*?(?:</style>|\z) | <noscript[\s>].*?(?:</noscript>|\z)
+        | <[a-z/!](?:[^>"]|"[^"]*(?:"|\z))*(?:>|\z)"#,
+    )
+    .expect("valid regex")
+});
+
+/// The text of a page that is too large to parse. Hidden text counts too.
+fn chars_outside_markup(html: &str) -> usize {
+    let text = MARKUP.split(html).flat_map(str::chars);
+    text.filter(|c| !c.is_whitespace()).count()
 }
 
 fn doc_visible_chars(mut doc: Doc) -> usize {
@@ -93,9 +112,10 @@ pub fn keep_rendered(why: Escalation, fetched: &PageData, rendered: &PageData) -
     if cloudflare_challenge_type(&rendered.html).is_some() {
         return false;
     }
-    // A page too large to parse: the HTTP one proves no text, the Chromium one has plenty.
+    // A refusal too large to parse says nothing about its text, so the Chromium page decides.
     let before = visible_chars(&fetched.html).unwrap_or(0);
-    let after = visible_chars(&rendered.html).unwrap_or(PARSE_MAX);
+    let after =
+        visible_chars(&rendered.html).unwrap_or_else(|| chars_outside_markup(&rendered.html));
     match why {
         Escalation::Shell => {
             rendered.status.is_none_or(|status| status < 400)
@@ -251,20 +271,58 @@ mod tests {
     }
 
     #[test]
-    fn a_page_over_the_parse_limit_is_never_parsed() {
-        let html = format!("<script></script>{}", "<li>".repeat(PARSE_MAX / 4));
-        assert_eq!(escalation(&html_page(200, &html)), None);
-        assert_eq!(visible_chars(&html), None);
-        // A refusal that large says nothing about its text, so the rendered page decides.
+    fn a_chromium_page_over_the_parse_limit_is_kept_only_for_its_text() {
+        let (x, text) = ("x".repeat(PARSE_MAX), "a ".repeat(201));
+        let refused = html_page(403, "<p>Forbidden</p>");
+        let keeps = |body: &str| {
+            let rendered = html_page(200, &format!("<html><body>{body}</body></html>"));
+            assert!(rendered.html.len() > PARSE_MAX);
+            assert_eq!(escalation(&rendered), None); // never a shell
+            keep_rendered(Escalation::Refused, &refused, &rendered)
+        };
+        for large in [
+            format!("<!--{x}-->"),
+            format!("<script>'<p>'{x}</script>"),
+            format!("<style>{x}</style>"),
+            format!("<noscript>{x}</noscript>"),
+            format!(r#"<img src="data:image/png;base64,{x}">"#),
+            format!(r#"<div title="<script> <!-- > {x}"></div>"#),
+            format!("<svg>{}</svg>", "<path d=\"M0 0\"></path>".repeat(60_000)),
+        ] {
+            let start = &large[..20];
+            assert!(!keeps(&large), "no text: {start}");
+            assert!(
+                keeps(&format!("{large}<p>{text}</p>")),
+                "text after: {start}"
+            );
+            assert!(
+                keeps(&format!("<p>{text}</p>{large}")),
+                "text before: {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_page_over_the_parse_limit_leaves_the_choice_to_chromium() {
+        let refused = html_page(403, &"<li>a".repeat(PARSE_MAX / 4));
         let text = |n: usize| html_page(200, &format!("<p>{}</p>", "a".repeat(n)));
-        let refused = html_page(403, &html);
         assert!(keep_rendered(Escalation::Refused, &refused, &text(201)));
         assert!(!keep_rendered(Escalation::Refused, &refused, &text(200)));
-        assert!(keep_rendered(
-            Escalation::Shell,
-            &text(10),
-            &html_page(200, &html)
-        ));
+    }
+
+    #[test]
+    fn counting_outside_markup_is_linear() {
+        let at = std::time::Instant::now();
+        for open in [
+            "<!--<style></style><a ",
+            "<a \"<b>",
+            "<style><!--",
+            "<script <a>",
+            "<b>",
+        ] {
+            chars_outside_markup(&open.repeat((8 << 20) / open.len()));
+        }
+        assert!(at.elapsed().as_secs() < 30, "{:?}", at.elapsed());
     }
 
     #[test]

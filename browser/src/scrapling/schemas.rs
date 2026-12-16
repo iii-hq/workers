@@ -756,7 +756,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         },
         FunctionSpec {
             function_id: "browser::auto-fetch",
-            description: "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which ran.",
+            description: "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which one the result came from.",
             request: auto_fetch_request(),
             response: auto_fetch_response(),
         },

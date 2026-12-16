@@ -472,8 +472,9 @@ When Chromium fails or its page is no better, you get the HTTP page and a
 `fetch` takes; any other key is ignored, so each tier uses its own timeout and
 no cookies or headers are sent. A refused connection or a timeout fails the
 call, as on `fetch`; a 4xx or 5xx answer comes back as a page with its
-`status`. A call takes at most about 2.5 minutes: 90 s for HTTP, then one
-Chromium load of 30 s, or of 60 s when the page hangs.
+`status`. A call takes at most about 2.5 minutes: 1.5 for HTTP, then 60 s for
+one Chromium load, its start included. A document never goes to Chromium; its
+conversion can add up to `max_timeout_ms` (2 minutes by default).
 
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,

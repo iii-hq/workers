@@ -1,6 +1,6 @@
 {
   "function_id": "browser::auto-fetch",
-  "description": "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which ran.",
+  "description": "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which one the result came from.",
   "request_schema": {
     "type": "object",
     "properties": {

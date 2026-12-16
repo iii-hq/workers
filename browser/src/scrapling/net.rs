@@ -115,8 +115,8 @@ fn one_shot_payload(config: &WorkerConfig, payload: &Value, include_html_default
     Value::Object(request)
 }
 
-fn http_mode(ctx: &Ctx) -> HttpMode {
-    match ctx.config.load().scrapling.security_mode {
+fn http_mode(mode: SecurityMode) -> HttpMode {
+    match mode {
         SecurityMode::Safe => HttpMode::Safe,
         SecurityMode::Compat => HttpMode::Compat,
     }
@@ -176,29 +176,41 @@ fn auto_browser_options(
     Ok(options)
 }
 
-/// Spec 06 rules 1, 4, 10 and 13: the HTTP page, then one fresh Chromium when
-/// it is a shell or refused. Both tiers' options are read before any request.
 const AUTO_LOAD_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
-async fn auto_page(
+/// One fresh Chromium. The limit covers its start too: a browser or a page that
+/// never answers would otherwise hold the HTTP page back for 180 s.
+async fn auto_load(
     config: &WorkerConfig,
-    mode: HttpMode,
-    policy: &SsrfPolicy,
-    request: &Value,
-) -> Result<auto_fetch::AutoPage, String> {
+    options: &RawBrowserOptions,
+    url: &str,
+) -> Result<PageData, String> {
+    let load = async {
+        let browser = RawBrowser::start(config, options, false, false).await?;
+        browser.fetch(url, options, false).await
+    };
+    tokio::time::timeout(AUTO_LOAD_MAX, load)
+        .await
+        .unwrap_or_else(|_| Err("the page did not finish loading in 60 s".to_string()))
+}
+
+/// Spec 06 rules 1, 4, 10 and 13: the HTTP page, then one fresh Chromium when
+/// it is a shell or refused. Both tiers' options are read before any request,
+/// and from one config, so an update cannot give them different policies.
+async fn auto_page(config: &WorkerConfig, request: &Value) -> Result<auto_fetch::AutoPage, String> {
     let url = request
         .get("url")
         .and_then(Value::as_str)
         .filter(|u| !u.is_empty())
         .ok_or("provide `url`")?;
-    let http = HttpOptions::from_payload_for_mode(request, mode)?;
+    let http =
+        HttpOptions::from_payload_for_mode(request, http_mode(config.scrapling.security_mode))?;
     let options = auto_browser_options(config, request)?;
-    auto_fetch::run(fetch::fetch_page(url, &http, policy), || async {
-        let browser = RawBrowser::start(config, &options, false, false).await?;
-        // A page that never yields would otherwise hold the call for 180 s more.
-        tokio::time::timeout(AUTO_LOAD_MAX, browser.fetch(url, &options, false))
-            .await
-            .unwrap_or_else(|_| Err("the page did not finish loading in 60 s".to_string()))
+    let policy = SsrfPolicy {
+        allow_loopback: config.scrapling.allow_loopback,
+    };
+    auto_fetch::run(fetch::fetch_page(url, &http, &policy), || {
+        auto_load(config, &options, url)
     })
     .await
 }
@@ -208,7 +220,8 @@ async fn auto_page(
 pub async fn op_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let config = ctx.config.load_full();
     let request = one_shot_payload(&config, payload, true);
-    let opts = HttpOptions::from_payload_for_mode(&request, http_mode(ctx))?;
+    let opts =
+        HttpOptions::from_payload_for_mode(&request, http_mode(config.scrapling.security_mode))?;
     let policy = ctx.policy();
     let concurrency = usize::try_from(config.scrapling.max_bulk_concurrency)
         .unwrap_or(usize::MAX)
@@ -241,7 +254,7 @@ pub async fn op_auto_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, String> 
     let config = ctx.config.load_full();
     // The filter runs first, so the config defaults (compat: the default proxy) still apply.
     let request = one_shot_payload(&config, &auto_fetch::request(payload), true);
-    let mut fetched = auto_page(&config, http_mode(ctx), &ctx.policy(), &request).await?;
+    let mut fetched = auto_page(&config, &request).await?;
     if auto_fetch::converts_document(&fetched, &request) {
         documents::convert(&ctx.iii, &mut fetched.page, config.max_timeout_ms).await?;
     }
@@ -296,7 +309,7 @@ pub async fn op_session_open(ctx: &Ctx, payload: &Value) -> Result<Value, String
     }
     if stype == crate::scrapling::sessions::SessionType::Http {
         ctx.http
-            .open_http(payload, compat_only, http_mode(ctx))
+            .open_http(payload, compat_only, http_mode(mode))
             .await
     } else {
         ctx.http
@@ -517,7 +530,7 @@ fn map_result(out: &map::MapOutcome) -> Value {
 pub async fn op_map(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let opts = map::MapOpts::from_payload(payload)?;
     let cfg = ctx.config.load_full();
-    let (start, files) = map_options(&cfg, http_mode(ctx))?;
+    let (start, files) = map_options(&cfg, http_mode(cfg.scrapling.security_mode))?;
     let policy = ctx.policy();
     let out = map::run(
         &opts,
@@ -727,15 +740,8 @@ mod tests {
             1,
         )
         .await;
-        let (config, policy) = (
-            loopback_config("/nonexistent/chromium"),
-            SsrfPolicy {
-                allow_loopback: true,
-            },
-        );
-        let out = auto_page(&config, HttpMode::Safe, &policy, &json!({"url": url}))
-            .await
-            .unwrap();
+        let config = loopback_config("/nonexistent/chromium");
+        let out = auto_page(&config, &json!({"url": url})).await.unwrap();
         assert_eq!((out.tier, out.page.status), ("http", Some(200)));
         assert!(out.warning.unwrap().starts_with("the HTTP page looks like a JavaScript shell, but Chromium failed: configured browser.scrapling.chromium_executable is not a file"));
         for bad in [
@@ -744,13 +750,24 @@ mod tests {
             json!({"urls": ["http://x/"]}),
             json!({"url": 5}),
         ] {
-            assert_eq!(
-                auto_page(&config, HttpMode::Safe, &policy, &bad)
-                    .await
-                    .unwrap_err(),
-                "provide `url`"
-            );
+            assert_eq!(auto_page(&config, &bad).await.unwrap_err(), "provide `url`");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_chromium_limit_covers_its_start() {
+        // Takes the connection and never answers, like a Chromium that hangs while it starts.
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = loopback_config("");
+        config.scrapling.security_mode = SecurityMode::Compat;
+        let cdp_url = format!("ws://{}/", mute.local_addr().unwrap());
+        let options = RawBrowserOptions::from_payload(&json!({"cdp_url": cdp_url})).unwrap();
+        let load = auto_load(&config, &options, "http://127.0.0.1:1/");
+        let error = tokio::time::timeout(Duration::from_secs(100), load).await;
+        assert_eq!(
+            error.expect("no limit on the start").unwrap_err(),
+            "the page did not finish loading in 60 s"
+        );
     }
 
     #[tokio::test]
@@ -765,13 +782,8 @@ mod tests {
         )
         .await;
         let config = loopback_config(&executable.to_string_lossy());
-        let (policy, request) = (
-            SsrfPolicy {
-                allow_loopback: true,
-            },
-            json!({"url": url}),
-        );
-        let page = auto_page(&config, HttpMode::Safe, &policy, &request);
+        let request = json!({"url": url});
+        let page = auto_page(&config, &request);
         let out = tokio::time::timeout(Duration::from_secs(90), page)
             .await
             .expect("auto_page timed out")
