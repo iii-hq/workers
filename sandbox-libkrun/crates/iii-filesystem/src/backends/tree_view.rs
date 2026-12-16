@@ -14,7 +14,10 @@
 //!
 //! Many requests are in flight. When the stream ends, every waiting and
 //! later request fails with EIO. Callers and the reader use the one stream
-//! descriptor (no clone): a confinement can name it.
+//! descriptor (no clone): a confinement can name it. On its own fault (a
+//! send error, an undecodable reply, a reply to no request) the view sends
+//! `ABORT` (best effort) before it closes, so the proxy never takes the end
+//! for an orderly close.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
@@ -61,12 +64,28 @@ struct Shared {
 }
 
 impl Shared {
-    /// Fail every waiting request and refuse new ones.
-    fn close(&self) {
+    /// Fail every waiting request and refuse new ones. `false` if already
+    /// closed.
+    fn fail_all(&self) -> bool {
         let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let open = !w.closed;
         w.closed = true;
         w.replies.clear();
-        drop(w);
+        open
+    }
+
+    /// The orderly close (the view goes away, or the proxy ended the stream).
+    fn close(&self) {
+        self.fail_all();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// The view's own fault: `ABORT` to the proxy (best effort; it may
+    /// follow a cut frame), then the close.
+    fn fault(&self) {
+        if self.fail_all() {
+            let _ = self.send(0, &Request::Abort);
+        }
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
@@ -87,12 +106,12 @@ impl Shared {
         }
         if let Err(e) = self.send(id, req) {
             // A partial frame leaves the stream unusable.
-            self.close();
+            self.fault();
             return Err(e);
         }
         match rx.recv() {
             Ok(Ok(body)) => Reply::decode(req.op(), &body).map_err(|_| {
-                self.close();
+                self.fault();
                 err(libc::EIO)
             }),
             Ok(Err(errno)) => Err(err(errno)),
@@ -101,7 +120,14 @@ impl Shared {
     }
 
     fn read_replies(&self) {
-        while let Ok(Some((id, raw))) = tree_proto::read_reply(&mut &self.stream) {
+        loop {
+            let (id, raw) = match tree_proto::read_reply(&mut &self.stream) {
+                Ok(Some(frame)) => frame,
+                // The proxy ended the stream, or this view closed it.
+                Ok(None) => return self.close(),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => return self.fault(),
+                Err(_) => return self.close(),
+            };
             let tx = self
                 .waiting
                 .lock()
@@ -113,10 +139,9 @@ impl Shared {
                     let _ = tx.send(raw);
                 }
                 // A reply to no request: the stream is not the proxy's.
-                None => break,
+                None => return self.fault(),
             }
         }
-        self.close();
     }
 }
 
@@ -312,7 +337,7 @@ impl DynFileSystem for TreeViewFs {
             .send(id, &Request::Forget { node, count })
             .is_err()
         {
-            self.shared.close();
+            self.shared.fault();
         }
     }
 
