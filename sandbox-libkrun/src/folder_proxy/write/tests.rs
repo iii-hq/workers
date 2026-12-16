@@ -1,0 +1,652 @@
+//! D's operations on temporary folders, through C's `Tree`.
+use super::*;
+use iii_filesystem::tree_proto::Attr;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+const RW: u64 = 2;
+const RO: u64 = 3;
+const RW2: u64 = 4;
+const WR: u32 = libc::O_WRONLY as u32;
+const RDWR: u32 = libc::O_RDWR as u32;
+const RDONLY: u32 = libc::O_RDONLY as u32;
+const TRUNC: u32 = libc::O_TRUNC as u32;
+const NOW: Time = Time { sec: 0, nsec: 0 };
+
+struct Env {
+    _dir: tempfile::TempDir,
+    rw: PathBuf,
+    ro: PathBuf,
+    rw2: PathBuf,
+    t: Tree,
+}
+
+/// Folder 0 (node 2) RW, folder 1 (node 3) RO, folder 2 (node 4) RW. In
+/// folder 0, `state` is a reserved (empty) directory. `max_nodes` counts
+/// nodes other than the roots.
+fn env_with(max_nodes: usize) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let [rw, ro, rw2] = ["rw", "ro", "rw2"].map(|n| dir.path().join(n));
+    for d in [&rw, &ro, &rw2] {
+        fs::create_dir(d).unwrap();
+    }
+    fs::create_dir(rw.join("state")).unwrap();
+    fs::write(ro.join("file"), b"ro data").unwrap();
+    fs::create_dir(ro.join("dir")).unwrap();
+    let roots = [(&rw, false), (&ro, true), (&rw2, false)]
+        .map(|(p, ro)| (OwnedFd::from(File::open(p).unwrap()), ro));
+    let state = stat(&File::open(rw.join("state")).unwrap()).unwrap().id;
+    let t = Tree::new(roots.into(), [state].into(), max_nodes).unwrap();
+    Env {
+        _dir: dir,
+        rw,
+        ro,
+        rw2,
+        t,
+    }
+}
+
+fn env() -> Env {
+    env_with(1 << 20)
+}
+
+/// LOOKUP as C's `read` does it: walk, admit, remember.
+fn lookup(t: &Tree, parent: u64, name: &[u8]) -> Result<u64, Errno> {
+    let w = t.walk(parent)?;
+    let fd = t.admit(&w.object, name)?.ok_or(libc::ENOENT)?;
+    Ok(t.remember(parent, name, &fd)?.node)
+}
+
+/// OPEN as the design states it for C: walk with `O_PATH`, open by name
+/// with no `O_TRUNC`, the same identity, then `opened_for_write`.
+fn open(t: &Tree, node: u64, flags: u32) -> Result<u64, Errno> {
+    let w = t.walk(node)?;
+    let want = stat(&w.object)?;
+    if !want.is_file() {
+        return Err(libc::EISDIR);
+    }
+    let parent = w.parent.as_ref().ok_or(libc::EISDIR)?;
+    let file = File::from(sys::open(
+        parent.as_fd(),
+        &w.name,
+        access(flags) | BY_NAME,
+        0,
+    )?);
+    if stat(&file)?.id != want.id {
+        return Err(errno::STALE);
+    }
+    blocking(&file)?;
+    let (writes, _) = open_mode(flags)?;
+    if writes || flags & TRUNC != 0 {
+        opened_for_write(w.folder, &file, flags)?;
+    }
+    t.open_handle(node, file, writes)
+}
+
+fn mode(p: &Path) -> u32 {
+    fs::symlink_metadata(p).unwrap().mode() & 0o7777
+}
+
+fn created(r: Result<Reply, Errno>) -> (Attr, u64) {
+    match r {
+        Ok(Reply::Created(a, h)) => (a, h),
+        other => panic!("not created: {other:?}"),
+    }
+}
+
+fn entry(r: Result<Reply, Errno>) -> Attr {
+    match r {
+        Ok(Reply::Entry(a)) => a,
+        other => panic!("not an entry: {other:?}"),
+    }
+}
+
+fn written(r: Result<Reply, Errno>) -> u32 {
+    match r {
+        Ok(Reply::Written(n)) => n,
+        other => panic!("not written: {other:?}"),
+    }
+}
+
+fn attr(r: Result<Reply, Errno>) -> Attr {
+    match r {
+        Ok(Reply::Attr(a)) => a,
+        other => panic!("not an attr: {other:?}"),
+    }
+}
+
+fn err(r: Result<Reply, Errno>) -> Errno {
+    match r {
+        Err(e) => e,
+        Ok(reply) => panic!("not an error: {reply:?}"),
+    }
+}
+
+fn size(t: &Tree, node: u64, size: u64) -> Result<Reply, Errno> {
+    setattr(t, node, set::SIZE, 0, size, NOW, NOW)
+}
+
+fn chmod_node(t: &Tree, node: u64, mode: u32) -> Result<Reply, Errno> {
+    setattr(t, node, set::MODE, mode, 0, NOW, NOW)
+}
+
+fn mkfifo(p: &Path) {
+    let c = CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+}
+
+// ---- create ----
+
+#[test]
+fn create_makes_a_regular_file_with_the_exact_mode_and_a_writable_handle() {
+    let e = env();
+    let (a, h) = created(create(&e.t, RW, b"new", 0o666, RDWR));
+    let p = e.rw.join("new");
+    // The proxy's umask (002 or 022) plays no part.
+    assert_eq!(mode(&p), 0o666);
+    assert_eq!(a.mode, libc::S_IFREG | 0o666);
+    assert_eq!((a.size, a.nlink), (0, 1));
+    assert_eq!(e.t.recorded(), 1);
+    assert_eq!(written(write(&e.t, h, 0, b"hello")), 5);
+    // Write-through: the host sees it before any fsync.
+    assert_eq!(fs::read(&p).unwrap(), b"hello");
+}
+
+#[test]
+fn create_clears_set_id_bits() {
+    let e = env();
+    created(create(&e.t, RW, b"suid", 0o6755, WR));
+    assert_eq!(mode(&e.rw.join("suid")), 0o755);
+}
+
+#[test]
+fn create_opens_an_existing_file_and_honours_excl_and_trunc() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"old data").unwrap();
+    assert_eq!(
+        err(create(&e.t, RW, b"f", 0o600, WR | libc::O_EXCL as u32)),
+        libc::EEXIST
+    );
+    let (a, h) = created(create(&e.t, RW, b"f", 0o600, RDWR));
+    assert_eq!(a.size, 8);
+    // An existing file keeps its mode.
+    assert_ne!(mode(&e.rw.join("f")), 0o600);
+    assert_eq!(written(write(&e.t, h, 0, b"NEW")), 3);
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"NEW data");
+    let (a, _) = created(create(&e.t, RW, b"f", 0o600, WR | TRUNC));
+    assert_eq!(a.size, 0);
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"");
+}
+
+#[test]
+fn create_append_writes_at_the_end() {
+    let e = env();
+    fs::write(e.rw.join("log"), b"one").unwrap();
+    let (_, h) = created(create(&e.t, RW, b"log", 0o600, WR | libc::O_APPEND as u32));
+    written(write(&e.t, h, 0, b"two"));
+    assert_eq!(fs::read(e.rw.join("log")).unwrap(), b"onetwo");
+}
+
+#[test]
+fn create_refuses_hidden_existing_names_and_directories() {
+    let e = env();
+    std::os::unix::fs::symlink("/etc/passwd", e.rw.join("link")).unwrap();
+    mkfifo(&e.rw.join("fifo"));
+    fs::create_dir(e.rw.join("dir")).unwrap();
+    for name in [&b"link"[..], b"fifo", b"state"] {
+        assert_eq!(err(create(&e.t, RW, name, 0o644, WR)), libc::EACCES);
+    }
+    assert_eq!(err(create(&e.t, RW, b"dir", 0o644, WR)), libc::EISDIR);
+    assert!(
+        fs::symlink_metadata(e.rw.join("link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn create_and_mkdir_refuse_a_bad_access_mode_and_top() {
+    let e = env();
+    assert_eq!(
+        err(create(&e.t, RW, b"x", 0o644, libc::O_ACCMODE as u32)),
+        libc::EINVAL
+    );
+    assert_eq!(err(create(&e.t, TOP, b"x", 0o644, WR)), libc::EROFS);
+    assert_eq!(err(mkdir(&e.t, TOP, b"x", 0o755)), libc::EROFS);
+    assert_eq!(
+        err(setattr(&e.t, TOP, set::MODE, 0o777, 0, NOW, NOW)),
+        libc::EROFS
+    );
+    assert!(!e.rw.join("x").exists());
+}
+
+#[test]
+fn a_full_node_table_is_enfile_and_leaves_nothing_on_the_host() {
+    // One node besides the roots.
+    let e = env_with(1);
+    created(create(&e.t, RW, b"one", 0o644, WR));
+    assert_eq!(err(create(&e.t, RW, b"two", 0o644, WR)), libc::ENFILE);
+    assert_eq!(err(mkdir(&e.t, RW, b"dir", 0o755)), libc::ENFILE);
+    assert!(!e.rw.join("two").exists());
+    assert!(!e.rw.join("dir").exists());
+}
+
+// ---- mkdir ----
+
+#[test]
+fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
+    let e = env();
+    let a = entry(mkdir(&e.t, RW, b"d", 0o777));
+    assert_eq!(mode(&e.rw.join("d")), 0o777);
+    assert_eq!(a.mode, libc::S_IFDIR | 0o777);
+    // Sticky stays; set-ID goes.
+    let sub = lookup(&e.t, RW, b"d").unwrap();
+    entry(mkdir(&e.t, sub, b"s", 0o7777));
+    assert_eq!(mode(&e.rw.join("d/s")), 0o1777);
+    // A set-group-ID parent does not pass its bit on.
+    fs::set_permissions(e.rw.join("d"), fs::Permissions::from_mode(0o2777)).unwrap();
+    entry(mkdir(&e.t, sub, b"g", 0o755));
+    assert_eq!(mode(&e.rw.join("d/g")), 0o755);
+    // A mode with no owner bits still works (the fd is O_PATH).
+    entry(mkdir(&e.t, sub, b"none", 0));
+    assert_eq!(mode(&e.rw.join("d/none")), 0);
+    assert_eq!(err(mkdir(&e.t, RW, b"d", 0o755)), libc::EEXIST);
+}
+
+// ---- write ----
+
+#[test]
+fn write_lands_at_the_offset() {
+    let e = env();
+    let (_, h) = created(create(&e.t, RW, b"f", 0o644, RDWR));
+    written(write(&e.t, h, 4, b"tail"));
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"\0\0\0\0tail");
+    assert_eq!(written(write(&e.t, h, 0, b"")), 0);
+    assert_eq!(err(write(&e.t, h, u64::MAX, b"x")), libc::EFBIG);
+    assert_eq!(err(write(&e.t, h, i64::MAX as u64, b"x")), libc::EFBIG);
+}
+
+#[test]
+fn a_sparse_five_gib_file_takes_writes_above_four_gib() {
+    let e = env();
+    let (a, h) = created(create(&e.t, RW, b"big", 0o644, RDWR));
+    let five = 5u64 << 30;
+    let at = (4u64 << 30) + (512 << 20) + 3;
+    assert_eq!(attr(size(&e.t, a.node, five)).size, five);
+    assert_eq!(written(write(&e.t, h, at, b"above 4 GiB")), 11);
+    let host = File::open(e.rw.join("big")).unwrap();
+    let mut back = [0u8; 11];
+    host.read_exact_at(&mut back, at).unwrap();
+    assert_eq!(&back, b"above 4 GiB");
+    let meta = host.metadata().unwrap();
+    assert_eq!(meta.len(), five);
+    // Sparse: far less than 5 GiB on disk.
+    assert!(meta.blocks() * 512 < 1 << 20, "{} blocks", meta.blocks());
+}
+
+#[test]
+fn a_moved_file_is_stale_for_write_and_setattr() {
+    let e = env();
+    let (a, h) = created(create(&e.t, RW, b"f", 0o644, RDWR));
+    fs::rename(e.rw.join("f"), e.rw2.join("f")).unwrap();
+    assert_eq!(err(write(&e.t, h, 0, b"x")), libc::ESTALE);
+    assert_eq!(err(size(&e.t, a.node, 0)), libc::ESTALE);
+    assert_eq!(err(fsync(&e.t, h, false)), libc::ESTALE);
+    assert_eq!(fs::read(e.rw2.join("f")).unwrap(), b"");
+}
+
+// ---- nlink > 1 ----
+
+#[test]
+fn a_shared_file_refuses_write_at_open() {
+    let e = env();
+    fs::write(e.rw.join("shared"), b"store").unwrap();
+    fs::hard_link(e.rw.join("shared"), e.rw2.join("outside")).unwrap();
+    let node = lookup(&e.t, RW, b"shared").unwrap();
+    // Read is allowed.
+    open(&e.t, node, RDONLY).unwrap();
+    for flags in [WR, RDWR, WR | TRUNC, RDONLY | TRUNC] {
+        assert_eq!(open(&e.t, node, flags), Err(libc::EPERM), "{flags:o}");
+    }
+    for flags in [WR, RDWR, WR | TRUNC] {
+        assert_eq!(err(create(&e.t, RW, b"shared", 0o644, flags)), libc::EPERM);
+    }
+    assert_eq!(fs::read(e.rw2.join("outside")).unwrap(), b"store");
+}
+
+#[test]
+fn a_file_shared_after_open_refuses_each_write() {
+    let e = env();
+    let (_, h) = created(create(&e.t, RW, b"f", 0o644, RDWR));
+    written(write(&e.t, h, 0, b"mine"));
+    fs::hard_link(e.rw.join("f"), e.rw2.join("outside")).unwrap();
+    assert_eq!(err(write(&e.t, h, 0, b"evil")), libc::EPERM);
+    assert_eq!(fs::read(e.rw2.join("outside")).unwrap(), b"mine");
+}
+
+#[test]
+fn a_shared_file_refuses_every_setattr() {
+    let e = env();
+    fs::write(e.rw.join("shared"), b"store").unwrap();
+    fs::hard_link(e.rw.join("shared"), e.rw.join("twin")).unwrap();
+    let before = mode(&e.rw.join("shared"));
+    let node = lookup(&e.t, RW, b"shared").unwrap();
+    let t = Time { sec: 7, nsec: 0 };
+    for valid in [set::SIZE, set::MODE, set::ATIME, set::MTIME, set::MTIME_NOW] {
+        assert_eq!(
+            err(setattr(&e.t, node, valid, 0o777, 0, t, t)),
+            libc::EPERM,
+            "{valid}"
+        );
+    }
+    assert_eq!(fs::read(e.rw.join("shared")).unwrap(), b"store");
+    assert_eq!(mode(&e.rw.join("shared")), before);
+    // A no-op setattr is a getattr.
+    assert_eq!(attr(setattr(&e.t, node, 0, 0, 0, t, t)).nlink, 2);
+    // Rename and unlink change only the link in the tree.
+    rename(&e.t, (RW, b"twin"), (RW, b"moved"), 0).unwrap();
+    unlink(&e.t, RW, b"moved").unwrap();
+    assert_eq!(attr(size(&e.t, node, 1)).size, 1);
+}
+
+// ---- setattr ----
+
+#[test]
+fn setattr_sets_size_mode_and_times() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"0123456789").unwrap();
+    let node = lookup(&e.t, RW, b"f").unwrap();
+    assert_eq!(attr(size(&e.t, node, 4)).size, 4);
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
+    let a = attr(chmod_node(&e.t, node, 0o6777));
+    assert_eq!(a.mode, libc::S_IFREG | 0o777);
+    assert_eq!(mode(&e.rw.join("f")), 0o777);
+    // A mode with no owner bits, then back: chmod needs no open.
+    attr(chmod_node(&e.t, node, 0));
+    assert_eq!(mode(&e.rw.join("f")), 0);
+    attr(chmod_node(&e.t, node, 0o644));
+    let at = Time {
+        sec: 1_000_000,
+        nsec: 5,
+    };
+    let mt = Time {
+        sec: 2_000_000,
+        nsec: 7,
+    };
+    let a = attr(setattr(&e.t, node, set::ATIME | set::MTIME, 0, 0, at, mt));
+    assert_eq!((a.atime, a.mtime), (at, mt));
+    let m = fs::metadata(e.rw.join("f")).unwrap();
+    assert_eq!(
+        (m.atime(), m.mtime(), m.mtime_nsec()),
+        (1_000_000, 2_000_000, 7)
+    );
+    // MTIME_NOW wins over a given time; ATIME stays.
+    let a = attr(setattr(&e.t, node, set::MTIME_NOW, 0, 0, NOW, NOW));
+    assert!(a.mtime.sec > 2_000_000);
+    assert_eq!(a.atime, at);
+    // Size, mode and times on a directory.
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    assert_eq!(err(size(&e.t, d, 0)), libc::EISDIR);
+    attr(chmod_node(&e.t, d, 0o3700));
+    assert_eq!(mode(&e.rw.join("d")), 0o1700);
+    attr(setattr(&e.t, d, set::MTIME, 0, 0, NOW, mt));
+    assert_eq!(fs::metadata(e.rw.join("d")).unwrap().mtime(), 2_000_000);
+    // A folder root takes mode and times.
+    attr(chmod_node(&e.t, RW, 0o750));
+    assert_eq!(mode(&e.rw), 0o750);
+    assert_eq!(err(size(&e.t, RW, 0)), libc::EISDIR);
+    assert_eq!(err(setattr(&e.t, node, 64, 0, 0, NOW, NOW)), libc::EINVAL);
+}
+
+#[test]
+fn chmod_through_proc_acts_on_the_walked_object() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"").unwrap();
+    let w = e.t.walk(lookup(&e.t, RW, b"f").unwrap()).unwrap();
+    chmod_proc(w.object.as_fd(), 0o710).unwrap();
+    assert_eq!(mode(&e.rw.join("f")), 0o710);
+}
+
+// ---- rename ----
+
+#[test]
+fn rename_moves_replaces_exchanges_and_keeps_nodes() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"A").unwrap();
+    fs::write(e.rw.join("b"), b"B").unwrap();
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    let a = lookup(&e.t, RW, b"a").unwrap();
+    let h = open(&e.t, a, RDWR).unwrap();
+    rename(&e.t, (RW, b"a"), (d, b"a2"), 0).unwrap();
+    assert_eq!(fs::read(e.rw.join("d/a2")).unwrap(), b"A");
+    // The node and its handle follow the rename.
+    written(write(&e.t, h, 1, b"!"));
+    assert_eq!(fs::read(e.rw.join("d/a2")).unwrap(), b"A!");
+    assert_eq!(attr(size(&e.t, a, 1)).size, 1);
+    assert_eq!(
+        err(rename(&e.t, (d, b"a2"), (RW, b"b"), RENAME_NOREPLACE)),
+        libc::EEXIST
+    );
+    rename(&e.t, (d, b"a2"), (RW, b"b"), RENAME_EXCHANGE).unwrap();
+    assert_eq!(fs::read(e.rw.join("b")).unwrap(), b"A");
+    assert_eq!(fs::read(e.rw.join("d/a2")).unwrap(), b"B");
+    assert_eq!(
+        err(rename(&e.t, (RW, b"b"), (RW, b"none"), RENAME_EXCHANGE)),
+        libc::ENOENT
+    );
+    rename(&e.t, (RW, b"b"), (d, b"a2"), 0).unwrap();
+    assert_eq!(fs::read(e.rw.join("d/a2")).unwrap(), b"A");
+    assert!(!e.rw.join("b").exists());
+    assert_eq!(
+        err(rename(&e.t, (RW, b"none"), (RW, b"x"), 0)),
+        libc::ENOENT
+    );
+    for flags in [4, RENAME_NOREPLACE | RENAME_EXCHANGE] {
+        assert_eq!(
+            err(rename(&e.t, (d, b"a2"), (RW, b"x"), flags)),
+            libc::EINVAL
+        );
+    }
+}
+
+#[test]
+fn rename_across_folders_is_exdev_and_a_root_is_ebusy() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"A").unwrap();
+    assert_eq!(err(rename(&e.t, (RW, b"a"), (RW2, b"a"), 0)), libc::EXDEV);
+    assert_eq!(err(rename(&e.t, (RW, b"a"), (RO, b"a"), 0)), libc::EXDEV);
+    assert_eq!(err(rename(&e.t, (TOP, b"0"), (TOP, b"9"), 0)), libc::EBUSY);
+    assert_eq!(err(rename(&e.t, (RW, b"a"), (TOP, b"1"), 0)), libc::EBUSY);
+    assert_eq!(err(unlink(&e.t, TOP, b"0")), libc::EBUSY);
+    assert_eq!(err(rmdir(&e.t, TOP, b"0")), libc::EBUSY);
+    assert!(e.rw.join("a").exists());
+}
+
+#[test]
+fn rename_refuses_hidden_sources_and_targets() {
+    let e = env();
+    fs::write(e.rw.join("a"), b"A").unwrap();
+    fs::create_dir(e.rw.join("empty")).unwrap();
+    std::os::unix::fs::symlink("/etc", e.rw.join("link")).unwrap();
+    mkfifo(&e.rw.join("fifo"));
+    fs::write(e.rw.join(".iii"), b"state").unwrap();
+    // A hidden target: EACCES (the reserved `state` is an empty directory).
+    for target in [&b"link"[..], b"fifo", b".iii", b".IiI"] {
+        assert_eq!(err(rename(&e.t, (RW, b"a"), (RW, target), 0)), libc::EACCES);
+    }
+    assert_eq!(
+        err(rename(&e.t, (RW, b"empty"), (RW, b"state"), 0)),
+        libc::EACCES
+    );
+    assert_eq!(
+        err(rename(&e.t, (RW, b"a"), (RW, b"link"), RENAME_EXCHANGE)),
+        libc::EACCES
+    );
+    // A hidden source: ENOENT.
+    for source in [&b"link"[..], b"fifo", b".iii", b"state"] {
+        assert_eq!(err(rename(&e.t, (RW, source), (RW, b"x"), 0)), libc::ENOENT);
+    }
+    assert!(
+        fs::symlink_metadata(e.rw.join("link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(e.rw.join("state").is_dir());
+    assert_eq!(fs::read(e.rw.join(".iii")).unwrap(), b"state");
+    assert!(!e.rw.join("x").exists());
+}
+
+// ---- unlink, rmdir ----
+
+#[test]
+fn unlink_and_rmdir_remove_only_their_own_kind() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"").unwrap();
+    fs::create_dir(e.rw.join("d")).unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    assert_eq!(err(unlink(&e.t, RW, b"d")), libc::EISDIR);
+    assert_eq!(err(rmdir(&e.t, RW, b"f")), libc::ENOTDIR);
+    unlink(&e.t, RW, b"f").unwrap();
+    rmdir(&e.t, RW, b"d").unwrap();
+    assert!(!e.rw.join("f").exists() && !e.rw.join("d").exists());
+    // The removed node is stale.
+    assert_eq!(err(size(&e.t, f, 0)), libc::ESTALE);
+    assert_eq!(err(unlink(&e.t, RW, b"f")), libc::ENOENT);
+}
+
+#[test]
+fn unlink_and_rmdir_do_not_see_hidden_objects() {
+    let e = env();
+    std::os::unix::fs::symlink("/etc/passwd", e.rw.join("link")).unwrap();
+    mkfifo(&e.rw.join("fifo"));
+    fs::create_dir(e.rw.join(".iii")).unwrap();
+    for name in [&b"link"[..], b"fifo", b".iii", b".III"] {
+        assert_eq!(err(unlink(&e.t, RW, name)), libc::ENOENT);
+        assert_eq!(err(rmdir(&e.t, RW, name)), libc::ENOENT);
+    }
+    assert_eq!(err(rmdir(&e.t, RW, b"state")), libc::ENOENT);
+    assert!(e.rw.join("link").symlink_metadata().is_ok());
+    assert!(e.rw.join("fifo").exists() && e.rw.join(".iii").is_dir());
+    assert!(e.rw.join("state").is_dir());
+}
+
+#[test]
+fn a_directory_that_holds_hidden_entries_stays() {
+    let e = env();
+    for hidden in ["iii/.iii", "link/l"] {
+        let (dir, name) = hidden.split_once('/').unwrap();
+        fs::create_dir(e.rw.join(dir)).unwrap();
+        if name == ".iii" {
+            fs::write(e.rw.join(hidden), b"").unwrap();
+        } else {
+            std::os::unix::fs::symlink("/", e.rw.join(hidden)).unwrap();
+        }
+        assert_eq!(err(rmdir(&e.t, RW, dir.as_bytes())), libc::ENOTEMPTY);
+        fs::create_dir(e.rw.join("other")).unwrap();
+        // Nor can a rename replace it.
+        assert_eq!(
+            err(rename(&e.t, (RW, b"other"), (RW, dir.as_bytes()), 0)),
+            libc::ENOTEMPTY
+        );
+        fs::remove_dir(e.rw.join("other")).unwrap();
+        assert!(e.rw.join(hidden).symlink_metadata().is_ok());
+    }
+}
+
+// ---- `.iii` at depth ----
+
+#[test]
+fn a_new_iii_name_is_eacces_at_any_depth() {
+    let e = env();
+    let a = entry(mkdir(&e.t, RW, b"a", 0o755)).node;
+    let b = entry(mkdir(&e.t, a, b"b", 0o755)).node;
+    let c = entry(mkdir(&e.t, b, b"c", 0o755)).node;
+    let (f, _) = created(create(&e.t, c, b"f", 0o644, WR));
+    for name in [&b".iii"[..], b".III", b".Iii"] {
+        assert_eq!(err(create(&e.t, c, name, 0o644, WR)), libc::EACCES);
+        assert_eq!(err(mkdir(&e.t, c, name, 0o755)), libc::EACCES);
+        assert_eq!(err(rename(&e.t, (c, b"f"), (c, name), 0)), libc::EACCES);
+        assert_eq!(err(rename(&e.t, (c, b"f"), (RW, name), 0)), libc::EACCES);
+    }
+    // Other names that only look alike are fine.
+    created(create(&e.t, c, b".iiii", 0o644, WR));
+    entry(mkdir(&e.t, c, b"iii", 0o755));
+    assert_eq!(f.nlink, 1);
+    let names: Vec<_> = fs::read_dir(e.rw.join("a/b/c"))
+        .unwrap()
+        .map(|d| d.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+}
+
+// ---- read-only folder ----
+
+#[test]
+fn every_mutation_in_a_read_only_folder_is_erofs() {
+    let e = env();
+    let file = lookup(&e.t, RO, b"file").unwrap();
+    let dir = lookup(&e.t, RO, b"dir").unwrap();
+    let h = open(&e.t, file, RDONLY).unwrap();
+    assert_eq!(err(create(&e.t, RO, b"new", 0o644, WR)), libc::EROFS);
+    assert_eq!(err(create(&e.t, dir, b"new", 0o644, RDONLY)), libc::EROFS);
+    assert_eq!(err(mkdir(&e.t, RO, b"new", 0o755)), libc::EROFS);
+    assert_eq!(err(write(&e.t, h, 0, b"x")), libc::EROFS);
+    for valid in [set::SIZE, set::MODE, set::ATIME, set::MTIME_NOW] {
+        assert_eq!(
+            err(setattr(&e.t, file, valid, 0o777, 0, NOW, NOW)),
+            libc::EROFS
+        );
+    }
+    assert_eq!(
+        err(rename(&e.t, (RO, b"file"), (dir, b"f"), 0)),
+        libc::EROFS
+    );
+    assert_eq!(err(unlink(&e.t, RO, b"file")), libc::EROFS);
+    assert_eq!(err(rmdir(&e.t, RO, b"dir")), libc::EROFS);
+    for flags in [WR, RDWR, RDONLY | TRUNC] {
+        assert_eq!(open(&e.t, file, flags), Err(libc::EROFS));
+    }
+    // Not mutations: a getattr-only setattr and fsync.
+    assert_eq!(attr(setattr(&e.t, file, 0, 0, 0, NOW, NOW)).mode & 0o222, 0);
+    assert_eq!(fsync(&e.t, h, true), Ok(Reply::Empty));
+    assert_eq!(fs::read(e.ro.join("file")).unwrap(), b"ro data");
+    assert!(e.ro.join("dir").is_dir() && !e.ro.join("new").exists());
+}
+
+// ---- fsync, opened_for_write ----
+
+#[test]
+fn fsync_syncs_a_writable_handle() {
+    let e = env();
+    let (_, h) = created(create(&e.t, RW, b"f", 0o644, WR));
+    written(write(&e.t, h, 0, b"x"));
+    assert_eq!(fsync(&e.t, h, false), Ok(Reply::Empty));
+    assert_eq!(fsync(&e.t, h, true), Ok(Reply::Empty));
+    assert_eq!(fsync(&e.t, 999, true), Err(libc::EBADF));
+}
+
+#[test]
+fn opened_for_write_truncates_only_after_its_checks() {
+    let e = env();
+    fs::write(e.rw.join("f"), b"data").unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let h = open(&e.t, f, WR | TRUNC).unwrap();
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"");
+    written(write(&e.t, h, 0, b"again"));
+    // O_RDONLY | O_TRUNC: the handle cannot write, so nothing is cut.
+    open(&e.t, f, RDONLY | TRUNC).unwrap();
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"again");
+    let file = File::open(e.rw.join("f")).unwrap();
+    let folder = Folder {
+        index: 0,
+        read_only: false,
+    };
+    assert_eq!(
+        opened_for_write(folder, &file, libc::O_ACCMODE as u32),
+        Err(libc::EINVAL)
+    );
+}
