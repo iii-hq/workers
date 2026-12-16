@@ -13,7 +13,7 @@ use super::{
     unsupported,
 };
 use crate::{cli::jail_boot, sealed::exact_file, sealed::handoff::exact};
-use iii_filesystem::{DynFileSystem, GrantMode, LiveViewFs, fuse_dev};
+use iii_filesystem::{DynFileSystem, LiveViewFs, fuse_dev};
 use std::{
     ffi::OsString,
     fs::File,
@@ -33,10 +33,10 @@ use std::{
 
 /// The hidden mode of this binary that serves the jail view.
 pub(crate) const VIEW_MODE: &str = "__jail-view";
-/// `__jail-view files <generation> <modes>`: the exact files.
+/// `__jail-view files <generation> <count>`: the exact files.
 const FILES: &str = "files";
-/// The first device descriptor of the exact-file mode; the N devices follow.
-const FIRST_DEVICE: RawFd = 3;
+/// The files device's descriptor in the files helper.
+const FILES_DEVICE: RawFd = 3;
 
 fn fuse_device(file: &File) -> io::Result<()> {
     let m = file.metadata()?;
@@ -68,8 +68,8 @@ pub(crate) fn serve_view(endpoint: OwnedFd, device: OwnedFd) -> i32 {
     if served.is_ok() { 0 } else { 1 }
 }
 
-fn files_args(args: &[OsString]) -> Option<([u8; 32], Vec<GrantMode>)> {
-    let [mode, generation, modes] = args else {
+fn files_args(args: &[OsString]) -> Option<([u8; 32], usize)> {
+    let [mode, generation, count] = args else {
         return None;
     };
     let generation = generation.to_str()?;
@@ -85,31 +85,26 @@ fn files_args(args: &[OsString]) -> Option<([u8; 32], Vec<GrantMode>)> {
     for (i, byte) in key.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&generation[2 * i..2 * i + 2], 16).ok()?;
     }
-    let modes = frame::parse_exact_modes(modes.to_str()?)?
-        .into_iter()
-        .map(|ro| {
-            if ro {
-                GrantMode::ReadOnly
-            } else {
-                GrantMode::ReadWrite
-            }
-        })
-        .collect();
-    Some((key, modes))
+    let text = count.to_str()?;
+    let count = text
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 1 && n.to_string() == text)?;
+    Some((key, count))
 }
 
-/// `__jail-view files <generation> <modes>`: fd 0 and fd 1 are the mediated
-/// control and byte lanes, fds 3 to 3+N-1 the devices of launcher A's
-/// stages in slot order, `<modes>` their N modes (`ro` or `rw`, as the
-/// launcher's). The owner confirms each mode before the first request.
-/// Exit 0 only when every device ended with ENODEV.
+/// `__jail-view files <generation> <count>`: fd 0 and fd 1 are the mediated
+/// control and byte lanes, fd 3 the device of launcher A's one files stage.
+/// Every entry's mode comes from the owner's first frame on fd 0, and the
+/// owner confirms every slot before the first request. Exit 0 only when the
+/// device ended with ENODEV.
 pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) -> i32 {
     // SAFETY: credential getters without arguments.
     let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
     if uid != euid || uid == 0 {
         return 2;
     }
-    let Some((generation, modes)) = files_args(args) else {
+    let Some((generation, count)) = files_args(args) else {
         return 2;
     };
     let served = (|| {
@@ -119,61 +114,38 @@ pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) ->
                 return Err(unsupported("exact file lane is not a socket"));
             }
         }
-        let devices = (0..modes.len() as RawFd)
-            .map(|i| {
-                let fd = FIRST_DEVICE + i;
-                // SAFETY: F_GETFD only inspects the number; an open
-                // descriptor there was placed by `Helper::start_files`.
-                if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-                    return Err(unsupported("missing exact file device"));
-                }
-                // SAFETY: open, and nothing else in this fresh exec owns it.
-                let device = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-                fuse_device(&device)?;
-                Ok(device)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        // SAFETY: F_GETFD only inspects the number; an open descriptor
+        // there was placed by `files_command`.
+        if unsafe { libc::fcntl(FILES_DEVICE, libc::F_GETFD) } < 0 {
+            return Err(unsupported("missing exact files device"));
+        }
+        // SAFETY: open, and nothing else in this fresh exec owns it.
+        let device = File::from(unsafe { OwnedFd::from_raw_fd(FILES_DEVICE) });
+        fuse_device(&device)?;
         let [control, data] = lanes.map(|f| UnixStream::from(OwnedFd::from(f)));
-        files((control, data), generation, devices, modes, || {
+        files((control, data), generation, &device, count, || {
             confine(Serves::Files).map(drop)
         })
     })();
     if served.is_ok() { 0 } else { 1 }
 }
 
-/// The VM's mediated client and one export per slot, served from host
-/// FUSE devices on this one thread. Every export checks its slot with the
-/// owner before `confine` runs and before the first kernel request.
-pub(super) fn files<D: fuse_dev::Device + AsRawFd>(
+/// The VM's mediated client, in the owner's modes, and its one export of
+/// every slot, served from the host FUSE device of the files stage. The
+/// export confirms every slot with the owner before `confine` runs and
+/// before the first kernel request.
+pub(super) fn files(
     lanes: exact::Channels,
     generation: [u8; 32],
-    devices: Vec<D>,
-    modes: Vec<GrantMode>,
+    device: &impl fuse_dev::Device,
+    count: usize,
     confine: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if modes.len() != devices.len() {
-        return Err(unsupported("one exact file mode per device"));
-    }
-    let client = exact_file::Client::new(generation, lanes, modes)?;
-    let exports = (0..devices.len())
-        .map(|i| client.export(i).map(Arc::<dyn DynFileSystem>::from))
-        .collect::<io::Result<Vec<_>>>()?;
+    let client = exact_file::Client::from_owner(generation, lanes, count)?;
+    let export = Arc::<dyn DynFileSystem>::from(client.export_set()?);
     drop(client);
-    // Before the filter, which denies F_SETFL: see `serve_all`.
-    for device in &devices {
-        nonblocking(device.as_raw_fd())?;
-    }
     confine()?;
-    fuse_dev::serve_all(devices.into_iter().zip(exports).collect())
-}
-
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: flag calls on a descriptor the caller holds.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    fuse_dev::serve(device, export)
 }
 
 /// The VM's admission and backend, served from a host FUSE device. The
@@ -196,31 +168,87 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
         _ => Err(unsupported("missing private filtered jail descriptor")),
     }
 }
-/// F5: `__jail-view folders <K>`: fd 1 = the folders device, fds 3..3+K =
-/// the issuer endpoints in folder order. Returns the command and K watch
-/// clones (a hang-up on any one stops the run).
+/// R8: `__jail-view folders`: fd 1 = the folders device, fd 3 = the folder
+/// proxy's TreeFs stream. Returns the command and its watch clones.
 #[allow(dead_code)] // TODO(C)
 pub(super) fn folders_command(
     _device: File,
-    _endpoints: Vec<UnixStream>,
+    _stream: UnixStream,
 ) -> io::Result<(Command, Vec<UnixStream>)> {
     todo!("C: the folders helper command")
 }
-/// F5: `__jail-view files <gen> <modes>`: fd 0 control, fd 1 bytes, fd 3 =
-/// the one files device. Returns the command and its watch clones.
-#[allow(dead_code)] // TODO(A)
+/// F5: `__jail-view files <gen> <count>`: fd 0 control (the owner's first
+/// frame there states every mode), fd 1 bytes, fd 3 = the one files device;
+/// nothing else above stdio. Returns the command and its watch: a clone of
+/// the control lane.
 pub(super) fn files_command(
-    _device: File,
-    _view: exact::View,
+    device: File,
+    view: exact::View,
 ) -> io::Result<(Command, Vec<UnixStream>)> {
-    todo!("A: the files helper command")
+    files_command_at("/proc/self/exe", device, view)
+}
+fn files_command_at(
+    exe: &str,
+    device: File,
+    view: exact::View,
+) -> io::Result<(Command, Vec<UnixStream>)> {
+    if view.slots.is_empty() {
+        return Err(unsupported("no exact file to serve"));
+    }
+    let count = view.slots.len().to_string();
+    let (control, data) = view.channels;
+    let watch = control.try_clone()?;
+    let generation: String = view.generation.iter().map(|b| format!("{b:02x}")).collect();
+    let mut cmd = Command::new(exe);
+    cmd.args([VIEW_MODE, FILES, &generation, &count])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::from(OwnedFd::from(control)))
+        .stdout(Stdio::from(OwnedFd::from(data)))
+        .stderr(Stdio::null());
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: async-signal-safe calls only, between fork and exec. The hook
+    // owns `device`: the command holds it until it is dropped after spawn,
+    // and the helper is then its only holder.
+    unsafe {
+        cmd.pre_exec(move || {
+            let raw = device.as_raw_fd();
+            // Checks first: once the device moves to 3, it can have taken
+            // the number of std's exec error pipe.
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            // A copy above 3 first, so dup2 always makes a new, inheritable
+            // fd 3 (the original can be 3, and is close-on-exec).
+            let high = libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, FILES_DEVICE + 1);
+            if high < 0
+                || libc::dup2(high, FILES_DEVICE) < 0
+                || libc::syscall(
+                    libc::SYS_close_range,
+                    (FILES_DEVICE + 1) as u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok((cmd, vec![watch]))
 }
 /// F5: the folders helper's entry (`lib.rs`). fd 0 is unused.
 #[allow(dead_code)] // TODO(C)
 pub(crate) fn serve_folders(_zero: OwnedFd, _device: OwnedFd, _args: &[OsString]) -> i32 {
     todo!("C: serve the folders device")
 }
-fn monitor(child: &Child, peer: UnixStream, stop: Stop) -> io::Result<JoinHandle<()>> {
+/// Cancels the run when the helper exits or any watched lane hangs up.
+fn monitor(child: &Child, peers: Vec<UnixStream>, stop: Stop) -> io::Result<JoinHandle<()>> {
     let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
     if raw < 0 {
         return Err(io::Error::last_os_error());
@@ -229,20 +257,16 @@ fn monitor(child: &Child, peer: UnixStream, stop: Stop) -> io::Result<JoinHandle
     thread::Builder::new()
         .name("jail-view-lifeline".into())
         .spawn(move || {
-            let mut fds = [
-                libc::pollfd {
-                    fd: pid.as_raw_fd(),
-                    events: libc::POLLIN,
+            let mut fds: Vec<_> = std::iter::once((pid.as_raw_fd(), libc::POLLIN))
+                .chain(peers.iter().map(|p| (p.as_raw_fd(), libc::POLLRDHUP)))
+                .map(|(fd, events)| libc::pollfd {
+                    fd,
+                    events,
                     revents: 0,
-                },
-                libc::pollfd {
-                    fd: peer.as_raw_fd(),
-                    events: libc::POLLRDHUP,
-                    revents: 0,
-                },
-            ];
+                })
+                .collect();
             loop {
-                if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } >= 0
+                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } >= 0
                     || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
                 {
                     break;
@@ -272,117 +296,11 @@ fn announce_confinement() -> io::Result<()> {
     }
 }
 impl Helper {
-    pub fn start(ctl: &UnixStream, endpoint: UnixStream, stop: &Stop) -> io::Result<Self> {
-        let device = File::from(fd(ctl, frame::DEVICE)?);
-        fuse_device(&device)?;
-        announce_confinement()?;
-        let watch = endpoint.try_clone()?;
-        let mut cmd = Command::new("/proc/self/exe");
-        cmd.arg(VIEW_MODE)
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::from(OwnedFd::from(endpoint)))
-            .stdout(device)
-            .stderr(Stdio::null());
-        let parent = std::process::id() as libc::pid_t;
-        // No inherited directory, issuer control, launcher control or writable file.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::syscall(
-                    libc::SYS_close_range,
-                    3u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) < 0
-                    || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                Ok(())
-            });
-        }
-        Self::spawn(cmd, ctl, watch, stop)
-    }
-    /// One view for every exact file, each in its slot's mode: A sends one
-    /// device per stage, all before it reads any stage, so none waits on
-    /// this server.
-    pub fn start_files(ctl: &UnixStream, view: exact::View, stop: &Stop) -> io::Result<Self> {
-        let count = view.slots.len();
-        if !(1..=64).contains(&count) {
-            return Err(unsupported("the jail serves 1 to 64 exact files"));
-        }
-        let modes: Vec<_> = view.slots.iter().map(|s| s.read_only).collect();
-        let devices = (0..count)
-            .map(|_| {
-                let device = File::from(fd(ctl, frame::DEVICE)?);
-                fuse_device(&device)?;
-                Ok(device)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        announce_confinement()?;
-        let (control, data) = view.channels;
-        let watch = control.try_clone()?;
-        let generation: String = view.generation.iter().map(|b| format!("{b:02x}")).collect();
-        let mut cmd = Command::new("/proc/self/exe");
-        cmd.args([VIEW_MODE, FILES, &generation, &frame::exact_modes(&modes)])
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::from(OwnedFd::from(control)))
-            .stdout(Stdio::from(OwnedFd::from(data)))
-            .stderr(Stdio::null());
-        let raw: Vec<RawFd> = devices.iter().map(AsRawFd::as_raw_fd).collect();
-        let parent = std::process::id() as libc::pid_t;
-        // The devices to fds 3.. in slot order; nothing else above stdio.
-        unsafe {
-            cmd.pre_exec(move || {
-                // Checks first: once a device moves to 3.., it can have taken
-                // the number of std's exec error pipe.
-                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                // Copies above the range first, so no device is overwritten
-                // before it moves. They and the originals are close-on-exec.
-                let mut high: [RawFd; 64] = [-1; 64];
-                for (i, &fd) in raw.iter().enumerate() {
-                    high[i] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FIRST_DEVICE + count as RawFd);
-                    if high[i] < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                for (i, &fd) in high[..count].iter().enumerate() {
-                    if libc::dup2(fd, FIRST_DEVICE + i as RawFd) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                if libc::syscall(
-                    libc::SYS_close_range,
-                    (FIRST_DEVICE as usize + count) as u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let helper = Self::spawn(cmd, ctl, watch, stop);
-        drop(devices); // the view is the only holder
-        helper
-    }
-    fn spawn(
+    /// One stage's helper and its monitor. No `INIT_PID` here: `Helpers`
+    /// attaches PID 1 once, after every helper serves its stage.
+    pub(super) fn spawn(
         mut cmd: Command,
-        ctl: &UnixStream,
-        watch: UnixStream,
+        watches: Vec<UnixStream>,
         stop: &Stop,
     ) -> io::Result<Self> {
         let mut owner = Self {
@@ -390,17 +308,11 @@ impl Helper {
             monitor: None,
         };
         drop(cmd); // no extra device holder surviving an unexpected helper death
-        stop.attach_pid(fd(ctl, frame::INIT_PID)?)?;
-        owner.monitor = Some(monitor(&owner.child, watch, stop.clone())?);
+        owner.monitor = Some(monitor(&owner.child, watches, stop.clone())?);
         Ok(owner)
     }
-    pub fn finish(mut self, ctl: &UnixStream) -> Result<(), Failure> {
-        // A sent this only after waitpid and a non-lazy unmount that uncovered
-        // the very same private underlay. Neither HUP nor a clock proves drain.
-        if !matches!(jail_boot::recv_ctl(ctl.as_raw_fd()), Ok(Some((tag, None))) if tag == frame::UNMOUNTED)
-        {
-            return Err(Failure::Unmount);
-        }
+    /// The helper exits 0 only when the kernel ended its connection.
+    fn wait_served(&mut self) -> Result<(), Failure> {
         if !self.child.wait().is_ok_and(|s| s.success()) {
             return Err(Failure::HelperWait);
         }
@@ -413,6 +325,64 @@ impl Helper {
         }
         Ok(())
     }
+}
+
+/// What the boot owner serves the launcher's private FUSE stages from.
+pub(super) struct Served {
+    /// The `folders` stage: the folder proxy's TreeFs stream.
+    pub(super) folders: Option<UnixStream>,
+    /// The `files` stage: the mediated lanes to the manager's owner.
+    pub(super) files: Option<exact::View>,
+}
+
+/// Every stage helper of one run (F5). One `DEVICE` per stage, in stage
+/// order, then one `INIT_PID`; at the end one `UNMOUNTED` for every stage.
+/// The run keeps ONE drain witness, written from `finish`.
+pub(super) struct Helpers(Vec<Helper>);
+impl Helpers {
+    pub(super) fn start(ctl: &UnixStream, served: Served, stop: &Stop) -> io::Result<Self> {
+        let Served { folders, files } = served;
+        if folders.is_none() && files.is_none() {
+            return Err(unsupported("no private jail stage to serve"));
+        }
+        // The launcher sends every device before it verifies any root, so
+        // none of its stages waits on a helper that is not yet started.
+        let folders_device = folders.is_some().then(|| device(ctl)).transpose()?;
+        let files_device = files.is_some().then(|| device(ctl)).transpose()?;
+        announce_confinement()?;
+        let mut commands = Vec::with_capacity(2);
+        if let (Some(device), Some(stream)) = (folders_device, folders) {
+            commands.push(folders_command(device, stream)?);
+        }
+        if let (Some(device), Some(view)) = (files_device, files) {
+            commands.push(files_command(device, view)?);
+        }
+        let mut helpers = Self(Vec::with_capacity(commands.len()));
+        for (cmd, watches) in commands {
+            helpers.0.push(Helper::spawn(cmd, watches, stop)?);
+        }
+        stop.attach_pid(fd(ctl, frame::INIT_PID)?)?;
+        Ok(helpers)
+    }
+    /// A sent `UNMOUNTED` only after waitpid and the non-lazy removal of
+    /// every stage, which uncovered the very same private underlay. Neither
+    /// HUP nor a clock proves drain. Then every helper is waited.
+    pub(super) fn finish(mut self, ctl: &UnixStream) -> Result<(), Failure> {
+        if !matches!(jail_boot::recv_ctl(ctl.as_raw_fd()), Ok(Some((tag, None))) if tag == frame::UNMOUNTED)
+        {
+            return Err(Failure::Unmount);
+        }
+        // Wait each one, even after a failure: the first failure is the cause.
+        self.0
+            .iter_mut()
+            .map(Helper::wait_served)
+            .fold(Ok(()), Result::and)
+    }
+}
+fn device(ctl: &UnixStream) -> io::Result<File> {
+    let device = File::from(fd(ctl, frame::DEVICE)?);
+    fuse_device(&device)?;
+    Ok(device)
 }
 impl Drop for Helper {
     fn drop(&mut self) {
@@ -467,68 +437,132 @@ mod tests {
         }
     }
     #[test]
-    fn the_files_view_takes_a_generation_and_one_strict_mode_per_slot() {
+    fn the_files_view_takes_a_generation_and_a_count() {
         let generation = "0a".repeat(32);
-        let args = |modes: &str| -> Vec<OsString> {
-            [FILES, generation.as_str(), modes]
+        let args = |count: &str| -> Vec<OsString> {
+            [FILES, generation.as_str(), count]
                 .map(OsString::from)
                 .to_vec()
         };
-        let (key, modes) = files_args(&args("ro,rw")).unwrap();
-        assert_eq!(key, [10; 32]);
-        assert_eq!(modes, [GrantMode::ReadOnly, GrantMode::ReadWrite]);
-        let all = vec!["rw"; 64].join(",");
-        assert_eq!(
-            files_args(&args(&all)).unwrap().1,
-            vec![GrantMode::ReadWrite; 64]
-        );
-        let many = vec!["ro"; 65].join(",");
-        for modes in ["", "1", "2", "ro,", "ro,,rw", "RO", "wo", many.as_str()] {
-            assert!(files_args(&args(modes)).is_none(), "{modes:?}");
+        assert_eq!(files_args(&args("2")).unwrap(), ([10; 32], 2));
+        assert_eq!(files_args(&args("50000")).unwrap().1, 50_000);
+        for count in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1,1",
+            "ro",
+            "ro,rw",
+            "1 ",
+            "99999999999999999999999",
+        ] {
+            assert!(files_args(&args(count)).is_none(), "{count:?}");
         }
         let upper = "0A".repeat(32);
         for bad in [
-            vec![FILES, upper.as_str(), "ro"],
-            vec![FILES, &generation[2..], "ro"],
-            vec!["view", generation.as_str(), "ro"],
+            vec![FILES, upper.as_str(), "1"],
+            vec![FILES, &generation[2..], "1"],
+            vec!["view", generation.as_str(), "1"],
             vec![FILES, generation.as_str()],
-            vec![FILES, generation.as_str(), "ro", "rw"],
+            vec![FILES, generation.as_str(), "1", "1"],
         ] {
             let bad: Vec<OsString> = bad.into_iter().map(OsString::from).collect();
             assert!(files_args(&bad).is_none(), "{bad:?}");
         }
     }
-    /// The owner is the authority for each slot's mode: a view that claims
-    /// read-write for a read-only grant, or a mode count that is not the
-    /// device count, never reaches the confinement or a kernel request.
+    /// The owner states every mode: a view of another slot count never
+    /// reaches the confinement or a kernel request.
     #[test]
-    fn a_files_view_with_a_wrong_mode_does_not_start() {
+    fn a_files_view_of_another_count_does_not_start() {
         use crate::sealed::exact_file::Owner;
         const G: [u8; 32] = [9; 32];
-        use GrantMode::{ReadOnly, ReadWrite};
-        // (owner's mode, view's modes, devices, the owner refuses with EACCES)
-        for (granted, modes, devices, owner_refused) in [
-            (ReadOnly, vec![ReadWrite], 1, true),
-            (ReadWrite, vec![ReadOnly], 1, true),
-            (ReadOnly, vec![ReadOnly], 2, false),
-            (ReadOnly, vec![ReadOnly; 2], 1, false),
-        ] {
-            let file = tempfile::tempfile().unwrap();
-            let (owner, lanes) = Owner::new(G, vec![(file, granted)]).unwrap();
-            let devices = (0..devices)
-                .map(|_| Ended(tempfile::tempfile().unwrap()))
+        for (granted, count) in [(1, 2), (2, 1)] {
+            let slots = (0..granted)
+                .map(|_| {
+                    (
+                        tempfile::tempfile().unwrap(),
+                        iii_filesystem::GrantMode::ReadOnly,
+                    )
+                })
                 .collect();
-            let started = files(lanes, G, devices, modes.clone(), || {
-                panic!("confined with {modes:?}")
+            let (owner, lanes) = Owner::new(G, slots).unwrap();
+            let device = Ended(tempfile::tempfile().unwrap());
+            let started = files(lanes, G, &device, count, || {
+                panic!("confined with {count} of {granted}")
             });
-            let error = started.expect_err("a wrong mode started");
-            assert_eq!(
-                error.raw_os_error() == Some(libc::EACCES),
-                owner_refused,
-                "{granted:?} {modes:?}: {error}"
-            );
+            let error = started.expect_err("another count started");
+            assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}");
             drop(owner);
         }
+    }
+    /// The helper command: the lanes at fds 0 and 1, the one device at fd 3,
+    /// nothing else above stdio, no new privileges; the watch is a clone of
+    /// the control lane. A script that execs `sleep` stands in for the
+    /// helper, so its descriptors are only what the command gave it.
+    #[test]
+    fn the_files_command_places_the_one_device_at_fd_3() {
+        use crate::sealed::boot_plan::ExactSlot;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("helper");
+        std::fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (control, _control_peer) = UnixStream::pair().unwrap();
+        let (data, _data_peer) = UnixStream::pair().unwrap();
+        let identity = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let of = |fd: RawFd| identity(std::fs::metadata(format!("/proc/self/fd/{fd}")).unwrap());
+        let lanes = [&control, &data].map(|l| of(l.as_raw_fd()));
+        let slots = [true, false, true]
+            .map(|read_only| ExactSlot {
+                guest_path: String::new(),
+                read_only,
+            })
+            .to_vec();
+        let view = exact::View {
+            slots,
+            generation: [7; 32],
+            channels: (control, data),
+        };
+        let device = tempfile::tempfile().unwrap();
+        let expected = identity(device.metadata().unwrap());
+        let (mut cmd, watches) = files_command_at(exe.to_str().unwrap(), device, view).unwrap();
+        let [watch] = &watches[..] else {
+            panic!("one watch")
+        };
+        assert_eq!(of(watch.as_raw_fd()), lanes[0]);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, [VIEW_MODE, FILES, &"07".repeat(32), "3"]);
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd); // the helper is the device's only holder
+        let proc = std::path::Path::new("/proc").join(child.id().to_string());
+        // Until sleep runs: exec names the process before it closes the
+        // close-on-exec descriptors (the script's own among them).
+        let mut seen = None;
+        for _ in 0..500 {
+            let state = std::fs::read_to_string(proc.join("stat")).unwrap_or_default();
+            let comm = std::fs::read_to_string(proc.join("comm")).unwrap_or_default();
+            if comm.trim() == "sleep" && state.contains(") S ") {
+                let mut open: Vec<u32> = std::fs::read_dir(proc.join("fd"))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
+                    .collect();
+                open.sort_unstable();
+                let at =
+                    |fd: u32| identity(std::fs::metadata(proc.join(format!("fd/{fd}"))).unwrap());
+                let status = std::fs::read_to_string(proc.join("status")).unwrap();
+                seen = Some((open, [at(0), at(1), at(3)], status));
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        child.wait().unwrap();
+        let (open, placed, status) = seen.expect("the helper ran");
+        assert_eq!(open, [0, 1, 2, 3]);
+        assert_eq!(placed, [lanes[0], lanes[1], expected]);
+        assert!(status.contains("NoNewPrivs:\t1"), "{status}");
     }
     /// The kernel protocol itself is tested in `iii_filesystem::fuse_dev`.
     #[test]
@@ -568,10 +602,10 @@ mod tests {
         let mut peer = UnixStream::from(peer);
         peer.write_all(b"ready").unwrap();
         drop(peer);
-        let owner = Helper {
+        let owner = Helpers(vec![Helper {
             child: Command::new("/bin/true").spawn().unwrap(),
             monitor: None,
-        };
+        }]);
         assert!(owner.finish(&UnixStream::from(ctl)).is_err());
     }
     #[test]
@@ -581,7 +615,7 @@ mod tests {
         let mut helper = Command::new("/bin/sleep").arg("10").spawn().unwrap();
         let stop = Stop::default();
         stop.attach(&jail).unwrap();
-        let watch = monitor(&helper, read, stop).unwrap();
+        let watch = monitor(&helper, vec![read], stop).unwrap();
         drop(host);
         watch.join().unwrap();
         assert!(!jail.wait().unwrap().success());
@@ -631,10 +665,10 @@ mod tests {
                 done,
             };
             let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
-            let helper = Helper {
+            let helper = Helpers(vec![Helper {
                 child: Command::new(exe).spawn().unwrap(),
                 monitor: None,
-            };
+            }]);
             let waiter = thread::spawn(move || {
                 let result = pending.finish(helper.finish(&UnixStream::from(ctl)));
                 // Lifeline cancellation drops the receiver. Proof must not depend on delivery.
@@ -648,5 +682,101 @@ mod tests {
             waiter.join().unwrap();
             assert_eq!(witness.confirm(), expected);
         }
+    }
+
+    fn helper(script: &str) -> Helper {
+        Helper {
+            child: Command::new("/bin/sh")
+                .args(["-c", script])
+                .spawn()
+                .unwrap(),
+            monitor: None,
+        }
+    }
+    /// One `UNMOUNTED` for every stage, then every helper is waited, also
+    /// after one fails; the first failure is the run's.
+    #[test]
+    fn one_unmount_receipt_then_every_helper_is_waited() {
+        use std::io::Write;
+        for (scripts, expected) in [
+            (vec!["exit 0", "exit 0"], Ok(())),
+            (vec!["exit 1", "sleep 0.3; exit 0"], Err("helper")),
+            (vec!["exit 0", "exit 1"], Err("helper")),
+        ] {
+            let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
+            UnixStream::from(peer).write_all(frame::UNMOUNTED).unwrap();
+            let helpers = Helpers(scripts.iter().map(|s| helper(s)).collect());
+            let started = std::time::Instant::now();
+            let result = helpers.finish(&UnixStream::from(ctl));
+            assert_eq!(
+                result.map_err(|e| match e {
+                    Failure::HelperWait => "helper",
+                    _ => "other",
+                }),
+                expected
+            );
+            // The slow helper was waited, not killed by a drop.
+            if scripts[1].starts_with("sleep") {
+                assert!(started.elapsed() >= std::time::Duration::from_millis(250));
+            }
+        }
+        // Without the receipt no helper counts: a second stage is no proof.
+        let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
+        drop(peer);
+        let helpers = Helpers(vec![helper("exit 0"), helper("exit 0")]);
+        assert!(matches!(
+            helpers.finish(&UnixStream::from(ctl)),
+            Err(Failure::Unmount)
+        ));
+    }
+    /// A hang-up on any watched lane of a stage cancels the run.
+    #[test]
+    fn a_hang_up_on_any_watch_stops_the_run() {
+        for lost in 0..3 {
+            let pairs: Vec<_> = (0..3).map(|_| UnixStream::pair().unwrap()).collect();
+            let (hosts, watches): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+            let mut jail = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+            let mut helper = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+            let stop = Stop::default();
+            stop.attach(&jail).unwrap();
+            let watch = monitor(&helper, watches, stop).unwrap();
+            drop(hosts.into_iter().nth(lost));
+            watch.join().unwrap();
+            assert!(!jail.wait().unwrap().success());
+            assert!(helper.try_wait().unwrap().is_none());
+            helper.kill().unwrap();
+            helper.wait().unwrap();
+        }
+    }
+    /// Every stage's device is checked before any helper starts or PID 1 is
+    /// attached, and a run with no stage has no helpers.
+    #[test]
+    fn helpers_start_only_from_fuse_devices_in_stage_order() {
+        let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
+        let ctl = UnixStream::from(ctl);
+        let stop = Stop::default();
+        let none = Served {
+            folders: None,
+            files: None,
+        };
+        assert!(Helpers::start(&ctl, none, &stop).is_err());
+        // A folders stage whose device is a plain file never reaches a command.
+        let not_fuse = tempfile::tempfile().unwrap();
+        crate::sealed::handoff::packet::send(&peer, frame::DEVICE, &[not_fuse.as_raw_fd()])
+            .unwrap();
+        let (stream, _proxy) = UnixStream::pair().unwrap();
+        let served = Served {
+            folders: Some(stream),
+            files: None,
+        };
+        assert!(Helpers::start(&ctl, served, &stop).is_err());
+        // A missing device is no stage either.
+        drop(peer);
+        let (stream, _proxy) = UnixStream::pair().unwrap();
+        let served = Served {
+            folders: Some(stream),
+            files: None,
+        };
+        assert!(Helpers::start(&ctl, served, &stop).is_err());
     }
 }

@@ -727,4 +727,31 @@ mod tests {
             "{error}"
         );
     }
+
+    /// `seal_limits` is omitted while unset, carries the caps when set, and
+    /// an older adapter's reply without it reads as unset.
+    #[test]
+    fn adapter_info_seal_limits_are_optional_on_the_wire() {
+        let mut info: AdapterInfo = serde_json::from_value(serde_json::json!({
+            "adapter": "sandbox-libkrun",
+            "adapter_version": "0.1.0",
+            "contract": ContractVersion::CURRENT,
+        }))
+        .unwrap();
+        assert_eq!(info.seal_limits, None);
+        assert!(
+            serde_json::to_value(&info)
+                .unwrap()
+                .get("seal_limits")
+                .is_none()
+        );
+        info.seal_limits = Some(crate::sealed::caps::LIMITS);
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            value["seal_limits"],
+            serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true})
+        );
+        let back: AdapterInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(back.seal_limits, Some(crate::sealed::caps::LIMITS));
+    }
 }

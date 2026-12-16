@@ -246,7 +246,7 @@ fn folder_lane(scenario: Scenario, tree: &Path, req: &mut WorkerStartSealedReque
             mounts.push(folder_mount(tree, "big", true)?);
             mounts.push(folder_mount(tree, "bigw", false)?);
             let sha = std::env::var("R7_BIG_FILE_SHA256")?;
-            ensure!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+            ensure!(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
             env("BIG_FILE", "/data/big/big.bin".into());
             env("BIG_FILE_SHA256", sha);
             env("BIG_WRITE_MIB", BIG_WRITE_MIB.to_string());
@@ -282,10 +282,8 @@ async fn drive(scenario: Scenario) -> Result<()> {
     };
     let workspace = project.join(&prep.label);
     ensure!(workspace.canonicalize()? == workspace && fs::symlink_metadata(&workspace)?.is_dir());
-    let home = match std::env::var_os("RUNNER_TEMP") {
-        Some(dir) => tempfile::tempdir_in(dir)?,
-        None => tempfile::tempdir()?,
-    };
+    // `$TMPDIR` (the unit's private tmpfs, `/run/r7`).
+    let home = tempfile::tempdir()?;
     ensure!(!home.path().starts_with(&project));
     let token = uuid::Uuid::new_v4().to_string();
     let mut req = request(&workspace, &prep, &token)?;
