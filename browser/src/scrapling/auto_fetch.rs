@@ -18,7 +18,7 @@ const SHELL_EMPTY: usize = 60;
 const SHELL_THIN: usize = 300;
 const SHELL_MAX: usize = 1_500;
 const SHELL_HEAVY_BYTES: usize = 20_000;
-/// A larger page is not parsed and counts as all text: a shell is small, and a 32 MiB page took 4 GB to parse.
+/// A larger page is not parsed: a shell is small, and a 32 MiB page took 4 GB to parse.
 const PARSE_MAX: usize = 1 << 20;
 /// Characters of Chromium's error that the warning carries; a page can write that text.
 const ERROR_MAX: usize = 300;
@@ -30,31 +30,35 @@ pub enum Escalation {
     Refused,
 }
 
-/// Spec rule 9: non-whitespace characters of the `main_content_only` text render.
-pub fn visible_chars(html: &str) -> usize {
-    if html.len() > PARSE_MAX {
-        return html.len();
-    }
-    doc_visible_chars(dom::parse(html))
+/// Spec rule 9: non-whitespace characters of the `main_content_only` text render, `None` over `PARSE_MAX`.
+pub fn visible_chars(html: &str) -> Option<usize> {
+    (html.len() <= PARSE_MAX).then(|| doc_visible_chars(dom::parse(html)))
 }
 
 fn doc_visible_chars(mut doc: Doc) -> usize {
-    // The render reads `font-size:0.9em` and `min-width:0` as hidden, so drop every style that does not hide for sure.
-    let hides = [
-        "display:none",
-        "display: none",
-        "visibility:hidden",
-        "visibility: hidden",
-    ];
+    // The render also takes `font-size:0.9em` and `min-width:0` for hidden, so drop the styles that do not hide.
     let ids: Vec<_> = doc.tree.descendants(doc.tree.root()).collect();
     for id in ids {
-        let style = doc.tree.attribute(id, "style");
-        if style.is_some_and(|style| !hides.iter().any(|hide| style.contains(hide))) {
+        if doc
+            .tree
+            .attribute(id, "style")
+            .is_some_and(|style| !hides(style))
+        {
             doc.tree.remove_attribute(id, "style");
         }
     }
     markdown::render(&doc, "text", None, true).map_or(0, |text| {
         text.chars().filter(|c| !c.is_whitespace()).count()
+    })
+}
+
+/// A hidden-style match that is a whole property with a whole value.
+fn hides(style: &str) -> bool {
+    markdown::HIDDEN_STYLE_SUBSTRINGS.iter().any(|hidden| {
+        style.match_indices(hidden).any(|(at, _)| {
+            !style[..at].ends_with('-')
+                && !style[at + hidden.len()..].starts_with(|c: char| c == '.' || c.is_ascii_digit())
+        })
     })
 }
 
@@ -89,7 +93,9 @@ pub fn keep_rendered(why: Escalation, fetched: &PageData, rendered: &PageData) -
     if cloudflare_challenge_type(&rendered.html).is_some() {
         return false;
     }
-    let (before, after) = (visible_chars(&fetched.html), visible_chars(&rendered.html));
+    // A page too large to parse: the HTTP one proves no text, the Chromium one has plenty.
+    let before = visible_chars(&fetched.html).unwrap_or(0);
+    let after = visible_chars(&rendered.html).unwrap_or(PARSE_MAX);
     match why {
         Escalation::Shell => {
             rendered.status.is_none_or(|status| status < 400)
@@ -228,17 +234,19 @@ mod tests {
             visible_chars(
                 "<html><head><title>Title</title></head><body><p>a b</p><script>x()</script><noscript>nn</noscript><div style=\"display:none\">h</div></body></html>"
             ),
-            2
+            Some(2)
         );
-        assert_eq!(visible_chars("<p>abc</p>"), 3); // a fragment: body_or_root falls back to the root
-        for style in [
-            "font-size:0.9em",
-            "min-width:0",
-            "opacity: 0.95",
-            "display:flex;height:0",
+        assert_eq!(visible_chars("<p>abc</p>"), Some(3)); // a fragment: body_or_root falls back to the root
+        for (style, chars) in [
+            ("font-size:0.9em", 3),
+            ("display:flex;min-width:0", 3),
+            ("opacity: 0.95", 3),
+            ("opacity:0;transition:opacity .3s", 0),
+            ("min-width:0;height:0", 0),
+            ("font-size: 0", 0),
         ] {
             let html = format!(r#"<body><main style="{style}"><p>abc</p></main></body>"#);
-            assert_eq!(visible_chars(&html), 3, "{style}");
+            assert_eq!(visible_chars(&html), Some(chars), "{style}");
         }
     }
 
@@ -246,7 +254,17 @@ mod tests {
     fn a_page_over_the_parse_limit_is_never_parsed() {
         let html = format!("<script></script>{}", "<li>".repeat(PARSE_MAX / 4));
         assert_eq!(escalation(&html_page(200, &html)), None);
-        assert_eq!(visible_chars(&html), html.len());
+        assert_eq!(visible_chars(&html), None);
+        // A refusal that large says nothing about its text, so the rendered page decides.
+        let text = |n: usize| html_page(200, &format!("<p>{}</p>", "a".repeat(n)));
+        let refused = html_page(403, &html);
+        assert!(keep_rendered(Escalation::Refused, &refused, &text(201)));
+        assert!(!keep_rendered(Escalation::Refused, &refused, &text(200)));
+        assert!(keep_rendered(
+            Escalation::Shell,
+            &text(10),
+            &html_page(200, &html)
+        ));
     }
 
     #[test]

@@ -20,7 +20,7 @@ fn is_noise_tag(name: &str) -> bool {
 
 /// The `contains(@style, ...)` half of `_HIDDEN_XPATH` (shell.py) — plain
 /// substring tests, not CSS parsing.
-const HIDDEN_STYLE_SUBSTRINGS: &[&str] = &[
+pub(crate) const HIDDEN_STYLE_SUBSTRINGS: &[&str] = &[
     "display:none",
     "display: none",
     "visibility:hidden",
