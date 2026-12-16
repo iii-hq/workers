@@ -1,0 +1,93 @@
+{
+  "function_id": "session::store::list-entry-summaries",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "SessionIdRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Role": {
+        "description": "Message role discriminator.",
+        "enum": [
+          "user",
+          "assistant",
+          "function_result",
+          "custom"
+        ],
+        "type": "string"
+      },
+      "StoredEntrySummary": {
+        "description": "What the transcript readers need of an entry without its body.",
+        "properties": {
+          "custom_type": {
+            "description": "A `kind: \"custom\"` entry's type; `null` for a message.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message's role; `null` for a `kind: \"custom\"` entry."
+          },
+          "run_member": {
+            "description": "Part of an activity run (a function call or its result).",
+            "type": "boolean"
+          },
+          "size": {
+            "description": "Bytes of the entry as stored; 0 when unknown.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "run_member",
+          "size"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "summaries": {
+        "description": "Every entry of the session, unordered.",
+        "items": {
+          "$ref": "#/definitions/StoredEntrySummary"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "summaries"
+    ],
+    "title": "ListEntrySummariesResponse",
+    "type": "object"
+  }
+}

@@ -356,7 +356,13 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii
-  engine, via the internal `session::store::*` protocol.
+  engine, via the internal `session::store::*` protocol. A page read asks
+  the main for the session's entry summaries and then only that page's
+  entries (`session::store::list-entry-summaries`,
+  `session::store::get-entries`). A main from before those functions
+  answers `function_not_found`, and the bridge falls back to downloading
+  the whole transcript (`session::store::list-entries`) once per request.
+  Upgrade the main first to get page-sized reads.
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main
@@ -385,14 +391,15 @@ default to `./data/configuration/session-manager.yaml` (the configuration
 worker's `fs` adapter) — edit that file directly or call `configuration::set`
 and the change propagates. `adapter` is an adjacently tagged enum, so the
 console's worker-config form renders a variant picker (`fs` / `bridge`) and
-only the selected adapter's `config` fields (`data_dir`, or `url` /
-`timeout_ms`), plus the list limits — all as editable inputs.
+only the selected adapter's `config` fields (`data_dir` / `index_cache_mb`,
+or `url` / `timeout_ms`), plus the list limits — all as editable inputs.
 
 ```yaml
 adapter:
   name: fs                                   # fs | bridge
   config:
     data_dir: data/session-manager           # relative to III_COMPOSE_DIR
+    index_cache_mb: 64                       # heap for the session index cache
 
 # adapter:
 #   name: bridge
@@ -402,12 +409,14 @@ adapter:
 
 default_list_limit: 50   # page size when list/messages omit `limit`
 max_list_limit: 500      # hard cap on any requested `limit`
+search_cache_mb: 64      # heap for session::search's cached text
 ```
 
 **Reload policy.** Every field hot-reloads on `configuration:updated`, no
 restart required. `default_list_limit` / `max_list_limit` swap the shared
-snapshot the list/messages calls read. A change to the `adapter` (fs↔bridge, a
-new `data_dir`, a bridge url/timeout) rebuilds the store and event plumbing and
+snapshot the list/messages calls read, and `index_cache_mb` is set on the live
+store. Any other change to the `adapter` (fs↔bridge, a new `data_dir`, a bridge
+url/timeout) rebuilds the store and event plumbing and
 swaps it in atomically; the new store's current state is then replayed through
 the `session::on-*` event functions so open observers (the console
 sidebar/transcript, the harness, ...) stay live without a refetch. A reload that cannot be built
@@ -417,6 +426,36 @@ invalid bridge `config` is still rejected at parse time, and at boot a
 misconfigured bridge is fatal (it never silently falls back to a local fs store).
 Switching `data_dir` or bridge `url` changes the backing storage immediately and
 does not migrate existing sessions.
+
+**Index cache.** The `fs` store keeps, per cached session, where each entry
+sits in its JSONL file and a short summary of it (parent, role, custom type),
+plus the session's metadata. Message bodies are not cached: each request reads
+the entries it returns from the file (the OS page cache keeps hot files fast).
+`index_cache_mb` caps that cache in MiB of heap, counted per entry close to
+what the allocator holds (within a few percent on a 925-session data dir).
+Past it the least recently used sessions are dropped and read again on next
+use; the session in use always stays, and a fork keeps its source cached until
+it finishes (past the cap if need be), so writing the copy never makes it read
+the source from disk again. It is not the whole process: request
+buffers, the search cache and the allocator's free memory come on top.
+
+**Whole-session passes.** With the `fs` adapter, building a session's search
+text, forking a session and checking whether an attachment is still referenced
+read the transcript a chunk at a time, never the whole session at once: a chunk
+targets 4 MiB of stored entries, and an entry larger than that is read by
+itself. The `bridge` adapter reads the session in one call, since each call is
+a round trip to the main. On a 925-session data dir (`fs`) this cut
+the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
+heap, with the same speed.
+
+**Search cache.** `search_cache_mb` (default 64) caps the heap that
+`session::search` keeps for per-session text; past it the least recently
+searched sessions are dropped and rebuilt from their transcripts on the next
+search. A search visits every session, so a cap below the text of all
+searchable sessions makes each search rebuild the ones that did not fit. A
+lowered cap applies on the next search. On a
+925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
+64 MB and 1.3-1.6 s at 16 MB.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
