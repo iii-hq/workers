@@ -744,7 +744,7 @@ mod tests {
     const NOT_LOGGED_IN: &str = "Not logged in · Please run /login";
 
     /// Every sign-in error Claude Code shows, and how it reads.
-    const SIGN_IN_ERRORS: [(&str, SignInError); 8] = [
+    const SIGN_IN_ERRORS: [(&str, SignInError); 10] = [
         (NOT_LOGGED_IN, SignInError::NotLoggedIn),
         (
             "Agent terminated early due to an API error: Not logged in · Please run /login (error type authentication_failed)",
@@ -765,6 +765,13 @@ mod tests {
             SignInError::Refused,
         ),
         ("Session expired. Please run /login.", SignInError::Refused),
+        // What Claude Code 2.1.348 shows after a 401 it could not renew
+        // (its sign-in emptied), and after two 401s it kept the sign-in on.
+        ("Login expired · Please run /login", SignInError::Refused),
+        (
+            "Failed to authenticate. API Error: 401 Invalid bearer token",
+            SignInError::Refused,
+        ),
     ];
 
     /// Words that send the person into a Claude Code session.
