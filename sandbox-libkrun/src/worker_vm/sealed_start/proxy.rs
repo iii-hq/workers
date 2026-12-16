@@ -12,13 +12,16 @@
 //!                 <── fd 0 ────   READY
 //!   TreeFs end <==== fd 1 ====>   serve
 //!   REVOKE or EOF ─ fd 0 ──────>  finish ops in flight, close every handle
-//!   drain: exit 0 within 5 s      else SIGKILL the group: "not drained"
+//!   drain: exit 0 or 3 within 5 s else SIGKILL the group: "not drained"
 //! ```
 //!
-//! Exit 0 is also the proxy's end proof (rev 3.3): it exits 0 only after
-//! the view closed the stream or after a revoke. The view holds the stream
-//! for the whole run (the VMM, or the jail's view helper), so a run that
-//! ends by itself ends its proxy with 0: no provider loss. Any other exit is.
+//! Rev 3.5 exit codes. 0: the view closed the stream, or a revoke drained.
+//! 3: the proxy ended the stream itself (a bad frame, a reply write failure,
+//! or the view's ABORT) and drained. Only 0 is the end proof: the view holds
+//! the stream for the whole run (the VMM, or the jail's view helper), so a
+//! run that ends by itself ends its proxy with 0, and that is no provider
+//! loss. Exit 3, or any other end while the run lives, is one. A drain
+//! accepts 0 and 3: in both, every operation is done and every handle closed.
 
 use super::folder::{AdmittedFolder, Health};
 use super::*;
@@ -35,6 +38,8 @@ use tokio::io::unix::AsyncFd;
 
 /// The bound of the ready byte, and of the drain after a revoke.
 const PROXY_LIMIT: Duration = Duration::from_secs(5);
+/// Rev 3.5: the proxy ended the stream itself, then drained.
+const ENDED_THE_STREAM: i32 = 3;
 
 fn not_drained(why: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("folder proxy not drained: {why}"))
@@ -52,7 +57,9 @@ pub(super) struct FolderProxy {
 }
 
 /// The run's folder lease: lost when the proxy exits without its end proof
-/// (exit 0). Not ownership or authority.
+/// (exit 0). Not ownership or authority. The proof lives with the lease: a
+/// `Process` holds it weakly, so once the proxy's owner drops it (after
+/// the drain), the run reads as lost. Read it only while the grants live.
 pub(super) struct Lease {
     /// Readable once the proxy exited. Only the pidfd: the control end
     /// hangs up before the exit status can be read.
@@ -79,26 +86,33 @@ impl Lease {
         if let Some(proof) = self.in_order.get() {
             return *proof;
         }
-        // SAFETY: an all-zero siginfo_t is a valid output buffer.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: a live pidfd of our own child and a live output buffer.
-        // WNOWAIT leaves the child for its owner to reap.
-        let waited = unsafe {
-            libc::waitid(
-                libc::P_PIDFD,
-                self.pidfd.as_raw_fd() as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        // SAFETY: waitid filled `info` for a child state change (si_pid != 0).
-        if waited != 0 || unsafe { info.si_pid() } == 0 {
+        let Some((code, status)) = peek_exit(&self.pidfd) else {
             return false;
-        }
-        // SAFETY: as above; si_status is valid for CLD_* codes.
-        let proof = info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0;
+        };
+        let proof = code == libc::CLD_EXITED && status == 0;
         *self.in_order.get_or_init(|| proof)
     }
+}
+
+/// How the child behind `pidfd` ended (`si_code`, `si_status`), read without
+/// a reap. `None` while it runs, or once it is reaped.
+fn peek_exit(pidfd: &OwnedFd) -> Option<(i32, i32)> {
+    // SAFETY: an all-zero siginfo_t is a valid output buffer.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a live pidfd of our own child and a live output buffer.
+    // WNOWAIT leaves the child for its owner to reap.
+    let waited = unsafe {
+        libc::waitid(
+            libc::P_PIDFD,
+            pidfd.as_raw_fd() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: waitid filled `info` for a child state change (si_pid != 0);
+    // si_status is valid for CLD_* codes.
+    (waited == 0 && unsafe { info.si_pid() } != 0)
+        .then(|| (info.si_code, unsafe { info.si_status() }))
 }
 
 /// The run's folders after R10 admission, pinned in mount order, and the
@@ -392,8 +406,8 @@ impl FolderProxy {
         Ok(())
     }
 
-    /// Waits (bounded) for exit 0 after `revoke`: every operation done,
-    /// every handle closed. Anything else is not drained.
+    /// Waits (bounded) for exit 0 or 3 after `revoke`: every operation
+    /// done, every handle closed. Anything else is not drained.
     pub(super) async fn drain(self) -> io::Result<()> {
         self.drain_within(PROXY_LIMIT).await
     }
@@ -410,23 +424,26 @@ impl FolderProxy {
                 .await
                 .map(|_| ())
         };
-        let exited = tokio::time::timeout(limit, exited).await;
-        // The end proof first: the reap below takes the exit status.
-        self.settle();
-        let status = match exited {
-            Ok(Ok(())) => self
-                .child
-                .as_mut()
-                .map(Child::try_wait)
-                .transpose()?
-                .flatten(),
-            Ok(Err(e)) => return Err(not_drained(e)),
-            Err(_) => None,
+        if let Ok(Err(e)) = tokio::time::timeout(limit, exited).await {
+            return Err(not_drained(e));
+        }
+        // Also past the bound: an exit just after it is an exit, not a kill.
+        // The end proof first: the reap takes the exit status.
+        let status = match peek_exit(&self.pidfd) {
+            Some(_) => {
+                self.settle();
+                self.child
+                    .as_mut()
+                    .map(Child::try_wait)
+                    .transpose()?
+                    .flatten()
+            }
+            None => None,
         };
         match status {
             Some(status) => {
                 self.child = None;
-                if status.success() {
+                if matches!(status.code(), Some(0 | ENDED_THE_STREAM)) {
                     Ok(())
                 } else {
                     Err(not_drained(status))
