@@ -585,16 +585,20 @@ fn deep_and_big_grants_are_admitted() {
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
 
-/// The lane "Mixed folders and files": the placement is outside the host
-/// roots. A writable folder under the roots and a writable placement file
-/// pass the write reservation, the file by its placement label; a label for
-/// the same file from inside the roots is refused.
-#[test]
-fn a_placement_file_reserves_by_its_own_label() {
-    use crate::sealed::mounts::ProjectMountRoot;
-    use crate::sealed::mounts::mediated::EligibleFiles;
-    use crate::worker_vm::mount_claims::{self, ReservationPins};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+/// A provisioned placement in /dev/shm with the writable file `b`, outside
+/// the host roots; the roots (with the folder `notes`) and the adapter
+/// state in /tmp, on another device.
+struct Placed {
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    placement: PathBuf,
+    host: PathBuf,
+    roots: PathBuf,
+    vms: WorkerVms,
+}
+
+fn placed() -> Placed {
+    use crate::worker_vm::mount_claims;
+    use std::os::unix::fs::PermissionsExt;
     let private = |dir: &str| {
         tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -604,13 +608,7 @@ fn a_placement_file_reserves_by_its_own_label() {
     let (shm, tmp) = (private("/dev/shm"), private("/tmp"));
     let placement = shm.path().canonicalize().unwrap();
     let host = tmp.path().canonicalize().unwrap();
-    let file = placement.join("b");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)
-        .unwrap();
+    owner_only(&placement.join("b"));
     let roots = host.join("roots");
     mount_claims::fixture::directory(roots.join("notes"));
     mount_claims::fixture::directory(host.join("base"));
@@ -621,30 +619,65 @@ fn a_placement_file_reserves_by_its_own_label() {
     )
     .with_exact_placement(File::open(&placement).unwrap(), placement.clone())
     .unwrap();
-    let folder = SealMount {
-        host_path: roots.join("notes").to_string_lossy().into_owned(),
-        guest_path: "/notes".into(),
-        kind: SealMountKind::Directory,
+    Placed {
+        _dirs: (shm, tmp),
+        placement,
+        host,
+        roots,
+        vms,
+    }
+}
+
+fn owner_only(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+}
+
+fn grant(path: &Path, guest: &str, kind: SealMountKind) -> SealMount {
+    SealMount {
+        host_path: path.to_string_lossy().into_owned(),
+        guest_path: guest.into(),
+        kind,
         read_only: false,
-    };
-    assert!(vms.admit_folders(&[&folder]).is_ok());
-    let mounts = [SealMount {
-        host_path: file.to_string_lossy().into_owned(),
-        guest_path: "/data/b".into(),
-        kind: SealMountKind::File,
-        read_only: false,
-    }];
-    let set = EligibleFiles::admit(
-        &ProjectMountRoot::open(&placement).unwrap(),
-        Some(&File::open(&placement).unwrap()),
-        &mounts,
+    }
+}
+
+/// The placement's writable file `b`, pinned and locked.
+fn placement_files(p: &Placed) -> EligibleFiles {
+    use crate::sealed::mounts::ProjectMountRoot;
+    EligibleFiles::admit(
+        &ProjectMountRoot::open(&p.placement).unwrap(),
+        Some(&File::open(&p.placement).unwrap()),
+        &[grant(
+            &p.placement.join("b"),
+            "/data/b",
+            SealMountKind::File,
+        )],
         MountAuthority::Project,
-        &File::open(host.join("base")).unwrap(),
+        &File::open(p.host.join("base")).unwrap(),
         &[],
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The lane "Mixed folders and files": the placement is outside the host
+/// roots. A writable folder under the roots and a writable placement file
+/// pass the write reservation, the file by its placement label; a label for
+/// the same file from inside the roots is refused.
+#[test]
+fn a_placement_file_reserves_by_its_own_label() {
+    use crate::worker_vm::mount_claims::ReservationPins;
+    let p = placed();
+    let notes = grant(&p.roots.join("notes"), "/notes", SealMountKind::Directory);
+    assert!(p.vms.admit_folders(&[&notes]).is_ok());
+    let set = placement_files(&p);
     let reserve = |label: &Path| {
-        vms.reserve_sealed_generation(
+        p.vms.reserve_sealed_generation(
             "project",
             "mixed",
             ReservationPins::Eligible(&set),
@@ -652,11 +685,78 @@ fn a_placement_file_reserves_by_its_own_label() {
             None,
         )
     };
+    let file = p.placement.join("b");
     drop(reserve(&file).unwrap());
-    std::os::unix::fs::symlink(&file, roots.join("link")).unwrap();
-    let refused = reserve(&roots.join("link")).err().unwrap();
+    std::os::unix::fs::symlink(&file, p.roots.join("link")).unwrap();
+    let refused = reserve(&p.roots.join("link")).err().unwrap();
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m) if m == "noncanonical writable label"),
         "{refused}"
     );
+}
+
+/// A forked child keeps the manager's fds only until its exec. The
+/// placement, its lock and every pinned grant are close-on-exec: the
+/// placement file and its owner's copy, a host file, a folder, and the
+/// reservation's pins.
+#[test]
+fn manager_fds_are_close_on_exec() {
+    use crate::worker_vm::mount_claims::ReservationPins;
+    use std::os::fd::{AsRawFd, RawFd};
+    let cloexec = |fd: RawFd| {
+        // SAFETY: F_GETFD reads the flags of a descriptor number.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        flags >= 0 && flags & libc::FD_CLOEXEC != 0
+    };
+    let p = placed();
+    owner_only(&p.roots.join("h"));
+    let set = placement_files(&p);
+    let host = p
+        .vms
+        .admit_host_files(
+            &[grant(&p.roots.join("h"), "/data/h", SealMountKind::File)],
+            MountAuthority::Project,
+        )
+        .unwrap();
+    let notes = grant(&p.roots.join("notes"), "/notes", SealMountKind::Directory);
+    let (folders, _) = p.vms.admit_folders(&[&notes]).unwrap();
+    let reservation = p
+        .vms
+        .reserve_sealed_generation(
+            "project",
+            "fds",
+            ReservationPins::Eligible(&set),
+            &[p.placement.join("b")],
+            None,
+        )
+        .unwrap();
+    let copies = set
+        .slots()
+        .map(|(_, mode, fd)| (fd.try_clone().unwrap(), mode))
+        .collect();
+    let (owner, _channels) = crate::sealed::exact_file::Owner::new([1; 32], copies).unwrap();
+
+    let placement = p.vms.project_placement.as_ref().unwrap();
+    assert!(cloexec(placement.as_raw_fd()));
+    for (_, _, fd) in set.slots().chain(host.slots()) {
+        assert!(cloexec(fd.as_raw_fd()));
+    }
+    assert!(cloexec(folders[0].pin.as_raw_fd()));
+    // Every descriptor of this process on the test's folders, the lock and
+    // the copies included.
+    let mut seen = 0;
+    for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<RawFd>() else {
+            continue;
+        };
+        let Ok(target) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
+        if target.starts_with(&p.placement) || target.starts_with(&p.host) {
+            assert!(cloexec(fd), "fd {fd} on {} is inherited", target.display());
+            seen += 1;
+        }
+    }
+    assert!(seen >= 7, "{seen} descriptors");
+    drop((owner, reservation, folders, host, set));
 }
