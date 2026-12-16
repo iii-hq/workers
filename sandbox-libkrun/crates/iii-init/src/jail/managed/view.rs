@@ -143,8 +143,9 @@ pub(super) struct Roots {
     pub files: Option<File>,
 }
 /// A's private FUSE stages, `<scratch>/jail-grant-stage/{folders,files}`:
-/// one read-only folders stage whose entries are the folders, and one files
-/// stage whose entries are the exact files, each in its slot's mode.
+/// one folders stage whose entries are the folders, and one files stage
+/// whose entries are the exact files. No stage is read-only: each entry has
+/// its slot's mode.
 pub(super) struct Stage {
     scratch: File,
     slots: Vec<Slot>,

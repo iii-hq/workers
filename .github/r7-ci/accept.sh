@@ -15,19 +15,31 @@ mkdir "$cg/owner"; echo $$ > "$cg/owner/cgroup.procs"
 echo '+cpu +pids +memory' > "$cg/cgroup.subtree_control"
 chown "$uid:$gid" "$cg" "$cg/cgroup.procs" "$cg/owner/cgroup.procs"
 phase=62
-mount -t tmpfs -o "size=64m,nodev,nosuid,noexec,mode=0700,uid=$uid,gid=$gid" tmpfs /iii-note-state
 mkdir -p /run/r7
 mount -t tmpfs -o "size=1g,nodev,nosuid,mode=0700,uid=$uid,gid=$gid" tmpfs /run/r7
-if [[ $scenario == live-folder ]]; then
- mount -t tmpfs -o "size=256m,nodev,nosuid,noexec,mode=0711,uid=$uid,gid=$gid" tmpfs /iii-note-project
- [[ -u /usr/bin/fusermount3 && -c /dev/fuse ]]
- # Keep setuid FUSE delegation available, not general-purpose setuid tools.
-else
+# Host folders (witness.py builds them below /srv/r7-tree, on the image's own
+# filesystem) and exact files (execute.py's project in /dev/shm); mixed has both.
+case $scenario in
+ tree-ro|tree-rw|big-file|many-folders) folder=1 exact=0;;
+ mixed) folder=1 exact=1;;
+ exact-files|exact-ro|exact-rw|many-files) folder=0 exact=1;;
+ *) exit 1;;
+esac
+if (( folder )); then
+ # /srv/r7-outside is on the same filesystem and never granted.
+ install -d -m 0700 -o "$uid" -g "$gid" /srv/r7-tree /srv/r7-outside
+ if [[ $scenario == tree-ro ]]; then
+  # An inner mount in the RO tree, which the view must hide.
+  install -d -m 0755 -o "$uid" -g "$gid" /srv/r7-tree/ro /srv/r7-tree/ro/mnt
+  mount -t tmpfs -o "size=1m,nodev,nosuid,noexec,mode=0755,uid=$uid,gid=$gid" tmpfs /srv/r7-tree/ro/mnt
+ fi
+fi
+if (( exact )); then
  mkdir -p /dev/shm
  mount -t tmpfs -o size=256m,nodev,nosuid,noexec,mode=1777 tmpfs /dev/shm
- # The jail launcher mounts each exact file itself (no setuid helper).
- [[ ( $scenario != exact-ro && $scenario != exact-rw ) || -c /dev/fuse ]]
 fi
+# The jail mounts its views itself on /dev/fuse (no setuid helper).
+[[ $(uname -m) == x86_64 || -c /dev/fuse ]]
 phase=63
 cd /
 # Only execute.py writes here: root-owned files of the controller on fds 3

@@ -49,22 +49,49 @@ when the call returns. The first call pulls the image, so it is slower. `sandbox
 | `network::set`, `network::events` | The policy of a sandbox's network, and what its guest tried to reach (contract 1.5) |
 | `adapter::info` | Adapter name and version, wire contract version, optional `features`, and the `boundaries` this host can make |
 | `worker::build`, `worker::prepare`, `worker::start`, `worker::status`, `worker::logs`, `worker::stop`, `worker::destroy` | Compose's worker VMs, with host folders as `mounts` (contract 1.6; see below) |
+| `worker::start-sealed`, `worker::seal-events` | A sealed start of a worker and the refusals of its run (`worker.seal`; see below) |
 
 Every id is prefixed with `sandbox-libkrun::`.
 
 ### Contract 1.8 and sealed workers
 
-`adapter::info` reports wire contract 1.8. Neither overlay nor legacy mode
-advertises `worker.seal`, so callers must not request a sealed start. The
-internal network layer can restrict destinations and record refusals; it does
-not change ordinary worker starts or ephemeral Allow/Observe traffic. A sealed
-start still needs a trusted boot path that binds the policy and denial journal
-to the worker instance before any worker code runs, enforces file and directory
-mounts, and applies the required Linux VMM hardening.
+`adapter::info` reports wire contract 1.8. The overlay mode advertises
+`worker.seal` only when a sealed backend works on this host (the sealed VM's
+prerequisites, else the jail's); the legacy mode never does. The feature
+comes with two routes:
+
+| Route | What it does |
+|-------|--------------|
+| `worker::start-sealed` | Boots the key's next instance in a VM, else a jail, never unsealed. Answers with the run and its boundary only after the boot owner bound the policy and the refusal journal to the run, before any worker code runs. S305 when no boundary takes the seal; S502 while the key's VM is preparing or running. |
+| `worker::seal-events` | The run's refusals after the cursor `after`, with `next` and `dropped`. Same tokens as `worker::status`. |
+
+- **Guest env.** Of the caller's `III_*` names, only `III_TOKEN`,
+  `III_NAMESPACE`, `III_CONFIG_NAME` and `III_COMPOSE_DIR` reach the guest;
+  never `III_FX` or `III_INTERFACE`. The engine URL goes through the gateway
+  `100.96.0.1`.
+- **Lease.** Every run that `worker::start-sealed` starts is leased, with
+  the project token too: when no `worker::logs` follows it for the lease
+  grace, it stops.
+- **Final page.** After a stop, the adapter keeps reading the run's control
+  stream to EOF; it ends its own side after the confirmed reap. When the boot
+  owner obeyed the stop within its grace, or exited 0, and the stream ended
+  between pages, that history is the run's final page. It answers
+  `worker::seal-events` until the next start of the key, or 120 s. A read
+  after the run's end and before its reap waits for the reap, up to 30 s.
+  After a lost control stream, a cut or bad page or any other end, and after
+  the 120 s, the answer is S300; after the next start, S503. Refusals
+  not yet sent at the stop, in the guest or in the boot owner, are not in
+  the page.
+- **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
+  is refused at setup.
+
+The network layer restricts destinations and records refusals only for a
+sealed run; it does not change ordinary worker starts or ephemeral
+Allow/Observe traffic.
 
 The sealed path takes host folders and exact host files, mixed, with no
-fixed count, in a VM or, on Linux, a jail. `adapter::info.seal_limits` says
-so: `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
+fixed count, in a VM or, on Linux, a jail. With `worker.seal`,
+`adapter::info.seal_limits` says so: `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
 (`null` = no fixed cap). Each grant is read-only or read-write; read-write
 needs project authority (a scoped caller gets S505, `ScopeRefused`). A run
 the host cannot serve (too few descriptors) is a typed refusal before any
@@ -84,8 +111,8 @@ process starts.
   (for example dirty pages of a shared mapping) when a run stops is lost.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
-  and must not hold iii state outside a `.iii` folder. Folders on vfat,
-  msdos or exFAT are refused (no stable identities).
+  and must not hold iii state outside a `.iii` folder. Some file systems are
+  refused; see Known limits.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
@@ -145,6 +172,27 @@ worker VM (sandboxes ignore them):
   for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
 - Any other host gets a clear `UnsupportedPlatform` error from Compose when a
   project needs the adapter.
+- **Sealed workers (Linux) need a delegated cgroup v2 parent** with the
+  `cpu`, `memory` and `pids` controllers enabled: the parent of the
+  adapter's own cgroup, writable by the adapter's user. Each sealed run gets
+  a leaf there with its CPU, memory and pids limits. The adapter never
+  enables a controller or moves itself. Without it, `adapter::info` does not
+  advertise `worker.seal` and says why in `seal_unavailable`. From a login
+  shell under systemd (the user manager delegates `cpu memory pids`; check
+  `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.subtree_control`):
+
+  ```sh
+  systemd-run --user --scope -p Delegate=yes -- sh -c '
+    cg=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+    mkdir "$cg/adapter" && echo 0 > "$cg/adapter/cgroup.procs"
+    echo "+cpu +memory +pids" > "$cg/cgroup.subtree_control"
+    exec iii compose --up'
+  ```
+
+  The scope is delegated to the user; the shell moves itself into the leaf
+  `adapter` (a cgroup with controllers enabled for its children holds no
+  process), enables the three controllers on the scope, and starts Compose
+  there. A system service does the same with `Delegate=cpu memory pids`.
 
 ## Boundaries
 
@@ -486,6 +534,11 @@ Two races of a build are accepted:
 
 Sealed folder grants:
 
+- Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any FUSE file
+  system are refused, read-only too, with an error that names the file
+  system type. On these, names have aliases (case, 8.3 short names, upcase
+  tables) or the server controls names, inode numbers and link counts, so
+  the hidden-name, reserved-identity and hard-link rules cannot hold.
 - The overlap check walks up from each pinned folder with `..`. A subfolder
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.
@@ -494,6 +547,10 @@ Sealed folder grants:
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an
   object out: its renames stay inside one folder.
+- The folder proxy has no parent-death signal: it stops when the manager's
+  control channel closes. A proxy thread blocked in a host call that never returns (for example on a hung
+  network file system) keeps the proxy and its folder descriptors until that
+  call returns.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.

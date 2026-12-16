@@ -63,6 +63,10 @@ fn every_refusal_has_its_reason() {
     assert_eq!(r(h.root.join(".iii")), Refusal::ComposeName);
     assert_eq!(r(h.root.join(".iii/x")), Refusal::ComposeName);
     assert_eq!(r(h.root.join(".III")), Refusal::ComposeName);
+    // The proxy's rule: trailing `.` and ` ` are dropped first.
+    for name in [".iii.", ".iii ", ".III. .", ".iii../x"] {
+        assert_eq!(r(h.root.join(name)), Refusal::ComposeName, "{name}");
+    }
     assert_eq!(r(h.root.join("state")), Refusal::Reserved);
     assert_eq!(r(h.root.join("state/inner")), Refusal::Reserved);
     assert_eq!(r(h.root.join("link")), Refusal::Symlink);
@@ -91,8 +95,32 @@ fn a_host_root_is_matched_by_identity_not_spelling() {
     let vms = WorkerVms::new(h.root.join("base"), None, vec![alias.clone()]);
     let policy = vms.folder_policy().unwrap();
     assert!(admit(&h.root.join("a"), &policy).is_ok());
-    // The path itself must not use the symlink.
-    assert_eq!(admit(&alias.join("a"), &policy), Err(Refusal::Symlink));
+    // The path itself must not use the symlink: it is not under the root.
+    assert_eq!(admit(&alias.join("a"), &policy), Err(Refusal::OutsideRoots));
+}
+
+/// Rev 3.3: no existence oracle. Until the walk is under a host root, every
+/// failure is `OutsideRoots`; under it, each failure keeps its reason.
+#[test]
+fn outside_the_roots_every_refusal_is_the_same() {
+    let h = host();
+    let policy = FolderPolicy {
+        roots: vec![id(&h.root.join("a"))],
+        reserved: vec![id(&h.root.join("state"))],
+        reserved_paths: vec![h.root.join("state")],
+    };
+    for path in ["absent", "absent/x", "file", "state", "state/inner", "link"] {
+        assert_eq!(
+            admit(&h.root.join(path), &policy),
+            Err(Refusal::OutsideRoots),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        admit(&h.root.join("a/absent"), &policy),
+        Err(Refusal::Missing)
+    );
+    assert!(admit(&h.root.join("a/b"), &policy).is_ok());
 }
 
 #[test]
@@ -268,27 +296,58 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
         kind: SealMountKind::Directory,
         read_only,
     };
-    assert!(matches!(
-        vms.admit_folders(&[&mount(false)]),
-        Err(SandboxError::BoundaryUnavailable(_))
-    ));
+    let refused = vms.admit_folders(&[&mount(false)]).err().unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BoundaryUnavailable(m)
+            if m.contains("must not contain another grant (the exact files)")),
+        "{refused}"
+    );
     assert!(vms.admit_folders(&[&mount(true)]).is_ok());
 }
 
+/// Rev 3.2 and 3.3: each refused file system by its magic, with a typed text
+/// that names the guest path and the file system, never the host path.
 #[test]
-fn vfat_msdos_and_exfat_have_no_stable_identities() {
-    use nix::sys::statfs::{EXT4_SUPER_MAGIC, TMPFS_MAGIC};
-    assert!(!stable_identities(MSDOS_SUPER_MAGIC));
-    assert!(!stable_identities(FsType(0x4d44)));
-    assert!(!stable_identities(FsType(0x2011_BAB0)));
-    assert!(stable_identities(EXT4_SUPER_MAGIC));
-    assert!(stable_identities(TMPFS_MAGIC));
-    // The pin of an admitted folder reports its filesystem.
+fn file_systems_with_unstable_names_or_identities_are_refused() {
+    use nix::sys::statfs::{BTRFS_SUPER_MAGIC, EXT4_SUPER_MAGIC, TMPFS_MAGIC, XFS_SUPER_MAGIC};
+    let refused = [
+        (0x4d44, "vfat/msdos"),
+        (0x2011_BAB0, "exfat"),
+        (0xFF53_4D42, "cifs"),
+        (0x517B, "smb"),
+        (0xFE53_4D42, "smb2"),
+        (0x5346_544E, "ntfs"),
+        (0x7366_746E, "ntfs3"),
+        (0x6573_5546, "fuse"),
+    ];
+    for (magic, name) in refused {
+        let error = check_filesystem("/data/in", FsType(magic)).unwrap_err();
+        assert!(matches!(error, SandboxError::BoundaryUnavailable(_)));
+        assert_eq!(
+            error.to_string(),
+            SandboxError::BoundaryUnavailable(format!(
+                "folder /data/in: filesystem {name} is not supported \
+                 (names and identities are not stable)"
+            ))
+            .to_string()
+        );
+    }
+    assert_eq!(MSDOS_SUPER_MAGIC, FsType(0x4d44));
+    for kind in [
+        EXT4_SUPER_MAGIC,
+        TMPFS_MAGIC,
+        BTRFS_SUPER_MAGIC,
+        XFS_SUPER_MAGIC,
+    ] {
+        assert!(check_filesystem("/data/in", kind).is_ok());
+    }
+    // Through the manager: the pin's own file system is checked, and a
+    // refusal would name only the guest path.
     let h = host();
     let kind = nix::sys::statfs::fstatfs(File::open(&h.root).unwrap())
         .unwrap()
         .filesystem_type();
-    assert!(stable_identities(kind));
+    assert!(check_filesystem("/in", kind).is_ok());
 }
 
 #[test]

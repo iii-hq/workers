@@ -44,6 +44,12 @@ async fn trusted_child() {
     // Like the real boot owner, end on lifeline EOF (the manager's stop) and
     // on nothing else.
     let stopped = async move { assert_eq!(life.read(&mut byte).await.unwrap(), 0) };
+    // Like the real boot owner: its workload's own end exits 0, a stop exits 1.
+    let exit = |by_itself: bool| {
+        if !by_itself {
+            std::process::exit(1);
+        }
+    };
     if !plan.folders.is_empty() && plan.selected == SealBoundary::Jail {
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
@@ -54,20 +60,21 @@ async fn trusted_child() {
             plan.selected,
         )
         .unwrap();
-        tokio::select! {
-            () = inert_boot(plan, ends, peer.into()) => (),
-            () = stopped => (),
-        }
+        let by_itself = tokio::select! {
+            () = inert_boot(plan, ends, peer.into()) => true,
+            () = stopped => false,
+        };
         leaf.finish(Ok(())).unwrap();
         if std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_none() {
             mounted().unwrap();
         }
-        return;
+        return exit(by_itself);
     }
-    tokio::select! {
-        () = inert_boot(plan, ends, peer.into()) => (),
-        () = stopped => (),
-    }
+    let by_itself = tokio::select! {
+        () = inert_boot(plan, ends, peer.into()) => true,
+        () = stopped => false,
+    };
+    exit(by_itself);
 }
 
 async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
@@ -108,7 +115,11 @@ async fn inert_boot(plan: BootPlan, ends: handoff::Endpoints, peer: PathBuf) {
     })
     .await;
     if let Ok((released, mut peer)) = result {
-        tokio::select! { _ = released.forward() => {}, _ = peer.read_u8() => {} };
+        let byte = tokio::select! { _ = released.forward() => None, b = peer.read_u8() => b.ok() };
+        // 'E': the workload ends by itself; control closes as the boot owner exits.
+        if byte == Some(b'E') {
+            return;
+        }
     }
     // In particular control EOF is NOT positive wait: only the manager's exact-child
     // shutdown can now release the ledger, scratch and FD ownership.
@@ -563,6 +574,198 @@ async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
                 .is_err()
         );
         stop(&restarted, &not_a_seal).await;
+    })
+    .await
+    .unwrap();
+}
+
+/// The supervisor read the run's one refusal (a hint, after its ingest).
+async fn received(notices: &mut tokio::sync::broadcast::Receiver<WorkerSealBreach>, run: &SealRun) {
+    while notices.recv().await.unwrap().run != *run {}
+}
+
+/// After the confirmed reap of a stop, the run's final page: every event read
+/// to EOF, under the same authorization as a live page. A run that ended by
+/// itself in order has one too; a lost control stream has none.
+#[tokio::test]
+async fn seal_events_after_reap_answers_the_final_page() {
+    if !isolated("seal_events_after_reap_answers_the_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for (key, end) in [
+            ("stopped", None),
+            ("exited", Some(b'E')),
+            ("lost", Some(b'X')),
+        ] {
+            let req = f.req(key, None, false);
+            let mut start = launch(&vms, &req, &listener);
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = start.await.unwrap().unwrap().run;
+            let vm = booted(key, vms.slot(&run.vm_id).unwrap()).unwrap();
+            received(&mut notices, &run).await;
+            let live = vms.seal_events(query(&req, &run)).await.unwrap();
+            assert_eq!((live.events.len(), live.next), (1, 1), "{key}");
+            match end {
+                None => stop(&vms, &run).await,
+                Some(byte) => {
+                    // A poll that lands after the run's own end and before its
+                    // reap waits for the reap; it never reads as a lost run.
+                    let process = vm.sealed.as_ref().unwrap();
+                    peer.write_u8(byte).await.unwrap();
+                    while process.live().is_ok() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+            let page = vms.seal_events(query(&req, &run)).await;
+            assert!(
+                vm.ended.borrow().is_some(),
+                "{key}: answered before the reap"
+            );
+            if key == "lost" {
+                assert!(page.is_err());
+                continue;
+            }
+            let page = page.unwrap();
+            assert_eq!(
+                (page.events.len(), page.next, page.dropped),
+                (1, 1, 0),
+                "{key}"
+            );
+            assert_eq!(page.events[0].host.as_str(), "fixture.invalid");
+            let mut tail = query(&req, &run);
+            tail.after = page.next;
+            let tail = vms.seal_events(tail).await.unwrap();
+            assert!(tail.events.is_empty() && tail.next == 1);
+            let mut scoped = query(&req, &run);
+            scoped.auth = scoped_auth_token(TOKEN, key);
+            assert!(vms.seal_events(scoped).await.is_ok());
+            let mut wrong = query(&req, &run);
+            wrong.auth = scoped_auth_token(TOKEN, "other");
+            assert!(vms.seal_events(wrong).await.is_err());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A poll in flight when the run ends by itself is routed to the final page:
+/// the run ended in order, so the answer is never S300.
+#[tokio::test]
+async fn a_poll_racing_the_runs_own_end_gets_its_final_page() {
+    if !isolated("a_poll_racing_the_runs_own_end_gets_its_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for round in 0..8 {
+            let key = format!("race{round}");
+            let req = f.req(&key, None, false);
+            let mut start = launch(&vms, &req, &listener);
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = start.await.unwrap().unwrap().run;
+            received(&mut notices, &run).await;
+            let polls: Vec<_> = (0..4)
+                .map(|_| {
+                    let (vms, request) = (vms.clone(), query(&req, &run));
+                    tokio::spawn(async move { vms.seal_events(request).await })
+                })
+                .collect();
+            peer.write_u8(b'E').await.unwrap();
+            for poll in polls {
+                let page = poll.await.unwrap().unwrap_or_else(|e| panic!("{key}: {e}"));
+                assert_eq!((page.events.len(), page.next), (1, 1), "{key}");
+            }
+            let page = vms.seal_events(query(&req, &run)).await.unwrap();
+            assert_eq!(page.next, 1, "{key}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// The next start of the key replaces the final page: the old run reads as
+/// another instance, the new one is live.
+#[tokio::test]
+async fn a_new_start_replaces_the_final_page() {
+    if !isolated("a_new_start_replaces_the_final_page") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        let req = f.req("k", None, false);
+        let mut start = launch(&vms, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+        peer.write_u8(b'R').await.unwrap();
+        let old = start.await.unwrap().unwrap().run;
+        received(&mut notices, &old).await;
+        stop(&vms, &old).await;
+        assert!(vms.seal_events(query(&req, &old)).await.is_ok());
+        let mut start = launch(&vms, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+        assert!(vms.seal_events(query(&req, &old)).await.is_err());
+        peer.write_u8(b'R').await.unwrap();
+        let new = start.await.unwrap().unwrap().run;
+        received(&mut notices, &new).await;
+        assert!(new.instance > old.instance);
+        assert!(matches!(
+            vms.seal_events(query(&req, &old)).await,
+            Err(SandboxError::InstanceMismatch { .. })
+        ));
+        assert_eq!(vms.seal_events(query(&req, &new)).await.unwrap().next, 1);
+        stop(&vms, &new).await;
+    })
+    .await
+    .unwrap();
+}
+
+/// The route leases every run, the project token's too: one that nothing
+/// follows stops after the grace, in order, with its final page.
+#[tokio::test]
+async fn a_project_token_sealed_run_is_leased() {
+    if !isolated("a_project_token_sealed_run_is_leased") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let mut vms = WorkerVms::new(
+            f.root.join("manager"),
+            Some(TOKEN.into()),
+            vec![f.root.clone()],
+        );
+        vms.lease_grace = Duration::from_secs(1);
+        let vms = Arc::new(vms);
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        let req = f.req("leased", None, false);
+        let mut start = launch(&vms, &req, &listener);
+        let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+        peer.write_u8(b'R').await.unwrap();
+        let run = start.await.unwrap().unwrap().run;
+        let vm = booted("leased", vms.slot(&run.vm_id).unwrap()).unwrap();
+        assert!(vm.leased.load(Ordering::SeqCst));
+        received(&mut notices, &run).await;
+        vm.ended
+            .subscribe()
+            .wait_for(Option::is_some)
+            .await
+            .unwrap();
+        let status = vms.slot(&run.vm_id).unwrap().status(&run.vm_id);
+        assert!(matches!(status.state, State::Stopped), "{status:?}");
+        assert_eq!(vms.seal_events(query(&req, &run)).await.unwrap().next, 1);
     })
     .await
     .unwrap();

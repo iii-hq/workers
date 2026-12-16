@@ -54,7 +54,9 @@ pub const FEATURE_NETWORK_POLICY: &str = "network.policy";
 ///
 /// `sandbox-libkrun` advertises it in the overlay mode only, with [`FEATURE_BUILD`].
 pub const FEATURE_MOUNTS: &str = "worker.mounts";
-/// Contract 1.8's sealed worker capability; this adapter does not advertise it.
+/// Contract 1.8's sealed worker capability: [`WORKER_START_SEALED`] and
+/// [`WORKER_SEAL_EVENTS`]. `sandbox-libkrun` advertises it only where a sealed
+/// backend (a VM or a jail) works on this host, in the overlay mode.
 pub const FEATURE_WORKER_SEAL: &str = "worker.seal";
 
 /// The boundary of a microVM: the default before contract 1.7.
@@ -107,6 +109,12 @@ pub const WORKER_STATUS: &str = "worker::status";
 pub const WORKER_LOGS: &str = "worker::logs";
 pub const WORKER_STOP: &str = "worker::stop";
 pub const WORKER_DESTROY: &str = "worker::destroy";
+/// Direct adapter operations of [`FEATURE_WORKER_SEAL`]. A refused sealed start is
+/// never retried as [`WORKER_START`].
+pub const WORKER_START_SEALED: &str = "worker::start-sealed";
+/// The refused connections of one sealed instance after a cursor; after a confirmed
+/// reap, its final page.
+pub const WORKER_SEAL_EVENTS: &str = "worker::seal-events";
 
 /// Contract version. A different major is incompatible (S302); a minor only adds fields.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

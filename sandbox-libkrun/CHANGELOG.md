@@ -37,6 +37,20 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   host, a sealed start (`vm` or `jail`) without a matching copy stops before
   any exec with code 18 and the root-step hint. `iii-jail uninstall` removes
   both copies and both profiles.
+- **Sealed starts through the engine.** `adapter::info` advertises
+  `worker.seal` in the overlay mode only when a sealed backend works on the
+  host, and registers `worker::start-sealed` and `worker::seal-events`. The
+  guest gets only `III_TOKEN`, `III_NAMESPACE`, `III_CONFIG_NAME` and
+  `III_COMPOSE_DIR` of the caller's `III_*` names, and the engine URL
+  through the gateway `100.96.0.1`. Every run that the route starts is
+  leased. After a stop the adapter reads the run's control stream to EOF;
+  once the reap is confirmed, and when the boot owner obeyed the stop within
+  its grace or exited 0, that history is the final page. It answers
+  `worker::seal-events` until the next start of the key, or 120 s; a read
+  before the reap waits for it, up to 30 s. A lost
+  control stream, a cut page or any other end has no final page (S300).
+  Refusals not yet sent at the stop are not in it. A host name that
+  resolves to a loopback address is refused at setup.
 - **Live tests.** `integration-jail` (`tests/sandbox_boundary_live.rs`) runs
   the jail experiment's checks on either boundary: refused and forwarded
   flows with their events, file changes that leave the image as it was, the
@@ -46,8 +60,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **Host folders in sealed runs, read-only or writable, the whole tree.** A
   sealed worker takes any number of host directories (inside
   `III_SANDBOX_HOST_ROOTS`) and any number of exact files in one start,
-  mixed, on the VM and on the jail. `adapter::info.seal_limits` says so on a
-  Linux host with a sealed boundary:
+  mixed, on the VM and on the jail. `adapter::info.seal_limits` says so, with
+  `worker.seal`:
   `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
   (`null` = no fixed cap). A run the host cannot serve (too few descriptors)
   is a typed refusal before any process starts. A writable grant needs the
@@ -67,8 +81,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **Folder admission.** A writable folder that is, or holds, another folder
   or an exact file of the run is refused (a read-only folder may hold
   others), and so is a writable folder that holds iii state outside a `.iii`
-  folder. Folders on vfat, msdos or exFAT are refused. A `.iii` name matches
-  in any ASCII case and with trailing dots or spaces.
+  folder. Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any
+  FUSE file system are refused, with an error that names the file system
+  type. A `.iii` name matches in any ASCII case and with trailing dots or
+  spaces. A name longer than 255 bytes is `ENAMETOOLONG` and a host name
+  that long is hidden.
 - **Two grant devices.** The VM gets one virtio-fs device for every exact
   file (`files`) and one for every folder (`folders`); the jail gets one FUSE
   stage of each kind, and PID 1 binds each entry onto its target (`ro` for a

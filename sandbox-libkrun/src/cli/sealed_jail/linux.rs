@@ -378,7 +378,7 @@ fn jail_slots(
                 None => Ok((vec![], None)),
             }
         }
-        // Each folder read-only, each file in its own mode.
+        // Each folder and each file in its own mode.
         ReceivedGrants::Mediated(grants) => {
             let planned = grants
                 .planned(folders, mediated)

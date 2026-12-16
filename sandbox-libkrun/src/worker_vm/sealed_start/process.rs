@@ -2,7 +2,7 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use super::*;
-use crate::sealed::supervisor::StopAndReap;
+use crate::sealed::supervisor::{Ending, FINAL_PAGE_WAIT, Reaped, StopAndReap};
 use tokio::sync::oneshot;
 
 #[cfg(target_os = "linux")]
@@ -24,6 +24,10 @@ const _: () =
     assert!(BOOT_STOP_GRACE.as_millis() > crate::sealed::cgroup::RETIRE_DEADLINE.as_millis());
 #[cfg(not(target_os = "linux"))]
 const BOOT_STOP_GRACE: Duration = DRAIN_GRACE;
+
+/// How long a read of a run that is no longer live waits for its reap: more than
+/// the boot owner's whole stop budget.
+const REAP_WAIT: Duration = Duration::from_secs(30);
 
 enum Phase {
     Starting,
@@ -68,8 +72,12 @@ pub(crate) struct Process {
     undrained: Mutex<Option<LaunchGrants>>,
     ended_at: std::sync::OnceLock<u64>,
     phase: Mutex<Phase>,
+    /// The final page, kept with the instance's slot until the next start of the key.
+    ending: std::sync::OnceLock<Ending>,
     stop: watch::Sender<bool>,
     external_stop: watch::Sender<bool>,
+    /// Set as soon as the waiter knows the end has no final page (a provider loss).
+    lost_end: watch::Sender<bool>,
     finished: watch::Receiver<Completion>,
 }
 
@@ -141,9 +149,11 @@ impl Process {
                 undrained: Mutex::new(None),
                 ended_at: Default::default(),
                 phase: Mutex::new(Phase::Starting),
+                ending: Default::default(),
                 #[cfg(target_os = "linux")]
                 folders: Default::default(),
                 external_stop: watch::channel(false).0,
+                lost_end: watch::channel(false).0,
                 stop,
                 finished,
             }),
@@ -211,6 +221,16 @@ impl Process {
             .map_err(|_| closed())?;
         self.check_start()
     }
+    /// The exact-file owner's sticky failure, still readable after the run's end
+    /// (a revoke or the boot owner's drain proof never sets it). A folder
+    /// proxy's health is not: it ends with the run.
+    fn exact_failed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(s) = self.exact_failure.get() {
+            return *s.borrow();
+        }
+        false
+    }
     /// The exact owner has not failed and every folder lease is live.
     pub(super) fn provider_live(&self) -> bool {
         #[cfg(target_os = "linux")]
@@ -272,8 +292,40 @@ impl Process {
         if !matches!(*phase, Phase::Starting) || !self.provider_live() {
             return Err(self.interrupted_start());
         }
+        let _ = self.ending.set(supervisor.ending());
         *phase = Phase::Ready(Arc::new(supervisor));
         Ok(())
+    }
+
+    /// The final page of a run that was live: only once its reap is confirmed, its
+    /// control stream read to EOF and its end in order. No evidence while the reap is
+    /// pending: a read waits for it, since a run that ends by itself is polled in that
+    /// window, and a caller's timeout is no answer where S300 is a lost run.
+    pub(super) async fn final_page(
+        &self,
+        req: &WorkerSealEventsRequest,
+    ) -> Result<WorkerSealEventsResponse, SandboxError> {
+        let ending = self.ending.get().ok_or_else(closed)?;
+        let mut lost = self.lost_end.subscribe();
+        let reaped = tokio::time::timeout(REAP_WAIT, async {
+            tokio::select! {
+                biased;
+                _ = lost.wait_for(|lost| *lost) => false,
+                result = self.wait() => result.is_ok(),
+            }
+        });
+        if !matches!(reaped.await, Ok(true)) {
+            return Err(closed());
+        }
+        ending
+            .page(req, FINAL_PAGE_WAIT)
+            .await
+            .map_err(|_| closed())
+    }
+
+    /// A stop the manager asked for (`stop`), not the run's own end.
+    fn stop_requested(&self) -> bool {
+        *self.external_stop.borrow()
     }
 
     pub(super) fn live(&self) -> Result<Arc<Supervisor>, SandboxError> {
@@ -318,8 +370,9 @@ impl Process {
     }
 
     pub(crate) fn stop(&self) {
-        self.teardown();
+        // Marked first: the waiter that the teardown wakes reads it.
         self.external_stop.send_replace(true);
+        self.teardown();
     }
 
     // A boot refusal closes the run just like an explicit stop, but it must
@@ -381,7 +434,14 @@ pub(super) fn supervise_child(
             _ = stop.changed() => None,
             status = child.wait() => Some(status),
         };
+        // A child that had already exited ended on its own, whatever stop came after.
+        let exited = exited.or_else(|| child.try_wait().ok().flatten().map(Ok));
+        // The manager's stop came before the run's own end.
+        let stopped = exited.is_none() && process.stop_requested();
         let provider_failed = !process.provider_live();
+        if provider_failed {
+            process.lost_end.send_replace(true);
+        }
         process.teardown();
         // The manager has already closed admission. For a healthy mediated jail,
         // signal the boot owner first: its Guard cancels PID 1 and its independent
@@ -459,7 +519,13 @@ pub(super) fn supervise_child(
             finished.send_replace(Some(Err("sealed-stop/generation-release")));
             return;
         }
-        let _ = reaped.send(());
+        // An exact-file owner that failed during the ordered drain is a provider
+        // loss too: no final page. The stop's own result stays as it was.
+        let lost = provider_failed || process.exact_failed();
+        if lost {
+            process.lost_end.send_replace(true);
+        }
+        let _ = reaped.send(end_order(lost, stopped, escalated, status));
         vm.publish_exit(Some(status));
         finished.send_replace(Some(if provider_failed {
             Err("sealed-stop/provider-lost")
@@ -476,6 +542,22 @@ pub(super) fn supervise_child(
         reap,
     );
     (stdin, teardown)
+}
+
+/// In order: the manager's stop that the boot owner obeyed within the grace, or its
+/// exit 0 (its workload ended while its journal was whole), with no provider loss.
+/// Any other end has no final page.
+fn end_order(
+    provider_failed: bool,
+    stopped: bool,
+    escalated: bool,
+    status: std::process::ExitStatus,
+) -> Reaped {
+    if !provider_failed && !escalated && (stopped || status.success()) {
+        Reaped::InOrder
+    } else {
+        Reaped::Lost
+    }
 }
 
 /// `ordered`: `invalidate` runs only on escalation, after the kill; the
@@ -694,6 +776,37 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(process.provider_live(), !unexpected);
+            assert_eq!(process.exact_failed(), unexpected);
+        }
+    }
+
+    /// An exact-file owner lost after an ordered stop, during the drain, still
+    /// reads as a loss at the end verdict; its orderly revoke never does.
+    #[tokio::test]
+    async fn an_exact_owner_lost_during_the_ordered_drain_is_a_late_loss() {
+        for lost in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, true).unwrap();
+            process.stop(); // Ordered: the owner stays served until the reap.
+            assert!(!process.exact_failed());
+            if lost {
+                drop(channels);
+                let mut failure = owner.failure_signal();
+                tokio::time::timeout(Duration::from_secs(3), failure.wait_for(|f| *f))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            } else {
+                owner.revoke().unwrap();
+                drop(channels);
+            }
+            tokio::task::spawn_blocking(move || owner.drain())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(process.exact_failed(), lost);
         }
     }
 
@@ -724,6 +837,31 @@ time.sleep(float(sys.argv[2]))
                 reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
             assert!(!forced);
             assert!(status.unwrap().success());
+        }
+    }
+
+    /// Only an obeyed stop or an exit 0 without provider loss keeps a final page.
+    #[test]
+    fn only_an_obeyed_stop_or_exit_zero_ends_in_order() {
+        use std::os::unix::process::ExitStatusExt;
+        let (zero, one) = (
+            std::process::ExitStatus::from_raw(0),
+            std::process::ExitStatus::from_raw(1 << 8),
+        );
+        let killed = std::process::ExitStatus::from_raw(libc::SIGKILL);
+        for (provider_failed, stopped, escalated, status, expected) in [
+            (false, true, false, one, Reaped::InOrder),
+            (false, false, false, zero, Reaped::InOrder),
+            (false, false, false, one, Reaped::Lost),
+            (false, true, true, killed, Reaped::Lost),
+            (true, true, false, zero, Reaped::Lost),
+            (true, false, false, zero, Reaped::Lost),
+        ] {
+            assert_eq!(
+                end_order(provider_failed, stopped, escalated, status),
+                expected,
+                "{provider_failed} {stopped} {escalated} {status}"
+            );
         }
     }
 
