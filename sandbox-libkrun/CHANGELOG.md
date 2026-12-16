@@ -43,20 +43,54 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   guest env and rights, signals between execs, 19 probes of ways around the
   stack, 64 MiB each way, and `npm install` with the network open.
 
+- **Host folders in sealed runs, read-only or writable, the whole tree.** A
+  sealed worker takes any number of host directories (inside
+  `III_SANDBOX_HOST_ROOTS`) and any number of exact files in one start,
+  mixed, on the VM and on the jail. `adapter::info.seal_limits` says so on a
+  Linux host with a sealed boundary:
+  `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
+  (`null` = no fixed cap). A run the host cannot serve (too few descriptors)
+  is a typed refusal before any process starts. A writable grant needs the
+  project token (S505 for a scoped one).
+- **One folder proxy per run** (`__folder-proxy`) serves every folder over
+  one private stream. It keeps nothing of the folders in memory: each
+  operation opens the real path again from the pinned root, beneath it, with
+  no symlinks, mount crossings or magic links, and checks the object's
+  identity. In a folder, symlinks, special files, inner mounts and any `.iii`
+  entry are hidden; hard links read. The worker cannot create links, device
+  files, FIFOs or `.iii` names; set-user-ID and set-group-ID bits are
+  cleared; an open for write or an attribute change of a file with more than
+  one link is EPERM. Writes are write-through and `fsync` reaches the host.
+  A stop revokes the proxy: it takes no new request, finishes the ones in
+  flight, closes every host descriptor and exits; after 5 s the manager kills
+  it and reports the run as not drained.
+- **Folder admission.** A writable folder that is, or holds, another folder
+  or an exact file of the run is refused (a read-only folder may hold
+  others), and so is a writable folder that holds iii state outside a `.iii`
+  folder. Folders on vfat, msdos or exFAT are refused. A `.iii` name matches
+  in any ASCII case and with trailing dots or spaces.
+- **Two grant devices.** The VM gets one virtio-fs device for every exact
+  file (`files`) and one for every folder (`folders`); the jail gets one FUSE
+  stage of each kind, and PID 1 binds each entry onto its target (`ro` for a
+  read-only grant). Each x86 virtio-mmio device adds about 37 bytes to the
+  guest kernel command line, which the guest kernel cuts at 2048 bytes
+  without an error; the boot owner checks the command line before the VMM
+  starts (`GuestCommandLine`, a typed refusal).
+
 ### Changed
 
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.
-- **No Python for live folders.** The jail's read view and the folder host's
-  notes mount are served by this binary (`__jail-view`,
-  `__folder-publisher`) with the VMM's own virtio-fs request decoder over
+- **No Python for live folders.** The jail's views are served by this binary
+  (`__jail-view`) with the VMM's own virtio-fs request decoder over
   `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`
   and `trio` are no longer host prerequisites; `fusermount3` still is. The
   read view now answers `statfs`, which the jail launcher checks.
-- **The jail view is confined.** After the issuer admits it and before the
-  first kernel request, `__jail-view` installs a deny-by-default syscall
-  filter (x86-64 and aarch64): IO on its device and issuer socket, futex
-  wait and wake, memory that is never executable, and exit. Any other call,
+- **The jail view is confined.** After it greets its peer (the folder proxy
+  or the file owner) and before the first kernel request, `__jail-view`
+  installs a deny-by-default syscall filter (x86-64 and aarch64): IO on its
+  devices and its peer's stream or lanes, futex wait and wake, memory that is
+  never executable, and exit. Any other call,
   every path-based call included, fails with `EPERM`. Landlock with no rule
   is a second layer: no reading, writing, creating, removing or executing
   by path, no TCP bind or connect. Without Landlock (`ENOSYS`, `EOPNOTSUPP`,
@@ -66,8 +100,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **Exact files on the jail.** A sealed worker on a jail can take exact host
   files, read-only or read-write, through the same mediator as the VM: the
   manager's owner serves each file over the two private lanes, and
-  `__jail-view files` runs the VM's client and export, one FUSE stage per
-  file that the launcher mounts in the file's mode and binds onto its target
+  `__jail-view files` runs the VM's client and export on one FUSE stage for
+  every file, and PID 1 binds each entry onto its target
   (`nodev,nosuid,noexec`, and `ro` for a read-only file). No host file
   descriptor reaches the jail; the direct bind of a pinned file is gone. The
   export caches nothing (direct IO, zero entry and attribute timeouts). A

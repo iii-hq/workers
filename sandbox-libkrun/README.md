@@ -62,13 +62,36 @@ start still needs a trusted boot path that binds the policy and denial journal
 to the worker instance before any worker code runs, enforces file and directory
 mounts, and applies the required Linux VMM hardening.
 
-The sealed path takes exact host files, read-only or read-write (read-write
-needs project authority; a scoped caller gets read-only only), in a VM or,
-on Linux, a jail. One host-side mediator serves them, with the same
-semantics on both. A read-write file allows positional reads and writes
-only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change,
-or shared writable `mmap`. **`fsync` is not durable on the host, on either
-boundary:** it succeeds, but the mediator never syncs the host file.
+The sealed path takes host folders and exact host files, mixed, with no
+fixed count, in a VM or, on Linux, a jail. `adapter::info.seal_limits` says
+so: `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
+(`null` = no fixed cap). Each grant is read-only or read-write; read-write
+needs project authority (a scoped caller gets S505, `ScopeRefused`). A run
+the host cannot serve (too few descriptors) is a typed refusal before any
+process starts.
+
+- **Folders.** A folder is any existing directory inside
+  `III_SANDBOX_HOST_ROOTS`, the whole tree. One folder proxy per run
+  (`__folder-proxy`) serves every folder over one private stream and keeps
+  nothing in memory: each operation opens the real path again beneath the
+  pinned root, with no symlinks, mount crossings or magic links. Symlinks,
+  special files, inner mounts and any `.iii` entry are hidden. The worker
+  cannot create links, device files, FIFOs or `.iii` names; set-user-ID and
+  set-group-ID bits are cleared. A file with more than one hard link reads,
+  but an open for write or an attribute change of it is EPERM. Writes are
+  write-through: a `write()` returns after the host file has the bytes, and
+  `fsync` reaches the host's `fsync`. Data the worker has not written back
+  (for example dirty pages of a shared mapping) when a run stops is lost.
+- **Folder admission.** A writable folder must not be, or hold, another
+  folder or an exact file of the run (a read-only folder may hold others),
+  and must not hold iii state outside a `.iii` folder. Folders on vfat,
+  msdos or exFAT are refused (no stable identities).
+- **Exact files.** One host-side mediator serves them, with the same
+  semantics on both boundaries. A read-write file allows positional reads
+  and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
+  time change, or shared writable `mmap`. **`fsync` on an exact file is not
+  durable on the host, on either boundary:** it succeeds, but the mediator
+  never syncs the host file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
@@ -460,6 +483,17 @@ Two races of a build are accepted:
   find the new pair installed: the build still renames it and replies with
   its build id. A caller that gave up (its `build.json` still names the older
   build) then gets S508 on its next start, and builds again.
+
+Sealed folder grants:
+
+- The overlap check walks up from each pinned folder with `..`. A subfolder
+  that is also bind-mounted elsewhere, and granted at both paths (once inside
+  a writable folder and once at the bind path), is not seen as an overlap.
+  Both paths are granted, so nothing outside the grants is reachable.
+- When a host process moves an object out of a granted folder, each request
+  already past its check still completes one action (at most 1 MiB) on it;
+  the next operation on it is ESTALE. The worker itself cannot move an
+  object out: its renames stay inside one folder.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.
