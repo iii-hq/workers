@@ -11,13 +11,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 /* The exact-files step in progress. If it fails, the verifier gets one fixed
  * 16-byte frame "r7-peer-failed" + two digits (this order), never text. */
-enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B };
+enum { NO_STEP, READ_A, READ_B, REFUSE_WRITE_A, HIDE_SIBLING, WRITE_REQUEST, HELD_INODE_PWRITE, REFUSE_WRITE_B, REREAD_REQUEST, REREAD_B, OPEN_RW_B, REFUSE_TRUNCATE_B, REFUSE_APPEND_B, REFUSE_CHMOD_B, REFUSE_UTIMES_B, REFUSE_FALLOCATE_B, REFUSE_SHARED_MAP_B };
 static int peer = -1, step = NO_STEP;
 static void need(int ok) {
     if (ok) return;
@@ -95,13 +97,43 @@ static void live(int sock, const char *label) {
     refused("/notas/from-guest.csv", O_CREAT | O_EXCL | O_WRONLY);
     file_reply(sock,"/notas/fevereiro.csv");
 }
-static void exact(int sock) {
+/* A call outside the mediated contract (positional reads and writes only).
+ * The mediator, the kernel or the jail's own filter refuses it. */
+static int beyond(int e) {
+    return e == ENOSYS || e == EOPNOTSUPP || e == EPERM || e == EACCES || e == EROFS || e == ENODEV;
+}
+/* Read-write B on the jail: no truncate, append, mode or time change,
+ * allocation or shared mapping reaches the granted file. The verifier also
+ * checks its bytes and mode. */
+static void contract_b(void) {
+    step = OPEN_RW_B; int fd = open("/data/b", O_RDWR | O_CLOEXEC); need(fd >= 0);
+    step = REFUSE_TRUNCATE_B;
+    int truncating = open("/data/b", O_RDWR | O_TRUNC | O_CLOEXEC); need(truncating == -1 && beyond(errno));
+    need(truncate("/data/b", 0) == -1 && beyond(errno));
+    need(ftruncate(fd, 0) == -1 && beyond(errno));
+    step = REFUSE_APPEND_B;
+    int appending = open("/data/b", O_WRONLY | O_APPEND | O_CLOEXEC); need(appending == -1 && beyond(errno));
+    step = REFUSE_CHMOD_B; need(chmod("/data/b", 0644) == -1 && beyond(errno));
+    step = REFUSE_UTIMES_B; const struct timespec epoch[2] = {{0, 0}, {0, 0}};
+    need(utimensat(AT_FDCWD, "/data/b", epoch, 0) == -1 && beyond(errno));
+    /* musl calls fallocate(2) itself: no fallback that writes zeros. Past the
+     * final size, so a refused call that still grows B fails the length check. */
+    step = REFUSE_FALLOCATE_B; need(beyond(posix_fallocate(fd, 4 << 20, 4096)));
+    step = REFUSE_SHARED_MAP_B;
+    need(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && beyond(errno));
+    need(close(fd) == 0);
+}
+/* A RO and B RW. The jail lane (EXACT_FILES=rw) also runs contract_b(). Its
+ * verifier asks for the write with 'w', so a peer started for the other lane
+ * fails at the request. */
+static void exact(int sock, int jail) {
     peer = sock;
     step = READ_A; file_reply(sock,"/data/a");
     step = READ_B; file_reply(sock,"/data/b");
     step = REFUSE_WRITE_A; refused("/data/a",O_WRONLY);
     step = HIDE_SIBLING; hidden("/data/sibling");
-    step = WRITE_REQUEST; char event; uint32_t net_size; getbytes(sock,&event,1); need(event=='W');
+    if (jail) contract_b();
+    step = WRITE_REQUEST; char event; uint32_t net_size; getbytes(sock,&event,1); need(event==(jail ? 'w' : 'W'));
     getbytes(sock,&net_size,sizeof(net_size)); size_t size=ntohl(net_size);
     need(size == 2*1024*1024+37); /* fixed test vector, not an adapter limit */
     unsigned char *body=malloc(size); need(body!=NULL); getbytes(sock,body,size);
@@ -135,7 +167,8 @@ int main(void) {
     const char *label=getenv("LIVE_NOTES"), *files=getenv("EXACT_FILES");
     if(label && !files) live(sock,label);
     else if(!label && files && !strcmp(files,"ro")) exact_ro(sock);
-    else {need(!label && files && !strcmp(files,"1")); exact(sock);}
+    else if(!label && files && !strcmp(files,"rw")) exact(sock, 1);
+    else {need(!label && files && !strcmp(files,"1")); exact(sock, 0);}
     /* Stay live until the supervisor stops this exact instance; no successful timeout. */
     struct timeval no_limit = {0}; need(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&no_limit,sizeof(no_limit))==0);
     char end; ssize_t n; do {n=read(sock,&end,1);} while(n<0 && errno==EINTR);

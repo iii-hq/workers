@@ -43,7 +43,8 @@ r7_failure_label() {
 # keeps this list equal to the verifier.
 r7_accept_checks=(
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
-  duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf incomplete-fixture-write
+  duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
+  incomplete-fixture-write
   ineligible-disposable-exact-project invalid-evidence-metadata invalid-evidence-metadata-length
   invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
   new-note-not-observed-on-the-same-connection no-definite-child-exit
@@ -72,7 +73,9 @@ r7_accept_checks=(
 r7_accept_steps=(
   none other read-a read-b refuse-write-a hide-sibling write-request held-inode-pwrite
   refuse-write-b reread-request reread-b
-  held-inode-bytes unchanged-held-b unchanged-replacement unchanged-a unchanged-sibling
+  open-rw-b refuse-truncate-b refuse-append-b refuse-chmod-b refuse-utimes-b
+  refuse-fallocate-b refuse-shared-map-b
+  held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-replacement unchanged-a unchanged-sibling
   unchanged-guard deny-listener leaf-alive unchanged-after-stop
 )
 

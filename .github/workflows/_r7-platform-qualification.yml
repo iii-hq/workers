@@ -36,6 +36,10 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-ro
+          - label: 'Exact files RW (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-rw
     defaults:
       run:
         shell: bash
@@ -107,6 +111,10 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: exact-ro
+          - label: 'Exact files RW (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: exact-rw
     defaults:
       run:
         shell: bash
