@@ -76,6 +76,11 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
   first, then send the child only the difference.
+- Claude Code's own sign-in is managed by iii, outside any session: tmux's Claude Code accounts, signed in from
+  Claude Code accounts in the iii app or the ADE. Never tell the person to run `claude` or `/login`, or to set
+  `CLAUDE_CONFIG_DIR`. A Claude Code child that failed on its sign-in already ran again once on its own; once the
+  person has signed its account in there, retry it with a `harness::spawn` into the same `session_id` (agents
+  cannot call `harness::retry`).
 - `harness::*` functions do not run inside `fp::batch` or `fp::pipe`: call them directly.
 
 ## The user's decisions

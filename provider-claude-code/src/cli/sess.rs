@@ -82,6 +82,20 @@ pub struct Turn {
     /// ([`Steer`]) was on its way: Claude Code runs it next, and this turn
     /// goes on until that ends.
     pub held: bool,
+    /// What the turn wants `claude` to run with, for a turn that types its
+    /// message: a run again after a sign-in error starts it the same way.
+    pub want: Option<Want>,
+    /// The transcript entry of the person's message the turn types, for a
+    /// run again that types it (it never reached Claude Code).
+    pub entry: Option<String>,
+    /// The turn already ran again after a Claude Code sign-in error
+    /// (`accounts.rs`): it does once, and a second one ends it.
+    pub sign_in_retried: bool,
+    /// From the end that found the sign-in error until the turn's message
+    /// is typed again: a new turn that replaces it meanwhile reports it.
+    pub recovering: bool,
+    /// The account whose sign-in the turn runs again on, for its words.
+    pub sign_in_label: Option<String>,
 }
 
 impl Turn {
@@ -97,6 +111,11 @@ impl Turn {
             stopping: false,
             untyped: false,
             held: false,
+            want: None,
+            entry: None,
+            sign_in_retried: false,
+            recovering: false,
+            sign_in_label: None,
         }
     }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.4
+
+- **`iii base`**: Claude Code's own sign-in is managed by iii (tmux's Claude Code accounts, signed in from the iii
+  app or the ADE): the agent never tells the person to run `claude` or `/login`, or to set `CLAUDE_CONFIG_DIR`. A
+  Claude Code child that failed on its sign-in runs again once on its own; once its account is signed in, the agent
+  retries it with a `harness::spawn` into the same `session_id`, since agents cannot call `harness::retry`. An agent
+  once read Claude Code's "Not logged in · Please run /login" in its child's failure and sent the person into a
+  Claude Code session to sign in.
+
 ## 0.2.3
 
 - **`iii base`**: `iii` always runs a sub-agent (`harness::spawn` without `harness`), although
