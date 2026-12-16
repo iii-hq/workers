@@ -198,8 +198,10 @@ impl Fixture {
     }
 }
 
+/// R7 rev 3: any host folder, read-only or writable, but only a project
+/// token grants a writable one. Both refusals come before selection.
 #[tokio::test]
-async fn unverified_live_directory_never_reaches_selection_or_spawn() {
+async fn a_writable_folder_needs_project_authority_before_selection() {
     let f = Fixture::new();
     let notes = f.root.join("private-folder-label");
     std::fs::create_dir(&notes).unwrap();
@@ -208,12 +210,16 @@ async fn unverified_live_directory_never_reaches_selection_or_spawn() {
     for (scoped, read_only, authenticated) in [
         (false, true, false),
         (true, false, true),
-        (false, false, true),
-        (true, true, true),
-        (false, true, true),
+        (true, false, false),
     ] {
         let mut req = f.req("notes", Some(("private-folder-label", read_only)), scoped);
         req.seal.mounts[0].kind = SealMountKind::Directory;
+        // A writable folder beside a read-only file is still refused.
+        let mut file = req.seal.mounts[0].clone();
+        (file.kind, file.read_only, file.guest_path) =
+            (SealMountKind::File, true, "/data/a".into());
+        file.host_path = f.root.join("a").to_str().unwrap().into();
+        req.seal.mounts.push(file);
         if !authenticated {
             req.auth = "not-authorized".into();
         }
@@ -225,22 +231,12 @@ async fn unverified_live_directory_never_reaches_selection_or_spawn() {
             )
             .await
             .unwrap_err();
-        match (authenticated, scoped, read_only) {
-            (false, _, _) => assert!(matches!(error, SandboxError::Unauthorized)),
-            (true, true, false) => assert!(matches!(error, SandboxError::ScopeRefused(_))),
-            (true, _, ro) => {
-                let SandboxError::BoundaryUnavailable(reason) = error else {
-                    panic!("expected a boundary refusal")
-                };
-                if ro {
-                    assert!(reason.starts_with("live-dir-v1: no verified host policy lease"));
-                } else {
-                    assert_eq!(reason, MountError::WritableDirectory.to_string());
-                }
-                assert!(!reason.contains("private-folder-label"));
-                assert!(!reason.contains(TOKEN));
-            }
+        match authenticated {
+            false => assert!(matches!(error, SandboxError::Unauthorized)),
+            true => assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}"),
         }
+        assert!(!error.to_string().contains("private-folder-label"));
+        assert!(!error.to_string().contains(TOKEN));
         assert!(vms.slot(&vm_id("notes")).is_err());
         assert!(!vms.base.exists());
     }

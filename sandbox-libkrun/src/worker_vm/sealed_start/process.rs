@@ -621,18 +621,16 @@ mod tests {
     }
 
     /// One rule on the jail: the boot owner ends first (its witness, every
-    /// stage removed), then the owner, then each folder in index order. A
-    /// VM stop (unordered) and an escalation end every grant at once.
+    /// stage removed), then the exact owner, then the folder proxy. A VM stop
+    /// (unordered) and an escalation end every grant at once, then drain.
     #[tokio::test]
     async fn grants_end_after_the_reap_in_order_or_at_once() {
         use super::super::{LoggedGrant, drain_in_order, invalidate_all};
         // (ordered, the boot owner ignores the stop)
         for (ordered, stuck) in [(true, false), (false, false), (true, true)] {
             let log = Arc::new(Mutex::new(Vec::new()));
-            let mut owner = Some(LoggedGrant::new("owner", true, &log));
-            let mut folders: Vec<_> = (0..3)
-                .map(|i| LoggedGrant::new(i.to_string(), true, &log))
-                .collect();
+            let mut owner = LoggedGrant::new("owner", true, &log);
+            let mut proxy = LoggedGrant::new("proxy", true, &log);
             let script = if stuck {
                 "import time; time.sleep(60)"
             } else {
@@ -655,15 +653,15 @@ mod tests {
                 None,
                 Duration::from_millis(300),
                 ordered,
-                || invalidate_all(owner.as_ref(), &folders),
+                || invalidate_all(&mut owner, &mut proxy),
             )
             .await;
             assert_eq!(escalated, stuck);
             log.lock().unwrap().push("reaped".into());
-            assert!(drain_in_order(&mut owner, &mut folders).await);
-            let at_once = ["end owner", "end 0", "end 1", "end 2"];
+            assert!(drain_in_order(&mut owner, &mut proxy).await);
+            let at_once = ["end owner", "end proxy"];
             let reaped = ["reaped"];
-            let in_order = ["drain owner", "drain 0", "drain 1", "drain 2"];
+            let in_order = ["drain owner", "drain proxy"];
             let expected: Vec<&str> = if ordered && !stuck {
                 [&reaped[..], &in_order].concat()
             } else {
