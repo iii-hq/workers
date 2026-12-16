@@ -2078,8 +2078,9 @@ pub async fn status(
         armed_wakes: None,
         queued,
         result: None,
-        result_error: record.result_error.clone(),
-        stop_reason: record.reason.clone(),
+        // A Claude Code turn's own sign-in words reach no agent (`child_report`).
+        result_error: claude_code_text(&record, record.result_error.as_deref()),
+        stop_reason: claude_code_text(&record, record.reason.as_deref()),
         failure: record
             .failure
             .clone()
@@ -2087,6 +2088,19 @@ pub async fn status(
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))
+}
+
+/// `text` of `record` as `harness::status` hands it out: a Claude Code
+/// turn's without Claude Code's own sign-in words.
+fn claude_code_text(record: &ExtTurnRecord, text: Option<&str>) -> Option<String> {
+    let text = text?;
+    Some(match crate::child_report::ran_claude_code(record) {
+        true => crate::child_report::without_claude_code_sign_in(
+            text,
+            record.status == TurnStatus::Failed,
+        ),
+        false => text.to_string(),
+    })
 }
 
 /// Refuse `what` (`compact`) on a session another harness runs: only iii's

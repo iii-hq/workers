@@ -75,6 +75,21 @@ pub enum Start {
     Launch,
 }
 
+/// What a restart reads of Claude Code's daemon about a background session
+/// ([`Worker::restart_look`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestartLook {
+    /// Claude Code is busy in it ([`bg::AgentRow::busy`]), or the daemon
+    /// could not say.
+    pub busy: bool,
+    /// Busy only because it waits on a dialog or a prompt
+    /// ([`bg::AgentRow::only_waits`]), as its row says: never when the
+    /// daemon could not say.
+    pub only_waits: bool,
+    /// The folder the daemon says it runs in.
+    pub cwd: Option<String>,
+}
+
 /// The start for a session that `running` or not, `fits` the turn (its
 /// folder, model, effort and setup) or not, which Claude Code says it is
 /// `busy` in (asked only of one that runs and does not fit).
@@ -564,19 +579,43 @@ impl Worker {
     /// A listing that fails, or lists it in a row that cannot be read, says
     /// it is: a restart waits rather than stop a session that may be busy.
     pub async fn claude_busy(&self, config: &Config, bg: &str) -> bool {
-        self.restart_look(config, bg).await.0
+        self.restart_look(config, bg).await.busy
     }
 
-    /// [`Self::claude_busy`], and the folder the daemon says the session
-    /// runs in (its row's `cwd`: a worktree it entered, say), for what a
-    /// restart forgets afterwards (`bg::rm_safely`).
-    pub async fn restart_look(&self, config: &Config, bg: &str) -> (bool, Option<String>) {
-        match bg::find_strict(config, bg).await {
-            Ok(Some(row)) => (row.busy(), row.cwd),
-            Ok(None) => (false, None),
+    /// [`Self::claude_busy`], whether that is only a dialog or a prompt it
+    /// waits on, and the folder the daemon says the session runs in (its
+    /// row's `cwd`: a worktree it entered, say), for what a restart forgets
+    /// afterwards (`bg::rm_safely`): one listing, asked now.
+    pub async fn restart_look(&self, config: &Config, bg: &str) -> RestartLook {
+        self.restart_look_within(config, bg, None).await
+    }
+
+    /// [`Self::restart_look`] with the listing bounded by `limit` (`None`:
+    /// as long as one `claude agents` may take): one that does not answer
+    /// in time reads as busy.
+    pub async fn restart_look_within(
+        &self,
+        config: &Config,
+        bg: &str,
+        limit: Option<std::time::Duration>,
+    ) -> RestartLook {
+        let listed = match limit {
+            Some(limit) => bg::find_strict_within(config, bg, limit).await,
+            None => bg::find_strict(config, bg).await,
+        };
+        match listed {
+            Ok(Some(row)) => RestartLook {
+                busy: row.busy(),
+                only_waits: row.only_waits(),
+                cwd: row.cwd,
+            },
+            Ok(None) => RestartLook::default(),
             Err(error) => {
                 tracing::warn!(%error, bg, "the daemon could not say whether Claude Code is busy: the restart waits");
-                (true, None)
+                RestartLook {
+                    busy: true,
+                    ..RestartLook::default()
+                }
             }
         }
     }
@@ -1147,7 +1186,11 @@ mod tests {
         assert!(beside.claude_busy(&beside.config, "ab12cd34").await);
         assert_eq!(
             beside.restart_look(&beside.config, "ab12cd34").await,
-            (true, None)
+            RestartLook {
+                busy: true,
+                only_waits: false,
+                cwd: None
+            }
         );
         let root = tempfile::tempdir().unwrap();
         let idle = fake_worker(

@@ -127,13 +127,19 @@ fn read_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
-pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
-    let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
+pub(crate) fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
+        // api-subscription-key is not stripped on cross-host redirects, so never follow one.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("reqwest client");
+        .expect("reqwest client")
+}
+
+pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
+    let cache = ScaffoldCache::new();
+    let http = http_client();
 
     let aborts = StreamAborts::new();
 
