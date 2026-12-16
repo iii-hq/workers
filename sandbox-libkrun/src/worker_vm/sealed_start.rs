@@ -43,8 +43,8 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
-/// The jail's own refusal of exact files keeps the manager's S305; every
-/// other backend failure is a boot failure.
+/// The jail's own refusal of a raw file grant keeps the manager's S305;
+/// every other backend failure is a boot failure.
 fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
     use crate::sealed::control::{Error, StartupFailure};
     match e {
@@ -54,13 +54,15 @@ fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
         e => boot_error(e),
     }
 }
-/// Exact file grants the jail takes: read-only regular files only (Linux).
-/// Writable files and directories stay VM only (S305).
+/// Exact file grants the jail takes: regular files, read-only or read-write
+/// (Linux). The file-grant check already refuses every directory grant
+/// other than the provisioned read folder (S305, on every boundary); this
+/// gate is the second check.
 fn jail_mediates(mounts: &[crate::wire::SealMount]) -> bool {
     cfg!(target_os = "linux")
         && mounts
             .iter()
-            .all(|m| m.kind == crate::wire::SealMountKind::File && m.read_only)
+            .all(|m| m.kind == crate::wire::SealMountKind::File)
 }
 
 fn closed() -> SandboxError {
@@ -335,9 +337,10 @@ impl WorkerVms {
         } else {
             None
         };
-        // The VM mediates every exact host file; the jail mediates read-only
-        // regular files only, through the same lane. Refuse the rest there,
-        // never fall back.
+        // The VM mediates every exact host file; the jail mediates regular
+        // files, read-only or read-write, through the same lane. Defense in
+        // depth: the file-grant check above already refused the rest. Never
+        // fall back.
         if !files.is_empty()
             && selected != Some(SealBoundary::Vm)
             && !(selected == Some(SealBoundary::Jail) && jail_mediates(files))

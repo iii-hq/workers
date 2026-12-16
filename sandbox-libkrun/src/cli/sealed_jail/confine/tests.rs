@@ -378,8 +378,11 @@ fn confined_process() {
             0
         }
         // The view as `serve_files` runs it: fd 0 the control lane, fds 3
-        // and 4 the devices, fd 5 the byte lane.
-        "files" => {
+        // and 4 the devices, fd 5 the byte lane. `files-rw`: slot 1 is
+        // read-write.
+        "files" | "files-rw" => {
+            use iii_filesystem::GrantMode::{ReadOnly, ReadWrite};
+            let second = if mode == "files" { ReadOnly } else { ReadWrite };
             // SAFETY: the parent set these descriptors for this process only.
             let (control, devices, data) = unsafe {
                 (
@@ -392,6 +395,7 @@ fn confined_process() {
                 (control, data),
                 FILES_GENERATION,
                 Vec::from(devices),
+                vec![ReadOnly, second],
                 || confine(Serves::Files).map(drop),
             );
             report(&refusals(served));
@@ -873,6 +877,115 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
     owner.drain().unwrap();
 }
 
+/// A read-only and a read-write exact file, served by the confined view as
+/// a kernel sees them. The write reaches the owner's held object under the
+/// real filter; the view offers nothing beyond positional reads and writes:
+/// no setattr (truncate, mode, times), no allocation, no append or truncate
+/// open, no cached write. The owner clears the host's set-ID bits.
+#[test]
+fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
+    use crate::sealed::exact_file::Owner;
+    use iii_filesystem::GrantMode::{ReadOnly, ReadWrite};
+    use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+    let files = [&b"first a"[..], b"first b"].map(|bytes| {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(bytes, 0).unwrap();
+        file
+    });
+    files[1]
+        .set_permissions(std::fs::Permissions::from_mode(0o6755))
+        .unwrap();
+    let slots = [ReadOnly, ReadWrite]
+        .into_iter()
+        .zip(&files)
+        .map(|(mode, f)| (f.try_clone().unwrap(), mode))
+        .collect();
+    let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
+    let ((mut a, device_a), (mut b, device_b)) = (seqpacket(), seqpacket());
+    let fds = vec![device_a.into(), device_b.into(), OwnedFd::from(data)];
+    let view = spawn_with("files-rw", Some(control), fds);
+    let init: Vec<u8> = [7u32, 27, 128 * 1024, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    for kernel in [&mut a, &mut b] {
+        kernel.ok(26, 0, &init); // INIT
+    }
+    let open = |flags: i32| [(flags as u32).to_le_bytes(), [0; 4]].concat();
+    let write_in = |fh: u64, offset: u64, flags: u32, bytes: &[u8]| {
+        let mut body = Vec::new();
+        body.extend(fh.to_le_bytes());
+        body.extend(offset.to_le_bytes());
+        body.extend((bytes.len() as u32).to_le_bytes());
+        body.extend(flags.to_le_bytes()); // write_flags
+        body.extend([0u8; 16]); // lock_owner, flags, padding
+        body.extend(bytes);
+        body
+    };
+    // A stays read-only.
+    a.ok(1, 1, b"file\0");
+    assert_eq!(a.call(14, 2, &open(O_RDWR)).0, -EROFS);
+    let attr = a.ok(3, 2, &[0; 16]);
+    assert_eq!(
+        u32::from_le_bytes(attr[76..80].try_into().unwrap()),
+        S_IFREG | 0o444
+    );
+    // B: read-write, nothing cached.
+    let entry = b.ok(1, 1, b"file\0"); // LOOKUP
+    assert_eq!(&entry[16..40], &[0; 24]);
+    let attr = b.ok(3, 2, &[0; 16]); // GETATTR
+    assert_eq!(&attr[..12], &[0; 12]);
+    assert_eq!(
+        u32::from_le_bytes(attr[76..80].try_into().unwrap()),
+        S_IFREG | 0o666
+    );
+    let opened = b.ok(14, 2, &open(O_RDWR));
+    assert_eq!(u32::from_le_bytes(opened[8..12].try_into().unwrap()), 1); // DIRECT_IO only
+    let fh = word(&opened);
+    // FUSE_WRITE_KILL_SUIDGID, as Linux sends it for a caller without CAP_FSETID.
+    let written = b.ok(16, 2, &write_in(fh, 7, 4, b"-written"));
+    assert_eq!(u32::from_le_bytes(written[..4].try_into().unwrap()), 8);
+    assert_eq!(b.ok(15, 2, &read_in(fh, 4096)), b"first b-written");
+    assert_eq!(files[1].metadata().unwrap().mode() & 0o7777, 0o755);
+    // A cached (writeback) write is refused: every write is the caller's.
+    assert_eq!(b.call(16, 2, &write_in(fh, 0, 1, b"x")).0, -EOPNOTSUPP);
+    // No append or truncate open. This INIT offers no ATOMIC_O_TRUNC; a real
+    // kernel negotiates it with this server and sends O_TRUNC in OPEN, which
+    // the owner refuses here. Without it, a truncate is a SETATTR (below).
+    for flags in [O_RDWR | O_APPEND, O_WRONLY | O_APPEND, O_RDWR | O_TRUNC] {
+        assert_eq!(b.call(14, 2, &open(flags)).0, -EOPNOTSUPP, "{flags:#x}");
+    }
+    // SETATTR (size, mode or times) and FALLOCATE: not offered.
+    let mut setattr = vec![0u8; 88];
+    setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes()); // FATTR_SIZE
+    assert_eq!(b.call(4, 2, &setattr).0, -ENOSYS);
+    setattr[..4].copy_from_slice(&1u32.to_le_bytes()); // FATTR_MODE
+    assert_eq!(b.call(4, 2, &setattr).0, -ENOSYS);
+    let fallocate = [
+        fh.to_le_bytes(),
+        0u64.to_le_bytes(),
+        4096u64.to_le_bytes(),
+        [0; 8],
+    ]
+    .concat();
+    assert_eq!(b.call(43, 2, &fallocate).0, -ENOSYS);
+    b.ok(18, 2, &[fh.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASE
+    drop((a, b));
+
+    let eperm = EPERM;
+    assert_eq!(
+        finish(view).trim_end(),
+        format!(
+            "served=Ok(()) open=Some({eperm}) socket=-1/Some({eperm}) \
+             exec-map=true/Some({eperm}) clone=-1/Some({eperm}) deadline=-1/Some({eperm})"
+        )
+    );
+    let mut text = String::new();
+    (&files[1]).read_to_string(&mut text).unwrap();
+    assert_eq!(text, "first b-written");
+    owner.drain().unwrap();
+}
+
 /// Two read-only exact files on real kernel FUSE mounts, served by the
 /// confined view: the path-only root reopen of PID 1 (a read open is an
 /// OPENDIR, which the export refuses), a held handle that reads the host's
@@ -951,6 +1064,152 @@ fn the_confined_view_serves_exact_files_on_kernel_mounts() {
     first.unmount();
     second.unmount();
     // Each unmount ends its connection with ENODEV; the view ends after both.
+    let eperm = EPERM;
+    assert_eq!(
+        finish(first.server()),
+        format!(
+            "served=Ok(()) open=Some({eperm}) socket=-1/Some({eperm}) \
+             exec-map=true/Some({eperm}) clone=-1/Some({eperm}) deadline=-1/Some({eperm})"
+        )
+    );
+    owner.drain().unwrap();
+}
+
+/// A read-only and a read-write exact file on real kernel FUSE mounts: a
+/// held handle writes the owner's held object; the kernel refuses what the
+/// export does not offer (truncate, mode, times, allocation, shared
+/// writable mapping, append or truncate open), and `fsync` makes nothing
+/// durable. Needs /dev/fuse and fusermount3: run with `--ignored`.
+#[test]
+#[ignore]
+fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
+    use crate::sealed::exact_file::Owner;
+    use iii_filesystem::GrantMode::{ReadOnly, ReadWrite};
+    use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    let files = [&b"first a"[..], b"first b"].map(|bytes| {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(bytes, 0).unwrap();
+        file
+    });
+    files[1]
+        .set_permissions(std::fs::Permissions::from_mode(0o6755))
+        .unwrap();
+    let slots = [ReadOnly, ReadWrite]
+        .into_iter()
+        .zip(&files)
+        .map(|(mode, f)| (f.try_clone().unwrap(), mode))
+        .collect();
+    let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    // After `dirs`: a failed assertion stops the view and unmounts first.
+    let (mut first, device_a) = crate::cli::test_support::FuseMount::new(
+        dirs[0].path(),
+        "ro,nosuid,nodev,noexec,default_permissions",
+    );
+    let (mut second, device_b) = crate::cli::test_support::FuseMount::new(
+        dirs[1].path(),
+        "nosuid,nodev,noexec,default_permissions",
+    );
+    let fds = vec![device_a.into(), device_b.into(), OwnedFd::from(data)];
+    first.serve(spawn_with("files-rw", Some(control), fds));
+
+    let dir = dirs[1].path();
+    let root = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_PATH | O_DIRECTORY)
+        .open(dir)
+        .unwrap();
+    let mut vfs = std::mem::MaybeUninit::<statvfs>::uninit();
+    // SAFETY: a held descriptor and a writable output, read only on success.
+    assert_eq!(
+        unsafe { fstatvfs(std::os::fd::AsRawFd::as_raw_fd(&root), vfs.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: fstatvfs succeeded.
+    let flag = unsafe { vfs.assume_init() }.f_flag;
+    let always = ST_NOSUID | ST_NODEV | ST_NOEXEC;
+    assert_eq!(flag & (always | ST_RDONLY), always);
+    let path = dir.join("file");
+    assert_eq!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode(),
+        S_IFREG | 0o666
+    );
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    assert_eq!(held.write_at(b"-written", 7).unwrap(), 8);
+    let mut bytes = [0; 64];
+    let n = held.read_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes[..n], b"first b-written");
+    // Positional: the shared file offset never moves.
+    let host = || {
+        let mut bytes = [0; 64];
+        let n = files[1].read_at(&mut bytes, 0).unwrap();
+        let text = String::from_utf8(bytes[..n].to_vec()).unwrap();
+        (text, files[1].metadata().unwrap().mode() & 0o7777)
+    };
+    assert_eq!(host(), ("first b-written".into(), 0o755));
+    // Nothing beyond positional reads and writes reaches the host file. The
+    // errors are those the R7 peer accepts (`beyond` in .github/r7-ci/peer.c).
+    let refused = |r: io::Result<()>| {
+        let e = r.err().and_then(|e| e.raw_os_error());
+        assert!(
+            matches!(
+                e,
+                Some(ENOSYS | EOPNOTSUPP | EPERM | EACCES | EROFS | ENODEV)
+            ),
+            "{e:?}"
+        );
+    };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
+    refused(held.set_len(0));
+    refused(held.set_permissions(std::fs::Permissions::from_mode(0o644)));
+    let epoch = [timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    }; 2];
+    // SAFETY: a held descriptor and two valid times.
+    let touched = unsafe { futimens(fd, epoch.as_ptr()) };
+    refused(if touched == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    });
+    // SAFETY: plain calls on a held descriptor.
+    assert_eq!(unsafe { fallocate(fd, 0, 0, 1 << 22) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(EOPNOTSUPP));
+    // SAFETY: a shared writable mapping of a held descriptor; never used.
+    let map = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            4096,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    assert_eq!(map, MAP_FAILED);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(ENODEV));
+    for flags in [O_APPEND, O_TRUNC] {
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(flags)
+            .open(&path);
+        refused(opened.map(drop));
+    }
+    // fsync succeeds, and the owner never syncs the host file.
+    held.sync_all().unwrap();
+    assert_eq!(host(), ("first b-written".into(), 0o755));
+    drop((held, root));
+
+    first.unmount();
+    second.unmount();
     let eperm = EPERM;
     assert_eq!(
         finish(first.server()),

@@ -29,6 +29,15 @@ use std::{
 
 pub(super) const FLAGS: libc::c_ulong =
     libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+/// A stage's or a bind's flags: `FLAGS`, without `MS_RDONLY` for a
+/// read-write slot.
+pub(super) fn flags(read_only: bool) -> libc::c_ulong {
+    if read_only {
+        FLAGS
+    } else {
+        FLAGS & !libc::MS_RDONLY
+    }
+}
 /// A path-only open. Not std's `custom_flags` with `O_PATH`: musl's
 /// `O_ACCMODE` includes `O_PATH`, so std masks it out there and the call is
 /// a read open (on a FUSE root, an OPENDIR, which the exact-file export
@@ -82,21 +91,29 @@ fn unmount(p: &Path) -> io::Result<()> {
 pub(super) fn at<T>(what: impl std::fmt::Display, r: io::Result<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
 }
-/// A FUSE mount with every `FLAGS` restriction.
-fn restricted_fuse(f: &File) -> io::Result<bool> {
+/// Every `flags(read_only)` restriction: `ST_RDONLY` exactly when the slot
+/// is read-only.
+fn restricted(flags: FsFlags, read_only: bool) -> bool {
+    flags.contains(FsFlags::ST_NOEXEC | FsFlags::ST_NODEV | FsFlags::ST_NOSUID)
+        && flags.contains(FsFlags::ST_RDONLY) == read_only
+}
+/// A FUSE mount with every `flags(read_only)` restriction.
+fn restricted_fuse(f: &File, read_only: bool) -> io::Result<bool> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(f.as_raw_fd(), s.as_mut_ptr()) } != 0 {
         return at("statfs", Err(io::Error::last_os_error()));
     }
-    let flags = FsFlags::ST_RDONLY | FsFlags::ST_NOEXEC | FsFlags::ST_NODEV | FsFlags::ST_NOSUID;
     Ok(unsafe { s.assume_init() }.f_type == 0x65735546
-        && at("statvfs", fstatvfs(f).map_err(io::Error::from))?
-            .flags()
-            .contains(flags))
+        && restricted(
+            at("statvfs", fstatvfs(f).map_err(io::Error::from))?.flags(),
+            read_only,
+        ))
 }
-pub(super) fn verify_root(f: &File) -> io::Result<()> {
-    if !restricted_fuse(f)? || !at("root attributes", f.metadata())?.is_dir() {
-        return Err(unsupported("expected restricted read-only FUSE directory"));
+pub(super) fn verify_root(f: &File, read_only: bool) -> io::Result<()> {
+    if !restricted_fuse(f, read_only)? || !at("root attributes", f.metadata())?.is_dir() {
+        return Err(unsupported(
+            "expected restricted FUSE directory of the slot's mode",
+        ));
     }
     Ok(())
 }
@@ -104,9 +121,11 @@ struct Slot {
     under: File,
     root: File,
     path: PathBuf,
+    read_only: bool,
 }
-/// A's private FUSE stages: one read-only folder view, or one read-only
-/// directory per exact file (its one entry, `file`, is the grant).
+/// A's private FUSE stages: one read-only folder view, or one directory per
+/// exact file, read-only or read-write as its slot (its one entry, `file`,
+/// is the grant).
 pub(super) struct Stage {
     scratch: File,
     slots: Vec<Slot>,
@@ -116,7 +135,7 @@ impl Stage {
     pub fn create(scratch: RawFd, ctl: RawFd, view: View) -> io::Result<Self> {
         let (name, source, count) = match view {
             View::Filtered => ("jail-read-stage", "iii-filtered", 1),
-            View::Files(n) => ("jail-file-stage", "iii-exact", n),
+            View::Files { count, .. } => ("jail-file-stage", "iii-exact", count),
             View::None => return Err(unsupported("no private view to stage")),
         };
         mount(
@@ -161,7 +180,8 @@ impl Stage {
                 "fd={},rootmode=40555,user_id=0,group_id=0,default_permissions",
                 device.as_raw_fd()
             );
-            mount(source, &path, Some("fuse"), FLAGS, Some(&opts)).map_err(|e| {
+            let read_only = view.read_only(i);
+            mount(source, &path, Some("fuse"), flags(read_only), Some(&opts)).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!("private user namespace FUSE mount: {e}"),
@@ -172,20 +192,28 @@ impl Stage {
                 sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd()),
             )?;
             drop(device); // helper loss must disconnect kernel requests
-            mounted.push((path, under));
+            mounted.push((path, under, read_only));
         }
         // Only now: a root's attributes wait for the server, which starts
         // with every device in hand.
         let slots = mounted
             .into_iter()
             .enumerate()
-            .map(|(i, (path, under))| {
+            .map(|(i, (path, under, read_only))| {
                 let root = at(format_args!("stage {i} root open"), pin(&path))?;
-                at(format_args!("stage {i} root"), verify_root(&root))?;
+                at(
+                    format_args!("stage {i} root"),
+                    verify_root(&root, read_only),
+                )?;
                 if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
                     return Err(unsupported("no distinct filtered mount"));
                 }
-                Ok(Slot { under, root, path })
+                Ok(Slot {
+                    under,
+                    root,
+                    path,
+                    read_only,
+                })
             })
             .collect::<io::Result<_>>()?;
         Ok(Self {
@@ -230,7 +258,10 @@ impl Stage {
                     format_args!("guest stage {i}"),
                     local_dir(s.root.as_raw_fd()),
                 )?;
-                at(format_args!("guest stage {i} root"), verify_root(&root))?;
+                at(
+                    format_args!("guest stage {i} root"),
+                    verify_root(&root, s.read_only),
+                )?;
                 if mnt(&root)? == mnt(&s.root)? {
                     return Err(unsupported("filtered mount was not cloned privately"));
                 }
@@ -245,7 +276,10 @@ impl Stage {
             slots,
             dir,
         } = self;
-        for Slot { under, root, path } in slots {
+        for Slot {
+            under, root, path, ..
+        } in slots
+        {
             if mnt(&pin(&path)?)? != mnt(&root)? {
                 return Err(unsupported("refuse to unmount a substituted filtered view"));
             }
@@ -287,10 +321,10 @@ pub(super) fn leaf(root: &File) -> io::Result<File> {
     Ok(leaf)
 }
 /// As the VM guest: the target shows the leaf's inode on a new, restricted
-/// read-only FUSE mount.
-pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path) -> io::Result<()> {
+/// FUSE mount of the slot's mode.
+pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path, read_only: bool) -> io::Result<()> {
     let actual = at("exact file target", path_only(dst, OFlag::O_NOFOLLOW))?;
-    if !restricted_fuse(&actual)?
+    if !restricted_fuse(&actual, read_only)?
         || !actual.metadata()?.is_file()
         || identity(leaf)? != identity(&actual)?
         || mnt(leaf)? == mnt(&actual)?
@@ -301,7 +335,7 @@ pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path) -> io::Result<()> {
 }
 pub(super) fn verify_bind(source: &File, dst: &Path) -> io::Result<()> {
     let actual = pin(dst)?;
-    verify_root(&actual)?;
+    verify_root(&actual, true)?;
     if identity(source)? != identity(&actual)? || mnt(source)? == mnt(&actual)? {
         return Err(unsupported("wrong filtered bind identity"));
     }
@@ -381,6 +415,25 @@ mod tests {
         let original = pin(d.path()).unwrap();
         let local = local_dir(original.as_raw_fd()).unwrap();
         assert_eq!(identity(&original).unwrap(), identity(&local).unwrap());
-        assert!(verify_root(&local).is_err());
+        assert!(verify_root(&local, true).is_err());
+        assert!(verify_root(&local, false).is_err());
+    }
+    #[test]
+    fn a_stage_or_bind_has_exactly_its_slots_mode() {
+        let always = FsFlags::ST_NOEXEC | FsFlags::ST_NODEV | FsFlags::ST_NOSUID;
+        let ro = always | FsFlags::ST_RDONLY;
+        assert!(restricted(ro, true));
+        assert!(restricted(always, false));
+        // A writable mount for a read-only slot, and the reverse.
+        assert!(!restricted(always, true));
+        assert!(!restricted(ro, false));
+        // Each restriction is required in both modes.
+        for flag in [FsFlags::ST_NOEXEC, FsFlags::ST_NODEV, FsFlags::ST_NOSUID] {
+            assert!(!restricted(ro - flag, true));
+            assert!(!restricted(always - flag, false));
+        }
+        assert_eq!(flags(true), FLAGS);
+        assert_eq!(flags(false), FLAGS & !libc::MS_RDONLY);
+        assert_eq!(flags(false) & libc::MS_RDONLY, 0);
     }
 }

@@ -94,15 +94,11 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
                         handoff::filtered::receive(ends.mounts, &expected_run, &path)
                             .map(handoff::ReceivedGrants::Filtered)
                     }
-                    // The VM mediates every exact file, the jail read-only ones
-                    // only. Anything else falls through to rejection without
+                    // Both boundaries mediate every exact file, in either mode.
+                    // Anything else falls through to rejection without
                     // consuming this packet as ordinary file grants.
-                    (None, false)
-                        if selected == SealBoundary::Vm || slots.iter().all(|s| s.read_only) =>
-                    {
-                        handoff::exact::receive(ends.mounts, &expected_run, slots)
-                            .map(handoff::ReceivedGrants::Mediated)
-                    }
+                    (None, false) => handoff::exact::receive(ends.mounts, &expected_run, slots)
+                        .map(handoff::ReceivedGrants::Mediated),
                     (None, true) => {
                         let files = handoff::receive_mounts(ends.mounts)?;
                         if selected == SealBoundary::Vm && !files.is_empty() {

@@ -559,9 +559,12 @@ time.sleep(float(sys.argv[2]))
     /// end: a worker that exits by itself or an ordered stop. The boot owner
     /// closes its last lanes only after its drain proof; that is no provider
     /// loss. A close before the proof (a crashed boot owner) still is one.
+    /// A read-write file has every acknowledged write before the lanes end.
     #[tokio::test]
     async fn exact_lanes_closed_after_the_jail_drain_proof_are_no_provider_loss() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::sealed::exact_file::Client;
+        use iii_filesystem::GrantMode::ReadWrite;
+        use std::os::unix::fs::{FileExt, PermissionsExt};
         for proven in [true, false] {
             let scratch = tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
@@ -579,15 +582,31 @@ time.sleep(float(sys.argv[2]))
             // The boot owner's side of the ticket.
             let proof =
                 crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
-            let (owner, (ctrl, data)) =
-                crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let file = tempfile::tempfile().unwrap();
+            let slots = vec![(file.try_clone().unwrap(), ReadWrite)];
+            let (owner, lanes) = crate::sealed::exact_file::Owner::new([0; 32], slots).unwrap();
             assert!(waiter.order_exact(&owner).unwrap());
             let owner = Arc::new(owner);
             process.watch_exact(&owner, true).unwrap();
+            // The view's last write, acknowledged before the drain proof.
+            let client = tokio::task::spawn_blocking(move || {
+                let client = Client::new([0; 32], lanes, vec![ReadWrite])?;
+                let slot = client.slot(0)?;
+                let handle = slot.open(2)?;
+                assert_eq!(slot.write_from(handle, 0, 5, &mut &b"saved"[..])?, 5);
+                slot.release(handle)?;
+                Ok::<_, std::io::Error>(client)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let mut bytes = [0; 8];
+            assert_eq!(file.read_at(&mut bytes, 0).unwrap(), 5);
+            assert_eq!(&bytes[..5], b"saved");
             if proven {
                 proof().unwrap();
             }
-            drop((ctrl, data)); // The boot owner's last copies of the lanes.
+            drop(client); // The boot owner's last copies of the lanes.
             let until = Instant::now() + Duration::from_secs(5);
             while !owner.ended_by_itself() {
                 assert!(Instant::now() < until);

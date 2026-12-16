@@ -33,7 +33,7 @@ pub fn drop_inherited_capabilities() {
 /// The hidden FUSE server execs of this binary: the jail's read view
 /// (`__jail-view`) and the folder host's notes mount (`__folder-publisher`).
 /// fd 0 is the data connection and fd 1 the FUSE device. With arguments,
-/// `__jail-view` serves read-only exact files instead: fd 0 and fd 1 are the
+/// `__jail-view` serves exact files instead: fd 0 and fd 1 are the
 /// mediated lanes and the devices follow (`serve_files`). `None` for any
 /// other exec.
 #[cfg(target_os = "linux")]

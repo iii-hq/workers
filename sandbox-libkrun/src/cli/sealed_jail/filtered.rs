@@ -1,6 +1,7 @@
 //! Serve only the devices created by our matching private launcher: the
-//! folder view over the connected data lane from FRV1, or read-only exact
-//! files over the mediated lanes, through the VM's own client and export.
+//! folder view over the connected data lane from FRV1, or exact files (each
+//! read-only or read-write) over the mediated lanes, through the VM's own
+//! client and export.
 //! The helper is outside the guest PID namespace. It is this binary
 //! (`__jail-view`) with the VM's backends and the vendored virtio-fs server
 //! behind `iii_filesystem::fuse_dev`.
@@ -32,7 +33,7 @@ use std::{
 
 /// The hidden mode of this binary that serves the jail view.
 pub(crate) const VIEW_MODE: &str = "__jail-view";
-/// `__jail-view files <generation> <N>`: the read-only exact files.
+/// `__jail-view files <generation> <modes>`: the exact files.
 const FILES: &str = "files";
 /// The first device descriptor of the exact-file mode; the N devices follow.
 const FIRST_DEVICE: RawFd = 3;
@@ -67,19 +68,16 @@ pub(crate) fn serve_view(endpoint: OwnedFd, device: OwnedFd) -> i32 {
     if served.is_ok() { 0 } else { 1 }
 }
 
-fn files_args(args: &[OsString]) -> Option<([u8; 32], usize)> {
-    let [mode, generation, count] = args else {
+fn files_args(args: &[OsString]) -> Option<([u8; 32], Vec<GrantMode>)> {
+    let [mode, generation, modes] = args else {
         return None;
     };
     let generation = generation.to_str()?;
-    let count = count.to_str()?;
     if mode != FILES
         || generation.len() != 64
         || !generation
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        || count.starts_with('0')
-        || !count.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
@@ -87,20 +85,31 @@ fn files_args(args: &[OsString]) -> Option<([u8; 32], usize)> {
     for (i, byte) in key.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&generation[2 * i..2 * i + 2], 16).ok()?;
     }
-    let count = count.parse().ok().filter(|n| (1..=64).contains(n))?;
-    Some((key, count))
+    let modes = frame::parse_exact_modes(modes.to_str()?)?
+        .into_iter()
+        .map(|ro| {
+            if ro {
+                GrantMode::ReadOnly
+            } else {
+                GrantMode::ReadWrite
+            }
+        })
+        .collect();
+    Some((key, modes))
 }
 
-/// `__jail-view files <generation> <N>`: fd 0 and fd 1 are the mediated
+/// `__jail-view files <generation> <modes>`: fd 0 and fd 1 are the mediated
 /// control and byte lanes, fds 3 to 3+N-1 the devices of launcher A's
-/// stages in slot order. Exit 0 only when every device ended with ENODEV.
+/// stages in slot order, `<modes>` their N modes (`ro` or `rw`, as the
+/// launcher's). The owner confirms each mode before the first request.
+/// Exit 0 only when every device ended with ENODEV.
 pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) -> i32 {
     // SAFETY: credential getters without arguments.
     let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
     if uid != euid || uid == 0 {
         return 2;
     }
-    let Some((generation, count)) = files_args(args) else {
+    let Some((generation, modes)) = files_args(args) else {
         return 2;
     };
     let served = (|| {
@@ -110,7 +119,7 @@ pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) ->
                 return Err(unsupported("exact file lane is not a socket"));
             }
         }
-        let devices = (0..count as RawFd)
+        let devices = (0..modes.len() as RawFd)
             .map(|i| {
                 let fd = FIRST_DEVICE + i;
                 // SAFETY: F_GETFD only inspects the number; an open
@@ -125,7 +134,7 @@ pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) ->
             })
             .collect::<io::Result<Vec<_>>>()?;
         let [control, data] = lanes.map(|f| UnixStream::from(OwnedFd::from(f)));
-        files((control, data), generation, devices, || {
+        files((control, data), generation, devices, modes, || {
             confine(Serves::Files).map(drop)
         })
     })();
@@ -139,10 +148,13 @@ pub(super) fn files<D: fuse_dev::Device + AsRawFd>(
     lanes: exact::Channels,
     generation: [u8; 32],
     devices: Vec<D>,
+    modes: Vec<GrantMode>,
     confine: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let client =
-        exact_file::Client::new(generation, lanes, vec![GrantMode::ReadOnly; devices.len()])?;
+    if modes.len() != devices.len() {
+        return Err(unsupported("one exact file mode per device"));
+    }
+    let client = exact_file::Client::new(generation, lanes, modes)?;
     let exports = (0..devices.len())
         .map(|i| client.export(i).map(Arc::<dyn DynFileSystem>::from))
         .collect::<io::Result<Vec<_>>>()?;
@@ -271,13 +283,15 @@ impl Helper {
         }
         Self::spawn(cmd, ctl, watch, stop)
     }
-    /// One view for every read-only exact file: A sends one device per
-    /// stage, all before it reads any stage, so none waits on this server.
+    /// One view for every exact file, each in its slot's mode: A sends one
+    /// device per stage, all before it reads any stage, so none waits on
+    /// this server.
     pub fn start_files(ctl: &UnixStream, view: exact::View, stop: &Stop) -> io::Result<Self> {
         let count = view.slots.len();
-        if !(1..=64).contains(&count) || view.slots.iter().any(|s| !s.read_only) {
-            return Err(unsupported("the jail serves 1 to 64 read-only exact files"));
+        if !(1..=64).contains(&count) {
+            return Err(unsupported("the jail serves 1 to 64 exact files"));
         }
+        let modes: Vec<_> = view.slots.iter().map(|s| s.read_only).collect();
         let devices = (0..count)
             .map(|_| {
                 let device = File::from(fd(ctl, frame::DEVICE)?);
@@ -290,7 +304,7 @@ impl Helper {
         let watch = control.try_clone()?;
         let generation: String = view.generation.iter().map(|b| format!("{b:02x}")).collect();
         let mut cmd = Command::new("/proc/self/exe");
-        cmd.args([VIEW_MODE, FILES, &generation, &count.to_string()])
+        cmd.args([VIEW_MODE, FILES, &generation, &frame::exact_modes(&modes)])
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::from(OwnedFd::from(control)))
@@ -397,6 +411,21 @@ mod tests {
             unreachable!("no request was read")
         }
     }
+    /// The same, with a descriptor of its own.
+    struct Ended(File);
+    impl fuse_dev::Device for Ended {
+        fn receive(&self, r: &mut [u8]) -> io::Result<usize> {
+            Unmounted.receive(r)
+        }
+        fn reply(&self, r: &[u8]) -> io::Result<usize> {
+            Unmounted.reply(r)
+        }
+    }
+    impl AsRawFd for Ended {
+        fn as_raw_fd(&self) -> RawFd {
+            self.0.as_raw_fd()
+        }
+    }
     struct Root(u64);
     impl iii_filesystem::FlatRead for Root {
         fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
@@ -411,6 +440,70 @@ mod tests {
         }
         fn bytes(&mut self, _: u64, _: u64, _: u32) -> io::Result<Vec<u8>> {
             Err(io::ErrorKind::NotFound.into())
+        }
+    }
+    #[test]
+    fn the_files_view_takes_a_generation_and_one_strict_mode_per_slot() {
+        let generation = "0a".repeat(32);
+        let args = |modes: &str| -> Vec<OsString> {
+            [FILES, generation.as_str(), modes]
+                .map(OsString::from)
+                .to_vec()
+        };
+        let (key, modes) = files_args(&args("ro,rw")).unwrap();
+        assert_eq!(key, [10; 32]);
+        assert_eq!(modes, [GrantMode::ReadOnly, GrantMode::ReadWrite]);
+        let all = vec!["rw"; 64].join(",");
+        assert_eq!(
+            files_args(&args(&all)).unwrap().1,
+            vec![GrantMode::ReadWrite; 64]
+        );
+        let many = vec!["ro"; 65].join(",");
+        for modes in ["", "1", "2", "ro,", "ro,,rw", "RO", "wo", many.as_str()] {
+            assert!(files_args(&args(modes)).is_none(), "{modes:?}");
+        }
+        let upper = "0A".repeat(32);
+        for bad in [
+            vec![FILES, upper.as_str(), "ro"],
+            vec![FILES, &generation[2..], "ro"],
+            vec!["view", generation.as_str(), "ro"],
+            vec![FILES, generation.as_str()],
+            vec![FILES, generation.as_str(), "ro", "rw"],
+        ] {
+            let bad: Vec<OsString> = bad.into_iter().map(OsString::from).collect();
+            assert!(files_args(&bad).is_none(), "{bad:?}");
+        }
+    }
+    /// The owner is the authority for each slot's mode: a view that claims
+    /// read-write for a read-only grant, or a mode count that is not the
+    /// device count, never reaches the confinement or a kernel request.
+    #[test]
+    fn a_files_view_with_a_wrong_mode_does_not_start() {
+        use crate::sealed::exact_file::Owner;
+        const G: [u8; 32] = [9; 32];
+        use GrantMode::{ReadOnly, ReadWrite};
+        // (owner's mode, view's modes, devices, the owner refuses with EACCES)
+        for (granted, modes, devices, owner_refused) in [
+            (ReadOnly, vec![ReadWrite], 1, true),
+            (ReadWrite, vec![ReadOnly], 1, true),
+            (ReadOnly, vec![ReadOnly], 2, false),
+            (ReadOnly, vec![ReadOnly; 2], 1, false),
+        ] {
+            let file = tempfile::tempfile().unwrap();
+            let (owner, lanes) = Owner::new(G, vec![(file, granted)]).unwrap();
+            let devices = (0..devices)
+                .map(|_| Ended(tempfile::tempfile().unwrap()))
+                .collect();
+            let started = files(lanes, G, devices, modes.clone(), || {
+                panic!("confined with {modes:?}")
+            });
+            let error = started.expect_err("a wrong mode started");
+            assert_eq!(
+                error.raw_os_error() == Some(libc::EACCES),
+                owner_refused,
+                "{granted:?} {modes:?}: {error}"
+            );
+            drop(owner);
         }
     }
     /// The kernel protocol itself is tested in `iii_filesystem::fuse_dev`.

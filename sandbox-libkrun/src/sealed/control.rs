@@ -29,7 +29,9 @@ mod tests;
 const FRAME_LIMIT: usize = 32 * 1024;
 const HISTORY: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(30);
-/// Exact file grants on a boundary other than `vm`.
+/// Exact grants the selected boundary does not mediate. Only defensive
+/// checks give it: the jail backend's refusal of a raw file grant, and the
+/// manager's second check of the jail gate (`jail_mediates`).
 pub(crate) const EXACT_FILES_NEED_VM: &str = "exact files require VM";
 
 /// Last trusted operation attempted, never a claim of readiness. The names are
@@ -110,8 +112,8 @@ pub(crate) enum StartupFailure {
     RootStep,
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,
-    /// The jail got a raw exact file grant, or a writable one: the jail
-    /// mediates read-only exact files only.
+    /// The jail got a raw exact file grant: it takes exact files only
+    /// mediated.
     #[error("{}", EXACT_FILES_NEED_VM)]
     ExactFilesNeedVm,
     #[error(

@@ -135,6 +135,14 @@ async fn selected_managed_exact_ro() -> Result<()> {
     drive(Scenario::ExactRo).await
 }
 
+/// A read-only and B read-write on the jail: the mediated read-write lane.
+#[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 exact verifier"]
+async fn selected_managed_exact_rw() -> Result<()> {
+    drive(Scenario::ExactRw).await
+}
+
 async fn drive(scenario: Scenario) -> Result<()> {
     use crate::wire::{SealMount, SealMountKind};
     let exact = scenario != Scenario::LiveFolder;
@@ -199,7 +207,9 @@ async fn drive(scenario: Scenario) -> Result<()> {
             for (name,read_only) in [("a",true),("b",read_only)] {
                 req.seal.mounts.push(SealMount{host_path:project.join(name).to_str().context("invalid project")?.into(),guest_path:format!("/data/{name}"),kind:SealMountKind::File,read_only});
             }
-            req.env.insert("EXACT_FILES".into(),if read_only {"ro"} else {"1"}.into());
+            // The peer's flow (.github/r7-ci/peer.c): `rw` adds the jail's refusal checks on B.
+            let peer = match scenario {Scenario::ExactRo => "ro", Scenario::ExactRw => "rw", _ => "1"};
+            req.env.insert("EXACT_FILES".into(),peer.into());
             transmit(&mut ctrl,json!({"stage":"placement"})).await?;
         } else {
             send_frame(&mut admin,&json!({"mode":"private-mounted-manager-v1"})).await?;
