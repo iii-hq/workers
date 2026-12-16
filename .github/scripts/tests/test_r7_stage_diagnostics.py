@@ -231,6 +231,9 @@ class StageDiagnostics(unittest.TestCase):
                     lines = path.read_text().splitlines()
                     self.assertEqual(lines[1:], [written] if written else [])
             # The controller prints the note behind its own prefix, after a valid record only.
+            # One line, or a record and a note: printed.
+            path.write_text(record + '\n')
+            self.assertEqual(detail(path, 76).stdout, f'R7 accept detail (diagnostic, not evidence): {record}\n')
             path.write_text(record + '\n' + note + '\n')
             r = detail(path, 76)
             self.assertEqual((r.returncode, r.stdout, r.stderr),
@@ -239,7 +242,7 @@ class StageDiagnostics(unittest.TestCase):
             for raw in [record + '\n' + note + ' x=##[group]\n', record + '\n' + note + '\nextra\n',
                         record + '\n' + note.replace('drain', 'drained') + '\n', 'x' + record + '\n' + note + '\n',
                         record + '\n' + note + ' x=' + 'a' * 800 + '\n', record + '\n::error::x\n',
-                        record + '\n' + note + '\nX',
+                        record + '\n' + note + '\nX', record + '\n\n', record + '\n \n',
                         record.replace('step=drain', 'step=none') + '\n' + note + '\n',
                         record.replace('a-process-of-the-unit-could-not-be-inspected', 'wrong-stop-receipt') + '\n'
                         + note + '\n']:

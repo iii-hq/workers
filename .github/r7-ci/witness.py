@@ -71,6 +71,7 @@ LINE = 512  # peer.c's LINE_SIZE
 LIVE = (b'v1', b'v2')  # tree-ro's live.txt before and after the host rewrites it in place
 DRAIN = 5  # seconds for the stopped run's processes to let go of the host files
 CMDLINE = 256  # bytes of an uninspectable process's escaped cmdline in the failure note
+CGROUP = '/sys/fs/cgroup'  # where the paths of /proc/<pid>/cgroup start
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 RW_TREE_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
@@ -356,18 +357,16 @@ class Lines:
             raise Check('peer did not read the granted bytes')
 
     def setid(self, name):
-        """chmod 4755 on an RW file: refused (EPERM) with the mode unchanged, or
-        done with the set-ID bits cleared (0755). The peer checks the errno and
-        the mode before and after; the host checks the mode it reports."""
-        message = self.expect(name, ('setid', 'mode'))
-        mode = message['mode']
+        """chmod 4755 on an RW file: 'refused' (EPERM, the mode unchanged) or
+        'cleared' (done, the set-ID bits dropped: 0755). The peer checks its
+        view; after stop the host checks the file against its own reads."""
+        outcome = self.expect(name, ('setid',))['setid']
         # Transitional: 'cleared' is today's VM answer. Remove it after
         # workers#2316 (EPERM on the VM and the jail) merges.
-        if not (type(mode) is int and 0 <= mode <= 0o777 and
-                (message['setid'] == 'refused' or message['setid'] == 'cleared' and mode == 0o755)):
+        if outcome not in ('refused', 'cleared'):
             self.named(name)
             raise Check('unexpected peer result')
-        return mode
+        return outcome
 
     def tree(self, name, expected):
         """The peer's listing (path -> kind, SHA-256) must equal the host's view."""
@@ -399,7 +398,7 @@ class Trees:
     def __init__(self, scenario, arch):
         self.scenario, self.stack = scenario, ExitStack()
         self.dirs, self.before, self.content = {}, {}, {}
-        self.setid_mode = None  # created.txt's mode after the peer's chmod 4755 (tree-rw)
+        self.setid = self.setid_before = None  # tree-rw: the chmod 4755 outcome; the host's mode before it
         self.env = {'R7_TREE': TREE}
         try:
             self.tree = self.root(TREE)
@@ -639,18 +638,50 @@ def bounded(raw, limit):
     return text or 'empty'
 
 
-def unseen(pid, error):
+def started(pid):
+    """The process's start time (/proc/<pid>/stat field 22): a reused pid
+    has another."""
+    with open(f'/proc/{pid}/stat', 'rb') as f:
+        return int(f.read(4096).rpartition(b')')[2].split()[19])
+
+
+def member(pid, parent):
+    """Whether the process's cgroup (v2) is at or below the unit's tree."""
+    with open(f'/proc/{pid}/cgroup', 'rb') as f:
+        for line in f.read(4096).splitlines():
+            if line.startswith(b'0::/'):
+                path = os.path.normpath(CGROUP + line[3:].decode('ascii'))
+                return path == os.path.normpath(parent) or path.startswith(os.path.normpath(parent) + '/')
+    return False
+
+
+def same(pid, first, parent):
+    """Whether pid is still the unit process first seen with start time first."""
+    try:
+        return started(pid) == first and member(pid, parent)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def unseen(pid, error, first, parent):
     """Best-effort facts on a unit process that stayed uninspectable, for the
     failure summary only (accept.detail); never part of a verdict. A fact
-    that cannot be read is unreadable(<errno>). The pid may have been reused
-    since the failed read. Reading cmdline can wait on the process's memory
-    lock; the unit's RuntimeMaxSec bounds that wait (the run fails either
-    way)."""
+    that cannot be read is unreadable(<errno>). The facts are published only
+    when the start time read when the pid was first seen (first) is the same
+    before and after the reads, and the process is in the unit's cgroup
+    tree; else only that the pid was reused or exited. Reading cmdline can
+    wait on the process's memory lock; the unit's RuntimeMaxSec bounds that
+    wait (the run fails either way)."""
     def name(number):
         return errno.errorcode.get(number, str(number))
     if pid is None:
         return f'drain cgroup=unreadable({name(getattr(error, "errno", None) or errno.EINVAL)})'
-    facts = [f'drain pid={pid} errno={name(error.errno)}']
+    head = f'drain pid={pid} errno={name(error.errno)}'
+    if isinstance(first, OSError):
+        return f'{head} process=unidentified({name(first.errno)})'
+    if not same(pid, first, parent):
+        return f'{head} process=reused-or-exited'
+    facts = [head]
     try:
         with open(f'/proc/{pid}/status', 'rb') as f:
             status = dict(line.partition(b':')[::2] for line in f.read(16384).splitlines())
@@ -664,6 +695,8 @@ def unseen(pid, error):
             facts.append('cmdline=' + bounded(f.read(CMDLINE), CMDLINE))
     except OSError as e:
         facts.append(f'cmdline=unreadable({name(e.errno)})')
+    if not same(pid, first, parent):
+        return f'{head} process=reused-or-exited'
     return ' '.join(facts)
 
 
@@ -677,24 +710,30 @@ def drained(parent, roots, allowed, until):
     mine = mount_ns()
     end = min(until, time.monotonic() + DRAIN)
     while True:
-        found = []  # (kind, pid, error)
+        found = []  # (kind, pid, error, start time or the OSError of its read)
         try:
             pids = unit_processes(parent, os.getpid())
         except (OSError, ValueError) as e:
-            found.append(('hidden', None, e))
+            found.append(('hidden', None, e, None))
             pids = []
         for pid in pids:
             try:
-                if kind := hold(pid, roots, allowed, mine):
-                    found.append((kind, pid, None))
+                first = started(pid)  # Binds a failure note to this process.
+            except (ValueError, IndexError):
+                first = OSError(errno.EINVAL, 'stat')
             except OSError as e:
-                found.append(('hidden', pid, e))
+                first = e
+            try:
+                if kind := hold(pid, roots, allowed, mine):
+                    found.append((kind, pid, None, first))
+            except OSError as e:
+                found.append(('hidden', pid, e, first))
         if not found:
             return
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
-    kind, pid, error = found[0]
+    kind, pid, error, first = found[0]
     if kind == 'mount':
         raise Check('a process runs in another mount namespace after stop')
     if kind == 'fd':
@@ -707,7 +746,7 @@ def drained(parent, roots, allowed, until):
         raise Check('a process maps a host file after stop')
     failure = Check('a process of the unit could not be inspected')
     try:
-        failure.note = unseen(pid, error)  # Why, for accept.detail only; the run still fails.
+        failure.note = unseen(pid, error, first, parent)  # Why, for accept.detail only; the run still fails.
     except Exception:
         pass
     raise failure
@@ -747,7 +786,13 @@ def tree_rw(peer, trees, seed, step):
     for name in ('rw-create', 'rw-mkdir', 'rw-write', 'rw-fsync', 'rw-truncate', 'rw-rename-file', 'rw-rename-dir',
                  'rw-unlink', 'rw-rmdir'):
         peer.ok(name)
-    trees.setid_mode = peer.setid('rw-setid')
+    # The host reads the mode before the peer's chmod 4755; the peer waits for 'S'.
+    step('rw-setid')
+    made = os.stat('created.txt', dir_fd=trees.dirs['rw'], follow_symlinks=False)
+    require(stat.S_ISREG(made.st_mode) and not made.st_mode & 0o6000, 'run created a forbidden object')
+    trees.setid_before = stat.S_IMODE(made.st_mode)
+    send_bytes(peer.sock, b'S', peer.until)
+    trees.setid = peer.setid('rw-setid')
     for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
         peer.ok(name)
     peer.digest('rw-shared-read', sha(trees.content[(trees.outside, 'victim')]))
@@ -764,10 +809,10 @@ def tree_rw(peer, trees, seed, step):
 def tree_rw_after(trees, seed, expected, step):
     host = trees.after('rw')
     clean(host)
-    # created.txt: 0755 after a cleared chmod 4755; after EPERM, the mode it
-    # was made with, as ten.bin (both made 0644 by the peer, through the product).
-    want = 0o755 if trees.setid_mode == 0o755 else stat.S_IMODE(host['m1/m2/m3/m4/ten.bin'][2])
-    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == trees.setid_mode == want,
+    # created.txt after chmod 4755: on EPERM, the mode the host read before
+    # it; on success (transitional, until workers#2316), exactly 0755.
+    want = trees.setid_before if trees.setid == 'refused' else 0o755
+    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == want,
             'host tree differs from the peer view')
     # Outside: the victim, and the moved folder with at most ONE write of
     # 1 MiB or less into f after the move (the peer's one attempt, at 0).

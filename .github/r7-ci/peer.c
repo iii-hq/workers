@@ -452,14 +452,15 @@ static void tree_rw(int sock) {
     step = RW_RENAME_DIR; need(rename("/data/rw/p/q", "/data/rw/a/q") == 0); pass();
     step = RW_UNLINK; need(unlink("/data/rw/file-00") == 0); pass();
     step = RW_RMDIR; need(rmdir("/data/rw/empty") == 0); pass();
-    /* chmod 4755: EPERM with the mode unchanged. Transitional, until
-     * workers#2316 merges: success with the set-ID bits cleared (0755). */
-    step = RW_SETID; need(stat("/data/rw/created.txt", &st) == 0);
+    /* chmod 4755, after the host has read the mode (one byte 'S'): EPERM with
+     * the mode unchanged. Transitional, until workers#2316 merges: success
+     * with the set-ID bits cleared (0755). */
+    step = RW_SETID; unsigned char go; getbytes(sock, &go, 1); need(go == 'S');
+    need(stat("/data/rw/created.txt", &st) == 0);
     mode_t was = st.st_mode & 07777; int rc = chmod("/data/rw/created.txt", 04755), e = errno;
     need(stat("/data/rw/created.txt", &st) == 0);
     need(rc == 0 ? (st.st_mode & 07777) == 0755 : rc == -1 && e == EPERM && (st.st_mode & 07777) == was);
-    line("{\"check\":\"%s\",\"setid\":\"%s\",\"mode\":%u}\n", step_names[step], rc ? "refused" : "cleared",
-         (unsigned)(st.st_mode & 07777));
+    line("{\"check\":\"%s\",\"setid\":\"%s\"}\n", step_names[step], rc ? "refused" : "cleared");
     step = NO_STEP;
     step = RW_SYMLINK; fails(symlink("created.txt", "/data/rw/link"), EPERM); pass();
     step = RW_LINK; fails(link("/data/rw/created.txt", "/data/rw/hard"), EPERM); pass();

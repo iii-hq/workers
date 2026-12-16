@@ -644,23 +644,20 @@ class Guest:
         self.done('rw-unlink')
         self.at('rw-rmdir')
         os.rmdir(rw / 'empty')
-        self.done('rw-rmdir')
-        self.at('rw-setid')
         created = rw / 'created.txt'
-        if t in ('setid-refused', 'setid-refused-changed', 'setid-refused-forged', 'setid-sticky'):
-            mode = stat.S_IMODE(created.stat().st_mode)  # EPERM: the mode stays
+        if t == 'setid-early':
+            os.chmod(created, 0o2755)  # Before the host's read.
+        self.done('rw-rmdir')
+        assert w.read_bytes(self.stream, 1, self.until) == b'S'  # The host has read the mode.
+        self.at('rw-setid')
+        if t in ('setid-refused', 'setid-refused-changed'):
             if t == 'setid-refused-changed':
-                os.chmod(created, 0o755)
-            if t in ('setid-refused-forged', 'setid-sticky'):
-                # A line that names the changed mode: the host still compares with ten.bin.
-                mode = 0o1777 if t == 'setid-sticky' else 0o777
-                os.chmod(created, mode)
-            self.line(check='rw-setid', setid='refused', mode=mode)
+                os.chmod(created, 0o755)  # The mode the transitional success gives.
+            self.line(check='rw-setid', setid='refused')  # EPERM: the mode stays.
         else:
             # Transitional (until workers#2316): done, and the product drops the set-ID bits.
-            os.chmod(created, 0o4755 if t == 'setid' else 0o755)
-            self.line(check='rw-setid', setid={'setid-other': 'kept'}.get(t, 'cleared'),
-                      mode={'setid-bits': 0o4755, 'setid-mode': 0o644, 'setid-bool': True}.get(t, 0o755))
+            os.chmod(created, {'setid': 0o4755, 'setid-cleared-mode': 0o700}.get(t, 0o755))
+            self.line(check='rw-setid', setid={'setid-other': 'kept'}.get(t, 'cleared'))
         for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
             self.ok(name)
         self.digest('rw-shared-read', rw / 'shared')
@@ -810,7 +807,9 @@ class Guest:
             (tree / 'f01/new.txt').write_bytes(b'')
         elif t == 'big-change':
             with (tree / 'big/big.bin').open('r+b') as f:
-                f.write(b'x')
+                first = f.read(1)[0]
+                f.seek(0)
+                f.write(bytes([first ^ 0xff]))  # Always a change (b'x' was one 1 in 256).
 
 
 class Lanes(unittest.TestCase):
@@ -910,7 +909,7 @@ class Lanes(unittest.TestCase):
         tail = ['unchanged-guard', 'deny-listener', 'leaf-alive', 'drain', 'unchanged-after-stop']
         expected = {
             'tree-ro': ['live-update'] + tail + ['host-tree'],
-            'tree-rw': ['move-out'] + tail + ['host-tree', 'move-out'],
+            'tree-rw': ['rw-setid', 'move-out'] + tail + ['host-tree', 'move-out'],
             'big-file': tail + ['host-tree'],
             'many-files': ['held-inode-bytes', 'unchanged-granted', 'unchanged-replacement', 'unchanged-sibling'] + tail,
             'many-folders': tail + ['host-tree'],
@@ -930,12 +929,10 @@ class Lanes(unittest.TestCase):
             with self.subTest(machine=machine):
                 self.flow('tree-rw', machine, tamper='setid-refused')
         for tamper, message, step, phase in [
+            # A refusal receipt binds to the mode the host read before the chmod.
             ('setid-refused-changed', 'host tree differs from the peer view', 'host-tree', 76),
-            ('setid-refused-forged', 'host tree differs from the peer view', 'host-tree', 76),
-            ('setid-sticky', 'unexpected peer result', 'rw-setid', 74),
-            ('setid-bits', 'unexpected peer result', 'rw-setid', 74),
-            ('setid-mode', 'unexpected peer result', 'rw-setid', 74),
-            ('setid-bool', 'unexpected peer result', 'rw-setid', 74),
+            ('setid-cleared-mode', 'host tree differs from the peer view', 'host-tree', 76),
+            ('setid-early', 'run created a forbidden object', 'rw-setid', 74),
             ('setid-other', 'unexpected peer result', 'rw-setid', 74),
         ]:
             with self.subTest(tamper=tamper):
@@ -957,12 +954,13 @@ class Lanes(unittest.TestCase):
                 with self.subTest(scenario=scenario, machine=machine, check=name):
                     with self.assertRaisesRegex(obs.Check, '^peer reported a failed step$'):
                         self.flow(scenario, machine, fail=name)
-                    # The verifier moves the folder at the peer's step1, and
-                    # rewrites tree-ro's live.txt at its live-read.
-                    host = {'tree-rw': ('move-step1', 'move-out'), 'tree-ro': ('live-read', 'live-update')}
-                    after, key = host.get(scenario, (None, None))
-                    late = after is not None and checks.index(name) > checks.index(after)
-                    self.assertEqual(self.steps, [key, name] if late else [name])
+                    # The verifier reads created.txt's mode before rw-setid,
+                    # moves the folder at the peer's step1, and rewrites
+                    # tree-ro's live.txt at its live-read.
+                    host = {'tree-rw': [('rw-rmdir', 'rw-setid'), ('move-step1', 'move-out')],
+                            'tree-ro': [('live-read', 'live-update')]}
+                    keys = [key for after, key in host.get(scenario, []) if checks.index(name) > checks.index(after)]
+                    self.assertEqual(self.steps, keys + [name])
                     self.assertEqual(self.phases[-1], 74)
         # A wrong env fails before the first result line, as a frame.
         for scenario in ('tree-ro', 'mixed'):
@@ -1123,15 +1121,17 @@ class Lanes(unittest.TestCase):
             listed(2 ** 22 + 1)
             with self.assertRaisesRegex(obs.Check, '^a process of the unit could not be inspected$') as caught:
                 w.drained(cg, [str(tree)], None, time.monotonic() + 10)
-            self.assertEqual(caught.exception.note, 'drain pid=4194305 errno=ENOENT ' + ' '.join(
-                f'{k}=unreadable(ENOENT)' for k in ('name', 'state', 'uid', 'nspid', 'ppid', 'cmdline')))
+            # No start time when first seen: no facts.
+            self.assertEqual(caught.exception.note, 'drain pid=4194305 errno=ENOENT process=unidentified(ENOENT)')
             # A live process that stays hidden: its pid, errno and facts, the cmdline escaped and bounded.
             # An empty name (prctl PR_SET_NAME) is a fact too.
             proc = run([sys.executable, '-c', 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"", 0, 0, 0); '
                         'print(flush=True); time.sleep(30)', 'a b#\\' + 'x' * 400], stdout=subprocess.PIPE)
             proc.stdout.readline()
             listed(proc.pid)
-            with patch.object(w, 'hold', side_effect=PermissionError(13, 'x')), \
+            # Its real cgroup, read below the stand-in tree.
+            inside = patch.object(w, 'CGROUP', str(cg))
+            with inside, patch.object(w, 'hold', side_effect=PermissionError(13, 'x')), \
                     self.assertRaises(obs.Check) as caught:
                 w.drained(cg, [str(tree)], None, time.monotonic() + 10)
             self.assertEqual(str(caught.exception), 'a process of the unit could not be inspected')
@@ -1147,8 +1147,22 @@ class Lanes(unittest.TestCase):
             # The real note passes the summary's own grammar.
             with patch.dict(sys.modules, observations=obs):
                 self.assertEqual(load('execute').note(caught.exception), note)
+            # Facts only for the same process: same start time, in the unit's tree.
+            first = w.started(proc.pid)
+            with inside:
+                self.assertTrue(w.same(proc.pid, first, cg))
+                self.assertFalse(w.same(proc.pid, first + 1, cg))  # A reused pid.
+                self.assertEqual(w.unseen(proc.pid, PermissionError(13, 'x'), first + 1, cg),
+                                 f'drain pid={proc.pid} errno=EACCES process=reused-or-exited')
+            self.assertFalse(w.same(proc.pid, first, cg))  # Its cgroup is outside the tree.
+            with patch.object(w, 'hold', side_effect=PermissionError(13, 'x')), \
+                    self.assertRaises(obs.Check) as caught:
+                w.drained(cg, [str(tree)], None, time.monotonic() + 10)
+            self.assertEqual(caught.exception.note, f'drain pid={proc.pid} errno=EACCES process=reused-or-exited')
             proc.kill()
             proc.wait()
+            with inside:
+                self.assertFalse(w.same(proc.pid, first, cg))  # Exited.
             # The cgroup tree: its errno only.
             with patch.object(w, 'unit_processes', side_effect=PermissionError(13, 'x')), \
                     self.assertRaises(obs.Check) as caught:
@@ -1517,7 +1531,8 @@ class PeerFrame(unittest.TestCase):
             'step = RW_RENAME_DIR; need(rename("/data/rw/p/q", "/data/rw/a/q") == 0);',
             'step = RW_UNLINK; need(unlink("/data/rw/file-00") == 0);',
             'step = RW_RMDIR; need(rmdir("/data/rw/empty") == 0);',
-            'step = RW_SETID; need(stat("/data/rw/created.txt", &st) == 0);\n'
+            'step = RW_SETID; unsigned char go; getbytes(sock, &go, 1); need(go == \'S\');\n'
+            '    need(stat("/data/rw/created.txt", &st) == 0);\n'
             '    mode_t was = st.st_mode & 07777; int rc = chmod("/data/rw/created.txt", 04755), e = errno;\n'
             '    need(stat("/data/rw/created.txt", &st) == 0);\n'
             '    need(rc == 0 ? (st.st_mode & 07777) == 0755 : rc == -1 && e == EPERM && (st.st_mode & 07777) == was);',
