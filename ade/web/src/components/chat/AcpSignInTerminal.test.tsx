@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -106,6 +106,8 @@ let reader: TerminalReader | null = null
 let readers: (TerminalReader | null)[] = []
 let resized: (() => void) | null = null
 let watching = false
+/** Runs in each commit, before React's passive effects. */
+let committed: (() => void) | null = null
 
 function stubPointer(fine: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -138,6 +140,7 @@ beforeEach(() => {
   reader = null
   resized = null
   watching = false
+  committed = null
   xterm.fit.proposal = { cols: 80, rows: 24 }
   xterm.links.handler = null
 })
@@ -151,6 +154,11 @@ afterEach(() => {
 })
 
 const onLeave = vi.fn()
+
+function Window(props: Props) {
+  useLayoutEffect(() => committed?.())
+  return <AcpSignInTerminal {...props} />
+}
 
 async function render(over: Partial<Props> = {}) {
   const props: Props = {
@@ -168,9 +176,9 @@ async function render(over: Partial<Props> = {}) {
     ...over,
   }
   root ??= createRoot(document.body.appendChild(document.createElement('div')))
-  await act(async () => root?.render(<AcpSignInTerminal {...props} />))
+  await act(async () => root?.render(<Window {...props} />))
   return (next: Partial<Props>) =>
-    act(async () => root?.render(<AcpSignInTerminal {...props} {...next} />))
+    act(async () => root?.render(<Window {...props} {...next} />))
 }
 
 const term = () => {
@@ -304,6 +312,24 @@ describe('the sign-in terminal', () => {
     expect(inputs()).toEqual([{ cols: 100, rows: 30 }])
     await update({ cols: 100, rows: 30 })
     expect(inputs().at(-1)).toEqual({ cols: 80, rows: 24 })
+  })
+
+  // A phone's keyboard opens in steps: the next answer can come between the
+  // commit for the one before it and React's passive effects.
+  it('a render for an older size never undoes a newer one', async () => {
+    const update = await render({ first: true })
+    for (const cols of [100, 110]) {
+      xterm.fit.proposal = { cols, rows: 30 }
+      await act(async () => resized?.())
+      await answerInput()
+    }
+    const output = { start: 0, bytes: new Uint8Array([1]) }
+    committed = () => reader?.take(output, 110, 30)
+    await update({ cols: 100, rows: 30 })
+    expect(xterm.FakeTerminal.last?.cols).toBe(110)
+    xterm.fit.proposal = { cols: 120, rows: 30 }
+    await act(async () => resized?.())
+    expect(inputs().at(-1)).toEqual({ cols: 120, rows: 30 })
   })
 
   it('an answer that skips an older size of its own makes that one stale too', async () => {

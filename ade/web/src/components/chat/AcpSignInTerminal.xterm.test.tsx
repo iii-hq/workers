@@ -74,10 +74,10 @@ async function render(first: boolean) {
 }
 
 /** Writes and waits for xterm to parse it. */
-async function take(start: number, text: string) {
+async function take(start: number, text: string, cols = 80) {
   const bytes = new TextEncoder().encode(text)
   await act(async () => {
-    reader?.take({ start, bytes }, 80, 24)
+    reader?.take({ start, bytes }, cols, 24)
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
 }
@@ -99,11 +99,14 @@ describe('the sign-in terminal with xterm', () => {
     expect(sent.inputs).toEqual([])
   })
 
-  it('a window that does not set the size answers while the focus is in it', async () => {
+  it('a window answers from when the focus came into it until another device takes over', async () => {
     await render(false)
     document.querySelector('textarea')?.focus()
     await take(0, '\x1b[6n')
     expect(typed()).toEqual(['\x1b[1;1R'])
+    // The focus stays in this window while the person types on a phone.
+    await take(4, '\x1b[6n', 46)
+    expect(typed()).toHaveLength(1)
   })
 
   it('answers nothing in the kept output a reset writes again', async () => {

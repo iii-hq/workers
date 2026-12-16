@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -114,25 +114,27 @@ export default function AcpSignInTerminal({
     // spinner redrawn with \r would talk over the window without end.
     const region = el.querySelector('.live-region')
     region?.setAttribute('aria-live', 'off')
-    const speak = () => {
-      if (!region) return
-      region.textContent = ''
-      region.setAttribute('aria-live', 'assertive')
-    }
-    const hush = () => region?.setAttribute('aria-live', 'off')
-    el.addEventListener('focusin', speak)
-    el.addEventListener('focusout', hush)
 
     let offset = 0
     let sending = false
     let typed = ''
     let size: Size | null = null
-    /** This window sets the size: it saw the start, or it was typed in last. */
+    /** This window sets the size: it saw the start, or the person came to it last. */
     let owner = first
     /** Resets whose kept output xterm has not parsed yet. */
     let quiet = 0
     /** The sizes this window sent that the worker has not shown yet, oldest first. */
     const sent: Size[] = []
+
+    const entered = () => {
+      owner = true
+      if (!region) return
+      region.textContent = ''
+      region.setAttribute('aria-live', 'assertive')
+    }
+    const left = () => region?.setAttribute('aria-live', 'off')
+    el.addEventListener('focusin', entered)
+    el.addEventListener('focusout', left)
 
     const want = (): Size | null => {
       const p = fit.proposeDimensions()
@@ -208,12 +210,11 @@ export default function AcpSignInTerminal({
       if (e.key === 'Tab' && e.shiftKey) e.preventDefault()
       return true
     })
-    // Only the window that sets the size or has the focus answers queries, and
-    // none for old output: else every window types its answers. A modified F3
-    // in another window is lost with them.
+    // Only the window that sets the size answers queries, and not for old
+    // output: else every window types its answers. A modified F3 in another
+    // window is lost with them.
     const data = t.onData((d) => {
-      const mine = owner || el.contains(document.activeElement)
-      if (!ANSWER.test(d) || (mine && !quiet)) type.current(d)
+      if (!ANSWER.test(d) || (owner && !quiet)) type.current(d)
     })
     const observer = new ResizeObserver(boxChanged)
     observer.observe(el)
@@ -244,8 +245,8 @@ export default function AcpSignInTerminal({
     return () => {
       now.current.onReader(null)
       observer.disconnect()
-      el.removeEventListener('focusin', speak)
-      el.removeEventListener('focusout', hush)
+      el.removeEventListener('focusin', entered)
+      el.removeEventListener('focusout', left)
       data.dispose()
       t.dispose()
       term.current = null
@@ -254,7 +255,8 @@ export default function AcpSignInTerminal({
     }
   }, [])
 
-  useEffect(() => resize.current({ cols, rows }), [cols, rows])
+  // Before the next answer can come: a late one would put an older size back.
+  useLayoutEffect(() => resize.current({ cols, rows }), [cols, rows])
 
   useEffect(() => {
     if (term.current) term.current.options.disableStdin = !live
