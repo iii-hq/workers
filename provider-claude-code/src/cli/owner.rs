@@ -215,20 +215,22 @@ impl Worker {
     ) {
         let config = self.claude_config(id);
         self.set_pane(id, None);
-        let stopped = match bg::stop(&config, bg).await {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed");
-                false
-            }
+        // Never into the session: no command, no folder to sign in from.
+        let then = match bg::stop(&config, bg).await {
+            Ok(()) => "Claude Code stopped without running the message; send it again.",
+            Err(error) => match self.ended_in(&config, bg).await {
+                // The stop failed (or timed out), but the session is gone.
+                Ok(()) => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, but it ended");
+                    "Claude Code's session ended without running the message; send it again."
+                }
+                Err(still) => {
+                    tracing::warn!(%error, %still, session = %id, %bg, "stopping a session held by the account question failed");
+                    "Claude Code still waits on that question and could not be stopped: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
+                }
+            },
         };
         let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-        // Never into the session: no command, no folder to sign in from.
-        let then = if stopped {
-            "Claude Code stopped without running the message; send it again."
-        } else {
-            "Claude Code still waits on that question and could not be stopped: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
-        };
         self.end_turn_of(
             id,
             Some(turn_id),
@@ -275,6 +277,17 @@ impl Worker {
                 self.fail_on_account_question(id, turn_id, &pane.id, Some(&reason))
                     .await
             }
+        }
+    }
+
+    /// Whether the background session `bg` of the conversation shows, now, a
+    /// choice that waits on the person other than its sign-in's
+    /// ([`pane::other_choice`]: a permission dialog, another dialog), what
+    /// its daemon lists it as. Attaches to look; none when it cannot.
+    pub async fn shows_another_choice(self: &Arc<Self>, id: &str, bg: &str) -> bool {
+        match self.attach(id, bg).await {
+            Ok(pane) => pane::other_choice(&pane.screen()),
+            Err(_) => false,
         }
     }
 
@@ -741,16 +754,31 @@ esac
     // the account's state shows.
     #[tokio::test]
     async fn an_account_question_that_cannot_be_stopped_sends_no_one_into_a_session() {
-        for (stop, says) in [
-            ("exit 0", "send it again"),
-            ("exit 1", "could not be stopped: retry this conversation"),
+        let listed = r#"[{\"id\":\"ab12cd34\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"u1\",\"status\":\"idle\"}]"#;
+        for (stop, agents, says) in [
+            (
+                "exit 0",
+                listed,
+                "Claude Code stopped without running the message; send it again.",
+            ),
+            // The stop failed, but the session is gone.
+            (
+                "exit 1",
+                "[]",
+                "Claude Code's session ended without running the message; send it again.",
+            ),
+            (
+                "exit 1",
+                listed,
+                "could not be stopped: retry this conversation",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
             let w = fake_worker_with(
                 root,
                 &format!(
-                    "#!/bin/sh\ncase \"$1\" in agents) echo '[{{\"id\":\"ab12cd34\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"u1\",\"status\":\"idle\"}}]' ;; stop) {stop} ;; esac\n"
+                    "#!/bin/sh\ncase \"$1\" in agents) echo '{agents}' ;; stop) {stop} ;; esac\n"
                 ),
             );
             w.with("c1", |s| {
@@ -768,7 +796,7 @@ esac
             for never in ["/login", "claude attach", "CLAUDE_CONFIG_DIR"] {
                 assert!(!reason.contains(never), "{reason}");
             }
-            if stop == "exit 1" {
+            if says.contains("could not be stopped") {
                 assert!(
                     reason.contains("Claude Code accounts in the iii app or the ADE"),
                     "{reason}"

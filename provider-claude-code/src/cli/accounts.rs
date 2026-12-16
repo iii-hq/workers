@@ -1847,6 +1847,10 @@ case "$1" in
       done
     ) &
     exec cat >> "$OUT/typed" ;;
+  "")
+    # The trust step's terminal: already trusted; ctrl+c leaves.
+    printf '\342\235\257 \r\n? for shortcuts\r\n'
+    exec cat > /dev/null ;;
 esac
 "#,
             out.display()
@@ -2047,11 +2051,24 @@ esac
         }
 
         /// Has the fake Claude Code draw `screen` in its terminal, under
-        /// what it shows.
-        fn draw(&self, screen: &str) {
+        /// what it shows, and waits until the worker's terminal shows it.
+        async fn draw(&self, screen: &str) {
             let out = self.root.join("out");
             std::fs::write(out.join("draw.tmp"), screen.replace('\n', "\r\n")).unwrap();
             std::fs::rename(out.join("draw.tmp"), out.join("draw")).unwrap();
+            let last = screen
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string();
+            eventually("the terminal shows what was drawn", || {
+                self.w
+                    .pane("c1")
+                    .is_some_and(|pane| pane.screen().contains(&last))
+            })
+            .await;
         }
 
         fn starts(&self) -> usize {
@@ -2216,7 +2233,8 @@ esac
         live.refused("Fix the login page.").await;
         live.draw(&crate::cli::pane::tests::drawn(
             crate::cli::pane::tests::LOGIN,
-        ));
+        ))
+        .await;
         live.set("status", "waiting");
         live.set("waiting", "dialog open");
         live.w.end_turn("c1", "completed", json!({}), false).await;
@@ -2541,18 +2559,28 @@ esac
     // (work in its terminal reached a permission prompt) stopped by the
     // restart after a sign-in error, as if it waited on its sign-in: its
     // terminal shows the permission prompt (as Claude Code 2.1.348 draws
-    // it), or its daemon's row says so ("permission prompt", as 2.1.348
-    // lists one), and it is held as one at work.
+    // it), even with a row that says idle, or its daemon's row says so
+    // ("permission prompt", as 2.1.348 lists one), and it is held as one at
+    // work.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_claude_code_waiting_on_a_permission_prompt_is_not_restarted() {
-        for (screen, waiting) in [
-            (crate::cli::pane::tests::PERMISSION, "dialog open"),
-            (crate::cli::pane::tests::REFUSED_401, "permission prompt"),
+        for (screen, status, waiting) in [
+            (
+                crate::cli::pane::tests::PERMISSION,
+                "waiting",
+                "dialog open",
+            ),
+            (crate::cli::pane::tests::PERMISSION, "idle", ""),
+            (
+                crate::cli::pane::tests::REFUSED_401,
+                "waiting",
+                "permission prompt",
+            ),
         ] {
             let live = Live::new();
             live.refused("Fix the login page.").await;
-            live.draw(&crate::cli::pane::tests::drawn(screen));
-            live.set("status", "waiting");
+            live.draw(&crate::cli::pane::tests::drawn(screen)).await;
+            live.set("status", status);
             live.set("waiting", waiting);
             // The daemon stops answering after two listings: what they said
             // (at work) is what the turn's end says.
@@ -2574,7 +2602,8 @@ esac
             live.refused("Fix the login page.").await;
             live.draw(&crate::cli::pane::tests::drawn(
                 crate::cli::pane::tests::REFUSED_NOT_LOGGED_IN,
-            ));
+            ))
+            .await;
             live.set("status", status);
             live.set("waiting", waiting);
             live.w.end_turn("c1", "completed", json!({}), false).await;
@@ -2587,11 +2616,11 @@ esac
         }
     }
 
-    // Prevents: a restart after a sign-in error waiting out its 10 seconds
+    // Prevents: a restart after a sign-in error held at the end of its wait
     // when Claude Code is gone (no terminal client, its daemon lists no
-    // session): it starts again at once.
+    // session), as if the daemon had not answered: it starts again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_claude_code_that_is_gone_restarts_at_once() {
+    async fn a_claude_code_that_is_gone_is_started_again() {
         let live = Live::new();
         live.refused("Fix the login page.").await;
         live.w.set_pane("c1", None);
@@ -2656,6 +2685,20 @@ esac
             })
             .await;
             if !live.exists("held") {
+                // Only the wait running out before the launch looked sets
+                // the case up again: held, nothing restarted, as at work
+                // (seen busy before the launch) or unseen (the launch had
+                // no look of its own). Any other end fails here.
+                let reason = live.report("t1")["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    [restart_held("Work"), restart_unseen("Work")].contains(&reason),
+                    "{:?}: {reason}",
+                    live.reports()
+                );
+                assert_held(&live, reason);
                 assert!(attempt < 3, "the launch never looked within the wait");
                 continue;
             }
@@ -2791,7 +2834,8 @@ esac
 
     // Prevents: a Stop while the account a turn is pinned to is asked of
     // tmux ending the turn failed (on that account's failure) rather than
-    // cancelled.
+    // cancelled: its launch ends it cancelled at once (`run_turn`), well
+    // before the Stop's grace (8 s) would.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_turn_stopped_while_its_account_folder_is_asked_ends_cancelled() {
         let listing = listing_of(Some("work"), &["personal", "work"]);
@@ -2828,7 +2872,7 @@ esac
         eventually("the turn ends", || !live.reports().is_empty()).await;
         assert!(
             stopped.elapsed() < std::time::Duration::from_secs(3),
-            "ended by the Stop's grace, not at once: {:?}",
+            "not ended at once by its launch, only (8 s on) by the Stop's grace: {:?}",
             stopped.elapsed()
         );
         assert_eq!(
@@ -2836,6 +2880,98 @@ esac
             [("t1".to_string(), "cancelled".to_string())]
         );
         assert_eq!(live.report("t1").get("failure"), None);
+        assert_eq!(live.starts(), 0);
+    }
+
+    // Prevents: an ordinary turn stopped while the start after a trust card
+    // asks tmux for its account's folder ending only after the Stop's grace
+    // (8 s), where a failed start ended it at once: it ends cancelled at
+    // once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_the_trusted_start_asks_for_its_folder_ends_cancelled() {
+        let _ = tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_env_filter("info")
+            .try_init(); // DEBUG-R6
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.account = SessAccount::from_turn(&pinned_turn(&live, "t1", "Fix it."));
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move {
+                w.trust_then_start("c1", "t1", &crate::cli::sess::Want::default())
+                    .await
+            })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // The answer's turn; tmux fails, and its answer about the turn's
+        // folder is held until the Stop.
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        *listing.lock().unwrap() = None;
+        let (open, mut gate) = tokio::sync::watch::channel(false);
+        live.tmux.pause_next(async move {
+            let _ = gate.wait_for(|open| *open).await;
+        });
+        let asked = live.asked_tmux();
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        eventually("the start asks for its folder", || {
+            live.asked_tmux() == asked + 1
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        let stopped = std::time::Instant::now();
+        open.send(true).unwrap();
+        assert_eq!(starting.await.unwrap(), None);
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "not ended at once, only (8 s on) by the Stop's grace: {:?}",
+            stopped.elapsed()
+        );
+        assert!(
+            live.reports()
+                .contains(&("t2".to_string(), "cancelled".to_string())),
+            "{:?}",
+            live.reports()
+        );
+        assert_eq!(live.report("t2").get("failure"), None);
         assert_eq!(live.starts(), 0);
     }
 

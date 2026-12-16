@@ -332,7 +332,8 @@ pub fn account_question(screen: &str) -> Option<AccountQuestion> {
 }
 
 /// Whether the terminal shows Claude Code waiting only on its sign-in: its
-/// choice of how to sign in at the bottom ("Select login method:", as its
+/// choice of how to sign in at the bottom (a dialog titled "Login" or
+/// "Select login method", with its "Select login method:" line, as its
 /// `/login` draws it), the account question ([`account_question`]), or, with
 /// no dialog open, its prompt right under one of its own sign-in error lines
 /// (as Claude Code 2.1.348 leaves a turn its sign-in refused: "⎿  Not logged
@@ -344,13 +345,31 @@ pub fn sign_in_wait(screen: &str) -> bool {
     static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?im)^\s*select\s+login\s+method\b").unwrap()
     });
+    // The dialog's own title: what its body says counts for nothing.
+    static LOGIN_TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(login|select\s+login\s+method\b.*)$").unwrap()
+    });
     if permission_dialog(screen).is_some() {
         return false;
     }
     match open_dialog(screen) {
-        Some(dialog) => account_question(screen).is_some() || LOGIN.is_match(&dialog),
+        Some(dialog) => {
+            account_question(screen).is_some()
+                || (dialog
+                    .lines()
+                    .next()
+                    .is_some_and(|title| LOGIN_TITLE.is_match(title.trim()))
+                    && LOGIN.is_match(&dialog))
+        }
         None => last_output(screen).is_some_and(crate::cli::accounts::is_claude_codes_sign_in_line),
     }
+}
+
+/// Whether the terminal shows a choice that waits on the person other than
+/// its sign-in's ([`sign_in_wait`]): a permission dialog, or any other
+/// dialog open at the bottom.
+pub fn other_choice(screen: &str) -> bool {
+    permission_dialog(screen).is_some() || (open_dialog(screen).is_some() && !sign_in_wait(screen))
 }
 
 /// The last line of output above the prompt's box at the bottom of the
@@ -717,6 +736,21 @@ pub(crate) mod tests {
         }
         // The live permission dialog reads as one.
         assert!(permission_dialog(&drawn(PERMISSION)).is_some());
+        // A dialog whose question is not one of a permission dialog's verbs,
+        // and whose body names the login choice: its title is not Claude
+        // Code's login choice.
+        let delete = "{rule}\n Do you want to delete the staging login?\n Select login method: password\n ❯ 1. Yes\n   2. No\n\n esc to cancel";
+        assert_eq!(permission_dialog(&drawn(delete)), None);
+        assert!(!sign_in_wait(&drawn(delete)));
+        assert!(other_choice(&drawn(delete)));
+        // A choice of the person's at the bottom; none, or the sign-in's.
+        for screen in [PERMISSION, PERMISSION_OLD] {
+            assert!(other_choice(&drawn(screen)), "{screen}");
+        }
+        for screen in [LOGIN, REFUSED_401, "❯ \n? for shortcuts"] {
+            assert!(!other_choice(&drawn(screen)), "{screen}");
+        }
+        assert!(!other_choice(BELONGS));
     }
 
     // Prevents: the prompt's `❯` in the account question taken for the

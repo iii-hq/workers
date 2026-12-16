@@ -249,19 +249,23 @@
   session listed) starts again at once. Claude Code 2.1.348 lists a process
   that refused its sign-in idle (checked live: a folder with no
   credentials, a 401 at the start of a turn or after a tool ran), so it
-  restarts; one listed waiting restarts only when its terminal shows it
-  waits on its sign-in (its "Select login method" choice, as `/login`
-  draws it, the account question, or its prompt under its sign-in error
-  line): one waiting on a permission prompt (listed `"permission prompt"`,
-  or shown), or on any other choice of the person's, is never stopped. A
+  restarts, unless its terminal shows a choice of the person's (a
+  permission dialog, any other dialog) all the same; one listed waiting
+  restarts only when its terminal shows it waits on its sign-in (a dialog
+  titled with its "Select login method" choice, as `/login` draws it, not
+  one that only says those words in its body; the account question; or
+  its prompt under its sign-in error line): one waiting on a permission
+  prompt (listed `"permission prompt"`, or shown), or on any other choice
+  of the person's, is never stopped. A
   turn held because the daemon did not answer in time (with nothing seen
   at work before), or did not list the session, says that rather than that
   Claude Code is at work, and so does
   one whose session could not be stopped. tmux not answering the restart's
   question in time is asked once more. A Stop while the launch decides,
   tmux is asked (for the account at a restart, or for a pinned account's
-  folder at any turn's start) or Claude Code stops for the restart ends
-  the turn cancelled, not failed, and starts nothing.
+  folder at any turn's start, the start after a trust card included) or
+  Claude Code stops for the restart ends the turn cancelled at once, not
+  failed nor after the Stop's grace, and starts nothing.
   A usage limit or an account failure the proxy saw while the restart asked
   tmux ends the turn on it: never overwritten by the account's signed-out
   words, never followed by a restart. A pinned account is asked for again
@@ -279,7 +283,9 @@
   question whose session could not be stopped no longer sends the person
   into Claude Code's terminal (`claude attach` in its folder): it says to
   retry the conversation, and that Claude Code accounts in the iii app or
-  the ADE show the account's state.
+  the ADE show the account's state; one whose stop failed (or timed out)
+  with the session gone all the same says it ended, to send the message
+  again.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

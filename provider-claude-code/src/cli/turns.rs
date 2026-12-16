@@ -389,7 +389,8 @@ impl Worker {
                 }
                 // A turn that failed on the sign-in restarts a Claude Code
                 // its daemon lists now (a row, not none) idle (as Claude
-                // Code 2.1.348 lists one that refused its sign-in), or
+                // Code 2.1.348 lists one that refused its sign-in), its
+                // terminal showing no choice of the person's, or
                 // waiting only on its sign-in, as its terminal shows it
                 // (`pane::sign_in_wait`): never on a permission prompt (as
                 // its row or its terminal says), nor on anything else a
@@ -403,10 +404,16 @@ impl Worker {
                     false => !look.busy,
                     true => {
                         look.listed
-                            && (!look.busy
-                                || (look.only_waits
-                                    && !look.on_permission
-                                    && self.waits_on_sign_in(id, bg_id).await))
+                            && match look.busy {
+                                // Idle by its row, and its terminal shows no
+                                // choice of the person's either.
+                                false => !self.shows_another_choice(id, bg_id).await,
+                                true => {
+                                    look.only_waits
+                                        && !look.on_permission
+                                        && self.waits_on_sign_in(id, bg_id).await
+                                }
+                            }
                     }
                 };
                 if subagents == 0 && quiet {
@@ -1161,7 +1168,7 @@ impl Worker {
     /// The folder is not trusted yet: asks the person on a card, trusts it
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
-    async fn trust_then_start(
+    pub(crate) async fn trust_then_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1257,8 +1264,22 @@ impl Worker {
             }
             // Only a run again after a sign-in error asks for a restart on
             // its sign-in, which this start is not.
-            // (A Stop's grace ends a stopped one.)
-            Err(EnsureError::SignInHeld(_) | EnsureError::Stopped) => None,
+            Err(EnsureError::SignInHeld(_)) => None,
+            // Stopped while its account's folder was asked: it ends
+            // cancelled at once, as in `run_turn` (not after the Stop's
+            // grace).
+            Err(EnsureError::Stopped) => {
+                let stopped = self
+                    .with(id, |s| {
+                        s.turn.as_ref().filter(|t| t.stopping).map(|t| t.id.clone())
+                    })
+                    .flatten();
+                if let Some(turn_id) = stopped {
+                    self.end_turn_of(id, Some(&turn_id), "cancelled", json!({}), false)
+                        .await;
+                }
+                None
+            }
             Err(EnsureError::SignInEnded(failure)) => {
                 if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
                     self.end_sign_in(id, &turn_id, failure).await;
@@ -1806,6 +1827,8 @@ impl Worker {
             let working = self.running_subagents(id) > 0;
             match bg::find_strict_within(&config, &bg_id, left()).await {
                 Ok(None) if !working => return Some(Ok(())),
+                // Idle by its row: the launch reads its terminal too
+                // (`pane::other_choice`) before it stops anything.
                 Ok(Some(row)) if !working && !row.busy() => return Some(Ok(())),
                 Ok(Some(row)) if !working && row.only_waits() && !row.waits_on_permission() => {
                     tracing::info!(session = %id, turn = %turn_id, waiting_for = ?row.waiting_for, status = ?row.status, "Claude Code only waits on a dialog after its sign-in error: the launch reads it");

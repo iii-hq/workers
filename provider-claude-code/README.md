@@ -709,11 +709,13 @@ Nothing is ever typed into the Claude Code that refused the sign-in: the
 worker waits up to 10 seconds for its daemon to list the session idle (each
 `claude agents` bounded by what is left of them), as Claude Code 2.1.348
 lists one that refused its sign-in, its prompt under its error line ("Once
-fixed, resend your message"); one gone (no terminal client, no session
-listed) starts again at once. One listed waiting restarts all the same
-when its terminal shows it waits only on its sign-in (its "Select login
-method" choice, the question about the account a session belongs to, or
-its prompt under its sign-in error line), as long as its daemon still
+fixed, resend your message"), while its terminal shows no choice of the
+person's (a permission dialog, or any other dialog, holds it even listed
+idle); one gone (no terminal client, no session listed) starts again at
+once. One listed waiting restarts all the same when its terminal shows it
+waits only on its sign-in (a dialog titled with its "Select login method"
+choice, the question about the account a session belongs to, or its
+prompt under its sign-in error line), as long as its daemon still
 lists it so when the restart is decided, under the launch's lock. One that
 waits on a permission prompt (its row says `"permission prompt"`, or its
 terminal shows one), or on any other choice of the person's, is at work. The
@@ -732,8 +734,9 @@ say in time what this conversation's session is doing (it did not answer,
 or did not list the session)…: retry this conversation."), and one that
 could not be stopped says so. A Stop meanwhile, even one that comes just
 before the restart, while tmux is asked (for the account, or for its
-folder at the start of any turn) or while Claude Code stops for the
-restart, ends the turn cancelled and starts nothing (the next turn starts
+folder at the start of any turn, the one after a trust card included) or
+while Claude Code stops for the restart, ends the turn cancelled at once
+(not after the Stop's 8-second grace) and starts nothing (the next turn starts
 Claude Code as any); a new message
 meanwhile ends it failed ("…a new message came before this turn ran again:
 the new message runs instead.") and runs; a message sent into the turn
