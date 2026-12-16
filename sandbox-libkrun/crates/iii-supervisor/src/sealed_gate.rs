@@ -39,6 +39,9 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     Ok(argv)
 }
 const VERSION: &str = "iii.seal/3";
+/// The uid and gid of the worker in a sealed VM guest. The folders view
+/// reports them as the owner of every object.
+pub const VM_WORKER_ID: u32 = 65534;
 /// The one device (VM) or stage (jail) that serves every folder of a run.
 pub const FOLDERS_TAG: &str = "folders";
 /// The one device (VM) or stage (jail) that serves every exact file of a run.

@@ -646,7 +646,8 @@ impl WorkerVms {
             dir = match openat(&dir, name, flags, Mode::empty()) {
                 Err(Errno::ENOENT) => {
                     match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
-                        Ok(()) | Err(Errno::EEXIST) => {}
+                        Ok(()) => clear_shared_write(&dir, name).map_err(refused)?,
+                        Err(Errno::EEXIST) => {}
                         Err(e) => return Err(refused(e)),
                     }
                     openat(&dir, name, flags, Mode::empty())
@@ -2618,6 +2619,22 @@ fn store_build_dir(
     sync_dir(&vm_dir)
 }
 
+/// A folder the adapter made for a build output: no group or other write,
+/// whatever the umask, as the sealed write index requires of a trusted
+/// folder. A stricter umask is kept.
+fn clear_shared_write(parent: &impl std::os::fd::AsFd, name: &std::ffi::OsStr) -> nix::Result<()> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::{Mode, fchmod, fstat};
+    let made = openat(
+        parent,
+        name,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mode = fstat(&made)?.st_mode & 0o7777 & !0o022;
+    fchmod(&made, Mode::from_bits_truncate(mode as _))
+}
+
 /// Every build directory a VM of `token`'s project recorded under `base`, with
 /// its VM: the records `read_build_dir` accepts.
 fn recorded_build_dirs(
@@ -2632,7 +2649,11 @@ fn recorded_build_dirs(
         .enumerate()
     {
         if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
-            return Err(unavailable());
+            return Err(mount_claims::state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                mount_claims::STATE_ENTRY_LIMIT,
+            ));
         }
         let entry = entry.map_err(|_| unavailable())?;
         let name = entry.file_name();

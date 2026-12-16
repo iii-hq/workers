@@ -575,7 +575,9 @@ impl WorkerVms {
         let selected = select()?;
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
-        let (source_fd, pins) = self.pin_grants(grants, &dir, !mounts.is_empty(), &process)?;
+        let (source_fd, pins) = self
+            .pin_grants(grants, &dir, !mounts.is_empty(), &process)
+            .await?;
         // Rev 3.4, before the proxy starts: a writable folder must not hold
         // an exact file (or the placement), on both routes.
         #[cfg(target_os = "linux")]
@@ -714,7 +716,7 @@ impl WorkerVms {
                     .map_err(boot_error)?;
                 let (owner, channels) =
                     crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
-                let ordered = waiter.order_exact(&owner)?;
+                let ordered = waiter.order_exact(&owner, &plan.workload.scratch, &run)?;
                 grants.exact = Some(Arc::new(owner));
                 process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;
                 Some(channels)
@@ -826,7 +828,7 @@ impl WorkerVms {
         result
     }
 
-    fn pin_grants(
+    async fn pin_grants(
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
@@ -890,6 +892,7 @@ impl WorkerVms {
                 &state,
                 &other,
             )
+            .await
             .map_err(denied)?;
             return Ok((source, Pins::Exact(eligible)));
         }

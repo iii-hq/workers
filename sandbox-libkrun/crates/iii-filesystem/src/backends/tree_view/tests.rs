@@ -282,6 +282,7 @@ fn setattr_maps_its_fields_and_refuses_owners() {
     a.st_size = 1 << 33;
     a.st_mtime = 99;
     a.st_mtime_nsec = 7;
+    a.st_uid = 1000;
     let chown = view.setattr(CTX, 5, a, None, SetattrValid::UID);
     assert_eq!(errno(chown.unwrap_err()), libc::EPERM);
     let v = view.clone();
@@ -313,6 +314,59 @@ fn setattr_maps_its_fields_and_refuses_owners() {
         (0o6755, 1 << 33, Time { sec: 99, nsec: 7 })
     );
     assert_eq!(set.join().unwrap().0.st_ino, 5);
+}
+
+/// The view reports its boundary's worker as every object's owner. A chown
+/// to it changes nothing on the host; any other owner is EPERM.
+#[test]
+fn the_reported_owner_is_the_boundarys_worker_and_never_changes() {
+    const WORKER: u32 = 65534;
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view.owned_by(WORKER, WORKER));
+    let v = view.clone();
+    let looked = thread::spawn(move || v.lookup(CTX, TOP, c"0").unwrap());
+    peer.answer(Ok(&Reply::Entry(attr(7))));
+    let e = looked.join().unwrap();
+    assert_eq!((e.attr.st_uid, e.attr.st_gid), (WORKER, WORKER));
+    // SAFETY: plain integers.
+    let mut a: stat64 = unsafe { std::mem::zeroed() };
+    for (uid, gid, valid) in [
+        (1000, WORKER, SetattrValid::UID),
+        (WORKER, 1000, SetattrValid::GID),
+        (0, 0, SetattrValid::UID | SetattrValid::GID),
+        (WORKER, 0, SetattrValid::UID | SetattrValid::GID),
+        (1000, WORKER, SetattrValid::UID | SetattrValid::MODE),
+    ] {
+        (a.st_uid, a.st_gid) = (uid, gid);
+        let refused = view.setattr(CTX, 7, a, None, valid).unwrap_err();
+        assert_eq!(errno(refused), libc::EPERM, "{uid}:{gid}");
+    }
+    assert!(peer.quiet(), "a refused chown reached the proxy");
+    // A chown to the reported owner is a GETATTR, never a SETATTR.
+    (a.st_uid, a.st_gid) = (WORKER, WORKER);
+    let v = view.clone();
+    let same = thread::spawn(move || {
+        v.setattr(CTX, 7, a, None, SetattrValid::UID | SetattrValid::GID)
+            .unwrap()
+    });
+    assert_eq!(
+        peer.answer(Ok(&Reply::Attr(attr(7)))),
+        Request::Getattr { node: 7 }
+    );
+    assert_eq!(same.join().unwrap().0.st_uid, WORKER);
+    // With a mode change, only the mode reaches the proxy.
+    a.st_mode = libc::S_IFREG | 0o600;
+    let v = view.clone();
+    let chmod = thread::spawn(move || {
+        v.setattr(CTX, 7, a, None, SetattrValid::UID | SetattrValid::MODE)
+            .unwrap()
+    });
+    let req = peer.answer(Ok(&Reply::Attr(attr(7))));
+    let Request::Setattr { valid, mode, .. } = req else {
+        panic!("{req:?}")
+    };
+    assert_eq!((valid, mode), (tree_proto::set::MODE, 0o600));
+    chmod.join().unwrap();
 }
 
 #[derive(Default)]
@@ -466,6 +520,43 @@ fn a_reply_to_no_request_ends_the_view() {
     peer.reply(id + 100, Ok(&Reply::Attr(attr(6))));
     assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
     assert_eq!(op::GETATTR, Request::Getattr { node: 1 }.op());
+    // The view's own fault: ABORT before its close (rev 3.5).
+    assert_eq!(peer.next().1, Request::Abort);
+}
+
+/// Every fault close of the view sends ABORT first; its orderly close
+/// (drop) and the peer's close send nothing.
+#[test]
+fn a_fault_close_sends_abort_and_an_orderly_close_does_not() {
+    // A reply body that does not decode for its op.
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view);
+    let v = view.clone();
+    let waiting = thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err());
+    let (id, _) = peer.next();
+    tree_proto::write_reply(&mut &peer.stream, id, Ok(&Reply::Written(1))).unwrap();
+    assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
+    assert_eq!(peer.next().1, Request::Abort);
+    assert!(peer.quiet());
+
+    // A malformed reply frame: a negative errno.
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view);
+    let v = view.clone();
+    let waiting = thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err());
+    let (id, _) = peer.next();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&12u32.to_le_bytes());
+    frame.extend_from_slice(&id.to_le_bytes());
+    frame.extend_from_slice(&(-1i32).to_le_bytes());
+    io::Write::write_all(&mut &peer.stream, &frame).unwrap();
+    assert_eq!(errno(waiting.join().unwrap()), libc::EIO);
+    assert_eq!(peer.next().1, Request::Abort);
+
+    // The view goes away: no ABORT.
+    let (view, peer) = Peer::new(1);
+    drop(view);
+    assert!(peer.quiet());
 }
 
 #[test]

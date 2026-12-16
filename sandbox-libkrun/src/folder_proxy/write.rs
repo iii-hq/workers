@@ -295,10 +295,11 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
     Ok(Reply::Written(done as u32))
 }
 
-/// SIZE, MODE (`& 0o1777`: set-ID cleared), then ATIME and MTIME (a
-/// truncation sets mtime; a chmod could refuse the open for write). No
-/// owner or group. Any change to a regular file with more than one link is
-/// `errno::SHARED_FILE`; `valid` 0 is a GETATTR.
+/// SIZE, MODE, then ATIME and MTIME (a truncation sets mtime; a chmod
+/// could refuse the open for write). No owner or group. Any change to a
+/// regular file with more than one link is `errno::SHARED_FILE`; a MODE
+/// with a set-ID bit is EPERM before any change (rev 3.5; CREATE and MKDIR
+/// strip those bits instead); `valid` 0 is a GETATTR.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setattr(
     t: &Tree,
@@ -321,7 +322,7 @@ pub(super) fn setattr(
         Ok(w) => Target::Walked(w),
         Err(errno::STALE) => {
             let (folder, fd) = t
-                .detached(node, valid & set::SIZE != 0)
+                .detached(node, valid & set::SIZE != 0)?
                 .ok_or(errno::STALE)?;
             Target::Detached(folder, fd)
         }
@@ -332,6 +333,9 @@ pub(super) fn setattr(
         writable(folder)?;
         let st = stat(fd)?;
         unshared(&st)?;
+        if valid & set::MODE != 0 && mode & (libc::S_ISUID | libc::S_ISGID) != 0 {
+            return Err(libc::EPERM);
+        }
         if valid & set::SIZE != 0 {
             truncate(&target, &st, size)?;
         }
@@ -342,7 +346,7 @@ pub(super) fn setattr(
             utimes(fd.as_fd(), valid, atime, mtime)?;
         }
     }
-    Ok(Reply::Attr(t.attr(node, folder, fd)?))
+    Ok(Reply::Attr(t.attr(node, fd)?))
 }
 
 /// What SETATTR acts on: the walked node, or a detached fd of it.

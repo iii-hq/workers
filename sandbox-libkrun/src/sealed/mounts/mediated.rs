@@ -13,12 +13,36 @@
 //! admitted by the host folder rules instead (`EligibleFiles::host`).
 use super::*;
 
+/// The longest wait for a busy placement lock.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Retries a busy (EWOULDBLOCK) flock for `LOCK_WAIT`: the manager's fork window, a child holds the lock until its exec.
+/// Async, so the wait never stops the manager's single runtime thread.
+async fn lock(placement: &File) -> bool {
+    use std::time::{Duration, Instant};
+    let end = Instant::now() + LOCK_WAIT;
+    let mut pause = Duration::from_millis(10);
+    loop {
+        // SAFETY: flock on a live descriptor.
+        if unsafe { libc::flock(placement.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return true;
+        }
+        let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK);
+        let left = end.saturating_duration_since(Instant::now());
+        if !busy || left.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(pause.min(left)).await;
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
+}
+
 /// Move the entire result into the registered generation owner until I/O drain.
 /// Do not pass it or any duplicate to a child. No project or state FD accessor.
 pub(crate) struct EligibleFiles {
     pins: PinnedMountSet,
-    /// The locked placement; `None` for host-admitted files.
-    placement: Option<File>,
+    /// The locked placement and its label; `None` for host-admitted files.
+    placement: Option<(File, PathBuf)>,
     /// The identity chains a writable folder must not hold: the placement's,
     /// or each host file's parent and every directory above it.
     chains: Vec<Vec<ObjectIdentity>>,
@@ -69,7 +93,7 @@ impl EligibleFiles {
 
     /// `manager` is mandatory; `other` includes every other configured state root.
     /// The independently retained project directory is privileged host input only.
-    pub(crate) fn admit(
+    pub(crate) async fn admit(
         root: &ProjectMountRoot,
         provisioned: Option<&File>,
         mounts: &[SealMount],
@@ -103,7 +127,7 @@ impl EligibleFiles {
         // Independent open description so a failed admission never unlocks another owner.
         let placement =
             open_relative(receipt, Path::new("."), dir_flags(), true).map_err(|_| bad)?;
-        if unsafe { libc::flock(placement.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if !lock(&placement).await {
             return Err(bad);
         }
         let mut states = Vec::new();
@@ -141,7 +165,7 @@ impl EligibleFiles {
         .map_err(|_| bad)?;
         Ok(Self {
             pins,
-            placement: Some(placement),
+            placement: Some((placement, root.label.clone())),
             chains: vec![chain],
         })
     }
@@ -194,6 +218,11 @@ impl EligibleFiles {
         self.placement.is_none()
     }
 
+    /// The placement folder the files are directly in.
+    pub(crate) fn placement_dir(&self) -> Option<&Path> {
+        self.placement.as_ref().map(|(_, label)| label.as_path())
+    }
+
     /// The chains a writable folder must not hold (`check_exact_overlap`).
     pub(crate) fn chains(&self) -> &[Vec<ObjectIdentity>] {
         &self.chains
@@ -210,9 +239,19 @@ impl EligibleFiles {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+
+    /// Runs `f` on a current-thread runtime, as the private manager does.
+    pub(crate) fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
     #[test]
     fn private_tmpfs_exact_generation() {
         let project = tempfile::tempdir_in("/dev/shm").unwrap();
@@ -240,7 +279,14 @@ mod tests {
             });
         }
         let admit = |receipt, authority, state: &File| {
-            EligibleFiles::admit(&root, receipt, &mounts, authority, state, &[])
+            block(EligibleFiles::admit(
+                &root,
+                receipt,
+                &mounts,
+                authority,
+                state,
+                &[],
+            ))
         };
         assert!(admit(None, MountAuthority::Project, &state).is_err());
         assert!(admit(Some(&receipt), MountAuthority::Scoped, &state).is_err());
@@ -257,5 +303,134 @@ mod tests {
         assert_eq!(slots[1].2.write_at(b"X", 0).unwrap(), 1);
         assert_eq!(std::fs::read(moved).unwrap(), b"Xld");
         assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+
+    /// Runs `name` alone in a fresh test process: it forks, or holds a lock
+    /// for seconds. True in that process.
+    fn alone(name: &str) -> bool {
+        const CASE: &str = "PRIVATE_PLACEMENT_CASE";
+        if std::env::var(CASE).as_deref() == Ok(name) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CASE, name)
+            .args([
+                "--exact",
+                &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    /// A placement with one writable file, the state on another device, and
+    /// an open description of the placement that holds its lock.
+    fn held_placement() -> (tempfile::TempDir, tempfile::TempDir, Vec<SealMount>, File) {
+        let project = tempfile::tempdir_in("/dev/shm").unwrap();
+        std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = project.path().join("b");
+        File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let mounts = vec![SealMount {
+            host_path: path.to_str().unwrap().into(),
+            guest_path: "/b".into(),
+            kind: SealMountKind::File,
+            read_only: false,
+        }];
+        let held = File::open(project.path()).unwrap();
+        // SAFETY: flock on a live descriptor.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        (project, tempfile::tempdir_in("/tmp").unwrap(), mounts, held)
+    }
+
+    async fn admit_held(
+        project: &tempfile::TempDir,
+        state: &tempfile::TempDir,
+        mounts: &[SealMount],
+    ) -> Result<EligibleFiles> {
+        EligibleFiles::admit(
+            &ProjectMountRoot::open(project.path()).unwrap(),
+            Some(&File::open(project.path()).unwrap()),
+            mounts,
+            MountAuthority::Project,
+            &File::open(state.path()).unwrap(),
+            &[],
+        )
+        .await
+    }
+
+    /// The fork window: a forked child keeps a copy of the lock's open
+    /// description for 300 ms, then exits. The admit waits and succeeds.
+    #[test]
+    fn a_lock_held_by_a_forked_child_is_waited_for() {
+        if !alone("a_lock_held_by_a_forked_child_is_waited_for") {
+            return;
+        }
+        let (project, state, mounts, held) = held_placement();
+        // Before the fork: the child holds the lock for 300 ms after it.
+        let start = std::time::Instant::now();
+        // SAFETY: one test thread; the child only sleeps and exits.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            unsafe {
+                libc::usleep(300_000);
+                libc::_exit(0);
+            }
+        }
+        assert!(child > 0);
+        drop(held);
+        let admitted = block(admit_held(&project, &state, &mounts));
+        let took = start.elapsed();
+        let mut status = 0;
+        // SAFETY: our own child.
+        unsafe { libc::waitpid(child, &mut status, 0) };
+        assert!(admitted.is_ok(), "{:?}", admitted.err());
+        assert!(took >= std::time::Duration::from_millis(300), "{took:?}");
+    }
+
+    /// A live run holds the lock: the same refusal, after about `LOCK_WAIT`.
+    /// The wait leaves the runtime's one thread free: a task beside it runs.
+    #[test]
+    fn a_held_lock_refuses_after_the_wait() {
+        if !alone("a_held_lock_refuses_after_the_wait") {
+            return;
+        }
+        let (project, state, mounts, held) = held_placement();
+        let start = std::time::Instant::now();
+        let (refused, ticks) = block(async {
+            tokio::join!(admit_held(&project, &state, &mounts), async {
+                let mut ticks = 0;
+                while start.elapsed() < std::time::Duration::from_millis(1500) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    ticks += 1;
+                }
+                ticks
+            })
+        });
+        let refused = refused.err();
+        let took = start.elapsed();
+        assert!(ticks >= 5, "{ticks} ticks beside the wait");
+        assert!(
+            matches!(refused, Some(MountError::IneligiblePlacement)),
+            "{refused:?}"
+        );
+        assert!(
+            took >= std::time::Duration::from_millis(1900)
+                && took <= std::time::Duration::from_secs(3),
+            "{took:?}"
+        );
+        drop(held);
     }
 }

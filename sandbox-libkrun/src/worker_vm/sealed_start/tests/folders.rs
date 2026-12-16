@@ -60,8 +60,42 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
     }
 }
 
+/// Runs the test `name` of this module alone in a fresh copy of this test
+/// binary, with the same environment. `true` in that copy.
+///
+/// The placement lock is a flock, held by its open file description. Every
+/// child that another test of this process forks gets a copy of the
+/// description, and the lock stays held until that child's exec. Under load
+/// that window outlived the drop.
+fn alone(name: &str) -> bool {
+    const CASE: &str = "PRIVATE_FOLDERS_CASE";
+    if std::env::var(CASE).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CASE, name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[tokio::test]
 async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
+    if !alone("manager_control_exact_pins_used_once_and_placement_lock_retained") {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let state = tempfile::Builder::new()
@@ -76,17 +110,20 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         Some(TOKEN.into()),
         vec![f.root.clone()],
     );
-    let admit = |m: &WorkerVms| {
+    let source = f.root.join("src");
+    let process = Process::new().0;
+    let admit = async |m: &WorkerVms| {
         let mounts = &req.seal.mounts;
         m.pin_grants(
             BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
-            &f.root.join("src"),
+            &source,
             !mounts.is_empty(),
-            &Process::new().0,
+            &process,
         )
+        .await
     };
     // Rev 3.4: with no placement, the host folder rules admit the file.
-    let (_, Pins::Exact(host)) = admit(&manager).unwrap() else {
+    let (_, Pins::Exact(host)) = admit(&manager).await.unwrap() else {
         panic!("expected host files")
     };
     assert!(host.is_host());
@@ -94,10 +131,10 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     let manager = manager
         .with_exact_project(File::open(&f.root).unwrap())
         .unwrap();
-    let (_, Pins::Exact(set)) = admit(&manager).unwrap() else {
+    let (_, Pins::Exact(set)) = admit(&manager).await.unwrap() else {
         panic!("expected eligible files")
     };
-    assert!(admit(&manager).is_err());
+    assert!(admit(&manager).await.is_err());
     let labels = [f.root.join("a")];
     let reservation = manager
         .reserve_sealed_generation(
@@ -120,16 +157,11 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         tree: None,
     };
     assert!(grants.drain().await);
-    assert!(admit(&manager).is_err());
+    assert!(admit(&manager).await.is_err());
     drop(grants);
     drop(reservation);
-    // The placement lock is a flock on its own open description. A child
-    // that a parallel test forks holds a copy of it until its exec.
-    let end = std::time::Instant::now() + LIMIT;
-    while admit(&manager).is_err() && std::time::Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(admit(&manager).is_ok());
+    // The drop releases the lock at once: no other test forks in this process.
+    assert!(admit(&manager).await.is_ok());
 }
 
 #[tokio::test]

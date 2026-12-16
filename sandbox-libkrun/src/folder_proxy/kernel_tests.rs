@@ -139,6 +139,21 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
         .open(top.join("suid"))
         .unwrap();
     assert_eq!(fs::metadata(rw.join("suid")).unwrap().mode() & 0o7000, 0);
+    // A set-ID chmod is EPERM and the host mode stays (rev 3.5). The view
+    // reports owner 0: as a non-root user the kernel refuses every chmod
+    // here first; as root the proxy answers, and a plain chmod works.
+    let host_mode = || fs::metadata(rw.join("suid")).unwrap().mode() & 0o7777;
+    let before = host_mode();
+    for set_id in [0o4755, 0o2755] {
+        let chmod = fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(set_id));
+        assert_eq!(errno(chmod), Some(libc::EPERM));
+        assert_eq!(host_mode(), before);
+    }
+    // SAFETY: a plain query of this process's ids.
+    if unsafe { libc::geteuid() } == 0 {
+        fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(host_mode(), 0o700);
+    }
 
     // Rename, mkdir, unlink, rmdir.
     fs::create_dir(top.join("d")).unwrap();
@@ -253,4 +268,114 @@ fn kernel_open_files_survive_the_workers_unlink_and_rename_over() {
     kernel.join().unwrap().unwrap();
     drop(manager);
     served.join().unwrap().unwrap();
+}
+
+/// The R7 lane layout (folder 0755, file 0600, both the host user's) under a
+/// mode-checking mount, as virtiofs does in the guest: the worker reads and
+/// creates only when the view reports it as the owner. With owner 0 a
+/// non-root worker is "other": EACCES. A chown to another id is EPERM.
+#[test]
+#[ignore]
+fn the_reported_owner_gets_the_owner_bits() {
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    assert_ne!(me.0, 0, "run as a non-root user");
+    for (owner, works) in [(me, true), ((0, 0), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
+        fs::create_dir(&rw).unwrap();
+        fs::create_dir(&mnt).unwrap();
+        open_to_all(&rw, 0o755);
+        fs::write(rw.join("x"), b"data").unwrap();
+        open_to_all(&rw.join("x"), 0o600);
+
+        let (view, manager, served) = proxy(&[(&rw, false)]);
+        let fs = TreeViewFs::new(view).unwrap().owned_by(owner.0, owner.1);
+        let options = "rw,nosuid,nodev,noexec,default_permissions";
+        let (mut mount, device) = FuseMount::new(&mnt, options);
+        let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+        let top = mnt.join("0");
+
+        let read = fs::read(top.join("x"));
+        let made = fs::write(top.join("new"), b"n");
+        if works {
+            assert_eq!(read.unwrap(), b"data");
+            made.unwrap();
+            assert_eq!(fs::read(rw.join("new")).unwrap(), b"n");
+            let meta = fs::metadata(top.join("x")).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), me);
+            // A chown to the reported owner changes nothing; another is EPERM.
+            std::os::unix::fs::chown(top.join("x"), Some(me.0), Some(me.1)).unwrap();
+            let other = std::os::unix::fs::chown(top.join("x"), Some(me.0 + 1), None);
+            assert_eq!(errno(other), Some(libc::EPERM));
+            assert_eq!(fs::metadata(rw.join("x")).unwrap().mode() & 0o7777, 0o600);
+        } else {
+            assert_eq!(errno(read), Some(libc::EACCES));
+            assert_eq!(errno(made), Some(libc::EACCES));
+            assert!(!rw.join("new").exists());
+        }
+
+        mount.unmount();
+        kernel.join().unwrap().unwrap();
+        drop(manager);
+        served.join().unwrap().unwrap();
+    }
+}
+
+/// Rev 3.6b: a read-only folder shows the host mode, write bits too, so a
+/// mode-checking kernel lets the owner's write reach the mount's or the
+/// proxy's EROFS (not EACCES). With the `ro` mount flag the kernel refuses
+/// first; on a `rw` mount the proxy does. A host file that is really 0444
+/// stays EACCES where the kernel checks the mode first.
+#[test]
+#[ignore]
+fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    let truncate = |p: &Path| {
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid C path.
+        if unsafe { libc::truncate(c.as_ptr(), 0) } == 0 {
+            None
+        } else {
+            Some(io::Error::last_os_error().raw_os_error().unwrap())
+        }
+    };
+    let write_open = |p: &Path| errno(OpenOptions::new().write(true).open(p));
+    for (options, locked) in [
+        ("ro,nosuid,nodev,noexec,default_permissions", libc::EROFS),
+        ("rw,nosuid,nodev,noexec,default_permissions", libc::EACCES),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ro, mnt) = (dir.path().join("ro"), dir.path().join("mnt"));
+        fs::create_dir(&ro).unwrap();
+        fs::create_dir(&mnt).unwrap();
+        open_to_all(&ro, 0o755);
+        fs::write(ro.join("f"), b"data").unwrap();
+        open_to_all(&ro.join("f"), 0o644);
+        fs::write(ro.join("g"), b"lock").unwrap();
+        open_to_all(&ro.join("g"), 0o444);
+
+        let (view, manager, served) = proxy(&[(&ro, true)]);
+        let fs = TreeViewFs::new(view).unwrap().owned_by(me.0, me.1);
+        let (mut mount, device) = FuseMount::new(&mnt, options);
+        let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+        let top = mnt.join("0");
+
+        let shown = fs::metadata(top.join("f")).unwrap().mode() & 0o7777;
+        assert_eq!(shown, 0o644, "{options}");
+        assert_eq!(fs::metadata(&top).unwrap().mode() & 0o7777, 0o755);
+        assert_eq!(fs::read(top.join("f")).unwrap(), b"data");
+        assert_eq!(truncate(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("g")), Some(locked), "{options}");
+        assert_eq!(fs::read(ro.join("f")).unwrap(), b"data");
+
+        mount.unmount();
+        kernel.join().unwrap().unwrap();
+        drop(manager);
+        served.join().unwrap().unwrap();
+    }
 }

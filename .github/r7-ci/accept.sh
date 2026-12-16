@@ -22,7 +22,7 @@ mount -t tmpfs -o "size=1g,nodev,nosuid,mode=0700,uid=$uid,gid=$gid" tmpfs /run/
 case $scenario in
  tree-ro|tree-rw|big-file|many-folders) folder=1 exact=0;;
  mixed) folder=1 exact=1;;
- exact-files|exact-ro|exact-rw|many-files) folder=0 exact=1;;
+ exact-files|exact-ro|exact-rw|many-files|jail-build) folder=0 exact=1;;
  *) exit 1;;
 esac
 if (( folder )); then

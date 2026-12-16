@@ -70,7 +70,7 @@ pub(crate) async fn install(
             "wrong sealed boot boundary",
         ));
     }
-    prerequisites()?;
+    // The VM checks its prerequisites after it holds its end proof.
     #[cfg(sealed_vmm_abi)]
     {
         linux::install(plan, grants, journal).await
@@ -78,6 +78,7 @@ pub(crate) async fn install(
     #[cfg(not(sealed_vmm_abi))]
     {
         let _ = (grants, journal);
+        prerequisites()?;
         Err(unsupported("sealed VMM unavailable on this platform"))
     }
 }

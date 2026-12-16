@@ -104,9 +104,16 @@ process starts.
   (`__folder-proxy`) serves every folder over one private stream and keeps
   nothing in memory: each operation opens the real path again beneath the
   pinned root, with no symlinks, mount crossings or magic links. Symlinks,
-  special files, inner mounts and any `.iii` entry are hidden. The worker
-  cannot create links, device files, FIFOs or `.iii` names; set-user-ID and
-  set-group-ID bits are cleared. A file with more than one hard link reads,
+  special files, inner mounts and any `.iii` entry are hidden. Every object
+  shows the worker as its owner (uid and gid 65534 in a VM, 0 in a jail),
+  never the host's owner, so the owner mode bits apply; a chown to another
+  id is EPERM, and the host owner never changes. A read-only folder shows
+  the host modes, and every write in it is EROFS. The worker
+  cannot create links, device files, FIFOs or `.iii` names; a new file or
+  folder never gets set-user-ID or set-group-ID bits, and a chmod that sets
+  one is EPERM. A writable folder grant lets the worker change the mode and
+  times of every object in it, its root included; set-ID additions and owner
+  changes are refused. A file with more than one hard link reads,
   but an open for write or an attribute change of it is EPERM. Writes are
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
@@ -543,6 +550,15 @@ Sealed folder grants:
   system type. On these, names have aliases (case, 8.3 short names, upcase
   tables) or the server controls names, inode numbers and link counts, so
   the hidden-name, reserved-identity and hard-link rules cannot hold.
+- Two grants on different devices count as disjoint. File systems that show
+  one object under two devices (NFS mounted twice with `nosharecache`, 9p,
+  stacked file systems such as ecryptfs or aufs) can therefore hide an
+  overlap; overlayfs, which does the same, is refused.
+- The adapter's write ledger holds at most 128 live sealed runs with a
+  writable grant (and 128 build writers), and its state directory at most
+  4096 entries (one per VM). One project token can reach either limit; the
+  sealed starts of other tokens on the same adapter are then refused until
+  those runs end or those VMs are destroyed.
 - The overlap check walks up from each pinned folder with `..`. A subfolder
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.

@@ -8,6 +8,7 @@ import secrets
 import socket
 import stat
 import struct
+import threading
 import time
 from contextlib import ExitStack
 
@@ -40,20 +41,24 @@ PEER_NAMES = frozenset(PEER_STEPS.values())
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail. The
 # rest run on both: host folders (tree-ro, tree-rw, big-file, many-folders),
 # FILES exact files (many-files), and folders with exact files (mixed).
+# jail-build: exact-ro, on an image the harness built in a jail first.
 BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': ('aarch64',),
              'tree-ro': BOTH, 'tree-rw': BOTH, 'big-file': BOTH, 'many-files': BOTH, 'many-folders': BOTH,
-             'mixed': BOTH}
+             'mixed': BOTH, 'jail-build': ('aarch64',)}
 # The scenarios with a private exact project (execute.py makes it).
-EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
+EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 # The scenarios with host folders below TREE (Trees builds them before the
 # harness starts). OUTSIDE is never granted; only tree-ro and tree-rw put
 # files there, and the harness gets R7_OUTSIDE only on those.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 OUTSIDE_LANES = ('tree-ro', 'tree-rw')
 TREE, OUTSIDE = '/srv/r7-tree', '/srv/r7-outside'  # accept.sh makes both, on one filesystem
-# Seconds from the harness's start to the verdict.
-LONG = ('big-file', 'many-files')
+# Seconds from the harness's start to the verdict. jail-build's harness
+# builds its image first.
+LONG = ('big-file', 'many-files', 'jail-build')
+# The cgroup leaf of a worker::build in a jail (the product's BuildLeaf).
+BUILD_LEAF = re.compile(r'iii-build-[0-9a-f]{32}\Z')
 # The fixed sizes of one run, equal to peer.c's. many-files: FILES exact
 # files, RW when i % RW_EVERY == 0; the host rewrites the RO files in
 # REREAD. many-folders: FOLDERS folders, RW when j % RW_FOLDER_EVERY == 0.
@@ -768,6 +773,43 @@ def trees_after(scenario, trees, label, seed, expected, step):
         require(view(host) == expected, 'host tree differs from the peer view')
 
 
+class BuildWatch:
+    """jail-build: between prepare and placement, a build leaf of the
+    delegated parent held processes, and none is left at placement. Evidence
+    that the harness ran a jail build, not proof against a hostile candidate:
+    the same-UID candidate can make and fill a leaf of that name, and the
+    check does not link the started image to the build. A leaf populated for
+    less than one poll fails the lane (safe)."""
+
+    def __init__(self, parent):
+        self.parent, self.seen, self.done = parent, False, threading.Event()
+        self.thread = threading.Thread(target=self.poll, daemon=True)
+        self.thread.start()
+
+    def builds(self):
+        return [name for name in os.listdir(self.parent) if BUILD_LEAF.fullmatch(name)]
+
+    def poll(self):
+        while not self.done.is_set():
+            for name in self.builds():
+                try:
+                    events = (self.parent / name / 'cgroup.events').read_text()
+                except OSError:
+                    continue  # Removed since the listing.
+                if 'populated 1' in events.splitlines():
+                    self.seen = True
+            self.done.wait(0.01)
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+
+    def confirm(self):
+        self.stop()
+        require(self.seen, 'no jail build before placement')
+        require(not self.builds(), 'jail build leaf left at placement')
+
+
 def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step=lambda _: None):
     # step() names the check in progress (a fixed key), for the failure summary only.
     exact = scenario in EXACT
@@ -810,9 +852,16 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             if not folders:
                 sibling = create_file(stack, files, 'sibling', guard_value)
         mark(71)  # Placement exchange.
+        build = None
+        if scenario == 'jail-build':
+            build = BuildWatch(leaf_parent)
+            stack.callback(build.stop)
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         require(receive(ctrl, until) == {'stage': 'placement'}, 'unexpected placement')
+        if build is not None:
+            step('build-leaf')
+            build.confirm()
         identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))
@@ -831,7 +880,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         mark(74)  # Scenario effects and negative controls.
         kept = []  # (fd, bytes) of the exact project, checked again after stop
         expected = None  # an RW folder's tree after the peer's changes
-        if scenario == 'exact-ro':
+        if scenario in ('exact-ro', 'jail-build'):
             # The peer reads B and is refused every write. The host then
             # replaces B by name and writes new bytes into the original B
             # through its own descriptor: the peer's second read must return
