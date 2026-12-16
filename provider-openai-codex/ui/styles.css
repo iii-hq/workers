@@ -18,7 +18,7 @@
   max-height: 360px;
   overflow: hidden;
   background: var(--color-surface, var(--color-panel));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='provider-openai-codex'] .oai-image-img {
@@ -102,7 +102,7 @@
 }
 
 [data-iii-ui='provider-openai-codex'] .oai-image-fn-op {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 
@@ -119,7 +119,7 @@
   color: var(--color-ink);
   background: var(--color-surface, var(--color-panel));
   border: 1px solid var(--color-edge, var(--color-rule));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-head {
@@ -161,7 +161,7 @@
   color: var(--color-ink);
   background: var(--color-panel-raised, var(--color-bg));
   border: 1px solid var(--color-edge, var(--color-rule));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-status,
@@ -173,7 +173,7 @@
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-status {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink-faint);
 }
 

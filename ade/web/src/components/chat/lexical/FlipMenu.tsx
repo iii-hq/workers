@@ -27,8 +27,14 @@ interface FlipMenuProps<T extends MenuOption> {
   anchorEl: HTMLElement
   /** The composer card: the menu takes its width and left edge. */
   frameEl?: HTMLElement | null
-  /** Uppercased section label, e.g. "commands" / "files". Omit for none. */
+  /** Uppercased section label, e.g. "files". Omit for none. */
   header?: string
+  /** A 14px title naming what the menu lists ("Skills"), above the rows. */
+  title?: ReactNode
+  /** Quiet text at the title's end (a count). */
+  titleMeta?: ReactNode
+  /** Row height: `sm` 28px one-line mono rows, `md` 32px for 14px text. */
+  rowSize?: 'sm' | 'md'
   /** A quiet status line under the rows ("searching files…"). */
   footer?: ReactNode
   options: T[]
@@ -55,10 +61,27 @@ export interface MenuSection {
 const GAP = 8
 const SAFE = 12
 
+/** Top of the composer's whole stack: the layers that sit above the card
+ * (the folder tray, the queued messages) belong to the input too, so the
+ * menu hangs above them instead of covering them. */
+function stackTop(frame: HTMLElement): number {
+  let top = frame.getBoundingClientRect().top
+  const shell = frame.closest('.composer-shell')
+  if (!shell) return top
+  top = Math.min(top, shell.getBoundingClientRect().top)
+  const queue = shell.previousElementSibling
+  if (queue?.classList.contains('composer-queue-layer'))
+    top = Math.min(top, queue.getBoundingClientRect().top)
+  return top
+}
+
 export function FlipMenu<T extends MenuOption>({
   anchorEl,
   frameEl,
   header,
+  title,
+  titleMeta,
+  rowSize = 'sm',
   footer,
   options,
   selectedIndex,
@@ -90,7 +113,7 @@ export function FlipMenu<T extends MenuOption>({
         const width = `${Math.round(frame.width)}px`
         if (menu.style.width !== width) menu.style.width = width
         const menuHeight = menu.offsetHeight
-        const above = frame.top - GAP - menuHeight
+        const above = stackTop(frameEl) - GAP - menuHeight
         const top = above >= SAFE ? above : frame.bottom + GAP
         const dx = Math.round(frame.left - anchorLeft)
         const dy = Math.round(top - anchorTop)
@@ -125,8 +148,20 @@ export function FlipMenu<T extends MenuOption>({
   return (
     <div
       ref={menuRef}
-      className="flex w-[300px] max-h-[min(50vh,352px)] flex-col overflow-hidden rounded-md bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
+      className="flex w-75 max-h-[min(50vh,352px)] flex-col overflow-hidden rounded-md bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
     >
+      {title ? (
+        <div className="flex shrink-0 items-baseline justify-between gap-3 px-3 pt-2.5 pb-1">
+          <span className="truncate font-inter text-sm font-medium text-foreground">
+            {title}
+          </span>
+          {titleMeta != null ? (
+            <span className="shrink-0 font-inter text-xs text-muted-foreground tabular-nums">
+              {titleMeta}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {header ? (
         <Eyebrow as="div" size="lg" className="shrink-0 bg-paper-2 px-3 py-1">
           {header}
@@ -170,8 +205,9 @@ export function FlipMenu<T extends MenuOption>({
                   selectOptionAndCleanUp(opt)
                 }}
                 className={cn(
-                  'mx-1 flex h-7 cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
-                  active ? 'bg-surface-selected' : 'hover:bg-surface-hover',
+                  'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
+                  rowSize === 'md' ? 'h-control-md' : 'h-7',
+                  active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
                 )}
               >
                 {renderOption(opt)}

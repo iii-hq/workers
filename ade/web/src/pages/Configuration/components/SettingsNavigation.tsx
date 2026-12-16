@@ -6,7 +6,7 @@ import {
   SearchX,
   Settings2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useDeferredValue,
@@ -18,7 +18,9 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
+import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
 import {
@@ -175,23 +177,17 @@ export function SettingsNavigation({
     <aside
       className={cn(
         'flex min-h-0 flex-col bg-sidebar',
-        narrow
-          ? 'min-w-0 flex-1'
-          : 'w-[250px] shrink-0 border-r border-border ',
+        narrow ? 'min-w-0 flex-1' : 'w-62.5 shrink-0 border-r border-border ',
       )}
       aria-label="Settings navigation"
     >
       <div className="shrink-0 px-3 pt-3">
         {onClose ? (
           <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-md px-2 text-[15px] text-muted-foreground transition-colors duration-150 ease-out outline-none hover:bg-surface-hover/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11"
-            >
+            <Button variant="quiet" onClick={onClose} className="max-w-full">
               <ArrowLeft className="size-4 shrink-0" aria-hidden />
               Back
-            </button>
+            </Button>
           </div>
         ) : (
           <h1 className="px-2 text-sm font-medium leading-8 text-foreground">
@@ -223,7 +219,7 @@ export function SettingsNavigation({
             aria-keyshortcuts="/"
             autoComplete="off"
             spellCheck={false}
-            className="h-9 rounded-md border-border bg-card pl-8 pr-8 text-[15px] shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
+            className="h-9 rounded-md border-border bg-card pl-8 pr-8 text-sm shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
                 // Clear first; a second Escape closes settings.
@@ -247,18 +243,19 @@ export function SettingsNavigation({
             }}
           />
           {query ? (
-            <button
-              type="button"
-              aria-label="Clear settings search"
+            <IconButton
+              label="Clear settings search"
+              tooltip={false}
+              size="xs"
               onClick={clear}
-              className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="absolute right-1 top-1/2 -translate-y-1/2"
             >
               <span
                 className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
                 aria-hidden="true"
               />
               <X className="size-4" aria-hidden />
-            </button>
+            </IconButton>
           ) : (
             <kbd
               className="pointer-events-none absolute right-2 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-xs text-ink-ghost pointer-coarse:hidden"
@@ -492,17 +489,16 @@ function NavItem({
 }: NavItemProps) {
   return (
     <li>
-      <button
-        type="button"
+      <Pressable
         onClick={onClick}
         title={title}
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
-        className={cn(ROW_BASE, 'h-9 text-[15px] pointer-coarse:h-11')}
+        className={cn(ROW_BASE, 'h-9 text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
-      </button>
+      </Pressable>
     </li>
   )
 }
@@ -573,8 +569,8 @@ function ResultRow({
         ROW_BASE,
         'cursor-default',
         field
-          ? 'h-8 pl-[34px] text-sm pointer-coarse:h-10'
-          : 'h-9 text-[15px] pointer-coarse:h-11',
+          ? 'h-8 pl-8.5 text-sm pointer-coarse:h-10'
+          : 'h-9 text-sm pointer-coarse:h-11',
         active &&
           !selected &&
           'bg-sidebar-accent/60 text-sidebar-accent-foreground',
@@ -633,22 +629,21 @@ function SearchEmptyState({
       className="flex flex-col items-center px-3 pt-8 pb-4 text-center"
       role="status"
     >
-      <div className="mb-4 flex size-11 items-center justify-center rounded-xl border border-border bg-card shadow-xs">
+      <div className="mb-4 flex size-11 items-center justify-center rounded-lg border border-border bg-card shadow-xs">
         <SearchX className="size-5 text-muted-foreground" aria-hidden />
       </div>
-      <p className="max-w-full text-[15px] font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+      <p className="max-w-full text-sm font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
         No results for “{query}”
       </p>
       {suggestion ? (
         <p className="mt-1.5 text-sm leading-5 text-muted-foreground">
           Did you mean{' '}
-          <button
-            type="button"
+          <Pressable
             onClick={() => onSuggest(suggestion)}
-            className="rounded-sm font-medium text-foreground underline decoration-ink-ghost underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="rounded-sm font-medium text-foreground underline decoration-ink-ghost underline-offset-2 hover:decoration-foreground"
           >
             {suggestion}
-          </button>
+          </Pressable>
           ?
         </p>
       ) : (

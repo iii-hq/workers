@@ -22,6 +22,39 @@ pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
         .all(|(key, value)| have.and_then(|m| m.get(key)) == Some(value))
 }
 
+/// Which sessions `session::list` and `session::search` keep by archive
+/// state: `exclude` leaves out every session that counts as archived, `only`
+/// keeps only those, `any` (the default) keeps every session. A session
+/// counts as archived when it or an ancestor (followed through
+/// `metadata.parent_session_id`, else `metadata.side_chat_of`) has
+/// `metadata.archived_at`, so a sub-agent or a side chat of an archived
+/// conversation is archived with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// The disk space a conversation takes: its session and every session that
+/// has it as an ancestor (sub-agents, side chats), which is what deleting
+/// the conversation's tree frees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSize {
+    /// `transcript_bytes + attachment_bytes`.
+    pub bytes: u64,
+    /// The length of each session log of the tree as stored, superseded
+    /// records included.
+    pub transcript_bytes: u64,
+    /// The size on disk of every attachment file of the tree (data and
+    /// sidecar).
+    pub attachment_bytes: u64,
+    /// Sessions in the tree, the conversation itself included.
+    pub sessions: u64,
+}
+
 /// Message role discriminator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

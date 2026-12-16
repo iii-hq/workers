@@ -5,15 +5,18 @@ import {
   CircleDot,
   CirclePause,
   LoaderCircle,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import {
   type Checklist,
   type ChecklistGroup,
   type ChecklistItem,
+  type ChecklistState,
   checklistProgress,
+  checklistShown,
 } from './checklist'
 
 // viewport: phone chrome — the one sm utility here is the 48px phone touch
@@ -114,6 +117,31 @@ export function ChecklistGroups({
 }
 
 /**
+ * What a screen reader hears as the list moves: the strip is not announced
+ * by itself, and it leaves the page once the list is done.
+ */
+export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
+  const { list, finished } = lists
+  const open = checklistShown(list)
+  const newest = finished[0]?.finishedAt ?? 0
+  // The newest finished list while a step was open: a newer one, once no step is, is this list done. A cleared list adds none, and a read that lost the finished ones holds none newer.
+  const [whileOpen, setWhileOpen] = useState<number | null>(null)
+  if (open && whileOpen !== newest) setWhileOpen(newest)
+  let text = ''
+  if (open) {
+    const { total, completed, current } = checklistProgress(list)
+    text = `Checklist: ${completed} of ${total} completed${current ? `. ${current.label}` : ''}`
+  } else if (whileOpen !== null && newest > whileOpen) {
+    text = 'Checklist completed'
+  }
+  return (
+    <span role="status" className="sr-only">
+      {text}
+    </span>
+  )
+}
+
+/**
  * The agent's execution list (`harness::todo`) while a step is open, pinned
  * above the composer: a one-line header with where the work stands, the
  * whole list on demand.
@@ -137,12 +165,11 @@ export function ChecklistDock({
       aria-label="checklist"
       className={cn('mb-1 rounded-xl bg-surface', className)}
     >
-      <button
-        type="button"
+      <Pressable
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((o) => !o)}
-        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset max-sm:min-h-12"
+        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:ring-inset max-sm:min-h-12"
       >
         {running ? (
           <LoaderCircle
@@ -169,7 +196,7 @@ export function ChecklistDock({
             open && 'rotate-180',
           )}
         />
-      </button>
+      </Pressable>
       {/* Mounted while closed too, so `aria-controls` always names it. */}
       <div
         id={bodyId}

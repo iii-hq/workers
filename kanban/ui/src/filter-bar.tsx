@@ -1,4 +1,7 @@
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ShadcnBadge,
   ShadcnButton,
   ShadcnDialog,
@@ -20,9 +23,6 @@ import {
   ShadcnTabs,
   ShadcnTabsList,
   ShadcnTabsTrigger,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
 import {
@@ -30,22 +30,22 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ListFilter,
-  SlidersHorizontal,
   Clock,
   Columns3,
-  FolderOpen,
+  Folder,
   Layers,
-  ListTree,
+  ListFilter,
   List as ListIcon,
+  ListTree,
   type LucideIcon,
   Milestone,
   Search,
   SignalHigh,
+  SlidersHorizontal,
   Tag,
-  User,
+  UserRound,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactElement, type ReactNode, useId, useRef, useState } from 'react'
 import { coerceGroup, GROUPS, type GroupBy } from './board-state'
 import {
@@ -61,7 +61,7 @@ import {
   type UpdatedWindow,
 } from './filters'
 import { type AgentProfile, type ProjectView, priorityLabel, type ReleaseView, type TicketSummary } from './shared'
-import { AssigneeAvatar } from './ui/avatar'
+
 import { Field } from './ui/feedback'
 import { PriorityIcon } from './ui/glyphs'
 import { SearchPicker } from './ui/search-picker'
@@ -172,7 +172,7 @@ export function FilterBar({
   const projectNames = new Map(projects.map((project) => [project.id, project.name]))
   const projectLead = (color: ProjectView['color']) => (
     <span aria-hidden="true" className="kb-project-dot" data-tone={color ?? undefined}>
-      <FolderOpen size={16} />
+      <Folder size={16} />
     </span>
   )
   const projectOpts = selectedFirst(
@@ -217,7 +217,8 @@ export function FilterBar({
     (opt) => releasedIds.has(opt.value) && !filters.releases.includes(opt.value),
   )
   if (firstReleased >= 0) {
-    for (let i = firstReleased; i < releaseOpts.length; i += 1) releaseOpts[i] = { ...releaseOpts[i], group: 'Released' }
+    for (let i = firstReleased; i < releaseOpts.length; i += 1)
+      releaseOpts[i] = { ...releaseOpts[i], group: 'Released' }
   }
 
   const labelCounts = counts('labels')
@@ -242,20 +243,18 @@ export function FilterBar({
     ...new Set(tickets.flatMap((t) => (t.assignee && !agentNames.has(t.assignee) ? [t.assignee] : []))),
   ].sort()
   const assigneeOpts: Opt[] = [
-    { value: '', label: 'Unassigned', count: assigneeCounts[''] ?? 0, lead: <AssigneeAvatar agents={agents} id={null} /> },
+    { value: '', label: 'Unassigned', count: assigneeCounts[''] ?? 0 },
     ...[...agents]
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((agent) => ({
         value: agent.id,
         label: agent.name,
         count: assigneeCounts[agent.id] ?? 0,
-        lead: <AssigneeAvatar agents={agents} id={agent.id} />,
       })),
     ...strayAssignees.map((id) => ({
       value: id,
       label: humanize(id),
       count: assigneeCounts[id] ?? 0,
-      lead: <AssigneeAvatar agents={agents} id={id} />,
     })),
   ].sort(
     // Stable: ties keep Unassigned first, then names A–Z.
@@ -293,7 +292,7 @@ export function FilterBar({
       id: 'projects',
       name: 'Project',
       heading: 'Filter by project',
-      Icon: FolderOpen,
+      Icon: Folder,
       value: summary(filters.projects, (id) =>
         id === '' ? 'No project' : (projectNames.get(id) ?? 'Unknown project'),
       ),
@@ -328,7 +327,10 @@ export function FilterBar({
       head: (
         <div className="kb-facet__mode">
           <span>Ticket has</span>
-          <ShadcnTabs onValueChange={(labelMode) => set({ labelMode: labelMode === 'all' ? 'all' : 'any' })} value={filters.labelMode}>
+          <ShadcnTabs
+            onValueChange={(labelMode) => set({ labelMode: labelMode === 'all' ? 'all' : 'any' })}
+            value={filters.labelMode}
+          >
             <ShadcnTabsList aria-label="Label match">
               <ShadcnTabsTrigger value="any">any of these</ShadcnTabsTrigger>
               <ShadcnTabsTrigger value="all">all of these</ShadcnTabsTrigger>
@@ -344,7 +346,7 @@ export function FilterBar({
       id: 'assignees',
       name: 'Assignee',
       heading: 'Filter by assignee',
-      Icon: User,
+      Icon: UserRound,
       value: summary(filters.assignees, (id) => (id === '' ? 'Unassigned' : (agentNames.get(id) ?? humanize(id)))),
       opts: assigneeOpts,
       selected: filters.assignees,
@@ -388,14 +390,26 @@ export function FilterBar({
           {active.map((facet) => (
             <ActiveChip f={facet} key={facet.id} />
           ))}
-          <ShadcnButton className="kb-tool kb-tool--quiet" onClick={() => onChange(EMPTY_FILTERS)} size="sm" type="button" variant="ghost">
+          <ShadcnButton
+            className="kb-tool kb-tool--quiet"
+            onClick={() => onChange(EMPTY_FILTERS)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
             Clear
           </ShadcnButton>
         </div>
       ) : null}
       <div className="kb-controls__tools">
         {ctx.lastVisit && filters.updated !== 'visit' && changed > 0 ? (
-          <ShadcnButton className="kb-controls__changed" onClick={() => set({ updated: 'visit' })} size="sm" type="button" variant="ghost">
+          <ShadcnButton
+            className="kb-controls__changed"
+            onClick={() => set({ updated: 'visit' })}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
             <span aria-hidden="true" className="kb-card__changed-dot" />
             {changed} new
           </ShadcnButton>
@@ -481,7 +495,14 @@ function FilterMenu({ facets, active }: { facets: Facet[]; active: number }) {
     <Popover onOpenChange={change} open={open}>
       <PopoverTrigger
         render={
-          <ShadcnButton aria-label="Filter" className="kb-tool" data-active={active > 0 ? 'true' : undefined} size="sm" type="button" variant="ghost" />
+          <ShadcnButton
+            aria-label="Filter"
+            className="kb-tool"
+            data-active={active > 0 ? 'true' : undefined}
+            size="sm"
+            type="button"
+            variant="ghost"
+          />
         }
       >
         <ListFilter size={16} />
@@ -509,7 +530,9 @@ function FilterMenu({ facets, active }: { facets: Facet[]; active: number }) {
         <div className="kb-picker__list" ref={list} role="listbox">
           {facet ? (
             facet.opts.filter(matches).length === 0 ? (
-              <p className="kb-picker__empty">{q ? `Nothing matches “${query.trim()}”.` : (facet.empty ?? 'Nothing to filter by yet.')}</p>
+              <p className="kb-picker__empty">
+                {q ? `Nothing matches “${query.trim()}”.` : (facet.empty ?? 'Nothing to filter by yet.')}
+              </p>
             ) : (
               facet.opts.filter(matches).map((opt) => optionRow(facet, opt))
             )
@@ -517,7 +540,13 @@ function FilterMenu({ facets, active }: { facets: Facet[]; active: number }) {
             facets.flatMap((f) => f.opts.filter(matches).map((opt) => optionRow(f, opt, true))).slice(0, 60)
           ) : (
             facets.map((f) => (
-              <button className="kb-picker__row" data-picker-row="" key={f.id} onClick={() => enter(f.id)} type="button">
+              <button
+                className="kb-picker__row"
+                data-picker-row=""
+                key={f.id}
+                onClick={() => enter(f.id)}
+                type="button"
+              >
                 <f.Icon className="kb-filter-menu__icon" size={16} />
                 <span className="kb-picker__label">{f.name}</span>
                 {f.value ? <span className="kb-picker__description">{f.value}</span> : null}
@@ -550,8 +579,20 @@ function ActiveChip({ f }: { f: Facet }) {
         {f.name}
       </span>
       <span className="kb-chip__op">{op}</span>
-      <FacetPicker f={f} trigger={<ShadcnButton className="kb-chip__value" size="xs" type="button" variant="ghost">{f.value}</ShadcnButton>} />
-      <button aria-label={`Remove ${f.name.toLowerCase()} filter`} className="kb-chip__remove" onClick={f.clear} type="button">
+      <FacetPicker
+        f={f}
+        trigger={
+          <ShadcnButton className="kb-chip__value" size="xs" type="button" variant="ghost">
+            {f.value}
+          </ShadcnButton>
+        }
+      />
+      <button
+        aria-label={`Remove ${f.name.toLowerCase()} filter`}
+        className="kb-chip__remove"
+        onClick={f.clear}
+        type="button"
+      >
         <X size={16} />
       </button>
     </span>
@@ -564,7 +605,6 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
     <div className="kb-search">
       <Search aria-hidden="true" size={16} />
       <ShadcnInput
-     
         aria-label="Search tickets by key or title"
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
@@ -588,10 +628,20 @@ function SearchBox({ value, onChange }: { value: string; onChange: (q: string) =
 /** A facet's trigger and picker: name, the chosen value as a badge, and a searchable checklist with counts. */
 function FacetPicker({ f, trigger: custom }: { f: Facet; trigger?: ReactElement }) {
   const trigger = custom ?? (
-    <ShadcnButton className="kb-facet" data-active={f.value ? 'true' : undefined} size="sm" type="button" variant="outline">
+    <ShadcnButton
+      className="kb-facet"
+      data-active={f.value ? 'true' : undefined}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
       <f.Icon size={16} />
       {f.name}
-      {f.value ? <ShadcnBadge className="kb-facet__value" variant="secondary">{f.value}</ShadcnBadge> : null}
+      {f.value ? (
+        <ShadcnBadge className="kb-facet__value" variant="secondary">
+          {f.value}
+        </ShadcnBadge>
+      ) : null}
       <ChevronDown className="kb-facet__chevron" size={16} />
     </ShadcnButton>
   )
@@ -635,7 +685,7 @@ function FacetPicker({ f, trigger: custom }: { f: Facet; trigger?: ReactElement 
 
 /** The glyph each grouping wears elsewhere: release milestone, project folder, parent tree. */
 function GroupIcon({ id }: { id: GroupBy }) {
-  const Icon = id === 'release' ? Milestone : id === 'project' ? FolderOpen : id === 'parent' ? ListTree : Columns3
+  const Icon = id === 'release' ? Milestone : id === 'project' ? Folder : id === 'parent' ? ListTree : Columns3
   return <Icon className="kb-menu__icon" size={16} />
 }
 
@@ -645,7 +695,16 @@ function DisplayMenu({ value, onChange, showEmpty, onShowEmptyChange }: GroupCon
   return (
     <ShadcnDropdownMenu>
       <ShadcnDropdownMenuTrigger
-        render={<ShadcnButton aria-label="Display" className="kb-tool" data-active={grouped ? 'true' : undefined} size="sm" type="button" variant="ghost" />}
+        render={
+          <ShadcnButton
+            aria-label="Display"
+            className="kb-tool"
+            data-active={grouped ? 'true' : undefined}
+            size="sm"
+            type="button"
+            variant="ghost"
+          />
+        }
       >
         <SlidersHorizontal size={16} />
         <span className="kb-tool__text">Display</span>
@@ -715,7 +774,13 @@ function SaveViewForm({ onCancel, onSave }: { onCancel: () => void; onSave: (nam
         <ShadcnDialogDescription>Saved in this browser only.</ShadcnDialogDescription>
       </ShadcnDialogHeader>
       <Field htmlFor={id} label="View name">
-        <ShadcnInput autoFocus id={id} onChange={(event) => setName(event.target.value)} placeholder="Bugs to triage" value={name} />
+        <ShadcnInput
+          autoFocus
+          id={id}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="Bugs to triage"
+          value={name}
+        />
       </Field>
       <ShadcnDialogFooter>
         <ShadcnButton onClick={onCancel} type="button" variant="outline">
@@ -771,9 +836,19 @@ export function ViewTabs({ views, activeId, edited, counts, onSelect }: ViewTabs
 }
 
 /** Board / List, as two icon tabs. */
-export function LayoutToggle({ layout, onChange }: { layout: 'board' | 'list'; onChange: (layout: 'board' | 'list') => void }) {
+export function LayoutToggle({
+  layout,
+  onChange,
+}: {
+  layout: 'board' | 'list'
+  onChange: (layout: 'board' | 'list') => void
+}) {
   return (
-    <ShadcnTabs className="kb-layout" onValueChange={(next) => onChange(next === 'list' ? 'list' : 'board')} value={layout}>
+    <ShadcnTabs
+      className="kb-layout"
+      onValueChange={(next) => onChange(next === 'list' ? 'list' : 'board')}
+      value={layout}
+    >
       <ShadcnTabsList aria-label="Layout">
         <ShadcnTabsTrigger aria-label="Show as columns" title="Show as columns" value="board">
           <Columns3 size={16} />

@@ -152,6 +152,10 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
+  # Archiving takes a conversation out of the person's lists: their choice,
+  # never an agent's. session::sizes is a read and follows session::list.
+  - '!session::archive'
+  - '!session::unarchive'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
@@ -303,9 +307,17 @@ rules:
   - '!harness::autocompact::models'
   - '!harness::autocompact::log'
   # A workflow run's shared budget ledger (MOT-6023): the workflow worker
-  # reads and deletes it; agents never do, whatever run it belongs to.
+  # reads, raises and deletes it; agents never do, whatever run it belongs to.
   - '!harness::budget::get'
+  - '!harness::budget::raise'
   - '!harness::budget::delete'
+  # `workflow::objective::raise` lifts a limit a person set on an objective's
+  # budget (MOT-6192), so an agent's call must wait for that person. These
+  # rules can only allow or deny, and a call no rule matches is held: no rule
+  # here, nor a glob such as `workflow::*`, may match it
+  # (workflow/src/functions/objective.rs pins this). `full` mode allows any
+  # call the gate's `never` and `always_ask` lists leave out; to hold it there
+  # too, list it in `always_ask`.
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is
@@ -376,8 +388,8 @@ rules:
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
   # human gestures (the console drives them as user-initiated SDK calls,
-  # which bypass this gate); screencast::*/frame exist only to feed the
-  # console viewport. The agent-facing surface (sessions, navigate, snapshot,
+  # which bypass this gate); screencast::*/stream::*/frame exist only to
+  # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
   # act, evaluate, console/network reads, dom/styles, history, screenshot)
   # stays at the needs_approval default.
   - '!browser::pick::start'
@@ -387,6 +399,10 @@ rules:
   - '!browser::screencast::start'
   - '!browser::screencast::stop'
   - '!browser::frame'
+  - '!browser::stream::start'
+  - '!browser::stream::answer'
+  - '!browser::stream::renew'
+  - '!browser::stream::stop'
   - '!browser::on-config-change'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
@@ -697,6 +713,7 @@ rules:
   - fp::uniq
   - fp::uniqBy
   - fp::differenceBy
+  - fp::coverage
   - fp::size
   - fp::compact
   - fp::nth

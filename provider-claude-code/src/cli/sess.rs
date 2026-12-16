@@ -28,6 +28,26 @@ pub struct Launch {
     /// daemon does not know it: it starts there with every flag again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
+    /// Whether it was started with `--dangerously-skip-permissions`
+    /// (`skip.rs`), from the turn or from `harness.claude_args`. None: it
+    /// started before the setting, with the flags `harness.claude_args` gave
+    /// it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_permissions: Option<bool>,
+    /// For one started before the setting (`skip_permissions` None):
+    /// whether its transcript said it runs in `bypassPermissions` (the last
+    /// mode it names, `skip::last_permission_mode`) when the worker read it,
+    /// once. None: not read yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_seen: Option<bool>,
+    /// A conversation rule that set a permission mode (accept edits) was
+    /// removed, and the session stopped to drop it. Claude Code would
+    /// resume it in the mode it last ran in (its daemon's saved flags, else
+    /// its transcript), so the next start has the daemon forget it and
+    /// passes the mode the remaining rules give (`rules.rs`
+    /// `restart_mode`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_reset: bool,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -35,6 +55,9 @@ pub struct Launch {
 pub struct Want {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
+    /// that does not resolve the setting.
+    pub skip_permissions: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -326,6 +349,9 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
+    /// A restart the turns want waits for Claude Code to be idle, and the
+    /// Chat was told so (once, until it happens).
+    pub restart_held_told: bool,
 }
 
 impl Sess {
@@ -389,6 +415,7 @@ impl Sess {
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
+            restart_held_told: false,
             term_card: None,
             term_missed: 0,
             dialog_since: None,

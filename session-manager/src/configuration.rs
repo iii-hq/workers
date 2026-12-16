@@ -158,9 +158,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Session Manager",
-        "description": "Durable conversation store settings: the storage adapter (fs / bridge) \
-                        and its config, plus the default and maximum page sizes for \
-                        session::list / session::messages.",
+        "description": "Where chats are stored.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

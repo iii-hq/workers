@@ -5,7 +5,8 @@
 //! more permission than the person's own conversations:
 //!
 //! - Claude Code never starts it in `bypassPermissions`: the flags that skip
-//!   permission questions are dropped from `harness.claude_args`, a
+//!   permission questions are dropped from `harness.claude_args`, the Chat's
+//!   skip setting never adds one (`skip.rs`, whatever the turn says), a
 //!   `bypassPermissions` mode (in those arguments or a settings file's
 //!   `defaultMode`) becomes `default`, and its settings file sets
 //!   `permissions.disableBypassPermissionsMode`, so it cannot switch there
@@ -13,7 +14,10 @@
 //! - Its permission questions are Chat cards (hooks or terminal cards), as
 //!   in the person's own conversations, and only the person answers them:
 //!   a turn is never typed as the answer to an open card, and a turn for a
-//!   conversation Claude Code already runs undelegated is refused.
+//!   conversation Claude Code already runs undelegated is refused. The turn
+//!   that asked keeps running while its card waits (`cards.rs`), so the
+//!   agent hears of its sub-agent only once Claude Code ends its work, and
+//!   the agent's messages wait in the harness's queue meanwhile.
 //! - What is typed into its terminal is a message: never one that starts
 //!   with a character Claude Code reads as a command (`!` runs a shell
 //!   command with no permission question), nor a control character, which
@@ -233,16 +237,29 @@ impl Worker {
     }
 
     /// The settings file and `harness.claude_args` a conversation's Claude
-    /// Code starts with, on `target` in `cwd`.
-    pub fn permission_flags(&self, id: &str, target: &Config, cwd: &Path) -> Vec<String> {
+    /// Code starts with, on `target` in `cwd`; with `skip` (the turn asks
+    /// for it, `skip.rs`), `--dangerously-skip-permissions` after them,
+    /// unless `claude_args` hold it already. A delegated conversation never
+    /// gets it (D5).
+    pub fn permission_flags(
+        &self,
+        id: &str,
+        target: &Config,
+        cwd: &Path,
+        skip: bool,
+    ) -> Vec<String> {
         if self.with(id, |s| s.delegated) != Some(true) {
-            return vec![
+            let mut flags: Vec<String> = vec![
                 "--settings".to_string(),
                 self.config.settings_file().to_string_lossy().into_owned(),
             ]
             .into_iter()
             .chain(self.config.claude_args.iter().cloned())
             .collect();
+            if skip && !crate::cli::skip::in_args(&self.config.claude_args) {
+                flags.push(crate::cli::skip::FLAG.to_string());
+            }
+            return flags;
         }
         let mode = settings_mode(target, cwd);
         vec![
@@ -441,11 +458,12 @@ mod tests {
         );
         conversation(&w, "c1");
         let target = w.config.clone();
-        let person = w.permission_flags("c1", &target, Path::new("/w"));
+        let person = w.permission_flags("c1", &target, Path::new("/w"), false);
         assert_eq!(person[1], w.config.settings_file().to_string_lossy());
         assert!(person.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert_eq!(w.delegated_turn("c1", &turn(Some("s_parent"))), Ok(true));
-        let delegated = w.permission_flags("c1", &target, Path::new("/w"));
+        // Whatever the turn says (D5).
+        let delegated = w.permission_flags("c1", &target, Path::new("/w"), true);
         assert_eq!(
             delegated,
             vec![
@@ -458,6 +476,54 @@ mod tests {
                 "--permission-mode".into(),
                 "default".into(),
             ]
+        );
+    }
+
+    // Prevents: the Chat's skip setting not reaching Claude Code, the flag
+    // twice when `harness.claude_args` hold it, or a claude_args flag lost
+    // when the setting is off (D6).
+    #[tokio::test]
+    async fn the_skip_flag_follows_the_settings_file_and_claude_args_once() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = |w: &Worker| w.config.settings_file().to_string_lossy().into_owned();
+        let w = worker_with_args(root.path(), &["--verbose"]);
+        conversation(&w, "c1");
+        let target = w.config.clone();
+        assert_eq!(
+            w.permission_flags("c1", &target, Path::new("/w"), true),
+            strings(&[
+                "--settings",
+                &settings(&w),
+                "--verbose",
+                "--dangerously-skip-permissions"
+            ])
+        );
+        assert_eq!(
+            w.permission_flags("c1", &target, Path::new("/w"), false),
+            strings(&["--settings", &settings(&w), "--verbose"])
+        );
+        let w = worker_with_args(
+            root.path(),
+            &["--dangerously-skip-permissions", "--verbose"],
+        );
+        conversation(&w, "c1");
+        for skip in [true, false] {
+            assert_eq!(
+                w.permission_flags("c1", &target, Path::new("/w"), skip),
+                strings(&[
+                    "--settings",
+                    &settings(&w),
+                    "--dangerously-skip-permissions",
+                    "--verbose"
+                ])
+            );
+        }
+        // An agent's sub-agent: never, from the turn or from claude_args.
+        assert_eq!(w.delegated_turn("c1", &turn(Some("s_parent"))), Ok(true));
+        let delegated = w.permission_flags("c1", &target, Path::new("/w"), true);
+        assert!(
+            !delegated.iter().any(|a| a.contains("dangerously")),
+            "{delegated:?}"
         );
     }
 

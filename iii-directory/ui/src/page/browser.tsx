@@ -38,14 +38,14 @@ import {
   ShadcnTabsList,
   ShadcnTabsTrigger,
   ShadcnTextarea,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState, useSplitDrag } from '@iii-dev/console-ui/hooks'
-import { ArrowLeft, Check, Copy, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Plus, Trash2 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { draftAction, parseStoredDraft, type StoredDraft } from './draft-storage'
@@ -268,10 +268,10 @@ function useOnChange(host: Host, functionId: string, onEvent: () => void) {
 /** A shadcn tooltip around a trigger element. */
 function Hint({ label, children }: { label: ReactNode; children: React.ReactElement }) {
   return (
-    <ShadcnTooltip>
-      <ShadcnTooltipTrigger render={children} />
-      <ShadcnTooltipContent>{label}</ShadcnTooltipContent>
-    </ShadcnTooltip>
+    <Tooltip>
+      <TooltipTrigger render={children} />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }
 

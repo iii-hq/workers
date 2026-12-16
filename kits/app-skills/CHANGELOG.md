@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.3
+
+- **`iii base`**: `iii` always runs a sub-agent (`harness::spawn` without `harness`), although
+  `harness::harnesses::list` reports `delegation: false` for it: the flag is only about external harnesses. The old
+  sentence let an agent with no external harness read the flag as "cannot spawn" and do the whole job alone.
+
+## 0.2.2
+
+- **`iii base`**: "A tool the user names" delegates first. A ready external harness (Claude Code and the like) runs
+  with the person's own tools, integrations and signed-in accounts, which the agent cannot see, so it gets the whole
+  job: reach the tool with its own means, ask the person to sign in when needed, do the work there and check it, or
+  stop and report what it tried without making a substitute. The agent opens no browser, installs nothing and asks
+  nothing before that child has tried; its own search and browser session are the path only without such a
+  harness. In 0.2.1 the agent, with the tool out of its own reach, tried its own browser and asked the person to
+  install one while a ready Claude Code child was never tried. The profile test now reads the section without its
+  line breaks.
+
+## 0.2.1
+
+- **`iii base`**: a tool, product or service the user names for the work (a design app, a platform, a provider) is
+  part of the deliverable. A new section, "A tool the user names", has the agent look for real access first (a
+  function or installable worker, a ready harness that checks and reports, a web app driven in an interactive
+  browser session with the person signing in) and, when no path works or one needs the person, ask with
+  `harness::ask` before doing anything else. 0.2.0's plan B ("if it is not reachable, say so and do Y") let the
+  agent decide alone that a named tool was out of reach after one empty function search, build a substitute, record
+  the swap as an assumption and tell the child it had no access nobody had tested. The plan B no longer replaces a
+  named tool unless the user chose it, the swap is never a recorded assumption, and it joins the refusals.
+
 ## 0.2.0
 
 - **`iii base`** (`agents/iii-base.md`), the kit's first agent profile. It coordinates work across agent harnesses

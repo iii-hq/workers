@@ -6,6 +6,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { useEffect, useRef } from 'react'
+import type { RegistryPage, RegistryInfo } from './registry'
 import type { ApplyProgress, KitInfo, KitPlanResponse, KitsChange, KitsListing, Plan, PlanContents } from './types'
 
 export const KITS_ON_CHANGE = 'directory::kits::on-change'
@@ -24,6 +25,10 @@ export function kitsApi(host: Host) {
   const call = <T>(fn: string, payload: Record<string, unknown> = {}, timeoutMs?: number) =>
     host.iii.call<T>(fn, payload, timeoutMs ? { timeoutMs } : undefined)
   return {
+    search: (search: string, cursor?: string) =>
+      call<RegistryPage>('directory::registry::kits::list', { ...(search && { search }), ...(cursor && { cursor }) }),
+    release: (kit: string, version?: string) =>
+      call<RegistryInfo>('directory::registry::kits::info', version ? { kit, version } : { kit }),
     list: () => call<KitsListing>('directory::kits::list'),
     get: (kit: string) => call<KitInfo>('directory::kits::get', { kit, registry: true }, PLAN_TIMEOUT_MS),
     plan: (planId: string) =>

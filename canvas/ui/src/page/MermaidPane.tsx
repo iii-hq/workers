@@ -31,7 +31,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { usePaneState, useSplitDrag } from '@iii-dev/console-ui/hooks'
-import { CircleAlert, Maximize } from 'lucide-react'
+import { CircleAlert, Maximize } from '@iii-workers/icons'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,

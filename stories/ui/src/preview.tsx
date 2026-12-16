@@ -9,7 +9,7 @@ import {
   Switch,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { ChevronRight, Plus, TriangleAlert, Undo2, X } from 'lucide-react'
+import { ChevronRight, Plus, TriangleAlert, Undo2, X } from '@iii-workers/icons'
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type Control, storyUrl } from './shared'
 

@@ -10,7 +10,7 @@ import {
   SettingsSection,
   Switch,
 } from '@iii-dev/console-ui'
-import { Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 
 type Draft = Record<string, unknown>
@@ -155,10 +155,7 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
 
   return (
     <>
-      <SettingsSection
-        description="Where snapshots live and how headless renders reach the console."
-        title="Storage and rendering"
-      >
+      <SettingsSection title="Storage and rendering">
         <SettingsList>
           {field(
             ['data_path'],
@@ -166,18 +163,17 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
             text(record.data_path),
             (next) => update('data_path', next || undefined),
             {
-              description: 'Folder holding lines, files and renders. A relative path resolves from the project root.',
+              description: 'Relative paths start at the project root.',
               placeholder: 'data/stories',
             },
           )}
           {field(
             ['console_url'],
-            'Console url',
+            'Console URL',
             text(record.console_url),
             (next) => update('console_url', next || undefined),
             {
-              description:
-                "Origin the browser worker opens for screenshots and trees. Empty: the ADE's address from ade::status.",
+              description: 'Address used for screenshots. Empty uses the ADE’s address.',
               placeholder: "the ADE's address from ade::status",
             },
           )}
@@ -203,11 +199,11 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
             record,
             12,
             (next) => update('keep_lines', next),
-            'Built ref lines kept per workspace before the oldest are pruned.',
+            'Built lines kept per workspace. Older ones are pruned.',
           )}
-          {viewportField('width', 'Viewport width', 1024, 'Default viewport for screenshots, in CSS pixels.')}
+          {viewportField('width', 'Viewport width', 1024, 'Screenshot width in CSS pixels.')}
           {viewportField('height', 'Viewport height', 768)}
-          {viewportField('dpr', 'Device scale', 1, 'Device scale factor, 1 to 3.')}
+          {viewportField('dpr', 'Device scale', 1, '1 to 3.')}
         </SettingsList>
       </SettingsSection>
 
@@ -218,7 +214,7 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
             Add workspace
           </Button>
         }
-        description="Repositories whose story files are indexed. Projects inside each are discovered from the files."
+        description="Repositories to scan for stories."
         title="Workspaces"
       >
         <SettingsDeck
@@ -227,28 +223,28 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
           detail={
             current && active !== null ? (
               <SettingsList>
-                {workspaceField('name', 'Name', 'Slug used in function calls and urls.', undefined, (next) =>
+                {workspaceField('name', 'Name', 'Used in function calls and URLs.', undefined, (next) =>
                   next.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
                 )}
-                {workspaceField('path', 'Path', 'Repository root, relative to the project directory or absolute.', '.')}
+                {workspaceField('path', 'Path', 'Repository root. Relative or absolute.', '.')}
                 {workspaceField(
                   'base',
                   'Base ref',
-                  'Git ref the explorer compares the working tree against. Default HEAD.',
+                  'Git ref to compare changes against. Default HEAD.',
                   'HEAD',
                   (next) => next.trim() || undefined,
                 )}
                 {workspaceField(
                   'stories',
                   'Story globs',
-                  'Comma-separated globs, relative to each project. Default **/*.stories.{tsx,ts,jsx,js}.',
+                  'Comma-separated, relative to each project.',
                   'src/**/*.stories.tsx',
                   fromCsv,
                 )}
                 {workspaceField(
                   'ignore',
                   'Ignore',
-                  'Comma-separated folder names or globs skipped while discovering.',
+                  'Comma-separated folders or globs to skip.',
                   'fixtures, legacy/**',
                   fromCsv,
                 )}

@@ -58,26 +58,34 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .wordmark-live:is(:hover, :focus-visible) .wordmark-live__dot {
-    transform: translateY(-34%);
-    transition-timing-function: var(--motion-ease-enter);
+  @media (hover: hover) and (pointer: fine) {
+    .wordmark-live:is(:hover, :focus-visible) .wordmark-live__dot {
+      transform: translateY(-34%);
+      transition-timing-function: var(--motion-ease-enter);
+    }
   }
 }
 
-.wordmark-live:is(:hover, :focus-visible)
-  .wordmark-live__col:nth-of-type(1)
-  .wordmark-live__dot {
-  transition-delay: 0ms;
+@media (hover: hover) and (pointer: fine) {
+  .wordmark-live:is(:hover, :focus-visible)
+    .wordmark-live__col:nth-of-type(1)
+    .wordmark-live__dot {
+    transition-delay: 0ms;
+  }
 }
-.wordmark-live:is(:hover, :focus-visible)
-  .wordmark-live__col:nth-of-type(2)
-  .wordmark-live__dot {
-  transition-delay: 45ms;
+@media (hover: hover) and (pointer: fine) {
+  .wordmark-live:is(:hover, :focus-visible)
+    .wordmark-live__col:nth-of-type(2)
+    .wordmark-live__dot {
+    transition-delay: 45ms;
+  }
 }
-.wordmark-live:is(:hover, :focus-visible)
-  .wordmark-live__col:nth-of-type(3)
-  .wordmark-live__dot {
-  transition-delay: 90ms;
+@media (hover: hover) and (pointer: fine) {
+  .wordmark-live:is(:hover, :focus-visible)
+    .wordmark-live__col:nth-of-type(3)
+    .wordmark-live__dot {
+    transition-delay: 90ms;
+  }
 }
 
 /* The stems stay planted but lean into the lift: a hair taller from the
@@ -89,9 +97,11 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .wordmark-live:is(:hover, :focus-visible) .wordmark-live__stem {
-    transform: scaleY(1.04);
-    transition-timing-function: var(--motion-ease-enter);
+  @media (hover: hover) and (pointer: fine) {
+    .wordmark-live:is(:hover, :focus-visible) .wordmark-live__stem {
+      transform: scaleY(1.04);
+      transition-timing-function: var(--motion-ease-enter);
+    }
   }
 }
 
@@ -122,18 +132,24 @@
   }
 
   /* Plus: a quarter turn, so the glyph lands as the same shape. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--plus {
-    transform: rotate(90deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--plus {
+      transform: rotate(90deg);
+    }
   }
 
   /* Close: the same quarter turn, read as a twist before the cut. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--x {
-    transform: rotate(90deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--x {
+      transform: rotate(90deg);
+    }
   }
 
   /* Search: the lens tilts toward the handle and grows a touch — a glance. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--search {
-    transform: scale(1.1) rotate(-10deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--search {
+      transform: scale(1.1) rotate(-10deg);
+    }
   }
 
   /* Menu: the three bars slide right in a 40ms stagger, the top bar first;
@@ -147,17 +163,31 @@
   .icon-motion--menu > path:nth-child(3) {
     transition-delay: 0ms;
   }
-  .icon-host:is(:hover, :focus-visible) .icon-motion--menu > path {
-    transform: translateX(2px);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--menu > path {
+      transform: translateX(2px);
+    }
   }
-  .icon-host:is(:hover, :focus-visible) .icon-motion--menu > path:nth-child(1) {
-    transition-delay: 0ms;
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible)
+      .icon-motion--menu
+      > path:nth-child(1) {
+      transition-delay: 0ms;
+    }
   }
-  .icon-host:is(:hover, :focus-visible) .icon-motion--menu > path:nth-child(2) {
-    transition-delay: 40ms;
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible)
+      .icon-motion--menu
+      > path:nth-child(2) {
+      transition-delay: 40ms;
+    }
   }
-  .icon-host:is(:hover, :focus-visible) .icon-motion--menu > path:nth-child(3) {
-    transition-delay: 80ms;
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible)
+      .icon-motion--menu
+      > path:nth-child(3) {
+      transition-delay: 80ms;
+    }
   }
 
   /* Compose (square-pen): the pen presses toward the page and tilts to write.
@@ -165,29 +195,39 @@
   .icon-motion--pen > path:last-child {
     transform-origin: top right;
   }
-  .icon-host:is(:hover, :focus-visible) .icon-motion--pen > path:last-child {
-    transform: translate(-1.25px, 1.25px) rotate(-6deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--pen > path:last-child {
+      transform: translate(-1.25px, 1.25px) rotate(-6deg);
+    }
   }
 
   /* Sun: the rays wheel. Eight rays sit 45° apart, so a 45° turn lands the
      glyph exactly on itself and the hover can hold without looking rotated. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--sun {
-    transform: rotate(45deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--sun {
+      transform: rotate(45deg);
+    }
   }
 
   /* Moon: a tilt back, as if it rocks. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--moon {
-    transform: rotate(-18deg);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--moon {
+      transform: rotate(-18deg);
+    }
   }
 
   /* Monitor: a small lift off the desk. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--monitor {
-    transform: translateY(-1px);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--monitor {
+      transform: translateY(-1px);
+    }
   }
 
   /* Chevron: nods on hover; flips while its menu is open. */
-  .icon-host:is(:hover, :focus-visible) .icon-motion--chevron {
-    transform: translateY(1px);
+  @media (hover: hover) and (pointer: fine) {
+    .icon-host:is(:hover, :focus-visible) .icon-motion--chevron {
+      transform: translateY(1px);
+    }
   }
 
   /* A radio that the user just checked pops once — the one overshoot the

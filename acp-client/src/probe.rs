@@ -1,6 +1,7 @@
 //! The probe: start the agent once in an empty folder, learn what it
-//! advertises, and stop it. It leaves one empty session in the agent's
-//! history, which is why it is not on a timer for an agent that is ready:
+//! advertises, and stop it. It deletes its session when the agent can;
+//! otherwise it leaves one empty session in the agent's history, which is
+//! why it is not on a timer for an agent that is ready:
 //! the recheck probes again only an agent whose last probe did not end
 //! ready (a `failed` built-in only after its file changed), so a probe that
 //! ends ready leaves at most one empty session.
@@ -29,6 +30,7 @@ pub struct ProbeTimings {
     pub session_new: Duration,
     /// How long to wait for the `usage_update` that tells the context window
     /// and the `available_commands_update` that lists the slash commands.
+    /// On v2 it waits only for the commands.
     pub usage_wait: Duration,
     pub close: Duration,
     pub stop_grace: Duration,
@@ -237,7 +239,10 @@ async fn talk(
     // Sign-in found from here on is reported after the session is closed.
     let mut sign_in = false;
     let deadline = Instant::now() + timings.usage_wait;
-    while cache.context_size.is_none() || cache.available_commands.is_none() {
+    // Codex on v2 tells no window before a turn; a sign-in change comes before its answer.
+    while (agent.rpc.wire() == Wire::V1 && cache.context_size.is_none())
+        || cache.available_commands.is_none()
+    {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
             break;
         };
@@ -249,13 +254,24 @@ async fn talk(
         }
     }
 
-    // The cache is complete by now: a failed close does not unmake that.
+    // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {
         let params = json!({"sessionId": session_id});
-        match cache.caps.close {
-            true => Some(call(agent, "session/close", params, timings.close).await),
+        let closed = match cache.caps.close {
+            true => Some(call(agent, "session/close", params.clone(), timings.close).await),
             false => None,
+        };
+        // Only the probe's own session, so it stays out of the agent's history.
+        if cache.caps.delete
+            && let Err(failure) = call(agent, "session/delete", params, timings.close).await
+        {
+            let error = match failure {
+                Failure::SignIn => "session/delete asked for sign-in".to_string(),
+                Failure::Other(error) => error,
+            };
+            tracing::debug!(agent = %key, %error, "the probe could not delete its session");
         }
+        closed
     };
     tokio::pin!(close);
     // A request after the window, or during the close, is answered too.

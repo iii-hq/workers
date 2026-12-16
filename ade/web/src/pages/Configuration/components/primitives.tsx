@@ -1,6 +1,7 @@
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft } from '@iii-workers/icons'
 import { type HTMLMotionProps, motion } from 'motion/react'
 import * as React from 'react'
+import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
 
 function hasContent(value: React.ReactNode): boolean {
@@ -16,7 +17,7 @@ function hasContent(value: React.ReactNode): boolean {
 
 const GUTTER = 'px-5 @3xl:px-14'
 
-export const SETTINGS_COLUMN = 'w-full max-w-[1120px]'
+export const SETTINGS_COLUMN = 'w-full max-w-280'
 
 /* A settings search result lands on its row and tints it for a moment
    (`data-search-flash`, set by the search); the tint runs past the row's
@@ -51,14 +52,14 @@ export function SettingsPageHeader({
       )}
     >
       {onBack ? (
-        <button
-          type="button"
-          onClick={onBack}
-          className="-ml-1.5 mb-3 inline-flex h-8 items-center gap-1 rounded-md pr-2 pl-1 text-sm text-muted-foreground transition-colors duration-150 ease-out outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11"
-        >
-          <ChevronLeft className="size-4" aria-hidden />
+        <Button variant="quiet" onClick={onBack} className="-ml-2.5 mb-3">
+          <ChevronLeft
+            data-icon="inline-start"
+            className="size-4"
+            aria-hidden
+          />
           Settings
-        </button>
+        </Button>
       ) : null}
       <div className="flex min-w-0 items-center gap-2.5">
         <h1 className="truncate text-lg font-semibold leading-7 tracking-[-0.02em] text-foreground">
@@ -208,7 +209,7 @@ export function SettingsRow({
     >
       <div
         className={cn(
-          'flex min-h-[72px] min-w-0 flex-col gap-4 py-5',
+          'flex min-h-18 min-w-0 flex-col gap-4 py-5',
           twoColumns && layout === 'inline'
             ? 'flex-row items-center justify-between gap-6'
             : twoColumns

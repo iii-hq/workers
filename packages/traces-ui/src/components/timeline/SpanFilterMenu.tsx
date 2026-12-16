@@ -11,7 +11,7 @@
  * open across toggles.
  */
 
-import { EyeOff, Funnel } from 'lucide-react'
+import { EyeOff, Funnel } from '@iii-workers/icons'
 import { Button } from '../../ui/shadcn/button'
 import {
   DropdownMenu,

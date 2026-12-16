@@ -8,9 +8,10 @@
  * (`ChatCapabilities.projects`); the saved-folder catalogue that used to
  * answer `harness::projects::*` is `./folders.ts`.
  *
- * A write sends `account` (phase 4, §4.3.2) and `autocompact` (phase 3,
- * §3.3.2) only when the caller sets them: `update` is a patch, so a client
- * cannot erase what another one set.
+ * A write sends `account` (phase 4, §4.3.2), `autocompact` (phase 3,
+ * §3.3.2) and `skip_permissions` (claude-code-skip-permissions §2) only when
+ * the caller sets them: `update` is a patch, so a client cannot erase what
+ * another one set.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
 import {
@@ -20,6 +21,10 @@ import {
 } from '@/lib/autocompact'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import {
+  type ProjectSkipPermissions,
+  SKIP_REJECTED,
+} from '@/lib/skip-permissions'
 
 export { patchSessionMeta } from '@/lib/sessions/api'
 
@@ -44,16 +49,33 @@ export type ProjectColor =
   | 'green'
   | 'amber'
   | 'rose'
+  | 'peach'
+  | 'periwinkle'
+  | 'coral'
+  | 'matcha'
+  | 'orchid'
+  | 'titanium'
 
-/** The six hues (§0.6), in swatch order, with their accessible names (§1.3.2). */
+/**
+ * The twelve swatches, in picker order, with their names. The first six
+ * ids are the original hues, kept so stored projects stay valid; they
+ * paint as Sky, Lavender, Mint, Rose, Honey and Aqua now. Each paints a
+ * top-to-bottom gradient per theme (`--color-project-<id>-top/-bottom`).
+ */
 export const PROJECT_COLORS: readonly { value: ProjectColor; label: string }[] =
   [
-    { value: 'blue', label: 'Blue' },
-    { value: 'purple', label: 'Violet' },
-    { value: 'teal', label: 'Teal' },
-    { value: 'green', label: 'Green' },
-    { value: 'amber', label: 'Amber' },
+    { value: 'blue', label: 'Sky' },
+    { value: 'purple', label: 'Lavender' },
+    { value: 'peach', label: 'Peach' },
+    { value: 'green', label: 'Mint' },
     { value: 'rose', label: 'Rose' },
+    { value: 'periwinkle', label: 'Periwinkle' },
+    { value: 'amber', label: 'Honey' },
+    { value: 'teal', label: 'Aqua' },
+    { value: 'coral', label: 'Coral' },
+    { value: 'matcha', label: 'Matcha' },
+    { value: 'orchid', label: 'Orchid' },
+    { value: 'titanium', label: 'Titanium' },
   ]
 
 export function isProjectColor(value: unknown): value is ProjectColor {
@@ -100,6 +122,12 @@ export interface ChatProject {
    * `parseAutocompactSetting`; absent or malformed is `inherit`).
    */
   autocompact?: unknown
+  /**
+   * Whether Claude Code skips permission prompts in it (claude-code-skip-
+   * permissions §2), as the engine sent it (read it with
+   * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
+   */
+  skip_permissions?: unknown
 }
 
 export interface ProjectList {
@@ -182,6 +210,8 @@ export function parseProject(raw: unknown): ChatProject | null {
   }
   if ('account' in record) project.account = record.account
   if ('autocompact' in record) project.autocompact = record.autocompact
+  if ('skip_permissions' in record)
+    project.skip_permissions = record.skip_permissions
   return project
 }
 
@@ -228,6 +258,8 @@ export async function createProject(input: {
   account?: ProjectAccount
   /** Phase 3 (§3.3.2); the harness stores `inherit` without it. */
   autocompact?: AutocompactSetting
+  /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
+  skip_permissions?: ProjectSkipPermissions
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -242,6 +274,7 @@ export async function updateProject(input: {
   bring_existing?: boolean
   account?: ProjectAccount
   autocompact?: AutocompactSetting
+  skip_permissions?: ProjectSkipPermissions
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -252,6 +285,8 @@ export async function updateProject(input: {
     payload.bring_existing = input.bring_existing
   if (input.account !== undefined) payload.account = input.account
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
+  if (input.skip_permissions !== undefined)
+    payload.skip_permissions = input.skip_permissions
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -306,6 +341,11 @@ export interface ProjectError {
   project_name?: string
   /** The folder the error is about, when the engine names it. */
   folder?: string
+  /**
+   * The setting a `bad_setting` is about (`autocompact`,
+   * `skip_permissions`), when the engine names it.
+   */
+  field?: string
 }
 
 function texts(err: unknown, depth = 0): string[] {
@@ -347,6 +387,14 @@ function jsonIn(text: string): Record<string, unknown> | null {
   return null
 }
 
+/** An error's `details`, for an engine that nests what it is about there. */
+function detailsOf(record: Record<string, unknown>): Record<string, unknown> {
+  const details = record.details
+  return details && typeof details === 'object' && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : {}
+}
+
 /**
  * The engine's JSON error (`{code, message, …}` in the error message, the
  * way tmux reports them), or the bare code when only that survived.
@@ -367,16 +415,28 @@ export function parseProjectError(err: unknown): ProjectError | null {
         project_id: str(parsed.project_id),
         project_name: str(parsed.project_name),
         folder: str(parsed.folder) ?? str(parsed.path),
+        field: str(parsed.field) ?? str(detailsOf(parsed).field),
       }
     }
   }
   const code = errorCode(err)
-  return code ? { code } : null
+  if (!code) return null
+  // Only the code survived; keep the setting it names, if it does.
+  const record =
+    err && typeof err === 'object' ? (err as Record<string, unknown>) : {}
+  const field = str(record.field) ?? str(detailsOf(record).field)
+  return field ? { code, field } : { code }
 }
 
 /** Where a project error belongs in the dialog, with its copy (§1.3.2). */
 export interface ProjectErrorDisplay {
-  field: 'name' | 'folders' | 'account' | 'autocompact' | 'form'
+  field:
+    | 'name'
+    | 'folders'
+    | 'account'
+    | 'autocompact'
+    | 'skipPermissions'
+    | 'form'
   message: string
 }
 
@@ -444,6 +504,19 @@ export function describeProjectError(
           said ?? 'Follow the global account, or pin to one of the accounts',
       }
     case 'bad_setting':
+      // The harness names the setting in `field` (every `bad_setting` has
+      // since phase 3): auto-compact's and the Permission prompts' go under
+      // their sections; any other, or none, under the form.
+      if (parsed.field?.startsWith('autocompact')) {
+        return {
+          field: 'autocompact',
+          message: said ?? autocompactRejection(parsed.code),
+        }
+      }
+      if (parsed.field?.startsWith('skip_permissions')) {
+        return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':
     case 'bad_instructions':
       return {

@@ -4,14 +4,16 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use acp_client::config::check_agent;
 use acp_client::history::Loaded;
-use acp_client::probe::initialize_params;
+use acp_client::probe::{ProbeTimings, initialize_params, probe};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::wire::{self, Wire};
 use serde_json::{Value, json};
-use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
+use support::fake_agent::Scripted;
+use support::{SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run, wants_v2};
 
 fn says_ok() -> Value {
     let ok =
@@ -230,6 +232,55 @@ async fn a_signed_out_notification_then_a_signed_in_one_is_not_sign_in() {
         "{:?}",
         cache.detail
     );
+}
+
+/// A probe of `script` on v2 with a 5 s window, and how long it took.
+async fn probe_v2(script: Value) -> (acp_client::cache::AgentCache, Scripted, Duration) {
+    let agent = Scripted::new(script);
+    let mut raw = agent.entry();
+    raw["protocol"] = json!(2);
+    let entry = check_agent("fake", &raw).unwrap();
+    let timings = ProbeTimings {
+        usage_wait: Duration::from_secs(5),
+        ..ProbeTimings::default()
+    };
+    let path = std::env::var("PATH").ok();
+    let started = Instant::now();
+    let cache = probe(&entry, None, &[], path.as_deref(), &timings).await;
+    (cache, agent, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_v2_probe_ends_once_the_commands_are_in() {
+    let (cache, _agent, elapsed) = probe_v2(json!({"protocol": 2})).await;
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    assert_eq!(cache.status, acp_client::cache::ProbeStatus::Ready);
+    assert_eq!(cache.protocol_version, Some(2));
+    let commands = cache.available_commands.clone().unwrap();
+    assert!(commands.iter().any(|c| c["name"] == "review"));
+    assert_eq!(cache.context_size, None);
+}
+
+#[tokio::test]
+async fn a_v2_sign_in_notice_before_the_session_answer_is_sign_in_without_the_wait() {
+    // Codex's order: the notice is written before the `session/new` answer.
+    let notice = json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}});
+    let script = json!({"protocol": 2, "auth_status": true,
+        "answers": {"auth/status": {"result": {"state": "unknown"}}},
+        "before": {"session/new": [notice]}});
+    let (cache, agent, elapsed) = probe_v2(script).await;
+    assert_eq!(
+        cache.status,
+        acp_client::cache::ProbeStatus::SignIn,
+        "{:?}",
+        cache.detail
+    );
+    assert_eq!(
+        cache.detail.as_deref(),
+        Some("Run `fake login` in the terminal")
+    );
+    assert!(agent.log().iter().any(|f| f["method"] == "session/close"));
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
 
 #[tokio::test]
@@ -1026,6 +1077,68 @@ async fn a_later_turn_resumes_the_session_without_a_replay() {
     assert!(!s.methods().iter().any(|m| m == "session/load"));
 }
 
+fn notice(title: &str) -> Value {
+    json!({"sessionUpdate": "notice", "severity": "warning", "title": title})
+}
+
+#[tokio::test]
+async fn a_hooks_notice_in_a_turn_shows_its_reason_and_is_no_empty_turn() {
+    let mut blocked = notice("UserPromptSubmit hook blocked the prompt");
+    blocked["description"] = json!("policy");
+    let s = boot(
+        v2_steps(json!([{"updates": [blocked]}])),
+        wants_v2(),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    let line = entry(&s, "e_t1_agent_notice_1").expect("the notice");
+    assert_eq!(line["custom"]["custom_type"], "notice");
+    assert_eq!(
+        line["custom"]["data"],
+        json!({"reason": "agent_notice", "message": "UserPromptSubmit hook blocked the prompt: policy", "tone": "warn"})
+    );
+    assert!(entry(&s, "e_t1_empty").is_none(), "{:?}", ids(&s));
+}
+
+#[tokio::test]
+async fn a_notice_before_the_resume_answer_is_written_and_an_empty_turn_still_says_so() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let s = boot(v2_steps(json!([{"updates": [msg("ok")]}])), wants_v2(), run).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+    s.agent
+        .rewrite(json!({"protocol": 2, "prompts": [{"updates": []}],
+        "before": {"session/resume": [notice("Deprecated configuration")]}}));
+    assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
+    let line = entry(&s, "e_t2_agent_notice_1").expect("the notice");
+    assert_eq!(
+        line["custom"]["data"],
+        json!({"reason": "agent_notice", "message": "Deprecated configuration", "tone": "warn"})
+    );
+    assert!(entry(&s, "e_t2_empty").is_some(), "{:?}", ids(&s));
+}
+
+#[tokio::test]
+async fn a_notice_while_the_session_opens_is_written_before_the_prompt() {
+    let mut warning = notice("Configuration warning");
+    warning["session"] = json!("fake-1");
+    let script = json!({"protocol": 2, "prompts": [{"updates": [msg("ok")]}],
+        "before": {"session/new": [warning]}});
+    let s = boot(script, wants_v2(), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    let ids = ids(&s);
+    let at = |id: &str| ids.iter().position(|i| i == id);
+    let notice = at("e_t1_before_agent_notice_1").expect("the notice");
+    assert!(Some(notice) < at("e_t1_1_assistant"), "{ids:?}");
+}
+
 #[tokio::test]
 async fn a_resumed_session_keeps_the_commands_of_the_resume_answer() {
     let run = RunTimings {
@@ -1127,8 +1240,17 @@ async fn a_steer_mid_turn_reaches_the_agent_and_splits_the_reply_around_it() {
             json!({"sessionId": "fake-1", "prompt": [{"type": "text", "text": "also this"}]}),
         ]
     );
-    // The harness writes the person's message: the agent's echo is not a row.
-    assert_eq!(ids(&s), ["e_t1_1_assistant", "e_t1_2_assistant"]);
+    // The worker writes the person's message once; the echo is not a row.
+    assert_eq!(
+        ids(&s),
+        ["e_t1_1_assistant", "e_steered", "e_t1_2_assistant"]
+    );
+    let steered = &entry(&s, "e_steered").unwrap()["message"];
+    assert_eq!(steered["role"], "user");
+    assert_eq!(
+        steered["content"],
+        json!([{"type": "text", "text": "also this"}])
+    );
     let before = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
     assert_eq!(
         before["content"],
@@ -1166,6 +1288,7 @@ async fn a_steer_that_lands_after_an_idle_ends_the_turn_once_at_the_last_idle() 
         ids(&s),
         [
             "e_t1_1_assistant",
+            "e_steered",
             "e_t1_2_assistant",
             "e_t1_after_1_assistant"
         ]
@@ -1188,6 +1311,9 @@ async fn a_steer_the_agent_answers_with_an_error_leaves_a_notice_and_the_turn_go
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let notice = entry(&s, "e_t1_steer_lost_1").expect("the lost-steer notice");
     assert_eq!(notice["custom"]["custom_type"], "notice");
+    // The notice speaks about a row that is there.
+    let at = |id: &str| ids(&s).iter().position(|i| i == id);
+    assert!(at("e_steered").unwrap() < at("e_t1_steer_lost_1").unwrap());
     assert_eq!(
         notice["custom"]["data"],
         json!({"reason": "steer_lost", "tone": "warn",
@@ -1230,6 +1356,9 @@ async fn a_steer_left_unanswered_by_an_agent_that_exits_is_told_once() {
 async fn a_steer_is_refused_without_ids_or_for_a_turn_that_does_not_run() {
     let s = boot(json!({"protocol": 2}), wants_v2(), fast_run()).await;
     let payload = json!({"session_id": "", "turn_id": "t1", "harness": "acp-fake",
+        "message": says("x"), "_caller_worker_id": "w"});
+    steer_refused(&s.host.invoke(STEER, payload).await.unwrap(), "ids");
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
         "message": says("x"), "_caller_worker_id": "w"});
     steer_refused(&s.host.invoke(STEER, payload).await.unwrap(), "ids");
     steer_refused(&steer(&s, "t1", says("x")).await, "no turn");
@@ -1322,6 +1451,7 @@ async fn a_steer_is_refused_once_the_turn_was_asked_to_stop() {
     steer_refused(&steer(&s, "t1", says("also")).await, "stopping");
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(logged(&s, "session/prompt").len(), 1);
+    assert!(entry(&s, "e_steered").is_none());
 }
 
 #[tokio::test]
@@ -1603,4 +1733,28 @@ async fn a_stop_that_ends_on_an_idle_from_before_the_prompt_keeps_the_context_ow
     s.agent.rewrite(v2_steps(json!([{"updates": [msg("ok")]}])));
     assert_eq!(run_turn(&s, "t2", json!({})).await["status"], "completed");
     assert_eq!(prompted(&s)[1], json!([ctx("EARLIER"), ctx("hi")]));
+}
+
+#[tokio::test]
+async fn a_v2_agent_that_exits_right_after_its_idle_completes_the_turn() {
+    use base64::Engine;
+    // A PNG signature and the start of its header: enough to sniff.
+    let png = base64::engine::general_purpose::STANDARD
+        .encode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01");
+    let picture = json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "image", "mimeType": "image/png", "data": png}});
+    let steps = json!([{"updates": [msg("done"), picture], "exit_after_end": 0}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    // The picture is still being prepared when the idle and the exit come.
+    s.host
+        .answer_with("session::put-attachment", |_| Err(SLOW.into()));
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert!(completed.get("error_kind").is_none(), "{completed}");
+    let reply = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
+    assert_eq!(reply["stop_reason"], "end", "{reply}");
+    assert_eq!(reply["content"][0], json!({"type": "text", "text": "done"}));
+    assert_eq!(reply["content"][1]["type"], "image", "{reply}");
+    let text = Value::Array(s.host.transcript("s1")).to_string();
+    assert!(!text.contains("exited"), "{text}");
 }

@@ -1,8 +1,4 @@
-import {
-  Check,
-  Ellipsis,
-  X,
-} from 'lucide-react'
+import { Check, Ellipsis, X } from '@iii-workers/icons'
 import { type StatusStep, statusStep } from '../board-state'
 import type { Column } from '../shared'
 

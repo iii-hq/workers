@@ -16,7 +16,7 @@ import {
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { LayoutTemplate, PackagePlus, Plus } from 'lucide-react'
+import { LayoutTemplate, PackagePlus, Plus } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { unwrapEnvelope } from '../lib/envelope'
 import { ErrorDisplayView } from '../lib/errors'

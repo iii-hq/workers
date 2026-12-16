@@ -28,10 +28,10 @@ use session_manager::config::WorkerConfig;
 use session_manager::error::SessionError;
 use session_manager::events::Emitter;
 use session_manager::functions::{
-    Deps, append, append_many, create, delete, delete_attachment, ensure, fork, get,
-    get_attachment, get_message, list, list_attachments, messages, messages_range, messages_tail,
-    patch_meta, put_attachment, set_active_leaf, set_draft, set_harness, set_meta, set_status,
-    update_message,
+    Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
+    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
+    messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
+    set_harness, set_meta, set_status, sizes, unarchive, update_message,
 };
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
@@ -287,6 +287,14 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::list" => out(list::handle(deps, parse(payload)?).await),
         "session::set-meta" => out(set_meta::handle(deps, parse(payload)?).await),
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
+        "session::archive" => out(archive::handle(deps, parse(payload)?).await),
+        "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
+        "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
+        "session::search" => out(search::handle(deps, parse(payload)?).await),
+        "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
+        "session::attachments::mention::search" => {
+            out(attachment_mention::search(deps, parse(payload)?).await)
+        }
         "session::set-harness" => out(set_harness::handle(deps, parse(payload)?).await),
         "session::set-draft" => out(set_draft::handle(deps, parse(payload)?).await),
         "session::set-status" => out(set_status::handle(deps, parse(payload)?).await),

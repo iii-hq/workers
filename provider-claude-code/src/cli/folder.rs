@@ -11,7 +11,10 @@
 //!   the global one;
 //! - the worker's own folder otherwise (the global account, a pin to the
 //!   account that is global now, or no account): `harness.config_dir`, else
-//!   `~/.claude` as tmux's panes run on it, with the variable unset.
+//!   `~/.claude` as tmux's panes run on it, with the variable unset. A
+//!   `harness.config_dir` of its own holds whatever sign-in it holds: the
+//!   worker cannot say which account, so a usage limit there names none
+//!   (`accounts.rs`).
 //!
 //! Every `claude` the worker runs for the conversation (`--bg`, `agents`,
 //! `attach`, `stop`, `rm`, the folder-trust run) gets its folder, and so does
@@ -42,6 +45,12 @@
 //! whether to copy it to the account signed in there (`owner.rs`): the
 //! worker answers for the person, who chose that account, and follows the
 //! copy. A session held by that question started nothing, so it is not busy.
+//!
+//! Nor is a session that only shows its account's usage limit: Claude Code
+//! lists it as an `idle`, `blocked` job waiting on nothing, which is not
+//! busy ([`bg::AgentRow::busy`]). So the move to the account the person
+//! picked to go on happens at the next turn, rather than every message
+//! going to the exhausted account again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -79,7 +88,7 @@ pub fn start_step(running: bool, fits: bool, busy: bool) -> Start {
 
 /// `text` as one POSIX shell word: as it is when it holds only characters no
 /// shell treats specially, else in single quotes (tmux's `shell_quote`).
-fn shell_word(text: &str) -> String {
+pub(crate) fn shell_word(text: &str) -> String {
     let plain = !text.is_empty()
         && text
             .chars()
@@ -302,7 +311,7 @@ pub fn outside_all(cwd: &str, roots: &[String]) -> bool {
 
 /// Whether `dir` is the slot, `~/.claude`: never named in
 /// `CLAUDE_CONFIG_DIR` (Claude Code would keep `.claude.json` inside it).
-fn is_slot(dir: &Path) -> bool {
+pub(crate) fn is_slot(dir: &Path) -> bool {
     home_dir().is_some_and(|home| {
         let slot = home.join(".claude");
         let clean = |p: &Path| p.components().collect::<PathBuf>();
@@ -551,17 +560,112 @@ impl Worker {
 
     /// Whether Claude Code is busy in the background session `bg` (in the
     /// folder of `config`): working on a turn of its own, or waiting on the
-    /// person (a question, a permission: the job's `blocked` state, with an
-    /// `idle` status). A listing that fails says it is: a restart waits
-    /// rather than stop a session that may be busy.
+    /// person (a question, a permission, a dialog: [`bg::AgentRow::busy`]).
+    /// A listing that fails, or lists it in a row that cannot be read, says
+    /// it is: a restart waits rather than stop a session that may be busy.
     pub async fn claude_busy(&self, config: &Config, bg: &str) -> bool {
-        match bg::find(config, bg).await {
-            Ok(row) => row.is_some_and(|r| {
-                r.status.as_deref() == Some("working") || r.state.as_deref() == Some("blocked")
-            }),
+        self.restart_look(config, bg).await.0
+    }
+
+    /// [`Self::claude_busy`], and the folder the daemon says the session
+    /// runs in (its row's `cwd`: a worktree it entered, say), for what a
+    /// restart forgets afterwards (`bg::rm_safely`).
+    pub async fn restart_look(&self, config: &Config, bg: &str) -> (bool, Option<String>) {
+        match bg::find_strict(config, bg).await {
+            Ok(Some(row)) => (row.busy(), row.cwd),
+            Ok(None) => (false, None),
             Err(error) => {
-                tracing::debug!(%error, "listing the background sessions failed");
+                tracing::warn!(%error, bg, "the daemon could not say whether Claude Code is busy: the restart waits");
+                (true, None)
+            }
+        }
+    }
+
+    /// The sub-agents (Claude Code's Agent tool) of the conversation `id`
+    /// that still run: a restart of its Claude Code would cut their work.
+    /// One counts while it shows life: its transcript written within
+    /// [`SUBAGENT_QUIET_MS`]. One quiet for longer (a sub-agent whose end
+    /// the worker missed, say) no longer holds a restart.
+    pub fn running_subagents(&self, id: &str) -> usize {
+        let children: Vec<String> = self
+            .with(id, |s| s.children.iter().map(|(_, c)| c.clone()).collect())
+            .unwrap_or_default();
+        let now = crate::cli::util::now_ms();
+        children
+            .iter()
+            .filter(|cid| self.with(cid, |c| c.ready && !c.done) == Some(true))
+            .filter(|cid| {
+                let written = self
+                    .jsonl_path(cid)
+                    .as_deref()
+                    .and_then(crate::cli::subagents::modified_ms);
+                let alive = written.is_some_and(|at| now.saturating_sub(at) < SUBAGENT_QUIET_MS);
+                if !alive {
+                    tracing::info!(
+                        session = %id, subagent = %cid, quiet_ms = ?written.map(|at| now.saturating_sub(at)),
+                        "a sub-agent that has not written for a while no longer holds a restart"
+                    );
+                }
+                alive
+            })
+            .count()
+    }
+
+    /// The transcript `bg::rm_safely` reads for the conversation `id`: none
+    /// when nothing started yet; an error when one started and its
+    /// transcript cannot be found (nothing is known then).
+    pub fn transcript_for_rm(&self, id: &str) -> Result<Option<PathBuf>, String> {
+        let started = self
+            .with(id, |s| s.started && s.claude_session_id.is_some())
+            .unwrap_or(false);
+        match self.jsonl_path(id) {
+            Some(path) => Ok(Some(path)),
+            None if started => Err("its transcript cannot be found".into()),
+            None => Ok(None),
+        }
+    }
+
+    /// Forgets the ended background session `bg` of the conversation `id`
+    /// in the daemon of `config`'s folder, as [`bg::rm_safely`] allows:
+    /// never one that may still run or has a worktree of its own (`ran_in`:
+    /// the folder its row named while it ran), nor one anything about is
+    /// unknown. Answers whether the daemon no longer knows it (forgotten,
+    /// or never listed there).
+    pub async fn forget_bg(
+        &self,
+        id: &str,
+        config: &Config,
+        bg: &str,
+        ran_in: Option<&str>,
+    ) -> bool {
+        let Some(cwd) = self.with(id, |s| s.cwd.clone()) else {
+            return false;
+        };
+        let left = |why: &str| {
+            tracing::warn!(session = %id, bg, folder = %config.config_dir.display(), %why, "the background session is left in the daemon's list: claude rm could delete what it holds (remove it by hand with claude rm)");
+        };
+        let forgot = match self.transcript_for_rm(id) {
+            Ok(transcript) => bg::rm_safely(config, bg, &cwd, ran_in, transcript.as_deref()).await,
+            // Nothing to keep where the daemon does not list it.
+            Err(why) => match bg::find_strict_all(config, bg).await {
+                Ok(None) => Ok(bg::Forgot::NotListed),
+                _ => Ok(bg::Forgot::Kept(why)),
+            },
+        };
+        match forgot {
+            Ok(bg::Forgot::Removed) => true,
+            Ok(bg::Forgot::NotListed) => {
+                // Never known there (a new folder), or forgotten already.
+                tracing::debug!(session = %id, bg, folder = %config.config_dir.display(), "the daemon does not list the background session: nothing to forget there");
                 true
+            }
+            Ok(bg::Forgot::Kept(why)) => {
+                left(&why);
+                false
+            }
+            Err(error) => {
+                tracing::warn!(%error, bg, "forgetting the background session failed");
+                false
             }
         }
     }
@@ -570,13 +674,14 @@ impl Worker {
     /// background session `bg` (just stopped, or found ended); an error when
     /// it still does, or cannot say: started in another folder too, the
     /// conversation would go on twice.
-    async fn ended_in(&self, config: &Config, bg: &str) -> Result<(), String> {
+    pub(crate) async fn ended_in(&self, config: &Config, bg: &str) -> Result<(), String> {
         let mut last = String::new();
         for attempt in 0..ENDED_CHECKS {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(ENDED_PAUSE_MS)).await;
             }
-            match bg::find(config, bg).await {
+            // Strict: a row about it that cannot be read is no proof it ended.
+            match bg::find_strict(config, bg).await {
                 Ok(None) => return Ok(()),
                 Ok(Some(_)) => last = "it still runs there".into(),
                 Err(error) => last = format!("{error:#}"),
@@ -602,6 +707,7 @@ impl Worker {
         id: &str,
         from: &Config,
         to: Option<&Path>,
+        ran_in: Option<&str>,
     ) -> Result<(), String> {
         let Some((bg_id, claude, cwd)) = self.with(id, |s| {
             (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
@@ -630,15 +736,10 @@ impl Worker {
             tracing::info!(session = %id, ?shared, "the conversation's transcript in its new folder");
         }
         if let Some(bg_id) = &bg_id {
-            for (folder, config) in [("old", from), ("new", &target)] {
-                if let Err(error) = bg::rm(config, bg_id).await {
-                    // Never known there is the usual answer.
-                    if format!("{error:#}").contains("No session matching") {
-                        tracing::debug!(%error, bg = %bg_id, folder, "forgetting the background session there");
-                    } else {
-                        tracing::warn!(%error, bg = %bg_id, folder, "forgetting the background session there failed");
-                    }
-                }
+            // Each as `claude rm` may: a daemon that still knows it starts a
+            // copy there (a new id), as for another model.
+            for config in [from, &target] {
+                self.forget_bg(id, config, bg_id, ran_in).await;
             }
         }
         self.with(id, |s| s.config_dir = to.map(Path::to_path_buf));
@@ -661,6 +762,10 @@ impl Worker {
         Ok(())
     }
 }
+
+/// How long a sub-agent may go without writing its transcript and still
+/// hold a restart of its Claude Code ([`Worker::running_subagents`]).
+pub const SUBAGENT_QUIET_MS: u64 = 10 * 60 * 1000;
 
 /// How often, and how far apart, a move asks whether the session it
 /// stopped has ended.
@@ -842,8 +947,9 @@ mod tests {
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\necho \"${{CLAUDE_CONFIG_DIR:--}} $*\" >> '{}'\ncase \"$1\" in agents) echo '{listing}' ;; attach) printf '\\342\\235\\257 \\n'; sleep 5 ;; esac\n",
-                root.join("calls").display()
+                "#!/bin/sh\necho \"${{CLAUDE_CONFIG_DIR:--}} $*\" >> '{}'\nall=\"${{CLAUDE_CONFIG_DIR:-{}}}/listed-all\"\ncase \"$1\" in agents) if [ \"$3\" = --all ] && [ -e \"$all\" ]; then cat \"$all\"; else echo '{listing}'; fi ;; attach) printf '\\342\\235\\257 \\n'; sleep 5 ;; esac\n",
+                root.join("calls").display(),
+                root.join("slot").display()
             ),
         )
         .unwrap();
@@ -867,6 +973,21 @@ mod tests {
             config,
             Arc::new(crate::accounts::TmuxAccounts::new(engine)),
         )
+    }
+
+    /// The daemon of `folder` lists `ab12cd34`, of the conversation in
+    /// `cwd`, as ended (`agents --all`), with its job record there.
+    fn ended_in(folder: &Path, cwd: &str) {
+        write(
+            &folder.join("listed-all"),
+            &format!(
+                r#"[{{"id":"ab12cd34","cwd":"{cwd}","kind":"background","sessionId":"u1","state":"stopped"}}]"#
+            ),
+        );
+        write(
+            &folder.join("jobs/ab12cd34/state.json"),
+            &format!(r#"{{"cwd":"{cwd}"}}"#),
+        );
     }
 
     fn calls(root: &Path) -> Vec<String> {
@@ -897,17 +1018,21 @@ mod tests {
         );
 
         let work = root.join("accounts/work");
+        ended_in(&root.join("slot"), cwd);
         let from = w.claude_config("c1");
-        w.move_folder("c1", &from, Some(&work)).await.unwrap();
-        // Both daemons forget the session, each through its own folder:
-        // started again, it is the same session with every flag.
+        w.move_folder("c1", &from, Some(&work), None).await.unwrap();
+        // Both daemons are asked, each through its own folder: the one that
+        // lists the session ended, holding nothing `claude rm` could delete,
+        // forgets it; the new folder's never knew it. Started again, it is
+        // the same session with every flag.
         let work_env = work.display().to_string();
         assert_eq!(
             calls(root),
             [
                 "- agents --json".to_string(),
+                "- agents --json --all".to_string(),
                 "- rm ab12cd34".to_string(),
-                format!("{work_env} rm ab12cd34")
+                format!("{work_env} agents --json --all"),
             ]
         );
         // The conversation is there, and is that folder's from now on.
@@ -924,20 +1049,62 @@ mod tests {
         assert_eq!(w.claude_config("c1").config_dir_env, Some(work.clone()));
         assert!(w.jsonl_path("c1").unwrap().starts_with(&work));
 
-        // Back on the global account: the slot again (CLAUDE_CONFIG_DIR unset).
+        // Back on the global account: the slot again (CLAUDE_CONFIG_DIR
+        // unset). Both list it ended now, so both forget it; one whose job
+        // record cannot be read is left in its list (fails closed).
         std::fs::remove_file(root.join("calls")).unwrap();
+        ended_in(&work, cwd);
+        std::fs::remove_file(root.join("slot/jobs/ab12cd34/state.json")).unwrap();
         let from = w.claude_config("c1");
-        w.move_folder("c1", &from, None).await.unwrap();
+        w.move_folder("c1", &from, None, None).await.unwrap();
         assert_eq!(
             calls(root),
             [
                 format!("{work_env} agents --json"),
+                format!("{work_env} agents --json --all"),
                 format!("{work_env} rm ab12cd34"),
-                "- rm ab12cd34".to_string()
+                "- agents --json --all".to_string(),
             ]
         );
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
         assert!(w.jsonl_path("c1").unwrap().starts_with(root.join("slot")));
+    }
+
+    // Prevents: `claude rm` run for a conversation whose transcript cannot
+    // be found (nothing says whether it entered a worktree), and a session
+    // the daemon never listed taken for one it still holds.
+    #[tokio::test]
+    async fn a_session_is_forgotten_only_when_its_transcript_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = fake_worker(root, "[]");
+        let cwd = "/home/dev/app";
+        let mut s = crate::cli::sess::Sess::new("c1", cwd);
+        s.bg = Some("ab12cd34".into());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        w.world().sessions.insert("c1".into(), s);
+        let slot = w.config.clone();
+        // Never listed there: nothing to forget, nothing run.
+        assert!(w.forget_bg("c1", &slot, "ab12cd34", None).await);
+        assert_eq!(calls(root), ["- agents --json --all"]);
+        // Listed ended, but its transcript is not found: left.
+        ended_in(&root.join("slot"), cwd);
+        assert!(!w.forget_bg("c1", &slot, "ab12cd34", None).await);
+        assert!(!calls(root).iter().any(|c| c.contains(" rm ")));
+        // Found: forgotten.
+        write(
+            &root
+                .join("slot/projects")
+                .join(slug_for(cwd))
+                .join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+        assert!(w.forget_bg("c1", &slot, "ab12cd34", None).await);
+        assert_eq!(
+            calls(root).last().map(String::as_str),
+            Some("- rm ab12cd34")
+        );
     }
 
     #[tokio::test]
@@ -955,13 +1122,33 @@ mod tests {
             calls(root.path()),
             [format!("{} agents --json", work.display())]
         );
-        // Waiting on a question or a permission: an idle status, a blocked job.
+        // Waiting on a permission or a dialog: an idle status, something in
+        // `waitingFor`.
         let root = tempfile::tempdir().unwrap();
-        let blocked = fake_worker(
+        let waiting = fake_worker(
+            root.path(),
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked","waitingFor":"dialog open"}]"#,
+        );
+        assert!(waiting.claude_busy(&waiting.config, "ab12cd34").await);
+        // A reply that ended with a question: blocked, idle, waiting on
+        // nothing. The person's answer may restart it (QA-3).
+        let root = tempfile::tempdir().unwrap();
+        let asked = fake_worker(
             root.path(),
             r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked"}]"#,
         );
-        assert!(blocked.claude_busy(&blocked.config, "ab12cd34").await);
+        assert!(!asked.claude_busy(&asked.config, "ab12cd34").await);
+        // Interactive sessions in the same folder (no id) change nothing (QA-1).
+        let root = tempfile::tempdir().unwrap();
+        let beside = fake_worker(
+            root.path(),
+            r#"[{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e","startedAt":1,"status":"busy"},{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"busy"}]"#,
+        );
+        assert!(beside.claude_busy(&beside.config, "ab12cd34").await);
+        assert_eq!(
+            beside.restart_look(&beside.config, "ab12cd34").await,
+            (true, None)
+        );
         let root = tempfile::tempdir().unwrap();
         let idle = fake_worker(
             root.path(),
@@ -1000,7 +1187,10 @@ mod tests {
         let work = root.join("accounts/work");
         write(&work.join("projects"), "not a folder");
         let from = w.claude_config("c1");
-        let error = w.move_folder("c1", &from, Some(&work)).await.unwrap_err();
+        let error = w
+            .move_folder("c1", &from, Some(&work), None)
+            .await
+            .unwrap_err();
         assert!(error.contains("could not be copied"), "{error}");
         // No daemon forgot the session: it is still the old folder's, as
         // the conversation is, and starts there again as it was.
@@ -1022,7 +1212,10 @@ mod tests {
         );
         let work = root.join("accounts/work");
         let from = w.claude_config("c1");
-        let error = w.move_folder("c1", &from, Some(&work)).await.unwrap_err();
+        let error = w
+            .move_folder("c1", &from, Some(&work), None)
+            .await
+            .unwrap_err();
         assert!(error.contains("still runs"), "{error}");
         // Nothing forgotten, nothing copied: it would go on in both folders.
         assert!(calls(root).iter().all(|c| c == "- agents --json"));
@@ -1046,12 +1239,16 @@ mod tests {
                 model: Some("claude-haiku-5-5".into()),
                 effort: None,
                 config_dir: None,
+                skip_permissions: None,
+                skip_seen: None,
+                mode_reset: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {
             model: Some("claude-opus-5-5".into()),
             effort: None,
+            skip_permissions: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);
@@ -1237,5 +1434,143 @@ mod tests {
             mcp_names(&["evil\u{202E}gpj.exe\u{1b}[2J".to_string()]),
             "evilgpj.exe[2J"
         );
+    }
+
+    /// A `claude` whose daemon lists what `ROOT/listing` holds, whose
+    /// `stop` ends the session, whose `--bg` starts `ef56ab78` (the same
+    /// Claude session `u1`), and whose terminal shows the prompt.
+    const DAEMON: &str = r#"#!/bin/sh
+echo "${CLAUDE_CONFIG_DIR:--} $*" >> 'ROOT/calls'
+case "$1" in
+agents) cat 'ROOT/listing' ;;
+stop) echo '[]' > 'ROOT/listing' ;;
+--bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
+attach) printf '\342\235\257 \n'; sleep 5 ;;
+esac
+"#;
+
+    /// Conversation `c1` in `root/app`, its turn on the global account, its
+    /// Claude Code still running as `ab12cd34` in `team`'s folder (the
+    /// project switched to the global account, and no turn moved it yet),
+    /// whose daemon ([`DAEMON`]) lists `listing` for now; then the proxy saw
+    /// team refuse a request of it for its usage limit.
+    fn limited(root: &Path, listing: &str) -> (Arc<Worker>, PathBuf) {
+        let w = fake_worker(root, "[]");
+        let daemon = DAEMON.replace("ROOT", &root.display().to_string());
+        std::fs::write(root.join("claude"), daemon).unwrap();
+        std::fs::write(root.join("listing"), listing).unwrap();
+        let team = root.join("accounts/team");
+        let cwd = root.join("app").display().to_string();
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(
+            &team.join("projects").join(slug_for(&cwd)).join("u1.jsonl"),
+            "{\"a\":1}\n",
+        );
+        let mut s = crate::cli::sess::Sess::new("c1", &cwd);
+        s.bg = Some("ab12cd34".into());
+        s.claude_session_id = Some("u1".into());
+        s.started = true;
+        s.account = Some(SessAccount {
+            id: "personal".into(),
+            source: "global".into(),
+        });
+        s.config_dir = Some(team.clone());
+        s.launch = serde_json::from_value(serde_json::json!({
+            "version": crate::cli::sess::LAUNCH_VERSION, "hooks": false, "stream": false,
+            "model": "claude-opus-5-5", "config_dir": team,
+        }))
+        .unwrap();
+        w.world().sessions.insert("c1".into(), s);
+        // The weekly limit, from the folder the session runs in.
+        let mut answer = hyper::header::HeaderMap::new();
+        answer.insert(
+            crate::limits::UNIFIED_STATUS,
+            hyper::header::HeaderValue::from_static("rejected"),
+        );
+        let request = crate::cli::proxy::Headers::from([(
+            "x-claude-code-session-id".to_string(),
+            "u1".to_string(),
+        )]);
+        let signer = crate::cli::accounts::AccountSigner::new(w.clone(), w.accounts.clone());
+        crate::cli::proxy::Signer::answered(&signer, &request, 429, &answer);
+        assert!(matches!(
+            w.with("c1", |s| s.failure.clone()).flatten(),
+            Some(Failure::Limit { folder: Some(ref dir), .. }) if *dir == team
+        ));
+        (w, team)
+    }
+
+    // Prevents: a conversation whose account hit its usage limit kept on
+    // that account for ever (seen on Claude Code 2.1.348): the person
+    // switched it to another account, but Claude Code lists the session
+    // that shows the limit as a `blocked` job, which held the move, so every
+    // message went to the exhausted account again.
+    #[tokio::test]
+    async fn after_a_usage_limit_the_next_turn_moves_the_session_to_its_account() {
+        // Exactly as Claude Code listed the limited session.
+        let limited_row = r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle","state":"blocked"}]"#;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, team) = limited(root, limited_row);
+        crate::cli::worker::tests_support::record_calls(&w);
+        let started = w
+            .ensure_claude("c1", &crate::cli::sess::Want::default())
+            .await;
+        w.stop();
+        let ran = calls(root);
+        assert!(matches!(started, Ok(true)), "{started:?} {ran:?}");
+        // Stopped in the team folder, never typed into there; gone on in
+        // the slot, the turn's folder: the conversation copied there, the
+        // same Claude session started there with every flag, attached.
+        let team_env = team.display().to_string();
+        assert!(
+            ran.contains(&format!("{team_env} stop ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(
+            !ran.contains(&format!("{team_env} attach ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(
+            ran.iter()
+                .any(|c| c.starts_with("- --bg --resume u1 ")
+                    && c.contains("--model claude-opus-5-5")),
+            "{ran:?}"
+        );
+        assert!(ran.iter().any(|c| c == "- attach ef56ab78"), "{ran:?}");
+        let (folder, bg, launched_in) = w
+            .with("c1", |s| {
+                (
+                    s.config_dir.clone(),
+                    s.bg.clone(),
+                    s.launch.as_ref().map(|l| l.config_dir.clone()),
+                )
+            })
+            .unwrap();
+        assert_eq!(folder, None);
+        assert_eq!(bg.as_deref(), Some("ef56ab78"));
+        assert_eq!(launched_in, Some(None));
+        assert!(w.jsonl_path("c1").unwrap().starts_with(root.join("slot")));
+
+        // The same, with Claude Code waiting on something (a dialog open):
+        // busy, so the message goes to the running session as it is.
+        let waiting = limited_row.replace(r#""state""#, r#""waitingFor":"dialog open","state""#);
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, team) = limited(root, &waiting);
+        crate::cli::worker::tests_support::record_calls(&w);
+        let started = w
+            .ensure_claude("c1", &crate::cli::sess::Want::default())
+            .await;
+        w.stop();
+        let ran = calls(root);
+        let team_env = team.display().to_string();
+        assert!(matches!(started, Ok(false)), "{started:?} {ran:?}");
+        assert!(
+            ran.contains(&format!("{team_env} attach ab12cd34")),
+            "{ran:?}"
+        );
+        assert!(!ran.iter().any(|c| c.contains(" stop ")), "{ran:?}");
+        assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), Some(team));
     }
 }

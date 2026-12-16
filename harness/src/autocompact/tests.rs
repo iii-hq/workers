@@ -13,6 +13,7 @@ fn project(id: &str, name: &str, autocompact: Value) -> Project {
         folders: vec![format!("/work/{name}")],
         account: crate::projects::default_account(),
         autocompact,
+        skip_permissions: crate::skip_permissions::default_project_setting(),
         created_at_ms: 1,
         updated_at_ms: 1,
         extra: Map::new(),

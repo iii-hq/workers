@@ -217,8 +217,8 @@ pub fn effort_for(thinking_level: &str) -> Option<&'static str> {
 ///
 /// `claude-compact` is Claude Code's `/compact` under a name every harness
 /// lets through: the Chat's own `/compact` reaches this worker only with
-/// `harness.compact` on and a harness that passes it on (chat-harnesses H21);
-/// otherwise the harness refuses it. The worker types `/compact` in the pane
+/// `harness.compact` on (the default) and a harness that passes it on
+/// (chat-harnesses H21, harness 1.18.0); otherwise the harness refuses it. The worker types `/compact` in the pane
 /// for either.
 ///
 /// Left out on purpose: the ones that need the terminal or change the person's

@@ -268,6 +268,26 @@ class AgentProfileTests(unittest.TestCase):
         self.assertIn("takes only `task`, `display`, `model`, `provider`", self.body)
         self.assertIn("No `agent`,\n  `options.system_prompt` or `functions`", self.body)
 
+    def test_iii_runs_a_sub_agent_whatever_its_delegation_flag_says(self):
+        # harness::harnesses::list reports `delegation: false` for iii; 0.2.2 let an agent read that as "cannot spawn".
+        first = " ".join(self.body.split("\n## First move\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("`iii` always runs one, although it lists `delegation: false`: omit `harness`", first)
+
+    def test_a_tool_the_user_names_is_never_swapped_without_asking(self):
+        # 0.2.1: the agent once tried its own browser and asked to install one instead of handing the job to a ready
+        # Claude Code child, which runs with the person's own integrations. Delegation comes first.
+        # An empty function search also once led the agent to replace the tool the user named with a substitute
+        # of its own choosing, recorded as an assumption. The rule, the ask and the refusal must stay.
+        self.assertIn("\n## A tool the user names\n", self.body)
+        section = " ".join(self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Delegate first", "Do not open a browser, install anything or ask the person before that child has tried",
+                       "directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
+                       "An empty search is not proof", "do not record it as an assumption"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, section)
+        refuse = self.body.split("\n## Refuse\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Replacing a tool, product or service the user named", refuse)
+
 
 class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""

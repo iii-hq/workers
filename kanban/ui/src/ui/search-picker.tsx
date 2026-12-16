@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@iii-dev/console-ui'
-import { Check, Search } from 'lucide-react'
+import { Check, Search } from '@iii-workers/icons'
 import {
   Fragment,
   type KeyboardEvent,
@@ -59,7 +59,18 @@ const SEARCH_FROM = 7
  * assignee, project, release, parent and the filter facets. Arrow keys walk the rows; typing filters them.
  */
 export function SearchPicker(props: Single | Multiple) {
-  const { label, options, trigger, searchPlaceholder, empty, align = 'start', head, note, disabled, onOpenChange } = props
+  const {
+    label,
+    options,
+    trigger,
+    searchPlaceholder,
+    empty,
+    align = 'start',
+    head,
+    note,
+    disabled,
+    onOpenChange,
+  } = props
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const list = useRef<HTMLDivElement>(null)
@@ -84,7 +95,8 @@ export function SearchPicker(props: Single | Multiple) {
     onOpenChange?.(next)
   }
 
-  const rows = () => Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[data-picker-row]:not(:disabled)') ?? [])
+  const rows = () =>
+    Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[data-picker-row]:not(:disabled)') ?? [])
   const onListKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
     event.preventDefault()
@@ -158,7 +170,9 @@ export function SearchPicker(props: Single | Multiple) {
           role="listbox"
         >
           {shown.length === 0 ? (
-            <p className="kb-picker__empty">{q ? `Nothing matches “${query.trim()}”.` : (empty ?? 'Nothing to pick yet.')}</p>
+            <p className="kb-picker__empty">
+              {q ? `Nothing matches “${query.trim()}”.` : (empty ?? 'Nothing to pick yet.')}
+            </p>
           ) : (
             shown.map((option, index) => {
               const on = picked(option.value)

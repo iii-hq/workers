@@ -1,13 +1,8 @@
-import {
-  Brain,
-  FolderOpen,
-  Paperclip,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react'
+import { Brain, Paperclip, ShieldCheck, Sparkles } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
   SheetMenuGroup,
@@ -179,8 +174,8 @@ export function ChatSettingsSheet({
       <BottomSheetContent
         className={
           navigation.page === 'directory'
-            ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-[460px]'
-            : 'mx-auto max-w-[460px]'
+            ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
+            : 'mx-auto max-w-115'
         }
       >
         {navigation.page === 'settings' ? (
@@ -193,7 +188,7 @@ export function ChatSettingsSheet({
               <SettingsSection id="chat-settings-files" label="Files">
                 <SheetMenuRow
                   label="Attach files"
-                  icon={<Paperclip className="size-[18px]" aria-hidden />}
+                  icon={<Paperclip className="size-4.5" aria-hidden />}
                   disabled={attachDisabled ?? disabled}
                   onClick={onAttachFiles}
                 />
@@ -204,12 +199,12 @@ export function ChatSettingsSheet({
                 label={modelPresentation.label}
                 value={
                   modelPresentation.provider ? (
-                    <span className="rounded-full bg-surface-active px-2 py-0.5 text-meta font-medium">
+                    <span className="rounded-sm bg-surface-active px-2 py-0.5 text-meta font-medium">
                       {modelPresentation.provider}
                     </span>
                   ) : undefined
                 }
-                icon={<Sparkles className="size-[18px]" aria-hidden />}
+                icon={<Sparkles className="size-4.5" aria-hidden />}
                 disabled={disabled || modelDisabled || catalogLoading}
                 onClick={() => navigation.push('model')}
               />
@@ -228,7 +223,7 @@ export function ChatSettingsSheet({
                   <SheetMenuRow
                     label="Permissions"
                     value={<span className="capitalize">{permissionMode}</span>}
-                    icon={<ShieldCheck className="size-[18px]" aria-hidden />}
+                    icon={<ShieldCheck className="size-4.5" aria-hidden />}
                     disabled={disabled || permissionModeLoading}
                     onClick={() => navigation.push('permissions')}
                   />
@@ -237,7 +232,7 @@ export function ChatSettingsSheet({
                   <SheetMenuRow
                     label="Memory"
                     value={memoryBank ?? 'Auto'}
-                    icon={<Brain className="size-[18px]" aria-hidden />}
+                    icon={<Brain className="size-4.5" aria-hidden />}
                     disabled={disabled}
                     onClick={() => navigation.push('memory')}
                   />
@@ -253,7 +248,7 @@ export function ChatSettingsSheet({
                 <SheetMenuRow
                   label="Working directory"
                   value={directoryName(workingDir)}
-                  icon={<FolderOpen className="size-[18px]" aria-hidden />}
+                  icon={<FolderGlyph className="size-4.5" />}
                   disabled={disabled || workingDirLocked}
                   onClick={() => navigation.push('directory')}
                 />

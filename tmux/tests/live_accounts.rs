@@ -441,6 +441,40 @@ fn read_json(path: &Path) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// A process that the worker takes for a Claude Code session's (it runs
+/// as `claude`), the same for the whole test binary; it ends by itself
+/// once the binary has.
+fn claude_pid() -> u32 {
+    static PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PID.get_or_init(|| {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sh")
+            .arg0("claude")
+            .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sh runs");
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        // Until it runs as `claude`, it is this test binary's fork.
+        if !cfg!(target_os = "linux") {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        for _ in 0..200 {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            if cmdline.starts_with(b"claude\0") || !cfg!(target_os = "linux") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pid
+    })
+}
+
 /// The profile Claude Code keeps for account `label` (`oauthAccount`).
 fn profile(label: &str) -> serde_json::Value {
     serde_json::json!({"accountUuid": format!("uuid-{label}"),
@@ -1027,6 +1061,238 @@ async fn a_switch_waits_for_a_pinned_window_in_a_turn() {
     assert_ne!(w.claude_pid(&p).await, p_pid, "restarted on ~/.claude");
     assert_eq!(w.ask(&f, "now").await, "personal");
     assert_eq!(w.ask(&p, "now").await, "personal");
+}
+
+/// G4 for Claude Code's background sessions on the new account's folder
+/// (the Chat's conversations on that account): one at work holds the switch
+/// as a window in a turn does, and is named with its folder; a listing that
+/// fails holds it too; once the session is idle the worker finishes the
+/// switch, and leaves the session where it is (the Chat moves it to
+/// ~/.claude at its next message).
+#[tokio::test]
+async fn a_switch_waits_for_a_background_session_at_work_on_the_new_folder() {
+    use tmux::model::{WaitingSession, WaitingSessionState};
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("bg-wait");
+    w.with_accounts(&["Personal"], None).await;
+    w.accounts().set_sessions_every(Duration::ZERO);
+    let folder = w.paths.account_dir("personal");
+    let jobs = folder.join("jobs");
+    // Their processes run, as `claude`: a row whose process is gone, or is
+    // not Claude Code, holds nothing.
+    let pid = claude_pid();
+    let rows = |status: &str, state: &str| {
+        serde_json::json!([
+            {"id": "ab12cd34", "pid": pid, "kind": "background", "sessionId": "ab12cd34-0000",
+             "name": "Fix the login page", "cwd": "/home/dev/acme-web", "status": status, "state": state},
+            {"id": "6577ca04", "kind": "background", "sessionId": "6577ca04-0000", "state": "done"}
+        ])
+    };
+    write_json(&jobs.join("fake-agents.json"), &rows("busy", "working"));
+
+    let waiting = w.global("personal").await.unwrap();
+    assert_eq!(waiting.state, account_fns::GlobalState::Waiting);
+    assert_eq!(waiting.global, "default");
+    assert!(waiting.waiting_for.is_empty());
+    let session = WaitingSession {
+        id: "ab12cd34".into(),
+        name: Some("Fix the login page".into()),
+        cwd: Some("/home/dev/acme-web".into()),
+        session_id: Some("ab12cd34-0000".into()),
+        state: WaitingSessionState::Working,
+    };
+    assert_eq!(waiting.waiting_for_sessions, vec![session.clone()]);
+    assert_eq!(waiting.sessions_error, None);
+    let pending = account_fns::list(&w.ctx, EmptyInput {})
+        .await
+        .unwrap()
+        .pending_global
+        .expect("pending_global");
+    assert_eq!(pending.account, "personal");
+    assert_eq!(pending.waiting_for_sessions, vec![session]);
+    // Still at work: nothing moves, and its sign-in stays in its folder.
+    w.pending_tick().await;
+    assert_eq!(w.accounts().registry().global, "default");
+    assert_eq!(
+        read_json(&folder.join(".credentials.json"))["claudeAiOauth"]["accessToken"],
+        "demo-personal"
+    );
+
+    // Claude Code can't list them now: it still waits, and says why.
+    write_json(&jobs.join("fake-agents.fail"), &serde_json::json!({}));
+    w.pending_tick().await;
+    assert_eq!(w.accounts().registry().global, "default");
+    let pending = account_fns::list(&w.ctx, EmptyInput {})
+        .await
+        .unwrap()
+        .pending_global
+        .expect("pending_global");
+    assert!(pending.waiting_for_sessions.is_empty());
+    let why = pending.sessions_error.expect("sessions_error");
+    assert!(why.contains("did not answer"), "{why}");
+
+    // Listed again and idle: the worker finishes the switch.
+    std::fs::remove_file(jobs.join("fake-agents.fail")).unwrap();
+    write_json(&jobs.join("fake-agents.json"), &rows("idle", "done"));
+    w.pending_tick().await;
+    let registry = w.accounts().registry();
+    assert_eq!(registry.global, "personal");
+    assert!(registry.pending_global.is_none());
+    let listed = account_fns::list(&w.ctx, EmptyInput {}).await.unwrap();
+    assert!(listed.pending_global.is_none());
+    // A background session waiting on a permission holds a switch back too;
+    // one whose reply ended with a question (its job `blocked`, idle,
+    // nothing in `waitingFor`) is the person's turn and does not.
+    let work = w.paths.account_dir("default").join("jobs");
+    write_json(
+        &work.join("fake-agents.json"),
+        &serde_json::json!([
+            {"id": "0b1c2d3e", "pid": pid, "kind": "background", "status": "idle",
+             "state": "blocked", "waitingFor": "permission prompt", "cwd": "/home/dev/acme-api"},
+            {"id": "1c2d3e4f", "pid": pid, "kind": "background", "status": "idle",
+             "state": "blocked", "cwd": "/home/dev/acme-web"}
+        ]),
+    );
+    let back = w.global("default").await.unwrap();
+    assert_eq!(back.state, account_fns::GlobalState::Waiting);
+    assert_eq!(
+        back.waiting_for_sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.state))
+            .collect::<Vec<_>>(),
+        vec![("0b1c2d3e", WaitingSessionState::Waiting)]
+    );
+    // The permission answered: the question left open doesn't keep it.
+    write_json(
+        &work.join("fake-agents.json"),
+        &serde_json::json!([
+            {"id": "0b1c2d3e", "pid": pid, "kind": "background", "status": "idle", "state": "done"},
+            {"id": "1c2d3e4f", "pid": pid, "kind": "background", "status": "idle", "state": "blocked"}
+        ]),
+    );
+    w.pending_tick().await;
+    let registry = w.accounts().registry();
+    assert_eq!(registry.global, "default");
+    assert!(registry.pending_global.is_none());
+}
+
+/// A switch that waits for a background session lists the sessions on the
+/// new account's folder only once that is due (every 10 seconds, shortened
+/// here), not at each round of the worker (every 2 seconds): Claude Code is
+/// asked, not a file read. Another switch is listed at once.
+#[tokio::test]
+async fn a_switch_that_waits_lists_its_sessions_every_10_seconds() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("bg-every");
+    w.with_accounts(&["Personal"], None).await;
+    let every = Duration::from_millis(600);
+    w.accounts().set_sessions_every(every);
+    let jobs = w.paths.account_dir("personal").join("jobs");
+    write_json(
+        &jobs.join("fake-agents.json"),
+        &serde_json::json!([{"id": "ab12cd34", "pid": claude_pid(), "kind": "background",
+            "status": "busy", "state": "working", "cwd": "/home/dev/acme-web"}]),
+    );
+    let calls = || {
+        std::fs::read_to_string(jobs.join("fake-agents.calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let waiting = w.global("personal").await.unwrap();
+    assert_eq!(waiting.state, account_fns::GlobalState::Waiting);
+    let asked = calls();
+    assert_eq!(asked, 1, "listed once before the switch took the gate");
+    // Rounds before the next look is due ask Claude Code nothing.
+    for _ in 0..3 {
+        w.pending_tick().await;
+    }
+    assert_eq!(calls(), asked);
+    // Once due, one round asks it once; the next one waits again.
+    tokio::time::sleep(every + Duration::from_millis(100)).await;
+    w.pending_tick().await;
+    assert_eq!(calls(), asked + 1);
+    w.pending_tick().await;
+    assert_eq!(calls(), asked + 1);
+    assert_eq!(w.accounts().registry().global, "default");
+    // Another switch (called off, then asked again) is listed at once.
+    w.global("default").await.unwrap();
+    let again = calls();
+    w.global("personal").await.unwrap();
+    assert_eq!(calls(), again + 1);
+}
+
+/// A window on the new account's folder that got into a turn while the
+/// switch stopped it keeps the switch waiting; the time the sessions there
+/// could not be listed keeps counting meanwhile, so once the turn is over
+/// the switch goes on at once (it had given up on those listings), not
+/// after minutes more, and says what it did not know.
+#[tokio::test]
+async fn a_window_that_got_busy_keeps_the_count_of_failed_listings() {
+    use tmux::accounts::switch::{By, switch_locked};
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("bg-unlisted-busy");
+    w.with_accounts(&["Personal"], None).await;
+    let accounts = w.accounts().clone();
+    accounts.set_sessions_every(Duration::ZERO);
+    accounts.set_unlisted_limit(Duration::from_millis(300));
+    let p = windows::create(&w.ctx, window("p", claude("personal", false)))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&p).await;
+    let jobs = w.paths.account_dir("personal").join("jobs");
+    write_json(&jobs.join("fake-agents.fail"), &serde_json::json!({}));
+    let waiting = w.global("personal").await.unwrap();
+    assert_eq!(waiting.state, account_fns::GlobalState::Waiting);
+    assert!(waiting.sessions_error.is_some());
+    let pending = accounts.registry().pending_global.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The window was idle when the panes were looked at, and is in a turn
+    // when the switch stops it.
+    let panes = w.collector.claude_panes_checked().await.unwrap();
+    w.set_state(&p, "working").await;
+    let tmux = w.collector.tmux().await.unwrap();
+    let listed = accounts.background_sessions("personal").await;
+    assert!(listed.is_err());
+    let outcome = {
+        let _gate = accounts.gate().await;
+        switch_locked(
+            &tmux,
+            &accounts,
+            &panes,
+            "personal",
+            By::Pending {
+                by: pending.by.clone(),
+                at_ms: pending.at_ms,
+            },
+            Some(listed),
+        )
+        .await
+        .unwrap()
+    };
+    assert!(outcome.waiting);
+    assert_eq!(outcome.waiting_for, vec![p.clone()]);
+    assert!(
+        accounts.unlisted_too_long("personal", pending.at_ms),
+        "the failed listings still count"
+    );
+    // Its turn over: the next round finishes the switch.
+    w.set_state(&p, "idle").await;
+    w.pending_tick().await;
+    let registry = accounts.registry();
+    assert_eq!(registry.global, "personal");
+    let why = registry.last_switch.unwrap().sessions_error.unwrap();
+    assert!(why.contains("did not answer"), "{why}");
 }
 
 /// G4: a Claude Code on the new account's folder that the worker can't
@@ -1670,6 +1936,22 @@ async fn rules_suggest_switch_and_switch_back() {
         "rules never wait"
     );
     w.set_state(&p, "idle").await;
+    // Nor to one with a Chat conversation at work on its folder, which
+    // Claude Code lists (`claude agents`).
+    let jobs = w.paths.account_dir("personal").join("jobs");
+    write_json(
+        &jobs.join("fake-agents.json"),
+        &serde_json::json!([{"id": "ab12cd34", "pid": claude_pid(), "kind": "background",
+            "status": "busy", "state": "working", "cwd": "/home/dev/acme-web"}]),
+    );
+    tmux::accounts::daemon::run_rules(&w.collector).await;
+    assert_eq!(
+        w.accounts().registry().global,
+        "default",
+        "a conversation is at work on Personal's folder"
+    );
+    assert!(w.accounts().registry().pending_global.is_none());
+    std::fs::remove_file(jobs.join("fake-agents.json")).unwrap();
     assert!(tmux::accounts::daemon::run_rules(&w.collector).await);
     let listed = account_fns::list(&w.ctx, EmptyInput {}).await.unwrap();
     assert_eq!(listed.global, "personal");
@@ -1792,6 +2074,7 @@ async fn a_person_switching_calls_off_the_switch_back() {
                 after_turn: Vec::new(),
                 at_ms: now_ms(),
                 back_at_ms: None,
+                sessions_error: None,
             },
         },
     )

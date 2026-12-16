@@ -1,4 +1,4 @@
-import { ExternalLink, FileKey2, LockKeyhole } from 'lucide-react'
+import { ExternalLink, FileKey2, LockKeyhole } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/ui/Input'

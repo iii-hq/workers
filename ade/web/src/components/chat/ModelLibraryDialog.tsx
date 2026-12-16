@@ -1,4 +1,11 @@
-import { ArrowLeft, Check, GripVertical, Plus, Search, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  GripVertical,
+  Plus,
+  Search,
+  X,
+} from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   type CSSProperties,
@@ -8,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogContent,
@@ -15,8 +23,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
-import { Button } from '@/components/ui/Button'
 import { eyebrowClassName } from '@/components/ui/Eyebrow'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -274,17 +283,23 @@ export function ModelLibraryDialog({
             {/* Title leads, the dialog's two controls trail on the same row
  (pr-14 clears the close button); in a narrow dialog they
  wrap under the description instead of squeezing it. */}
-            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2">
+            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2 @max-md:px-4 @max-md:pr-14">
               <DialogHeader className="min-w-[min(100%,24rem)] flex-1">
                 <DialogTitle>Models</DialogTitle>
                 <DialogDescription>
-                  Pin up to five models for the quick menu. Drag to arrange
-                  them. A new chat starts on your last chat&apos;s model, or the
-                  first one here.
+                  Pin up to five models for the quick menu.{' '}
+                  {/* Touch has no drag: a narrow dialog says what a tap does. */}
+                  <span className="@max-md:hidden">
+                    Drag to arrange them. A new chat starts on your last
+                    chat&apos;s model, or the first one here.
+                  </span>
+                  <span className="@md:hidden">
+                    Tap a model to pin or unpin it.
+                  </span>
                 </DialogDescription>
               </DialogHeader>
-              <div className="flex max-w-full shrink-0 items-center gap-2">
-                <div className="flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
+              <div className="flex max-w-full shrink-0 items-center gap-2 @max-md:w-full">
+                <div className="flex h-control-md w-56 min-w-0 items-center @max-md:w-auto @max-md:flex-1 gap-2 rounded-md border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
                   <Search
                     className="size-4 shrink-0 text-ink-faint"
                     aria-hidden
@@ -313,18 +328,17 @@ export function ModelLibraryDialog({
                     className="h-full min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
                   />
                   {query ? (
-                    <button
-                      type="button"
-                      aria-label="Clear search"
+                    <IconButton
+                      label="Clear search"
+                      size="xs"
                       disabled={addBusy}
                       onClick={() => {
                         setQuery('')
                         searchRef.current?.focus()
                       }}
-                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
                       <X className="size-4" aria-hidden />
-                    </button>
+                    </IconButton>
                   ) : null}
                 </div>
                 <Button
@@ -341,7 +355,7 @@ export function ModelLibraryDialog({
               </div>
             </div>
             <div
-              className="min-h-0 flex-1 overflow-y-auto px-6 pb-6"
+              className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 @max-md:px-4"
               onScroll={onCatalogScroll}
             >
               {/* The slots stay put while the catalog scrolls under them:
@@ -355,12 +369,17 @@ export function ModelLibraryDialog({
                 data-scrolled={scrolled || undefined}
                 className={cn(
                   'sticky top-0 z-10 -mx-6 bg-dialog-surface px-6 pt-4 pb-4',
-                  scrolled && 'shadow-[0_1px_0_var(--color-edge)]',
+                  /* Narrow: five tall cards would fill the screen and leave
+                     the catalog a sliver, and touch cannot drag anyway, so
+                     the pins are a short list that scrolls away. */
+                  '@max-md:static @max-md:-mx-4 @max-md:px-4',
+                  scrolled &&
+                    'shadow-[0_1px_0_var(--color-edge)] @max-md:shadow-none',
                 )}
               >
                 <ul
                   aria-label="pinned models"
-                  className="grid grid-cols-2 gap-3 @md:grid-cols-3 @3xl:grid-cols-5"
+                  className="grid grid-cols-1 gap-2 @md:grid-cols-3 @md:gap-3 @3xl:grid-cols-5"
                 >
                   {slots.map((slot, index) => {
                     const option = slot ? optionsById.get(slot.id) : undefined
@@ -396,7 +415,10 @@ export function ModelLibraryDialog({
                           if (overSlot === index) setOverSlot(null)
                         }}
                         onDrop={(event) => dropOnSlot(event, index)}
-                        className="relative h-28"
+                        className={cn(
+                          'relative h-28 @max-md:h-12',
+                          !slot && '@max-md:hidden',
+                        )}
                       >
                         {/* The card is what moves: a pin that changes slot
  slides to its new place. */}
@@ -413,6 +435,8 @@ export function ModelLibraryDialog({
                           }}
                           className={cn(
                             'group absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl p-3 text-center transition-colors',
+                            // Narrow: one row (mark, name, effort, Default, unpin).
+                            '@max-md:flex-row @max-md:justify-start @max-md:gap-3 @max-md:rounded-lg @max-md:py-0 @max-md:pr-1.5 @max-md:pl-3 @max-md:text-left',
                             slot
                               ? 'cursor-grab bg-panel-raised border border-border active:cursor-grabbing dark:border-edge'
                               : 'border border-dashed border-border dark:border-edge',
@@ -425,6 +449,7 @@ export function ModelLibraryDialog({
                               className={cn(
                                 eyebrowClassName,
                                 'absolute top-2 left-2 rounded-sm bg-surface px-1.5 py-0.5 text-ink-faint',
+                                '@max-md:static @max-md:order-3 @max-md:shrink-0',
                               )}
                             >
                               Default
@@ -438,15 +463,17 @@ export function ModelLibraryDialog({
                                 providerIconSvg={provider?.icon_svg}
                                 providerLabel={providerLabel}
                                 providerId={providerId}
-                                className="size-7 text-ink"
+                                className="size-7 shrink-0 text-ink @max-md:size-6"
                               />
-                              <span className="max-w-full truncate text-sm text-ink">
+                              <span className="max-w-full truncate text-sm text-ink @max-md:min-w-0 @max-md:flex-1">
                                 {formatModelLabel(option.label)}
                               </span>
                               <span
                                 className={cn(
                                   eyebrowClassName,
-                                  'text-ink-faint',
+                                  'text-ink-faint @max-md:order-2 @max-md:shrink-0',
+                                  // A narrow row names only a chosen effort.
+                                  slot.effort === 'default' && '@max-md:hidden',
                                 )}
                               >
                                 {slot.effort === 'default'
@@ -455,16 +482,21 @@ export function ModelLibraryDialog({
                               </span>
                               <span className="sr-only">{providerLabel}</span>
                               {!disabled ? (
-                                <button
-                                  type="button"
-                                  aria-label={`Unpin ${formatModelLabel(option.label)}`}
-                                  onClick={() =>
-                                    onPinnedChange(unpinModel(pinned, slot.id))
-                                  }
-                                  className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md text-ink-faint opacity-0 transition-opacity hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 group-hover:opacity-100"
-                                >
-                                  <X className="size-4" aria-hidden />
-                                </button>
+                                // Unpin shows on the slot's hover or when the
+                                // keyboard lands on it.
+                                <span className="absolute top-1.5 right-1.5 flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100 @max-md:static @max-md:order-4 @max-md:opacity-100">
+                                  <IconButton
+                                    label={`Unpin ${formatModelLabel(option.label)}`}
+                                    size="sm"
+                                    onClick={() =>
+                                      onPinnedChange(
+                                        unpinModel(pinned, slot.id),
+                                      )
+                                    }
+                                  >
+                                    <X className="size-4" aria-hidden />
+                                  </IconButton>
+                                </span>
                               ) : null}
                             </>
                           ) : (
@@ -506,15 +538,17 @@ export function ModelLibraryDialog({
                       />
                       <span className="min-w-0 truncate">{column.label}</span>
                       {column.usable ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="quiet"
+                          size="xs"
                           onClick={() =>
                             setView({ kind: 'provider', id: column.id })
                           }
-                          className="ml-auto shrink-0 rounded-sm text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                          className="-mr-2 ml-auto"
                         >
                           Configure
-                        </button>
+                        </Button>
                       ) : null}
                     </h3>
                     {column.usable ? (
@@ -532,14 +566,13 @@ export function ModelLibraryDialog({
                               }
                               onDragEnd={onDragEnd}
                               className={cn(
-                                'flex h-11 items-center gap-2 rounded-lg bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
+                                'flex h-11 items-center gap-2 rounded-md bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
                                 canPin && 'cursor-grab active:cursor-grabbing',
                                 dragId === option.id && 'opacity-50',
                                 column.unavailable && 'opacity-50',
                               )}
                             >
-                              <button
-                                type="button"
+                              <Pressable
                                 data-model-option={option.id}
                                 disabled={!canPin}
                                 aria-pressed={pinnedHere}
@@ -551,7 +584,7 @@ export function ModelLibraryDialog({
                                       : `Pin ${label}`
                                 }
                                 onClick={() => togglePin(option.id)}
-                                className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink focus-visible:outline-none disabled:cursor-default"
+                                className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink disabled:cursor-default"
                               >
                                 <span className="truncate">{label}</span>
                                 {pinnedHere ? (
@@ -560,9 +593,9 @@ export function ModelLibraryDialog({
                                     aria-hidden
                                   />
                                 ) : null}
-                              </button>
+                              </Pressable>
                               <GripVertical
-                                className="size-4 shrink-0 text-ink-ghost"
+                                className="size-4 shrink-0 text-ink-ghost @max-md:hidden"
                                 aria-hidden
                               />
                             </li>
@@ -570,18 +603,17 @@ export function ModelLibraryDialog({
                         })}
                       </ul>
                     ) : (
-                      <button
-                        type="button"
+                      <Pressable
                         disabled={disabled}
                         onClick={() =>
                           setView({ kind: 'provider', id: column.id })
                         }
-                        className="flex h-11 w-full items-center justify-center rounded-lg px-3 text-sm text-ink-faint border border-dashed border-border dark:border-edge hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+                        className="flex h-control-touch w-full items-center justify-center rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
                       >
                         {column.unavailable
                           ? `${column.label} not loaded`
                           : `Configure ${column.label}`}
-                      </button>
+                      </Pressable>
                     )}
                   </section>
                 ))}
@@ -608,17 +640,17 @@ export function ModelLibraryDialog({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col font-inter">
             <div className="flex shrink-0 items-center gap-3 px-5 pt-4 pb-3 pr-14">
-              <button
-                type="button"
-                aria-label="back to models"
+              <IconButton
+                label="back to models"
+                tooltip="Back to models"
+                size="lg"
                 disabled={addBusy}
                 onClick={() =>
                   guard.tryNavigate(() => setView({ kind: 'library' }))
                 }
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <ArrowLeft className="size-4" aria-hidden />
-              </button>
+              </IconButton>
               {view.kind === 'provider' ? (
                 <ProviderIcon
                   iconSvg={providerById.get(view.id)?.icon_svg}
@@ -632,7 +664,7 @@ export function ModelLibraryDialog({
                 />
               ) : null}
               <div className="min-w-0 flex-1">
-                <DialogTitle className="text-[17px] font-semibold">
+                <DialogTitle className="text-lg font-semibold">
                   {view.kind === 'provider'
                     ? (providerById.get(view.id)?.display_name ??
                       formatProviderLabel(view.id) ??

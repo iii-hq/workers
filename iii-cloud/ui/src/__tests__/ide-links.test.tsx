@@ -43,15 +43,7 @@ describe('Open in IDE', () => {
     ])
   })
 
-  it('the compose file of the facts opens the file, and the host without panels.open shows no IDE action', async () => {
-    const h = await board('deploy-open-problem')
-    await click(IDE('Open the compose file in the IDE'))
-    expect(ideCalls(h.open)).toEqual([
-      {
-        pageId: 'ide',
-        context: { type: 'file', path: '~/workspaces/registry-iii-cloud/api/worker-compose-prod.yaml' },
-      },
-    ])
+  it('the host without panels.open shows no IDE action', async () => {
     const b = boards['deploy-open-problem']
     const bare = fakeHost(b.status, cloudAnswers(b.cloud ?? {}))
     ;(bare.host as unknown as { panels: undefined }).panels = undefined

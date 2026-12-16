@@ -39,8 +39,9 @@
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
 //!   its answer, when set) or
-//!   `exit` (exits with `exit_code`, default 1, without answering). After
-//!   the answer, `later`: updates sent with `later_delay_ms` before each,
+//!   `exit` (exits with `exit_code`, default 1, without answering);
+//!   `exit_after_end` exits with that code right after an `end`, before
+//!   any `later`. After the answer, `later`: updates sent with `later_delay_ms` before each,
 //!   as an agent whose sub-agents work on after its turn.
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
 //!   end the agent: it is stuck in its turn until a signal ends it.
@@ -48,6 +49,9 @@
 //!   default `initialize` answer advertises.
 //! - `additional_directories` (default false): the default `initialize`
 //!   answer advertises `sessionCapabilities.additionalDirectories`.
+//! - `delete` (default false): the default `initialize` answer advertises
+//!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
+//!   `session/delete` is answered `{}`; without it, it is not found.
 //! - `protocol`: `2` makes the agent speak ACP v2 when an `initialize`
 //!   offers 2 (`protocolVersion` 2 or more); a v1 offer is answered as
 //!   without it. On v2 the default `initialize` answer is v2-shaped (`info`,
@@ -411,6 +415,7 @@ impl Agent {
             | "session/set_config_option"
             | "session/set_model"
             | "session/set_mode" => json!({}),
+            "session/delete" if self.script["delete"] == json!(true) => json!({}),
             _ => {
                 let message = format!("Method not found: {method}");
                 return json!({"error": {"code": -32601, "message": message}});
@@ -427,6 +432,9 @@ impl Agent {
         }
         if self.script["additional_directories"] == json!(true) {
             session["additionalDirectories"] = json!({});
+        }
+        if self.script["delete"] == json!(true) {
+            session["delete"] = json!({});
         }
         let mut auth = json!({});
         if self.script["auth_status"] == json!(true) {
@@ -446,6 +454,9 @@ impl Agent {
         let mut caps = json!({"resume": {}, "close": {}, "list": {}});
         if self.script["additional_directories"] == json!(true) {
             caps["additionalDirectories"] = json!({});
+        }
+        if self.script["delete"] == json!(true) {
+            caps["delete"] = json!({});
         }
         caps
     }
@@ -585,6 +596,9 @@ impl Agent {
                     _ => step["stop_reason"].as_str().unwrap_or("end_turn"),
                 };
                 end(stop_reason, error);
+                if let Some(code) = step["exit_after_end"].as_i64() {
+                    std::process::exit(code as i32);
+                }
             }
         }
         let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));

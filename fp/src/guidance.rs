@@ -44,14 +44,14 @@ the context window; fetching a whole document "to look at it" floods the context
 `fp::pipe` runs the move in ONE call: each step calls a function and its result lands
 in the next step's payload at `into` (default "/value"). Pure transforms run inline as steps —
 `fp::{get, pick, omit, take, drop, map, filter, split, join, uniq, uniqBy, differenceBy, size,
-compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy}` with lodash
+compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy, coverage}` with lodash
 semantics; `fp::when` is the comparison guard described below. Their input arrives at `value`,
 and what they thread onward is the transformed value itself. The `{value}` wrapper appears only on direct calls,
 never between steps.
 Transform args beyond `value` (no schema lookup needed): get{path} getOr{path,default}
 pick/omit{paths} take/drop{n} nth{n, -1=last} map{path} filter{matches: partial object}
-split/join{separator} sortBy/uniqBy/differenceBy{path} sum/mean/min/max{path?} groupBy/countBy{path}
-when{path?,op,to?} — the rest take only `value`.
+split/join{separator} sortBy{path} uniqBy/differenceBy{path, fold?} sum/mean/min/max{path?} groupBy/countBy{path}
+when{path?,op,to?} coverage{path, ordered?, fold?: value is [expected, got]} — the rest take only `value`.
 The numeric reductions ARE the arithmetic: `sum`/`mean`/`min`/`max` fold an array to one
 number, and `path` plucks the addend from each element (`sum{path:"/amount"}` over rows).
 Integer inputs fold to an integer, a non-numeric element errors instead of being skipped,
@@ -295,7 +295,7 @@ mod tests {
             "fp::pipe",
             "`into` (default \"/value\")",
             "fp::{get, pick, omit, take, drop, map, filter, split, join, uniq, uniqBy, differenceBy, size,",
-            "compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy}",
+            "compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy, coverage}",
             "`fp::when` is the comparison guard described below",
             "gives `{key: [rows]}`; it only groups rows",
             // The reductions ARE the worker's arithmetic — agents reached for

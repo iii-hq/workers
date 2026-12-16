@@ -1,12 +1,15 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { FolderOpen, Package } from 'lucide-react'
+import { Package } from '@iii-workers/icons'
 import { Fragment, useEffect, useMemo, useState } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
 import {
@@ -87,17 +90,17 @@ export function AddWorkerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="wk-surface wk-dialog wk-dialog-box gap-0 p-0 [--dialog-max-width:38rem]">
-        <div className="flex flex-col gap-1.5 px-6 pt-6 pb-4">
-          <DialogTitle className="pr-8 font-inter text-base font-semibold leading-6 text-foreground">
-            Add worker
-          </DialogTitle>
-          <DialogDescription className="font-inter text-body leading-5 text-muted-foreground">
+      {/* The console's standard dialog: its surface, edge, header and
+          footer; only the width is the page's. */}
+      <DialogContent className="[--dialog-max-width:38rem]">
+        <DialogHeader>
+          <DialogTitle>Add worker</DialogTitle>
+          <DialogDescription>
             Declare a worker in the compose file, from the registry or from a
             directory on the daemon host.
           </DialogDescription>
-        </div>
-        <div className="wk-dialog-body">
+        </DialogHeader>
+        <div className="wk-surface wk-dialog-body">
           <SegmentedControl
             variant="radio"
             className="wk-seg"
@@ -109,7 +112,7 @@ export function AddWorkerDialog({
             }}
             options={[
               { value: 'registry', label: 'Registry', icon: <Package /> },
-              { value: 'path', label: 'Local path', icon: <FolderOpen /> },
+              { value: 'path', label: 'Local path', icon: <FolderGlyph /> },
             ]}
           />
           {open && mode === 'registry' ? (
@@ -137,26 +140,17 @@ export function AddWorkerDialog({
             />
           ) : null}
         </div>
-        <div className="wk-dialog-footer">
-          <span className="wk-note">{plan?.summary}</span>
-          <Button
-            variant="outline"
-            size="lg"
-            className="wk-press font-inter"
-            onClick={() => onOpenChange(false)}
-          >
+        <DialogFooter className="items-center">
+          <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">
+            {plan?.summary}
+          </span>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            variant="default"
-            size="lg"
-            className="wk-press font-inter"
-            disabled={!plan || actions.busy}
-            onClick={add}
-          >
+          <Button disabled={!plan || actions.busy} onClick={add}>
             {plan ? `Add ${plan.name}` : 'Add worker'}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

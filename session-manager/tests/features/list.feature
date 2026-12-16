@@ -325,3 +325,114 @@ Feature: session::list — pagination, ordering and filters
       { "limit": 0 }
       """
     Then the response field "sessions" has length 1
+
+  # Prevents: the Archive's "Recent" order losing its place across pages or
+  # mixing active conversations in among the archived ones (chat-archive §2).
+  Scenario: archived_desc orders by archive date, then updated_at, and pages
+    Given a bare session
+    And a bare session
+    And a bare session
+    And a bare session
+    And I call "session::archive" with:
+      """
+      { "session_id": "s_001", "at": 100 }
+      """
+    And I call "session::archive" with:
+      """
+      { "session_id": "s_002", "at": 300 }
+      """
+    And the clock advances by 10 ms
+    And I call "session::patch-meta" with:
+      """
+      { "session_id": "s_003", "title": "touched" }
+      """
+    And I call "session::archive" with:
+      """
+      { "session_id": "s_003", "at": 300 }
+      """
+    When I call "session::list" with:
+      """
+      { "order": "archived_desc", "limit": 2 }
+      """
+    Then the response field "sessions.0.session_id" is "s_003"
+    And the response field "sessions.1.session_id" is "s_002"
+    And I alias the response field "next_cursor" as "A1"
+    When I call "session::list" with:
+      """
+      { "order": "archived_desc", "limit": 2, "cursor": "${A1}" }
+      """
+    Then the response field "sessions" has length 2
+    And the response field "sessions.0.session_id" is "s_001"
+    And the response field "sessions.1.session_id" is "s_004"
+    And the response has no field "next_cursor"
+    When I call "session::list" with:
+      """
+      { "order": "updated_desc", "cursor": "${A1}" }
+      """
+    Then the call fails with code "session/invalid_cursor"
+
+  # Prevents: "Largest first" ranking a conversation without the bytes its
+  # sub-agents stored, totals counting only the page, and sizes showing on
+  # every caller's rows (§2, §3).
+  Scenario: size_desc ranks by tree size, with sizes and totals on request
+    Given a bare session
+    And a session created with:
+      """
+      { "metadata": { "parent_session_id": "s_001", "spawned_by": "agent" } }
+      """
+    And a bare session
+    And a bare session
+    And I call "session::put-attachment" with:
+      """
+      { "session_id": "s_002", "name": "big.bin", "mime": "application/octet-stream", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+      """
+    And I call "session::put-attachment" with:
+      """
+      { "session_id": "s_003", "name": "mid.bin", "mime": "application/octet-stream", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+      """
+    When I call "session::list" with:
+      """
+      { "roots": true, "order": "size_desc", "limit": 2, "include_size": true, "include_totals": true }
+      """
+    Then the response field "sessions" has length 2
+    And the response field "sessions.0.session_id" is "s_001"
+    And the response field "sessions.0.size.sessions" is 2
+    And the response field "sessions.1.session_id" is "s_003"
+    And the response field "sessions.1.size.sessions" is 1
+    And the response field "totals.count" is 3
+    And I alias the response field "next_cursor" as "S1"
+    When I call "session::list" with:
+      """
+      { "roots": true, "order": "size_desc", "limit": 2, "cursor": "${S1}" }
+      """
+    Then the response field "sessions" has length 1
+    And the response field "sessions.0.session_id" is "s_004"
+    And the response has no field "sessions.0.size"
+    And the response has no field "totals"
+
+  # Prevents: the Archived chip paying for a page of rows to show a count,
+  # or counting side chats the list never shows (§9.1).
+  Scenario: limit 0 with include_totals answers the count alone
+    Given a bare session
+    And a session created with:
+      """
+      { "metadata": { "side_chat_of": "s_001" } }
+      """
+    And a bare session
+    And I call "session::archive" with:
+      """
+      { "session_id": "s_001" }
+      """
+    When I call "session::list" with:
+      """
+      { "archived": "only", "roots": true, "limit": 0, "include_totals": true }
+      """
+    Then the response field "sessions" has length 0
+    And the response field "totals.count" is 2
+    And the response has no field "totals.bytes"
+    And the response has no field "next_cursor"
+    When I call "session::list" with:
+      """
+      { "archived": "only", "roots": true, "side_chats": false, "limit": 0, "include_totals": true }
+      """
+    Then the response field "totals.count" is 1

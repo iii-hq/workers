@@ -24,15 +24,15 @@ export function WorkersListView({
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <ListHeader
           count={0}
           noun="workers"
           tone="default"
           filters={<RequestFilters req={req ?? undefined} />}
         />
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
-          · listing workers…
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
+          · listing workers
         </div>
       </div>
     )
@@ -42,14 +42,14 @@ export function WorkersListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <ListHeader
         count={resp.workers.length}
         noun="workers"
         filters={<RequestFilters req={req ?? undefined} />}
       />
       {resp.workers.length === 0 ? (
-        <div className="px-3 py-4 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-4 font-mono text-body text-ink-ghost">
           · no workers connected
         </div>
       ) : (
@@ -67,7 +67,7 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
   return (
     <li className="px-3 py-2 flex flex-col gap-1">
       <div className="flex items-baseline gap-2 flex-wrap">
-        <span className="font-mono text-[12.5px] text-accent break-all">
+        <span className="font-mono text-body text-accent-ink break-all">
           {worker.name ?? worker.id}
         </span>
         <StatusBadge status={worker.status} />
@@ -98,7 +98,7 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
           {worker.function_count === 1 ? 'fn' : 'fns'}
         </span>
         {worker.active_invocations > 0 ? (
-          <span className="text-accent">
+          <span className="text-accent-ink">
             · <span className="tabular-nums">{worker.active_invocations}</span>{' '}
             active
           </span>
@@ -127,7 +127,7 @@ function StatusBadge({ status }: { status: string }) {
 function statusToVariant(status: string): string {
   const s = status.toLowerCase()
   if (s === 'connected' || s === 'active' || s === 'ready') {
-    return 'bg-accent-muted text-accent'
+    return 'bg-accent-muted text-accent-ink'
   }
   if (s === 'disconnected' || s === 'stopped' || s === 'down') {
     return 'bg-paper-2 text-ink-faint'

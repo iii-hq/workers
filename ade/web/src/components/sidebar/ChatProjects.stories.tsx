@@ -102,6 +102,25 @@ const CONVERSATIONS: Conversation[] = [
     workingDir: '/home/me/work/billing',
     updatedAt: NOW - 6 * HOUR,
   }),
+  // Two finished sub-agents fold behind "2 inactive" under their chat.
+  chat({
+    id: 'webhooks-research',
+    title: 'Research retry libraries',
+    parentId: 'webhooks',
+    projectId: ACME.id,
+    status: 'done',
+    spawnedBy: 'agent',
+    updatedAt: NOW - 3 * MIN,
+  }),
+  chat({
+    id: 'webhooks-tests',
+    title: 'Write retry tests',
+    parentId: 'webhooks',
+    projectId: ACME.id,
+    status: 'done',
+    spawnedBy: 'agent',
+    updatedAt: NOW - 4 * MIN,
+  }),
   chat({
     id: 'regex',
     title: 'Regex for log lines',
@@ -193,7 +212,6 @@ export const RowWithDescription: Story = {
           onSelect={fn()}
           onRename={fn()}
           onRemove={fn()}
-          secondLine="full"
           projects={[ACME, BILLING]}
           onMoveToProject={fn()}
         />
@@ -203,7 +221,6 @@ export const RowWithDescription: Story = {
           onSelect={fn()}
           onRename={fn()}
           onRemove={fn()}
-          secondLine="full"
         />
         <ConversationRow
           conversation={CONVERSATIONS[5]}
@@ -211,8 +228,6 @@ export const RowWithDescription: Story = {
           onSelect={fn()}
           onRename={fn()}
           onRemove={fn()}
-          secondLine="full"
-          folderTail
         />
       </div>
     </div>

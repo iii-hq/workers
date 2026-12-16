@@ -4,6 +4,24 @@
 
 ### Added
 
+- **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
+  Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
+  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
+  `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
+  Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
+  applies at once; it follows `harness::chat-settings::on-changed`, so another device's change
+  shows live. A refused change puts back that one key (not the other settings) and says why until
+  the value moves on; with quick toggles only the latest change's answer counts. The project dialog
+  (new and edit) gains "Permission prompts" beside the Claude Code account: Default (Ask) or Default
+  (Skip), naming the global value, Skip or Ask, saved as `skip_permissions: {mode}` with
+  `harness::projects::create|update`; choosing Skip asks with the same confirmation scoped to the
+  project. A project stored before the field reads as Default; one whose stored mode can't be read
+  reads as Ask (fail closed, D10). Both show only where the
+  harness reports `claude_code` in its chat settings and the engine has the `claude-code` harness
+  (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
+  Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
+  in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -20,6 +38,21 @@
 
 ### Fixed
 
+- **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
+  also waits for Claude Code background sessions at work on the new account's folder (the Chat's
+  conversations pinned to it), which the banner over the account cards and the limit card counted
+  as nothing ("when the windows pinned to it finish their turn"). It now reads
+  `waiting_for_sessions` and `sessions_error` from `tmux::accounts::global`'s answer and
+  `pending_global`: one conversation is named in the line ("when "Fix the login"
+  (/home/dev/acme-web) finishes its turn", "gets your answer and finishes its turn" while it waits
+  on a permission), more are counted with a line each (`"Fix the login" · /home/dev/acme-web ·
+  working`), and a listing that failed says "Claude Code couldn't tell whether its conversations
+  on Work are busy." with tmux's reason beneath it, small (and as the line's tooltip), never as
+  the sentence. A switch that waits for nothing it can name says "Switching to Work shortly."
+- **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
+  apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
+  wrong order until a reload, because the chat listed them as their events arrived. It now follows
+  the stored order.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

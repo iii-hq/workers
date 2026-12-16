@@ -1,0 +1,779 @@
+/* The cloud's parts (src/cloud/parts.tsx; canvas b00): panels with a raised head band, KPIs, counts, stamps, pills, tiles,
+   facts, the peek and the page head. Cloud shapes on the console's tokens: panel var(--radius-md), chip 6px, tile
+   var(--radius-field); paper is --color-surface, the code ground --color-surface-hover. Every rule starts with [data-iii-ui='iii-cloud']. */
+
+/* The page's state colours, one per meaning, on the console's tokens: info is the console's blue (its
+   --color-call-running is a grey), and text in amber or red uses the strong inks, legible at 4.5:1 in both themes;
+   the plain --color-warn / --color-alert stay for dots, bars and borders. */
+[data-iii-ui='iii-cloud'] {
+  --cl-info: var(--color-glyph-blue);
+  --cl-info-muted: color-mix(in oklab, var(--color-glyph-blue) 12%, transparent);
+  --cl-warn-ink: var(--color-warn-strong);
+  --cl-alert-ink: var(--color-alert-strong);
+  /* Two corners the canvas draws smaller than any console radius: a key cap (4) and a chart bar's top (2). */
+  --radius-key: 4px;
+  --radius-bar: 2px;
+  /* The canvas sets text untracked (its titles and caps carry their own em values); the console's -0.35 px would
+     inherit into every word and make each line 3 % narrower. */
+  letter-spacing: 0;
+}
+
+/* Inside the page every panel is var(--radius-md): the console's own parts (StatusPanel, cards) draw their corners
+   from the larger tokens (14.4 and 18.4 px), so on the page those two are the panel's. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell {
+  --radius-lg: var(--radius-md);
+  --radius-xl: var(--radius-md);
+}
+
+/* A state dot on the cloud's tone; hollow when nothing is there yet. */
+[data-iii-ui='iii-cloud'] .cl-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='warn'] {
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='alert'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-tone='info'] {
+  background: var(--cl-info);
+}
+[data-iii-ui='iii-cloud'] .cl-dot[data-ring] {
+  background: var(--color-ink-faint);
+}
+
+/* Panel: head band over a body. */
+[data-iii-ui='iii-cloud'] .cl-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-after {
+  margin-left: 4px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  font-weight: var(--font-weight-normal);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  font-weight: var(--font-weight-normal);
+}
+/* A link out in the head (CloudLink): ink 13, a 12 px arrow that sits 16 px from the head's edge (the button's own padding
+   is pulled out of the head's). */
+[data-iii-ui='iii-cloud'] .cl-panel-end > a[data-slot='button'] {
+  margin-right: -12px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-panel-end > a[data-slot='button'] svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-flush] > .cl-panel-body {
+  gap: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] {
+  border-color: color-mix(in oklab, var(--color-warn) 55%, transparent);
+}
+[data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] > .cl-panel-head {
+  border-bottom-color: color-mix(in oklab, var(--color-warn) 30%, transparent);
+  background: var(--color-warn-muted);
+  color: var(--cl-warn-ink);
+}
+
+/* Count: the number at the end of a tab or a title. */
+[data-iii-ui='iii-cloud'] .cl-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 20px;
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--font-weight-normal);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-count[data-tone='warn'] {
+  background: var(--color-warn-muted);
+  color: var(--cl-warn-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-count[data-tone='alert'] {
+  background: var(--color-alert-muted);
+  color: var(--cl-alert-ink);
+}
+
+[data-iii-ui='iii-cloud'] [role='tab'] .cl-count {
+  margin-left: 8px;
+}
+
+/* Stamp: outlined mono caps. */
+[data-iii-ui='iii-cloud'] .cl-stamp {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, var(--color-ink-faint) 40%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp > * {
+  color: inherit;
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='ok'] {
+  border-color: color-mix(in oklab, var(--color-ok) 40%, transparent);
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='warn'] {
+  border-color: color-mix(in oklab, var(--color-warn) 40%, transparent);
+  background: color-mix(in oklab, var(--color-warn) 11%, transparent);
+  color: var(--cl-warn-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='alert'] {
+  border-color: color-mix(in oklab, var(--color-alert) 40%, transparent);
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-stamp[data-tone='info'] {
+  border-color: color-mix(in oklab, var(--cl-info) 40%, transparent);
+  color: var(--cl-info);
+}
+
+/* State pill, chip, meta pill. */
+[data-iii-ui='iii-cloud'] .cl-pill,
+[data-iii-ui='iii-cloud'] .cl-chip,
+[data-iii-ui='iii-cloud'] .cl-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* A pill is a hairline, a dot and a word: the tone lives in the dot alone. In a table or a list the state is the
+   dot and the word with no pill (`.cl-state`). */
+[data-iii-ui='iii-cloud'] .cl-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-chip {
+  height: 22px;
+  padding: 0 7px;
+  border-color: transparent;
+  background: var(--color-surface-hover);
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-meta {
+  border-color: transparent;
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-meta > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* An environment as a tile. */
+[data-iii-ui='iii-cloud'] .cl-envchip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  box-sizing: border-box;
+  min-width: 132px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] button.cl-envchip {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] button.cl-envchip:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='warn'] {
+  border-color: color-mix(in oklab, var(--color-warn) 45%, transparent);
+  background: color-mix(in oklab, var(--color-warn) 9%, transparent);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='alert'] {
+  border-color: color-mix(in oklab, var(--color-alert) 45%, transparent);
+  background: color-mix(in oklab, var(--color-alert) 9%, transparent);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip[data-tone='info'] {
+  border-color: color-mix(in oklab, var(--cl-info) 45%, transparent);
+  background: color-mix(in oklab, var(--cl-info) 9%, transparent);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 19.2px;
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-num {
+  margin-left: auto;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-envchip-line {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 19.2px;
+}
+
+/* KPI strip: one bordered band, cells divided by a hairline. */
+[data-iii-ui='iii-cloud'] .cl-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .cl-kpi {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px 16px 16px;
+  border-right: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-kpi:last-child {
+  border-right: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: var(--font-weight-medium);
+  line-height: 32px;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-value > .cl-dot {
+  align-self: center;
+}
+/* A state in the value (a dot and a word): Inter 14/550 on a 22.4 line, 10 under the label. */
+[data-iii-ui='iii-cloud'] .cl-kpi-value:has(> .cl-dot) {
+  gap: 8px;
+  margin-top: 10px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  line-height: 22.4px;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-unit,
+[data-iii-ui='iii-cloud'] .cl-kpi-sub {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-sub {
+  margin-top: 4px;
+}
+[data-iii-ui='iii-cloud'] .cl-kpi-unit {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--font-weight-normal);
+}
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .cl-kpis {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpi {
+    padding: 14px;
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpi:nth-child(2n) {
+    border-right: 0;
+  }
+  [data-iii-ui='iii-cloud'] .cl-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--color-edge);
+  }
+}
+
+/* A row of a list of things to do (Needs you). */
+[data-iii-ui='iii-cloud'] .cl-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 16px;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-body > .cl-row:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] button.cl-row {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] button.cl-row:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-row-title {
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  line-height: 22.4px;
+}
+[data-iii-ui='iii-cloud'] .cl-row-sub {
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 20.38px;
+  height: 20.38px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-row-act {
+  flex-shrink: 0;
+}
+
+/* Filter tabs, `chips` (the cloud's FilterChips): a toggle per filter with its count. */
+[data-iii-ui='iii-cloud'] .cl-ftabs {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-ftab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-ftab:has(.cl-count) {
+  padding-right: 6px;
+}
+[data-iii-ui='iii-cloud'] .cl-ftab[aria-pressed='true'] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+
+/* Filter tabs, `line`: the scope tabs' look over a list (CLOUD-DESIGN §7 FilterTabs): 44 px, 24 px apart, the current
+   one in ink with a 2 px underline over the row's hairline. */
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] {
+  flex-wrap: nowrap;
+  gap: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab {
+  position: relative;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: var(--font-weight-normal);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true'] {
+  background: none;
+  color: var(--color-ink);
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .cl-ftabs[data-variant='line'] .cl-ftab[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--color-ink);
+}
+
+/* Segmented: the console's control on a track. */
+[data-iii-ui='iii-cloud'] .cl-seg {
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-field);
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-seg > button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: var(--font-weight-normal);
+}
+[data-iii-ui='iii-cloud'] .cl-seg > button[aria-pressed='true'] {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .cl-seg-mono > button {
+  font-family: var(--font-mono);
+}
+
+/* Pips and bars. */
+[data-iii-ui='iii-cloud'] .cl-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .cl-pips .cl-dot {
+  width: 11px;
+  height: 11px;
+}
+[data-iii-ui='iii-cloud'] .cl-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 24px;
+  margin-top: 10px;
+}
+[data-iii-ui='iii-cloud'] .cl-bar {
+  flex: 0 1 22px;
+  min-width: 4px;
+  border-radius: var(--radius-bar) var(--radius-bar) 0 0;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-bar[data-tone='alert'] {
+  background: var(--color-alert);
+}
+
+/* Facts: a label over its value, in columns. */
+[data-iii-ui='iii-cloud'] .cl-facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-fact {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 8px 0;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-fact:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-fact > dt {
+  margin: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-fact > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+/* A code-like value (a path, a branch, a version) in the canvas's mono 12.5, button or not. */
+[data-iii-ui='iii-cloud'] .cl-fact .iii-cloud-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* The peek of a row. */
+[data-iii-ui='iii-cloud'] .cl-peek {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0;
+  padding: 14px 0 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-peek-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  /* The column draws the divider edge to edge: it reaches over the peek's 14 / 16 px padding. */
+  margin-block: -14px -16px;
+  padding: 14px 16px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-peek-col + .cl-peek-col {
+  border-left: 1px solid var(--color-edge);
+}
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .cl-peek {
+    padding: 0;
+  }
+  [data-iii-ui='iii-cloud'] .cl-peek-col {
+    margin-block: 0;
+  }
+  [data-iii-ui='iii-cloud'] .cl-peek-col + .cl-peek-col {
+    border-left: 0;
+    border-top: 1px solid var(--color-edge);
+  }
+}
+[data-iii-ui='iii-cloud'] .cl-peek-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-peek + .cl-peek-actions {
+  border-top: 1px solid var(--color-edge);
+}
+/* Buttons as the cloud draws them (canvas .btn): radius 12, 40 / 32 / 28 high; the console's Button is 36 / 32 and has
+   no xs, so the three sizes are set here on its own size classes (h-9 default, h-8 sm). One xs look everywhere:
+   `.cl-xs`, and every button in a peek's actions. */
+[data-iii-ui='iii-cloud'] [data-slot='button'] {
+  border-radius: var(--radius-md);
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] [data-slot='button'].h-9 {
+  height: 40px;
+  padding-inline: 16px;
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'] [data-slot='button'].h-8 {
+  height: 32px;
+  padding-inline: 12px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] [data-slot='button'][data-icon-button] {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] [data-slot='button'].cl-xs,
+[data-iii-ui='iii-cloud'] .cl-peek-actions [data-slot='button'] {
+  height: 28px;
+  min-height: 28px;
+  gap: 6px;
+  padding-block: 0;
+  padding-inline: 10px;
+  font-size: 12.5px;
+}
+[data-iii-ui='iii-cloud'] [data-slot='button'].cl-xs svg,
+[data-iii-ui='iii-cloud'] .cl-peek-actions [data-slot='button'] svg {
+  width: 14px;
+  height: 14px;
+}
+/* The key cap (canvas kbd): 20 x 20, radius 4, 11 px mono. */
+[data-iii-ui='iii-cloud'] [data-slot='kbd'] {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-key);
+  font-size: 11px;
+}
+
+/* Loading: shapes in the page's final form (C10). */
+[data-iii-ui='iii-cloud'] .cl-skels {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-line {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-skel-line:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-skel {
+  width: 60%;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-title {
+  width: 96px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-h {
+  width: 280px;
+  max-width: 100%;
+  height: 28px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-sub {
+  width: 46%;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .cl-skel-row {
+  display: grid;
+  grid-template-columns: 280px 96px minmax(0, 1fr) 180px;
+  align-items: center;
+  gap: 16px;
+  height: 48px;
+  padding: 0 20px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-skel-row > * {
+  height: 12px;
+  border-radius: var(--radius-full);
+}
+
+/* Code, with its Copy. */
+[data-iii-ui='iii-cloud'] .cl-codeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-codeline > .cl-code {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-code {
+  display: block;
+  overflow-x: auto;
+  padding: 8px 12px;
+  border-radius: var(--radius-field);
+  background: var(--color-surface-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Page head: eyebrow, 28 px title with its pill, a line, the actions. */
+[data-iii-ui='iii-cloud'] .cl-pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-title > h2 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.04em;
+  line-height: 32px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-sub {
+  margin-top: 2px;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-pagehead-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A phone: the page title is 24/28. */
+@container iii-cloud (max-width: 640px) {
+  [data-iii-ui='iii-cloud'] .cl-pagehead-title > h2 {
+    font-size: 24px;
+    line-height: 28px;
+  }
+}
+
+/* A phone's 44 px touch action in a panel head keeps room above and below, so it does not fill the band. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-panel-head {
+  padding-block: 6px;
+}
+
+/* A phone's list row: the dot sits on the first line, the row's action stays centred. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-row {
+  align-items: flex-start;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-row > .cl-dot {
+  margin-top: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .cl-row > .cl-row-act {
+  align-self: center;
+}

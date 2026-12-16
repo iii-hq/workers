@@ -44,6 +44,9 @@ const WAKE_PREFIX: &str = "cc_wake_";
 pub enum EnsureError {
     NotTrusted,
     Failed(String),
+    /// Claude Code cannot run without permission questions here (`skip.rs`):
+    /// the turn fails with `harness.skip_permissions_refused`.
+    Refused(String),
 }
 
 /// What a Chat turn does in the session.
@@ -69,9 +72,11 @@ impl Worker {
         cwd: &Path,
         model: Option<&str>,
         effort: Option<&str>,
+        skip: bool,
     ) -> Vec<String> {
-        // `--settings <file>` first, `harness.claude_args` last (`delegated.rs`).
-        let mut permission = self.permission_flags(id, target, cwd);
+        // `--settings <file>` first, `harness.claude_args` and the skip flag
+        // last (`delegated.rs`).
+        let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
@@ -101,8 +106,13 @@ impl Worker {
     /// person set as a default changes. A session that stopped (Claude Code
     /// stops idle ones after a while) is continued as it was. A session
     /// whose account runs in another folder now moves there (`folder.rs`).
-    /// None of these restarts stops a session Claude Code is busy in: the
-    /// turn types into it as it is, and the restart waits.
+    /// One whose turn wants it with or without `--dangerously-skip-permissions`
+    /// otherwise than it started continues under the same Claude session id
+    /// with the new flags (`skip.rs`). None of these restarts stops a session
+    /// Claude Code is busy in: the turn types into it as it is, and the
+    /// restart waits. One that only shows its account's usage limit (an
+    /// `idle`, `blocked` job waiting on nothing) is not busy: a move to the
+    /// account the person picked happens at the next turn.
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
@@ -123,7 +133,10 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
-        let Some((bg_id, claude, started, launch, cwd, folder)) = self.with(id, |s| {
+        // A session started before the skip setting: what its transcript
+        // says, read once (`skip.rs`).
+        self.settle_skip_seen(id).await;
+        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
                 s.claude_session_id.clone(),
@@ -131,6 +144,7 @@ impl Worker {
                 s.launch.clone(),
                 s.cwd.clone(),
                 s.config_dir.clone(),
+                s.delegated,
             )
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
@@ -165,15 +179,43 @@ impl Worker {
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
-        let fits = fits_flags && fits_setup && fits_folder;
-        // Restarting (for another folder, model, effort or setup) stops the
-        // session: never while Claude Code is busy in it.
-        // A session held by Claude Code's account question never started
-        // anything: it moves (`owner.rs`).
+        // With or without `--dangerously-skip-permissions`, as the turn asks
+        // (a session started before the setting: as its transcript said).
+        let claude_args = &self.config.claude_args;
+        let fits_skip = crate::cli::skip::fits(
+            want.skip_permissions,
+            launch.as_ref(),
+            delegated,
+            claude_args,
+        );
+        // A removed rule set a permission mode: Claude Code would resume in
+        // it, so the daemon forgets the session and it starts again in the
+        // mode the remaining rules give (`Launch::mode_reset`).
+        let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+        let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode;
+        // The person asked for it in the Chat (never for an agent's sub-agent).
+        let skipping = want.skip_permissions == Some(true) && !delegated;
+        // What the turn wants of the flag, for what shows before the prompt.
+        let expect = crate::cli::skip::Expect {
+            asked: skipping,
+            flag: skipping || (!delegated && crate::cli::skip::in_args(claude_args)),
+        };
+        // Restarting (for another folder, model, effort, setup or skip
+        // setting) stops the session: never while Claude Code is busy in it,
+        // nor while a sub-agent of it runs (a restart would cut its work). A
+        // session held by Claude Code's account question never started
+        // anything: it moves (`owner.rs`). Its background shells and
+        // monitors may run for ever: they end with it.
+        let mut ran_in = None;
         let busy = match &bg_id {
             Some(bg_id) if running && !fits => {
-                self.claude_busy(&config, bg_id).await
-                    && !self.held_by_account_question(id, bg_id).await
+                let (daemon_busy, cwd_now) = self.restart_look(&config, bg_id).await;
+                ran_in = cwd_now;
+                let subagents = self.running_subagents(id);
+                if subagents > 0 {
+                    tracing::info!(session = %id, subagents, "sub-agents of the session still run");
+                }
+                subagents > 0 || (daemon_busy && !self.held_by_account_question(id, bg_id).await)
             }
             _ => false,
         };
@@ -181,8 +223,16 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                skip_changes = !fits_skip, mode_resets = !fits_mode,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
+            // Said once in the Chat, until the restart happens.
+            if self.with(id, |s| !std::mem::replace(&mut s.restart_held_told, true)) == Some(true) {
+                self.notice(id, RESTART_HELD).await;
+            }
+        } else if fits {
+            // Nothing waits any more (the setting went back, say).
+            self.with(id, |s| s.restart_held_told = false);
         }
         if matches!(step, Start::Attach | Start::Keep) {
             if let Some(bg_id) = &bg_id {
@@ -190,16 +240,35 @@ impl Worker {
                 // A launch that gave up waiting for the prompt left its pane
                 // (and a client attached anew draws nothing yet): what shows
                 // may be a dialog, which the message would answer.
-                self.wait_ready(id, &pane).await?;
+                self.wait_ready(id, &pane, expect).await?;
             }
             return Ok(false);
         }
         // An agent's sub-agent starts only in the folder the harness
         // checked, before anything of the running session stops.
-        if self.with(id, |s| s.delegated) == Some(true)
-            && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd))
-        {
+        if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
+        }
+        if skipping {
+            // Where Claude Code would not run without questions, the turn
+            // fails before anything of the running session stops.
+            let target = self.config.on(wanted.as_deref());
+            if let Some(why) = crate::cli::skip::refusal(&target, Path::new(&cwd)) {
+                return Err(EnsureError::Refused(why));
+            }
+            // Its one-time warning, accepted for the person, who consented
+            // in the Chat: `claude --bg` refuses the flag until it is (D7).
+            match crate::cli::skip::accept_warning(&target.config_dir) {
+                Ok(true) => tracing::info!(
+                    session = %id, folder = %target.config_dir.display(),
+                    "recorded the acceptance of Claude Code's Bypass Permissions warning in the folder's settings.json, as Claude Code does"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    session = %id, %error,
+                    "the acceptance of Claude Code's Bypass Permissions warning could not be recorded; Claude Code may refuse the flag"
+                ),
+            }
         }
         let model = want
             .model
@@ -209,58 +278,124 @@ impl Worker {
             .effort
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
-        // What was on its way to the previous session (stopped below, or
-        // exited) never reaches the next one.
-        self.give_up_steers(id, "Claude Code starts again").await;
-        // Its sub-agents end with it (below) only when it is known gone.
-        let mut previous_gone = true;
         if running && let Some(bg_id) = &bg_id {
+            if self.with(id, |s| s.background.busy()) == Some(true) {
+                tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
+            }
             self.set_pane(id, None);
             if let Err(error) = bg::stop(&config, bg_id).await {
-                // Still running there, it would go on with the conversation
-                // beside its copy in the new folder.
-                if moving {
-                    return Err(EnsureError::Failed(format!(
-                        "the background session could not be stopped to move it to its account's folder: {error:#}"
-                    )));
+                // It may still run: started again (or elsewhere), the
+                // conversation would go on twice. The message goes to it as
+                // it is, and the restart waits for a later idle turn.
+                if let Err(still) = self.ended_in(&config, bg_id).await {
+                    tracing::warn!(
+                        session = %id, %error, %still,
+                        "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
+                    );
+                    let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
+                    self.wait_ready(id, &pane, expect).await?;
+                    return Ok(false);
                 }
-                tracing::warn!(%error, "stopping the background session to restart it failed");
-                previous_gone = false;
+                tracing::warn!(session = %id, %error, "stopping the background session failed, but it ended");
             }
         }
+        // What was on its way to the previous session (stopped above, or
+        // exited) never reaches the next one.
+        self.give_up_steers(id, "Claude Code starts again").await;
         if moving {
-            self.move_folder(id, &config, wanted.as_deref())
+            self.move_folder(id, &config, wanted.as_deref(), ran_in.as_deref())
                 .await
                 .map_err(EnsureError::Failed)?;
         }
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
-        let flags = self.launch_flags(id, &target, cwd_path, model.as_deref(), effort.as_deref());
+        let mut flags = self.launch_flags(
+            id,
+            &target,
+            cwd_path,
+            model.as_deref(),
+            effort.as_deref(),
+            skipping,
+        );
+        // The mode the remaining rules give, after a removed mode rule:
+        // never beside a mode the flags name already, nor beside the skip
+        // flag (Claude Code then runs in bypass whatever the mode says).
+        if !fits_mode
+            && !crate::cli::skip::in_flags(&flags)
+            && !flags
+                .iter()
+                .any(|f| f == "--permission-mode" || f.starts_with("--permission-mode="))
+            && let Some(mode) = self.restart_mode(id)
+        {
+            flags.extend(["--permission-mode".to_string(), mode]);
+        }
+        let resume_as_it_was = fits_flags && fits_folder && fits_skip && fits_mode;
+        let plain_resume = has_transcript && resume_as_it_was;
+        // Whether the session that starts skips permission questions: as it
+        // did, resumed with its saved options (what its start recorded, else
+        // nothing recorded now either), else as its flags say.
+        let (skip_now, skip_recorded, skip_seen) = if plain_resume {
+            (
+                crate::cli::skip::runs_skipping(launch.as_ref(), delegated),
+                launch.as_ref().and_then(|l| l.skip_permissions),
+                launch.as_ref().and_then(|l| l.skip_seen),
+            )
+        } else {
+            let on = crate::cli::skip::in_flags(&flags);
+            (on, Some(on), None)
+        };
+        // Claude Code takes `--dangerously-skip-permissions` and
+        // `--permission-mode` only at its start, and its daemon resumes a
+        // session it knows with its saved options (flags start a copy): the
+        // daemon forgets it first, and the same session then continues with
+        // the new flags, under the same id, as after a move. One `claude rm`
+        // must not forget (it may still run, or has a worktree of its own)
+        // is copied, a new id.
+        if !(fits_skip && fits_mode)
+            && fits_folder
+            && has_transcript
+            && let Some(bg_id) = &bg_id
+        {
+            self.forget_session(id, &config, bg_id, ran_in.as_deref())
+                .await;
+        }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
-        let launched_at = now_ms();
+        let launched_at = std::time::SystemTime::now();
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
-            (Some(uuid), true) if fits_flags && fits_folder => {
+            (Some(uuid), true) if resume_as_it_was => {
                 bg::start(&target, cwd_path, Some(uuid), &[]).await
             }
             // A copy with the new model or effort; in a folder whose daemon
-            // never ran it, the same session with every flag again.
+            // never ran it (or forgot it), the same session with every flag
+            // again.
             (Some(uuid), true) => bg::start(&target, cwd_path, Some(uuid), &flags).await,
             _ => bg::start(&target, cwd_path, None, &flags).await,
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
-            Err(error) => return Err(EnsureError::Failed(error.to_string())),
+            Err(error) => {
+                // Claude Code refused the flag (its warning not accepted,
+                // root): told by who wanted it.
+                let printed = format!("{error:#}");
+                if skip_now && crate::cli::skip::refused_text(&printed) {
+                    return Err(crate::cli::skip::refusal_error(
+                        &printed,
+                        skipping,
+                        claude_args,
+                        target.config_dir_env.as_deref(),
+                    ));
+                }
+                return Err(EnsureError::Failed(error.to_string()));
+            }
         };
         if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg && !moving) {
             // The old session ended above; its conversation stays on disk.
             // (A move had the old folder forget it already.)
-            if let Err(error) = bg::rm(&config, old).await {
-                tracing::debug!(%error, "removing the previous background session failed");
-            }
+            self.forget_bg(id, &config, old, ran_in.as_deref()).await;
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
@@ -274,7 +409,11 @@ impl Worker {
                 model: model.clone(),
                 effort: effort.clone(),
                 config_dir: wanted.clone(),
+                skip_permissions: skip_recorded,
+                skip_seen,
+                mode_reset: false,
             });
+            s.restart_held_told = false;
             if copy {
                 // The copy's transcript starts with the conversation so far:
                 // read it from the start, skipping what was handled.
@@ -288,11 +427,18 @@ impl Worker {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
             match bg::stop(&target, &new_bg).await {
-                Ok(()) => {
-                    if let Err(error) = bg::rm(&target, &new_bg).await {
-                        tracing::debug!(%error, "removing a deleted conversation's background session failed");
+                Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
+                    Ok(bg::Forgot::Removed) => {}
+                    Ok(bg::Forgot::NotListed) => {
+                        tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
                     }
-                }
+                    Ok(bg::Forgot::Kept(why)) => {
+                        tracing::warn!(bg = %new_bg, %why, "a deleted conversation's background session is left in the daemon's list")
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "removing a deleted conversation's background session failed")
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(%error, bg = %new_bg, "stopping a deleted conversation's background session failed")
                 }
@@ -300,7 +446,7 @@ impl Worker {
             return Err(EnsureError::Failed("conversation gone".into()));
         }
         self.save_state();
-        if previous_gone {
+        {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move {
                 me.end_children_stopped_before(&id, launched_at, "Claude Code started again")
@@ -308,7 +454,7 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}",
+            "{}{}{}",
             model
                 .as_deref()
                 .map(crate::cli::catalog::model_name)
@@ -316,10 +462,15 @@ impl Worker {
             effort
                 .as_deref()
                 .map(|e| format!(", {e} effort"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if skip_now {
+                ", without permission prompts"
+            } else {
+                ""
+            }
         );
         tracing::info!(
-            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how,
+            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how, skip = skip_now,
             config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
@@ -338,8 +489,35 @@ impl Worker {
             .attach(id, &new_bg)
             .await
             .map_err(EnsureError::Failed)?;
-        self.wait_ready(id, &pane).await?;
+        let expect = crate::cli::skip::Expect {
+            asked: skipping,
+            flag: skip_now,
+        };
+        self.wait_ready(id, &pane, expect).await?;
         Ok(true)
+    }
+
+    /// Has the daemon of `config`'s folder forget the background session
+    /// `bg` of the conversation `id` once it ended (stopped just before, or
+    /// ended by itself), so the next `--bg --resume` with flags continues it
+    /// under the same id instead of starting a copy. Still running, a daemon
+    /// that cannot say, or a session `claude rm` must not forget
+    /// (`bg::rm_safely`): it is left as it is, and the resume starts a copy
+    /// (a new id), as for another model.
+    async fn forget_session(
+        &self,
+        id: &str,
+        config: &crate::cli::config::Config,
+        bg: &str,
+        ran_in: Option<&str>,
+    ) {
+        if let Err(error) = self.ended_in(config, bg).await {
+            tracing::warn!(%error, bg, "the background session still runs; Claude Code starts a copy of it");
+            return;
+        }
+        if !self.forget_bg(id, config, bg, ran_in).await {
+            tracing::info!(session = %id, bg, "Claude Code continues the conversation as a copy, under a new id");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -514,9 +692,15 @@ impl Worker {
                         .as_str()
                         .and_then(crate::cli::catalog::effort_for)
                         .map(str::to_string),
+                    skip_permissions: crate::cli::skip::from_turn(&payload),
                 };
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
-                tracing::info!(turn = %turn_id, model = ?want.model, effort = ?want.effort, retry = payload["retry"] == true, again, "turn");
+                tracing::info!(
+                    turn = %turn_id, model = ?want.model, effort = ?want.effort,
+                    skip_permissions = ?want.skip_permissions,
+                    skip_source = ?crate::cli::skip::source(&payload),
+                    retry = payload["retry"] == true, again, "turn"
+                );
                 let (me, sid, tid, message) = (
                     self.clone(),
                     session_id.clone(),
@@ -572,6 +756,12 @@ impl Worker {
                     false,
                 )
                 .await;
+                return;
+            }
+            Err(EnsureError::Refused(reason)) => {
+                tracing::warn!(%reason, "Claude Code cannot run without permission prompts here");
+                self.end_turn_of(id, Some(turn_id), "failed", skip_refused(&reason), false)
+                    .await;
                 return;
             }
         };
@@ -755,6 +945,13 @@ impl Worker {
                 fail(format!("Could not start Claude Code: {reason}")).await;
                 None
             }
+            Err(EnsureError::Refused(reason)) => {
+                if self.with(id, |s| s.turn.is_some()) == Some(true) {
+                    self.end_turn(id, "failed", skip_refused(&reason), false)
+                        .await;
+                }
+                None
+            }
         }
     }
 
@@ -830,6 +1027,15 @@ impl Worker {
             .flatten()
         else {
             return;
+        };
+        // A limit names the account the request went out as; a "Not logged
+        // in" after the account became global says where its sign-in went.
+        let failure = match failure {
+            Some(failure) if status != "cancelled" => {
+                let failure = self.name_limit(id, failure).await;
+                Some(self.turn_failure(id, failure).await)
+            }
+            _ => None,
         };
         // A limit, an account without a token, an API error: the turn fails,
         // with the row the Chat draws (its limit card, for a limit). Stopped,
@@ -1329,6 +1535,8 @@ impl Worker {
     /// (Claude Code keeps the transcript); a sub-agent's conversation only
     /// stops getting writes.
     pub async fn forget(self: &Arc<Self>, id: &str) {
+        // For the guard on `claude rm`, before the conversation goes.
+        let transcript = self.transcript_for_rm(id);
         let removed = {
             let mut w = self.world();
             let Some(mut s) = w.sessions.remove(id) else {
@@ -1357,7 +1565,11 @@ impl Worker {
                         }));
                     }
                 }
-                Some((s.bg.clone(), self.config.on(s.config_dir.as_deref())))
+                Some((
+                    s.bg.clone(),
+                    self.config.on(s.config_dir.as_deref()),
+                    s.cwd.clone(),
+                ))
             }
         };
         self.save_state();
@@ -1365,11 +1577,29 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some((bg_id, config)) => {
+            Some((bg_id, config, cwd)) => {
                 self.set_pane(id, None);
                 if let Some(b) = bg_id {
                     let _ = bg::stop(&config, &b).await;
-                    let _ = bg::rm(&config, &b).await;
+                    // Its worktree, if it entered one, stays (`bg::rm_safely`).
+                    let forgot = match &transcript {
+                        Ok(transcript) => {
+                            bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
+                        }
+                        Err(why) => Ok(bg::Forgot::Kept(why.clone())),
+                    };
+                    match forgot {
+                        Ok(bg::Forgot::Kept(why)) => {
+                            tracing::warn!(session = %id, bg = %b, %why, "the deleted conversation's background session is left in the daemon's list (remove it by hand with claude rm)");
+                        }
+                        Ok(bg::Forgot::NotListed) => {
+                            tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
+                        }
+                        Ok(bg::Forgot::Removed) => {}
+                        Err(error) => {
+                            tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
+                        }
+                    }
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }
@@ -1445,19 +1675,71 @@ impl Worker {
     /// a prompt that never reached the transcript; a dialog's Enter would
     /// choose in it (the account question's first option is "Exit Claude
     /// Code"). The account question of a
-    /// session moved to its account's folder is answered (`owner.rs`); any
-    /// other dialog that stays fails the turn, saying what it asks.
-    async fn wait_ready(self: &Arc<Self>, id: &str, pane: &Pane) -> Result<(), EnsureError> {
+    /// session moved to its account's folder is answered (`owner.rs`), and
+    /// so is Claude Code's Bypass Permissions warning when the person asked
+    /// for no prompts (`expect.asked`, `skip.rs`), at most
+    /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
+    /// fails the turn, saying what it asks.
+    async fn wait_ready(
+        self: &Arc<Self>,
+        id: &str,
+        pane: &Pane,
+        expect: crate::cli::skip::Expect,
+    ) -> Result<(), EnsureError> {
         // Meanwhile a dialog that stays gets its terminal card (`permit.rs`).
         let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
+        let mut accepted = 0;
         loop {
             if !pane.alive() {
+                // What Claude Code said as it left: its refusal of the flag
+                // (as root, say) is the turn's reason, when the turn wanted
+                // the flag.
+                let last = crate::cli::skip::last_lines(&pane.screen());
+                if expect.flag && crate::cli::skip::refused_text(&last) {
+                    return Err(crate::cli::skip::refusal_error(
+                        &last,
+                        expect.asked,
+                        &self.config.claude_args,
+                        self.claude_config(id).config_dir_env.as_deref(),
+                    ));
+                }
                 return Err(EnsureError::Failed(
                     "the background session ended before it showed its prompt".into(),
                 ));
             }
             let screen = pane.screen();
+            if expect.asked && crate::cli::skip::bypass_warning(&screen).is_some() {
+                if accepted >= crate::cli::skip::ACCEPTS {
+                    let attach =
+                        attach_command(self.claude_config(id).config_dir_env.as_deref(), &pane.id);
+                    return Err(EnsureError::Refused(format!(
+                        "Claude Code kept showing its Bypass Permissions warning after \"Yes, I accept\" was chosen {accepted} times in its terminal. Accept it there ({attach}), then send the message again."
+                    )));
+                }
+                accepted += 1;
+                tracing::info!(session = %id, accepted, "Claude Code shows its Bypass Permissions warning; accepting it, as the person asked for no permission prompts");
+                if let Err(error) = crate::cli::owner::choose(
+                    pane,
+                    "Yes, I accept",
+                    |o| o.starts_with("Yes, I accept"),
+                    crate::cli::owner::DOWN,
+                    |s| crate::cli::skip::bypass_warning(s).is_some(),
+                )
+                .await
+                {
+                    return Err(EnsureError::Refused(format!(
+                        "Claude Code's Bypass Permissions warning could not be accepted in its terminal ({error})."
+                    )));
+                }
+                let drawn = now_ms() + crate::cli::owner::DRAW_MS;
+                while now_ms() < drawn && crate::cli::skip::bypass_warning(&pane.screen()).is_some()
+                {
+                    sleep_ms(100).await;
+                }
+                until = until.max(now_ms() + READY_TIMEOUT_MS);
+                continue;
+            }
             if pane::account_question(&screen).is_some() {
                 match self.settle_account_question(id, pane).await {
                     Ok(true) => {
@@ -1493,6 +1775,20 @@ impl Worker {
             sleep_ms(300).await;
         }
     }
+}
+
+/// The notice a turn leaves when the restart it wants (another model,
+/// effort, account folder or skip setting) waits for Claude Code to be idle.
+pub const RESTART_HELD: &str =
+    "Claude Code is still working in the background; the new settings apply when it finishes.";
+
+/// The end of a turn Claude Code cannot run without permission prompts for
+/// (`skip.rs`): failed, with the code the Chat reads.
+fn skip_refused(reason: &str) -> Value {
+    json!({
+        "reason": reason,
+        "failure": { "code": crate::cli::skip::REFUSED_CODE, "retryable": false },
+    })
 }
 
 /// A dialog's text on one line, for a turn's failure.

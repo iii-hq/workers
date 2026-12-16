@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -32,6 +32,7 @@ import {
 import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
 import { providerForModel } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
+import { ClaudeCodeSkipPermissionsSection } from './SkipPermissionsSwitch'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -677,7 +678,12 @@ export function ProviderConfigurationPanel({
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 font-inter">
         {providerId === CLAUDE_CODE_PROVIDER ? (
-          <ClaudeCodeAccountsSection />
+          <>
+            <ClaudeCodeAccountsSection />
+            {/* claude-code-skip-permissions §5: the global switch beside
+                the accounts, shown on D8 alone (not the accounts gate). */}
+            <ClaudeCodeSkipPermissionsSection />
+          </>
         ) : null}
         {configurationsQuery.error ? (
           loadErrorPanel(
@@ -762,7 +768,7 @@ export function ProviderConfigurationPanel({
             onCredentialChange={applyCredential}
           />
         ) : (
-          <div className="rounded-xl bg-surface px-5 py-4 text-[15px] leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
+          <div className="rounded-xl bg-surface px-5 py-4 text-sm leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
             {draft !== undefined && !isJsonObject(draft)
               ? 'This provider value is opaque; its provider-owned form must handle the value explicitly.'
               : 'This provider does not expose editable configuration.'}

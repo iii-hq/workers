@@ -1,4 +1,9 @@
-import { ChevronRight, CircleAlert, ExternalLink, Wrench } from 'lucide-react'
+import {
+  ChevronRight,
+  CircleAlert,
+  ExternalLink,
+  Wrench,
+} from '@iii-workers/icons'
 import { type ReactNode, useId } from 'react'
 import { Chip } from '@/components/ui/Chip'
 import { Eyebrow } from '@/components/ui/Eyebrow'
@@ -66,23 +71,27 @@ export function ErrorCard({
       <CardHeader className="items-start border-b border-edge p-4 sm:p-3">
         <CircleAlert
           aria-hidden
-          className="size-5 shrink-0 stroke-warn sm:size-4"
+          className="size-5 shrink-0 text-warn sm:size-4"
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <div
               id={titleId}
-              className="min-w-0 text-balance font-sans text-base font-semibold text-ink sm:text-sm"
+              className="min-w-0 text-balance font-sans text-base font-medium text-ink sm:text-sm"
             >
               {title}
             </div>
             {category ? (
-              <Eyebrow as="div" className="text-ink-faint/40">
+              <Eyebrow as="div" className="text-ink-faint">
                 {category}
               </Eyebrow>
             ) : null}
             <div className="flex-1" />
-            <Chip tone="warning">{badge}</Chip>
+            {/* "Error" beside "Call failed" said it twice; a badge stays
+                only when it adds a fact (Timeout, Denied…). */}
+            {badge && badge.toLowerCase() !== 'error' ? (
+              <Chip tone="warning">{badge}</Chip>
+            ) : null}
             {retryable ? <Chip tone="accent">Retryable</Chip> : null}
           </div>
         </div>
@@ -123,7 +132,7 @@ export function ErrorCard({
             <CardHighlight className="flex items-start gap-3 p-3">
               <Wrench
                 aria-hidden
-                className="size-5 shrink-0 stroke-warn sm:size-4"
+                className="size-5 shrink-0 text-warn sm:size-4"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div className="font-sans text-base font-semibold text-ink sm:text-sm">
@@ -151,18 +160,18 @@ export function ErrorCard({
 
         {technicalDetails ? (
           <details className="group border-t border-edge">
-            <summary className="relative flex min-w-0 cursor-pointer list-none items-center gap-2 p-4 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-[-2px] focus-visible:ring-ring/50 sm:p-3 sm:text-sm">
+            <summary className="relative flex min-w-0 cursor-pointer list-none items-center gap-2 p-4 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:-outline-offset-2 focus-visible:ring-ring/50 sm:p-3 sm:text-sm">
               <span
                 className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
                 aria-hidden="true"
               />
               <ChevronRight
                 aria-hidden
-                className="size-5 shrink-0 stroke-ink-faint transition-transform duration-[var(--motion-duration-control)] group-open:rotate-90 motion-reduce:transition-none sm:size-4"
+                className="size-5 shrink-0 text-ink-faint transition-transform duration-[var(--motion-duration-control)] group-open:rotate-90 motion-reduce:transition-none sm:size-4"
               />
               <span>Technical details</span>
             </summary>
-            <pre className="max-h-64 overflow-auto border-t border-edge bg-bg p-4 font-mono text-base whitespace-pre-wrap break-words text-ink-faint sm:p-3 sm:text-[0.8125rem]">
+            <pre className="max-h-64 overflow-auto border-t border-edge bg-muted p-4 font-mono text-base whitespace-pre-wrap break-words text-ink-faint sm:p-3 sm:text-body">
               <code>{technicalDetails}</code>
             </pre>
           </details>
@@ -174,12 +183,12 @@ export function ErrorCard({
               href={docsUrl}
               target="_blank"
               rel="noreferrer noopener"
-              className="flex w-fit items-center gap-2 text-accent hover:underline focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
+              className="flex w-fit items-center gap-2 text-accent-ink hover:underline focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
             >
               <span>Open documentation</span>
               <ExternalLink
                 aria-hidden
-                className="size-5 shrink-0 stroke-accent sm:size-4"
+                className="size-5 shrink-0 text-accent-ink sm:size-4"
               />
             </a>
           </div>

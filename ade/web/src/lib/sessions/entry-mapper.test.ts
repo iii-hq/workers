@@ -11,6 +11,7 @@ import {
   clearTransientFlags,
   entrySegments,
   imageBlockAttachment,
+  inChainOrder,
   isCallSettled,
   observerFiredSummary,
   prependTranscript,
@@ -217,6 +218,31 @@ describe('entrySegments', () => {
             type: 'application/pdf',
             attachmentId: 'a_1',
           },
+        ],
+      })
+    })
+
+    /* The send lays a reference among the text blocks where its chip sat,
+       so the words read before it are its place in the message. */
+    it('reads where each chip sat from where its file block is', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'compare ' },
+            fileBlock,
+            { type: 'text', text: ' with this' },
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with this',
+        attachments: [
+          { id: 'a_1', offset: 8 },
+          { id: 'a_2', offset: 18 },
         ],
       })
     })
@@ -1798,6 +1824,100 @@ describe('entrySegments · reply pictures', () => {
         { id: 'image-2', name: 'image 2', type: 'image/png' },
       ],
     })
+  })
+})
+
+// Live entry events arrive in any order; the parent chain is the stored one.
+describe('inChainOrder', () => {
+  const notice = (entryId: string, parentId: string): TranscriptItem => ({
+    entry_id: entryId,
+    parent_id: parentId,
+    custom: { custom_type: 'notice', data: { message: entryId } },
+  })
+  const deliver = (messages: Message[], items: TranscriptItem[]) => {
+    const parents = new Map<string, string>()
+    return items.reduce((held, item) => {
+      if (item.parent_id) parents.set(item.entry_id, item.parent_id)
+      return inChainOrder(applyEntryUpsert(held, item), item.entry_id, parents)
+    }, messages)
+  }
+  const ids = (messages: Message[]) => messages.map((m) => m.id)
+  const permutations = <T>(list: T[]): T[][] =>
+    list.length < 2
+      ? [list]
+      : list.flatMap((head, i) =>
+          permutations(list.filter((_, j) => j !== i)).map((rest) => [
+            head,
+            ...rest,
+          ]),
+        )
+
+  it('restores the stored order from every arrival order', () => {
+    const chain: TranscriptItem[] = [
+      notice('a', 'user'),
+      {
+        ...assistantItem('b', [
+          { type: 'text', text: 'running' },
+          {
+            type: 'function_call',
+            id: 'fc',
+            function_id: 'shell::run',
+            arguments: {},
+          },
+        ]),
+        parent_id: 'a',
+      },
+      // A result has no row of its own: the chain runs through it.
+      { ...resultItem('r', 'fc', 'ok'), parent_id: 'b' },
+      notice('c', 'r'),
+      notice('d', 'c'),
+    ]
+    const start = transcriptToMessages([userItem('user', 'go')])
+    const stored = ids(deliver(start, chain))
+    expect(stored).toEqual(['user', 'a', 'b:0', 'b:1', 'c', 'd'])
+    for (const arrival of permutations(chain)) {
+      expect(
+        ids(deliver(start, arrival)),
+        arrival.map((i) => i.entry_id).join(),
+      ).toEqual(stored)
+    }
+  })
+
+  it('puts a late entry before its child and leaves newer local rows last', () => {
+    const local: Message = {
+      id: 'e_idem_next',
+      role: 'user',
+      content: 'next',
+      createdAt: 0,
+    }
+    const held = [
+      ...deliver(transcriptToMessages([userItem('user', 'go')]), [
+        notice('empty', 'hook'),
+      ]),
+      local,
+    ]
+    const parents = new Map([
+      ['empty', 'hook'],
+      ['hook', 'user'],
+    ])
+    const next = inChainOrder(
+      applyEntryUpsert(held, notice('hook', 'user')),
+      'hook',
+      parents,
+    )
+    expect(ids(next)).toEqual(['user', 'hook', 'empty', 'e_idem_next'])
+  })
+
+  it('moves an optimistic message after the entry it was stored behind', () => {
+    const start = transcriptToMessages([
+      userItem('user', 'go'),
+      userItem('e_idem_next', 'next'),
+    ])
+    const next = deliver(start, [
+      notice('empty', 'user'),
+      { ...userItem('e_idem_next', 'next'), parent_id: 'empty' },
+    ])
+    expect(ids(next)).toEqual(['user', 'empty', 'e_idem_next'])
   })
 })
 

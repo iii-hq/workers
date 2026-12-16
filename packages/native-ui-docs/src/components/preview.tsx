@@ -1,7 +1,7 @@
 'use client'
 
 import { NativeUiPreview, type WebHost, WIDE_AT, WIDGET_BOX, type WidgetSize } from '@iii-dev/native-ui-web'
-import { RotateCcw } from 'lucide-react'
+import { RotateCcw } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { calls, observers } from '@/lib/fixtures'
 

@@ -1,5 +1,5 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react'
 
 /**

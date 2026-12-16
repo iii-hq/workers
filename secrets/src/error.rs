@@ -27,6 +27,14 @@ pub mod codes {
     pub const DECRYPT_FAILED: &str = "DECRYPT_FAILED";
     /// `engine::workers::list` failed, so the caller's identity is unknown.
     pub const CALLER_LOOKUP_FAILED: &str = "CALLER_LOOKUP_FAILED";
+    /// The worker that keeps a secret's value (`backend: worker`) is not
+    /// running, or did not answer in time.
+    pub const SECRET_BACKEND_UNAVAILABLE: &str = "SECRET_BACKEND_UNAVAILABLE";
+    /// The worker that keeps a secret's value cannot sign in to its store.
+    pub const BACKEND_AUTH_FAILED: &str = "BACKEND_AUTH_FAILED";
+    /// The worker that keeps a secret's value failed otherwise; the message
+    /// names its code (`inner_code`), never its message.
+    pub const BACKEND_ERROR: &str = "BACKEND_ERROR";
 }
 
 #[derive(Clone, PartialEq, Eq)]

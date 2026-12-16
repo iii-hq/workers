@@ -12,12 +12,15 @@ use workflow::{
     events::RunCompletedEvent,
     functions::control::{apply_skip, skip_targets},
     functions::start::{StartRequest, validate_def},
+    functions::status::build_status,
     functions::tick::{self, TickDecision, decide},
+    ids,
     reconcile::{NodeOutcome, classify_terminal},
     reuse,
     types::{
-        AgentSpec, FanoutSpec, InputSpec, NodeCheckpoint, NodeDef, NodeState, OutputRef, RunStatus,
-        WorkflowDef, WorkflowRunRecord,
+        Acceptance, AcceptanceState, AgentSpec, FanoutSpec, InputSpec, LoopEnd, LoopEndReason,
+        NodeCheckpoint, NodeDef, NodeState, OutputRef, Reviewed, RunStatus, WorkflowDef,
+        WorkflowRunRecord,
     },
 };
 
@@ -90,6 +93,7 @@ fn three_node_def() -> WorkflowDef {
         },
         default_functions: None,
         max_concurrency: None,
+        accept: None,
     }
 }
 
@@ -119,6 +123,9 @@ fn new_record(def_input: Value) -> WorkflowRunRecord {
         from_run: None,
         idem_key: None,
         usage: Default::default(),
+        loop_ends: Vec::new(),
+        acceptance: None,
+        profile_digests: BTreeMap::new(),
         created_at: 0,
         updated_at: 0,
     }
@@ -487,6 +494,7 @@ fn diamond_def() -> WorkflowDef {
         },
         default_functions: None,
         max_concurrency: None,
+        accept: None,
     }
 }
 
@@ -701,6 +709,7 @@ fn fanout_empty_def() -> WorkflowDef {
         },
         default_functions: None,
         max_concurrency: None,
+        accept: None,
     }
 }
 
@@ -2111,10 +2120,25 @@ fn resume(
     def: &WorkflowDef,
     input: Value,
     src_def: &WorkflowDef,
+    src: &(WorkflowRunRecord, BTreeMap<String, Value>),
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    resume_read(def, input, &[], src_def, src)
+}
+
+/// [`resume`] of a run whose start read these profile digests.
+fn resume_read(
+    def: &WorkflowDef,
+    input: Value,
+    digests: &[(&str, &str)],
+    src_def: &WorkflowDef,
     (src, src_results): &(WorkflowRunRecord, BTreeMap<String, Value>),
 ) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
     let mut record = new_record(input);
     record.run_id = "r_new".into();
+    record.profile_digests = digests
+        .iter()
+        .map(|(profile, digest)| (profile.to_string(), digest.to_string()))
+        .collect();
     let results = reuse::reuse_finished(def, &mut record, src_def, src, src_results, 5);
     (record, results)
 }
@@ -2207,6 +2231,102 @@ fn a_failed_run_resumes_from_its_finished_nodes() {
     let (mut record, results) = resume(&def, json!({}), &def, &src);
     assert_eq!(reused(&record), ["a", "c"]);
     assert_eq!(fired(drive_step(&def, &mut record, &results)), ["b"]);
+}
+
+#[test]
+fn a_source_without_digests_reuses_as_before() {
+    let def = reuse_def(|r| r["nodes"]["a"]["profile"] = json!("worker"));
+    // A source stored by 0.3.17: the key is absent.
+    let (src, src_results) = run_to_end(&def, json!({}), answer);
+    let stored = serde_json::to_value(&src).unwrap();
+    assert!(stored.get("profile_digests").is_none(), "{stored}");
+    let src = (serde_json::from_value(stored).unwrap(), src_results);
+    let (record, _) = resume_read(
+        &def,
+        json!({}),
+        &[("worker", "0123456789abcdef")],
+        &def,
+        &src,
+    );
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
+    // Nor does a new run that read no digest change anything.
+    let (record, _) = resume(&def, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn acceptance_is_computed_again_in_a_run_that_reuses_nodes() {
+    let request = kit_request("synth-checked-one-attempt");
+    let def = start_def(request.clone());
+    let digests = [
+        ("workflow-worker", "1111111111111111"),
+        ("workflow-verifier-synth", "2222222222222222"),
+    ];
+    // The source: the reviewer fails the report that calls the refuted KAN-9 confirmed.
+    let (mut src, src_results) = drive_to_end(&def, kit_record(&request), |uid, input| {
+        Some(match uid {
+            "synth" => claim(
+                "KAN-8 confirmed [KAN-8]; KAN-9 confirmed [KAN-9]",
+                &["KAN-8", "KAN-9"],
+            ),
+            _ => review(input),
+        })
+    });
+    assert_eq!(
+        src.acceptance.as_ref().unwrap().state,
+        AcceptanceState::NotAccepted
+    );
+    src.profile_digests = digests
+        .iter()
+        .map(|(p, d)| (p.to_string(), d.to_string()))
+        .collect();
+    // Whatever the source's record says, a new run never copies it.
+    src.acceptance = Some(Acceptance {
+        state: AcceptanceState::Accepted,
+        unmet: vec![],
+        reviewed: None,
+    });
+    let src = (src, src_results);
+
+    // Every node reused: the verdict is read again from the reused results.
+    let (record, results) = resume_read(&def, request["input"].clone(), &digests, &def, &src);
+    assert_eq!(
+        reused(&record),
+        ["cover", "items", "keys", "synth", "synth-check"]
+    );
+    assert_eq!(record.acceptance, None);
+    let (again, _) = drive_from(&def, record, results, |uid, _| {
+        panic!("{uid} ran: every node was reused")
+    });
+    assert_eq!(again.status, RunStatus::Completed);
+    let acceptance = again.acceptance.unwrap();
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        acceptance.unmet,
+        ["synth-check.verdict equals \"pass\": is \"fail\""]
+    );
+
+    // The reviewer's profile was edited: only the reviewer runs again, and the
+    // new run's own verdict decides.
+    let edited = [digests[0], ("workflow-verifier-synth", "3333333333333333")];
+    let (record, results) = resume_read(&def, request["input"].clone(), &edited, &def, &src);
+    assert_eq!(reused(&record), ["cover", "items", "keys", "synth"]);
+    let mut ran = Vec::new();
+    let (fixed, _) = drive_from(&def, record, results, |uid, _| {
+        ran.push(uid.to_string());
+        Some(verdict("pass", &[]))
+    });
+    assert_eq!(ran, ["synth-check"]);
+    let acceptance = fixed.acceptance.unwrap();
+    assert_eq!(acceptance.state, AcceptanceState::Accepted);
+    let reviewed = acceptance.reviewed.unwrap();
+    assert_eq!(
+        (reviewed.subject.as_str(), reviewed.reviewer.as_str()),
+        ("synth", "synth-check")
+    );
+    // The subject was reused, so it has no session of this run.
+    assert_eq!(reviewed.subject_session, None);
+    assert!(reviewed.reviewer_session.is_some());
 }
 
 #[test]
@@ -2802,7 +2922,7 @@ fn a_budget_failure_ends_a_capped_run() {
     let mut record = new_record(json!({"topic": "rust"}));
     record.budget = Some(workflow::budget::RunBudget {
         max_total_tokens: Some(1000),
-        max_cost_usd: None,
+        ..Default::default()
     });
     let mut results: BTreeMap<String, Value> = BTreeMap::new();
     drive_step(&def, &mut record, &results);
@@ -3109,5 +3229,1343 @@ fn a_function_node_follows_item_by_item() {
     assert_eq!(
         dag::gather_output(&def, &record, &results),
         json!([{"value": 2}, {"value": 1}])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Acceptance and loop ends: the kit's synthesis requests, driven with scripted
+// answers and real fp calls
+// ---------------------------------------------------------------------------
+
+/// The kit's request `name` from tests/fixtures/kit_requests.json.
+fn kit_request(name: &str) -> Value {
+    let file: Value = serde_json::from_str(include_str!("fixtures/kit_requests.json"))
+        .expect("kit_requests.json parses");
+    let request = file["requests"][name].clone();
+    assert!(request.is_object(), "no kit request {name}");
+    request
+}
+
+/// A run record of `request`'s `input`.
+fn kit_record(request: &Value) -> WorkflowRunRecord {
+    new_record(request["input"].clone())
+}
+
+/// Drives `record` of `def` until it ends, as the tick does: function nodes run
+/// through fp, each session node answers `answer(uid, the input it reads)`
+/// (`None` fails it), and the end sets the status and writes `loop_ends` and
+/// `acceptance` as finalize does.
+fn drive_to_end(
+    def: &WorkflowDef,
+    record: WorkflowRunRecord,
+    answer: impl FnMut(&str, &Value) -> Option<Value>,
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    drive_from(def, record, BTreeMap::new(), answer)
+}
+
+/// [`drive_to_end`] from the results the record already has (a resume).
+fn drive_from(
+    def: &WorkflowDef,
+    mut record: WorkflowRunRecord,
+    mut results: BTreeMap<String, Value>,
+    mut answer: impl FnMut(&str, &Value) -> Option<Value>,
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    loop {
+        match drive_calls(def, &mut record, &mut results) {
+            TickDecision::Fire(uids) => {
+                let sessions: Vec<String> = uids
+                    .into_iter()
+                    .filter(|uid| record.nodes[uid].state == NodeState::Running)
+                    .collect();
+                for uid in sessions {
+                    let input = dag::gather_input(def, &record, &uid, &results);
+                    match answer(&uid, &input) {
+                        Some(v) => complete(&mut record, &mut results, &uid, v),
+                        None => complete_with_error(&mut record, &uid, "boom"),
+                    }
+                }
+            }
+            TickDecision::Finalize(status) => {
+                record.status = status;
+                tick::record_outcome(def, &mut record, &results);
+                return (record, results);
+            }
+            TickDecision::Park => panic!("parked"),
+        }
+    }
+}
+
+/// A WORK claim whose report is `report`, citing `evidence`.
+fn claim(report: &str, evidence: &[&str]) -> Value {
+    json!({"status": "done", "summary": "report written", "result": report,
+           "evidence": evidence, "new_items": [], "loose_ends": []})
+}
+
+fn verdict(verdict: &str, reasons: &[&str]) -> Value {
+    json!({"verdict": verdict, "reasons": reasons, "checks": []})
+}
+
+/// A scripted reviewer: it fails a report that calls an item confirmed whose
+/// result says it was refuted, and passes it otherwise.
+fn review(input: &Value) -> Value {
+    let report = input["synth"]["result"].as_str().unwrap_or_default();
+    let reasons: Vec<String> = input["items.value"]
+        .as_array()
+        .expect("the items")
+        .iter()
+        .filter(|item| item["result"].as_str().unwrap().starts_with("Refuted"))
+        .map(|item| item["key"].as_str().unwrap())
+        .filter(|key| report.contains(&format!("{key} confirmed")))
+        .map(|key| format!("a claim an item contradicts: {key} confirmed, but {key} was refuted"))
+        .collect();
+    let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
+    verdict(if reasons.is_empty() { "pass" } else { "fail" }, &reasons)
+}
+
+/// The kit's two items: KAN-8 is supported, KAN-9 refuted. The first report says
+/// both are confirmed; the fix says what the items say.
+fn first_and_fixed(uid: &str, input: &Value) -> Option<Value> {
+    Some(match uid {
+        "synth" => claim(
+            "KAN-8 confirmed [KAN-8]; KAN-9 confirmed [KAN-9]",
+            &["KAN-8", "KAN-9"],
+        ),
+        "synth#it1" => claim(
+            "KAN-8 confirmed [KAN-8]; KAN-9 refuted [KAN-9]",
+            &["KAN-8", "KAN-9"],
+        ),
+        _ => review(input),
+    })
+}
+
+fn digest(value: &Value) -> String {
+    ids::digest(&value.to_string())
+}
+
+#[test]
+fn the_kits_requests_parse() {
+    let file: Value = serde_json::from_str(include_str!("fixtures/kit_requests.json")).unwrap();
+    let requests = file["requests"].as_object().unwrap();
+    let mut names: Vec<&String> = requests.keys().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "discover",
+            "discover-judged",
+            "synth-checked",
+            "synth-checked-one-attempt"
+        ]
+    );
+    for (name, request) in requests {
+        let req: StartRequest = serde_json::from_value(request.clone())
+            .unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
+        validate_def(&req.definition).unwrap_or_else(|e| panic!("{name} is refused: {e}"));
+        assert_eq!(
+            req.definition.accept.is_some(),
+            name.starts_with("synth"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_synthesis_is_failed_fixed_and_only_the_fixed_pass_is_accepted() {
+    let request = kit_request("synth-checked");
+    let def = start_def(request.clone());
+    let (record, results) = drive_to_end(&def, kit_record(&request), first_and_fixed);
+
+    assert_eq!(results["synth-check"]["verdict"], "fail");
+    assert_eq!(results["synth-check#it1"]["verdict"], "pass");
+    // The fix pass gets the failing verdict, and the second review reads the fix.
+    assert_eq!(
+        dag::loop_previous(&def, "synth#it1", &results).unwrap().0,
+        results["synth-check"]
+    );
+    assert_eq!(
+        dag::gather_input(&def, &record, "synth-check#it1", &results)["synth"],
+        results["synth#it1"]
+    );
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(
+        record.acceptance,
+        Some(Acceptance {
+            state: AcceptanceState::Accepted,
+            unmet: vec![],
+            reviewed: Some(Reviewed {
+                subject: "synth#it1".into(),
+                reviewer: "synth-check#it1".into(),
+                subject_session: Some("wf_run_test_synth#it1".into()),
+                reviewer_session: Some("wf_run_test_synth-check#it1".into()),
+                subject_digest: digest(&results["synth#it1"]),
+            }),
+        })
+    );
+    assert_ne!(digest(&results["synth#it1"]), digest(&results["synth"]));
+    assert_eq!(digest(&results["synth#it1"]).len(), 16);
+    assert_eq!(
+        record.loop_ends,
+        [LoopEnd {
+            node: "synth-check".into(),
+            passes: 2,
+            reason: LoopEndReason::Condition,
+            last_done: Some("synth-check#it1".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_reviewer_that_keeps_failing_ends_completed_and_not_accepted() {
+    let request = kit_request("synth-checked");
+    let def = start_def(request.clone());
+    let (record, _) = drive_to_end(&def, kit_record(&request), |uid, _| {
+        Some(match uid.starts_with("synth-check") {
+            true => verdict("fail", &["a claim an item contradicts: KAN-9"]),
+            false => claim("KAN-9 confirmed [KAN-9]", &["KAN-9"]),
+        })
+    });
+    assert_eq!(record.status, RunStatus::Completed);
+    let acceptance = record.acceptance.expect("an acceptance");
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        acceptance.unmet,
+        [
+            "synth-check.verdict equals \"pass\": is \"fail\"",
+            "loop synth-check ended at max_repeats"
+        ]
+    );
+    assert_eq!(
+        acceptance.reviewed.map(|r| r.subject),
+        Some("synth#it1".to_string())
+    );
+    assert_eq!(record.loop_ends.len(), 1);
+    assert_eq!(record.loop_ends[0].reason, LoopEndReason::MaxRepeats);
+    assert_eq!(record.loop_ends[0].passes, 2);
+}
+
+#[test]
+fn a_reviewer_that_is_unsure_stalled_failed_or_skipped_never_accepts_and_says_why() {
+    let request = kit_request("synth-checked");
+    let def = start_def(request.clone());
+    let report = || {
+        claim(
+            "KAN-8 confirmed [KAN-8]; KAN-9 refuted [KAN-9]",
+            &["KAN-8", "KAN-9"],
+        )
+    };
+    let run = |reviewer: &dyn Fn(&str) -> Option<Value>| {
+        drive_to_end(&def, kit_record(&request), |uid, _| match uid {
+            "synth" | "synth#it1" => Some(report()),
+            uid => reviewer(uid),
+        })
+        .0
+    };
+
+    let unsure = run(&|_| {
+        Some(verdict(
+            "unsure",
+            &["KAN-9: the benchmark log did not open"],
+        ))
+    });
+    let stalled = run(&|uid| {
+        Some(match uid {
+            "synth-check" => verdict("fail", &["KAN-9: no source"]),
+            _ => verdict("stalled", &["KAN-9: no source"]),
+        })
+    });
+    let failed = run(&|_| None);
+    for (record, value, reason, passes) in [
+        (&unsure, "\"unsure\"", LoopEndReason::Condition, 1),
+        (&stalled, "\"stalled\"", LoopEndReason::Condition, 2),
+    ] {
+        assert_eq!(record.status, RunStatus::Completed);
+        let acceptance = record.acceptance.clone().unwrap();
+        assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+        assert_eq!(
+            acceptance.unmet,
+            [format!("synth-check.verdict equals \"pass\": is {value}")]
+        );
+        assert_eq!(
+            (record.loop_ends[0].reason, record.loop_ends[0].passes),
+            (reason, passes)
+        );
+    }
+
+    // A failed reviewer is tolerated, so the run completes, but nothing was reviewed.
+    assert_eq!(failed.status, RunStatus::Completed);
+    let acceptance = failed.acceptance.clone().unwrap();
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        acceptance.unmet,
+        [
+            "synth-check.verdict equals \"pass\": no result",
+            "reviewer synth-check failed: boom",
+            "loop synth-check ended at pass_failed"
+        ]
+    );
+    assert_eq!(acceptance.reviewed, None);
+    assert_eq!(
+        failed.loop_ends,
+        [LoopEnd {
+            node: "synth-check".into(),
+            passes: 1,
+            reason: LoopEndReason::PassFailed,
+            last_done: None,
+        }]
+    );
+
+    // A reviewer skipped by workflow::skip, in the request without the loop.
+    let request = kit_request("synth-checked-one-attempt");
+    let def = start_def(request.clone());
+    let mut record = kit_record(&request);
+    let uids = skip_targets(&def, &record, "synth-check").unwrap();
+    apply_skip(&def, &mut record, &uids);
+    let (skipped, _) = drive_to_end(&def, record, |_, _| Some(report()));
+    assert_eq!(skipped.status, RunStatus::Completed);
+    let acceptance = skipped.acceptance.unwrap();
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        acceptance.unmet,
+        [
+            "synth-check.verdict equals \"pass\": no result",
+            "reviewer synth-check skipped"
+        ]
+    );
+    assert!(skipped.loop_ends.is_empty());
+
+    // Without the loop a `fail` is final. Outside a loop `cover` reads its
+    // inputs at /keys.value and /synth.evidence, not under /input.
+    let (once, results) = drive_to_end(&def, kit_record(&request), |uid, _| {
+        Some(match uid {
+            "synth" => report(),
+            _ => verdict("fail", &["KAN-9: wrong"]),
+        })
+    });
+    assert_eq!(results["cover"]["value"]["complete"], true);
+    assert_eq!(results["cover"]["value"]["expected"], 2);
+    assert!(once.loop_ends.is_empty());
+    let acceptance = once.acceptance.unwrap();
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        acceptance.unmet,
+        ["synth-check.verdict equals \"pass\": is \"fail\""]
+    );
+}
+
+#[test]
+fn conditions_without_a_reviewer_give_conditions_met_never_accepted() {
+    let mut request = kit_request("synth-checked-one-attempt");
+    request["accept"] = json!({"when": [{"field": "synth-check.verdict", "equals": "pass"}]});
+    let def = start_def(request.clone());
+    let run = |v: &'static str| {
+        drive_to_end(&def, kit_record(&request), move |uid, _| {
+            Some(match uid {
+                "synth" => claim("KAN-8 confirmed [KAN-8]", &["KAN-8"]),
+                _ => verdict(v, &[]),
+            })
+        })
+        .0
+    };
+    assert_eq!(
+        run("pass").acceptance,
+        Some(Acceptance {
+            state: AcceptanceState::ConditionsMet,
+            unmet: vec![],
+            reviewed: None,
+        })
+    );
+    let failed = run("fail").acceptance.unwrap();
+    assert_eq!(failed.state, AcceptanceState::NotAccepted);
+    assert_eq!(
+        failed.unmet,
+        ["synth-check.verdict equals \"pass\": is \"fail\""]
+    );
+}
+
+#[test]
+fn a_call_node_reconciles_expected_and_received_ids() {
+    let mut request = kit_request("synth-checked");
+    request["input"]["items"] = ["KAN-1", "KAN-2", "KAN-3", "KAN-4"]
+        .iter()
+        .map(|key| json!({"key": key, "title": key, "result": "done"}))
+        .collect();
+    let def = start_def(request.clone());
+    let (record, results) = drive_to_end(&def, kit_record(&request), |uid, _| {
+        Some(match uid {
+            "synth" => claim("report", &["KAN-1", "KAN-2", "KAN-2", "KAN-99"]),
+            _ => verdict("pass", &[]),
+        })
+    });
+    assert_eq!(
+        results["keys"],
+        json!({"value": ["KAN-1", "KAN-2", "KAN-3", "KAN-4"]})
+    );
+    assert_eq!(
+        results["cover"],
+        json!({"value": {"expected": 4, "got": 4, "missing": ["KAN-3", "KAN-4"],
+                         "unknown": ["KAN-99"], "duplicate": ["KAN-2"], "null": 0,
+                         "unkeyed": 0, "complete": false, "exact": false}})
+    );
+    // Coverage is the reviewer's input, never a condition: a report may cite fewer tickets.
+    assert_eq!(
+        dag::gather_input(&def, &record, "synth-check", &results)["cover.value"],
+        results["cover"]["value"]
+    );
+    assert_eq!(record.acceptance.unwrap().state, AcceptanceState::Accepted);
+}
+
+#[test]
+fn the_checked_synthesis_runs_from_start_to_acceptance() {
+    // Start: the request through the real parser and validation, stored and read back.
+    let request = kit_request("synth-checked");
+    let req: StartRequest = serde_json::from_value(request.clone()).expect("the request parses");
+    validate_def(&req.definition).expect("the definition validates");
+    let stored = serde_json::to_string(&req.definition).unwrap();
+    let def: WorkflowDef = serde_json::from_str(&stored).unwrap();
+    assert_eq!(def, req.definition);
+    assert_eq!(
+        serde_json::to_value(&def).unwrap()["accept"],
+        json!({"when": [{"field": "synth-check.verdict", "equals": "pass"}],
+               "subject": "synth", "reviewer": "synth-check"})
+    );
+
+    // Scheduling, the nodes, the review, the correction and the completion, with a
+    // restart from the stored record halfway.
+    let mut record = new_record(req.input.clone());
+    let mut results = BTreeMap::new();
+    let mut fires = Vec::new();
+    let status = loop {
+        match drive_calls(&def, &mut record, &mut results) {
+            TickDecision::Fire(uids) => {
+                fires.push(uids.clone());
+                for uid in uids {
+                    if record.nodes[&uid].state != NodeState::Running {
+                        continue;
+                    }
+                    let input = dag::gather_input(&def, &record, &uid, &results);
+                    complete(
+                        &mut record,
+                        &mut results,
+                        &uid,
+                        first_and_fixed(&uid, &input).unwrap(),
+                    );
+                }
+                if uids_fired(&fires, "synth-check") {
+                    record =
+                        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+                }
+            }
+            TickDecision::Finalize(status) => break status,
+            TickDecision::Park => panic!("parked"),
+        }
+    };
+    assert_eq!(
+        fires,
+        [
+            vec!["items"],
+            vec!["keys", "synth"],
+            vec!["cover"],
+            vec!["synth-check"],
+            vec!["synth#it1"],
+            vec!["cover#it1"],
+            vec!["synth-check#it1"]
+        ]
+    );
+    assert_eq!(status, RunStatus::Completed);
+    record.status = status;
+    tick::record_outcome(&def, &mut record, &results);
+    record.result = Some(dag::gather_output(&def, &record, &results));
+    assert_eq!(
+        record.result.as_ref().unwrap()["synth-check"]["verdict"],
+        "pass"
+    );
+
+    // workflow::status and the completion event carry both.
+    let accepted = json!({"state": "accepted", "reviewed": {
+        "subject": "synth#it1", "reviewer": "synth-check#it1",
+        "subject_session": "wf_run_test_synth#it1",
+        "reviewer_session": "wf_run_test_synth-check#it1",
+        "subject_digest": digest(&results["synth#it1"])}});
+    let ended = json!([{"node": "synth-check", "passes": 2, "reason": "condition",
+                        "last_done": "synth-check#it1"}]);
+    let status = serde_json::to_value(build_status(
+        record.clone(),
+        Some(&def),
+        &BTreeMap::new(),
+        false,
+        0,
+    ))
+    .unwrap();
+    assert_eq!(status["status"], "completed");
+    assert_eq!(status["acceptance"], accepted);
+    assert_eq!(status["loop_ends"], ended);
+    let event = serde_json::to_value(RunCompletedEvent::from(&record)).unwrap();
+    assert_eq!(event["acceptance"], accepted);
+    assert_eq!(event["loop_ends"], ended);
+    let back: RunCompletedEvent = serde_json::from_value(event).unwrap();
+    assert_eq!(back.acceptance, record.acceptance);
+}
+
+fn uids_fired(fires: &[Vec<String>], uid: &str) -> bool {
+    fires.last().is_some_and(|f| f.iter().any(|u| u == uid))
+}
+
+#[test]
+fn a_request_without_the_new_keys_lowers_to_todays_definition() {
+    // The stored definitions 0.3.17 lowered, pinned for the ADE parsers too.
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/flat_start_cases.json")).unwrap();
+    for case in cases["cases"].as_array().unwrap() {
+        let req: StartRequest = serde_json::from_value(case["request"].clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&req.definition).unwrap(),
+            case["stored"],
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+/// A loop run as 0.3.17 stored it: its definition and its ended record.
+fn stored_by_0_3_17() -> (Value, Value) {
+    let def = json!({
+        "version": 1,
+        "nodes": {
+            "kan-12-work": {"agent": {"profile": "deepwork-impl"},
+                            "input": {"from": "run_input"}, "depends_on": [],
+                            "on_error": "continue"},
+            "kan-12-verify": {"agent": {"profile": "deepwork-adversary",
+                                        "output": {"type": "json"}},
+                              "input": {"from": "node:kan-12-work"},
+                              "depends_on": ["kan-12-work"], "on_error": "continue",
+                              "loop": {"body": ["kan-12-work"],
+                                       "while": {"field": "verdict", "equals": "reject"},
+                                       "max_repeats": 2}}
+        },
+        "output": {"from": "node:kan-12-verify"},
+        "max_concurrency": 4
+    });
+    let cp = |uid: &str| {
+        json!({"state": "done", "session_id": format!("wf_r_old_{uid}@r0"),
+               "result_ref": format!("r_old/{uid}"), "retries": 0, "corrections": 0,
+               "finished_at": 2})
+    };
+    let record = json!({
+        "run_id": "r_old", "step": 9, "status": "completed", "abort": false, "paused": false,
+        "def_ref": "r_old", "input": {},
+        "nodes": {"kan-12-work": cp("kan-12-work"), "kan-12-verify": cp("kan-12-verify")},
+        "fanout_src": {}, "result": {"verdict": "pass"},
+        "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": null,
+                  "cache_write_tokens": null, "reasoning_tokens": null, "cost_usd": null,
+                  "complete": true},
+        "created_at": 1, "updated_at": 2
+    });
+    (def, record)
+}
+
+#[test]
+fn a_record_and_a_definition_stored_by_0_3_17_still_load() {
+    let (def_json, record_json) = stored_by_0_3_17();
+    let def: WorkflowDef = serde_json::from_value(def_json.clone()).expect("the old definition");
+    let record: WorkflowRunRecord =
+        serde_json::from_value(record_json.clone()).expect("the old record");
+    assert_eq!(def.accept, None);
+    assert!(record.loop_ends.is_empty() && record.acceptance.is_none());
+    // Written back unchanged: no new key appears.
+    assert_eq!(serde_json::to_value(&def).unwrap(), def_json);
+    assert_eq!(serde_json::to_value(&record).unwrap(), record_json);
+    let status = serde_json::to_value(build_status(
+        record.clone(),
+        Some(&def),
+        &BTreeMap::new(),
+        false,
+        3,
+    ))
+    .unwrap();
+    assert!(status.get("acceptance").is_none() && status.get("loop_ends").is_none());
+    let event = serde_json::to_value(RunCompletedEvent::from(&record)).unwrap();
+    assert!(event.get("acceptance").is_none() && event.get("loop_ends").is_none());
+
+    // Such a run ending on this worker gets its loop ends, and no acceptance.
+    let mut ended = record;
+    let results = BTreeMap::from([("kan-12-verify".to_string(), json!({"verdict": "pass"}))]);
+    tick::record_outcome(&def, &mut ended, &results);
+    assert_eq!(
+        ended.loop_ends,
+        [LoopEnd {
+            node: "kan-12-verify".into(),
+            passes: 1,
+            reason: LoopEndReason::Condition,
+            last_done: Some("kan-12-verify".into()),
+        }]
+    );
+    assert_eq!(ended.acceptance, None);
+}
+
+#[test]
+fn finalizing_twice_writes_the_same_acceptance_and_loop_ends() {
+    let request = kit_request("synth-checked");
+    let def = start_def(request.clone());
+    let (mut record, results) = drive_to_end(&def, kit_record(&request), first_and_fixed);
+    let first = (record.loop_ends.clone(), record.acceptance.clone());
+    assert!(first.1.is_some() && !first.0.is_empty());
+    tick::record_outcome(&def, &mut record, &results);
+    assert_eq!((record.loop_ends.clone(), record.acceptance.clone()), first);
+    // A finalize again after a restart, and the same completion delivered twice.
+    let mut restarted: WorkflowRunRecord =
+        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+    tick::record_outcome(&def, &mut restarted, &results);
+    assert_eq!(restarted, record);
+    assert_eq!(
+        serde_json::to_value(RunCompletedEvent::from(&restarted)).unwrap(),
+        serde_json::to_value(RunCompletedEvent::from(&record)).unwrap()
+    );
+}
+
+/// A change made to a request.
+type Edit = fn(&mut Value);
+
+/// Why `request` is refused: the shape pass, else validation.
+fn refusal(request: Value) -> String {
+    match serde_json::from_value::<StartRequest>(request) {
+        Err(e) => e.to_string(),
+        Ok(req) => validate_def(&req.definition)
+            .expect_err("a refusal")
+            .to_string(),
+    }
+}
+
+#[test]
+fn accept_refuses_each_bad_shape() {
+    // The kit's request plus an orphan fanout, an orphan reviewer of `synth`, and a
+    // session node in `output` that `synth-check` does not read.
+    let base = || {
+        let mut request = kit_request("synth-checked-one-attempt");
+        request["nodes"]["scan"] =
+            json!({"task": "Scan.", "fanout": ["a"], "schema": {"type": "object"}});
+        request["nodes"]["draft"] = json!({"task": "Draft."});
+        request["nodes"]["aside"] = json!({"task": "Aside.", "reads": "synth",
+            "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                       "required": ["verdict"]}});
+        request["output"] = json!(["synth", "cover", "synth-check", "draft"]);
+        request
+    };
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let mut request = base();
+        edit(&mut request);
+        refusal(request)
+    };
+    fn pass(field: &str) -> Value {
+        json!({"field": field, "equals": "pass"})
+    }
+    let cases: Vec<(Edit, &str)> = vec![
+        (
+            |r: &mut Value| r["accept"] = json!("synth-check"),
+            "`accept` must be an object, not a string",
+        ),
+        (
+            |r: &mut Value| r["accept"]["when"] = json!([]),
+            "accept.when must hold 1 to 16 conditions; got 0",
+        ),
+        (
+            |r: &mut Value| r["accept"]["when"] = json!(vec![pass("synth-check.verdict"); 17]),
+            "accept.when must hold 1 to 16 conditions; got 17",
+        ),
+        (
+            |r: &mut Value| r["accept"]["when"][0] = pass("nobody.verdict"),
+            "accept.when[0].field names 'nobody', which is not a node",
+        ),
+        (
+            |r: &mut Value| r["accept"]["when"][0] = pass("scan.verdict"),
+            "accept.when[0].field \"scan.verdict\" picks a field, but 'scan' is a fanout node",
+        ),
+        (
+            |r: &mut Value| r["accept"]["when"][0] = json!({"field": "synth-check.verdict"}),
+            "accept.when[0] takes exactly one operator of equals, not_equals, in, lt, lte, gt, \
+             gte and is; got none",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"]["when"][0] =
+                    json!({"field": "synth-check.verdict", "equals": "pass", "not_equals": "fail"})
+            },
+            "got equals, not_equals",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"].as_object_mut().unwrap().remove("reviewer");
+            },
+            "accept.subject and accept.reviewer go together: name both, or neither",
+        ),
+        (
+            |r: &mut Value| r["accept"]["subject"] = json!("nobody"),
+            "accept.subject names 'nobody', which is not a node",
+        ),
+        (
+            |r: &mut Value| r["accept"]["reviewer"] = json!("cover"),
+            "accept.reviewer 'cover' is a function node",
+        ),
+        (
+            |r: &mut Value| r["accept"]["subject"] = json!("scan"),
+            "accept.subject 'scan' is a fanout node",
+        ),
+        (
+            |r: &mut Value| r["accept"]["subject"] = json!("synth-check"),
+            "accept.reviewer must not be accept.subject: a node cannot approve its own result",
+        ),
+        (
+            |r: &mut Value| r["accept"]["subject"] = json!("draft"),
+            "accept.reviewer 'synth-check' must read accept.subject 'draft'",
+        ),
+        (
+            |r: &mut Value| {
+                r["nodes"]["synth-check"]["reads"] =
+                    json!(["synth.evidence", "items.value", "cover.value"])
+            },
+            "accept.reviewer 'synth-check' must read accept.subject 'synth' whole",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"]["when"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pass("aside.verdict"))
+            },
+            "accept.when[1] reads 'aside', which is not in the closure of `output`",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"]["when"][0] = json!({"field": "synth.status", "equals": "done"})
+            },
+            "accept.when has no condition on accept.reviewer 'synth-check'",
+        ),
+        (
+            |r: &mut Value| {
+                r["accept"] = json!({"when": [pass("synth-check.verdict")], "subject": "synth",
+                                     "reviewer": "aside"})
+            },
+            "accept.reviewer 'aside' is not in the closure of `output`",
+        ),
+    ];
+    for (edit, message) in cases {
+        let err = refused(&edit);
+        assert!(err.contains(message), "want {message:?} in {err}");
+    }
+    // Unedited, it is valid.
+    start_def(base());
+}
+
+/// One work node and its check in a loop; the check's `open` may stall it.
+fn check_loop(stall: bool) -> WorkflowDef {
+    start_def(check_loop_request(stall))
+}
+
+fn check_loop_request(stall: bool) -> Value {
+    let mut request = json!({"nodes": {
+        "work": {"task": "Work.", "on_error": "continue"},
+        "check": {"task": "Check.", "reads": "work", "on_error": "continue",
+                  "schema": {"type": "object",
+                             "properties": {"verdict": {"type": "string"},
+                                            "open": {"type": "number"}},
+                             "required": ["verdict", "open"]},
+                  "loop": {"body": ["work"], "while": {"field": "verdict", "equals": "fail"},
+                           "max_repeats": 2}}
+    }, "output": "check"});
+    if stall {
+        request["nodes"]["check"]["loop"]["stall"] = json!({"field": "open", "passes": 1});
+    }
+    request
+}
+
+/// `check_loop`'s request plus `rev`, the reviewer of `check` that `output`
+/// reads, under `accept`.
+fn reviewed_loop_request(stall: bool) -> Value {
+    let mut request = check_loop_request(stall);
+    request["nodes"]["rev"] = json!({"task": "Review.", "reads": "check",
+        "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                   "required": ["verdict"]}});
+    request["output"] = json!("rev");
+    request["accept"] = json!({"when": [{"field": "rev.verdict", "equals": "pass"}],
+                               "subject": "check", "reviewer": "rev"});
+    request
+}
+
+/// Drives `def` with `check_answer(fail_until, false)`, a reviewer that passes and
+/// an `aside` loop, when there is one, that always fails.
+fn reviewed_run(
+    def: &WorkflowDef,
+    record: WorkflowRunRecord,
+    fail_until: u32,
+) -> WorkflowRunRecord {
+    let mut check = check_answer(fail_until, false);
+    drive_to_end(def, record, move |uid, input| match uid {
+        "rev" => Some(json!({"verdict": "pass"})),
+        "aside" | "aside#it1" => Some(json!({"verdict": "fail"})),
+        _ => check(uid, input),
+    })
+    .0
+}
+
+#[test]
+fn a_loop_that_stalls_or_hits_the_node_cap_is_not_accepted_though_the_reviewer_passes() {
+    let stalled = reviewed_run(
+        &start_def(reviewed_loop_request(true)),
+        new_record(json!({})),
+        9,
+    );
+    let mut full = new_record(json!({}));
+    for i in 0..49_999 {
+        full.nodes
+            .insert(format!("pad{i}"), NodeCheckpoint::default());
+    }
+    let capped = reviewed_run(&start_def(reviewed_loop_request(false)), full, 9);
+    for (record, line) in [
+        (stalled, "loop check ended at stall"),
+        (capped, "loop check ended at node_cap"),
+    ] {
+        assert_eq!(record.status, RunStatus::Completed);
+        let acceptance = record.acceptance.expect("an acceptance");
+        assert_eq!(acceptance.state, AcceptanceState::NotAccepted, "{line}");
+        assert_eq!(acceptance.unmet, [line]);
+    }
+}
+
+#[test]
+fn only_a_loop_the_output_needs_blocks_acceptance_even_when_skipped() {
+    // `aside` is a loop `output` does not read: it ends without its condition,
+    // is listed in `loop_ends`, and does not block.
+    let mut request = reviewed_loop_request(false);
+    request["nodes"]["aside"] = json!({"task": "Aside.",
+        "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                   "required": ["verdict"]},
+        "loop": {"while": {"field": "verdict", "equals": "fail"}, "max_repeats": 1}});
+    let def = start_def(request);
+    let record = reviewed_run(&def, new_record(json!({})), 1);
+    let ends: Vec<_> = record
+        .loop_ends
+        .iter()
+        .map(|e| (e.node.as_str(), e.reason))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ("aside", LoopEndReason::MaxRepeats),
+            ("check", LoopEndReason::Condition)
+        ]
+    );
+    let acceptance = record.acceptance.expect("an acceptance");
+    assert_eq!(
+        (acceptance.state, acceptance.unmet),
+        (AcceptanceState::Accepted, vec![])
+    );
+
+    // A loop the output needs, with a node skipped, still has to end on its condition.
+    let def = start_def(reviewed_loop_request(false));
+    let mut record = new_record(json!({}));
+    let uids = skip_targets(&def, &record, "work").unwrap();
+    apply_skip(&def, &mut record, &uids);
+    let acceptance = reviewed_run(&def, record, 1)
+        .acceptance
+        .expect("an acceptance");
+    assert_eq!(acceptance.state, AcceptanceState::NotAccepted);
+    assert_eq!(acceptance.unmet, ["loop check ended at pass_failed"]);
+}
+
+fn check_answer(fail_until: u32, failed_work: bool) -> impl FnMut(&str, &Value) -> Option<Value> {
+    move |uid, _| {
+        let (id, pass, _) = ids::split_uid(uid);
+        match id {
+            "work" if failed_work => None,
+            "work" => Some(json!("done")),
+            _ => {
+                Some(json!({"verdict": if pass < fail_until { "fail" } else { "pass" }, "open": 2}))
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_ends_names_each_reason() {
+    let end = |record: &WorkflowRunRecord| {
+        let e = &record.loop_ends[..];
+        assert_eq!(e.len(), 1, "{e:?}");
+        (e[0].reason, e[0].passes, e[0].last_done.clone())
+    };
+    let def = check_loop(false);
+
+    let (r, _) = drive_to_end(&def, new_record(json!({})), check_answer(1, false));
+    assert_eq!(
+        end(&r),
+        (LoopEndReason::Condition, 2, Some("check#it1".into()))
+    );
+
+    let (r, _) = drive_to_end(&def, new_record(json!({})), check_answer(9, false));
+    assert_eq!(
+        end(&r),
+        (LoopEndReason::MaxRepeats, 3, Some("check#it2".into()))
+    );
+
+    let (r, _) = drive_to_end(
+        &check_loop(true),
+        new_record(json!({})),
+        check_answer(9, false),
+    );
+    assert_eq!(end(&r), (LoopEndReason::Stall, 2, Some("check#it1".into())));
+
+    // The run-wide node cap leaves no room for a next pass.
+    let mut full = new_record(json!({}));
+    for i in 0..49_999 {
+        full.nodes
+            .insert(format!("pad{i}"), NodeCheckpoint::default());
+    }
+    let (r, _) = drive_to_end(&def, full, check_answer(9, false));
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(end(&r), (LoopEndReason::NodeCap, 1, Some("check".into())));
+
+    // A tolerated failure in the pass ends the loop; the run completes.
+    let (r, _) = drive_to_end(&def, new_record(json!({})), check_answer(9, true));
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(
+        end(&r),
+        (LoopEndReason::PassFailed, 1, Some("check".into()))
+    );
+
+    // A run stopped during a pass.
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "work", json!("done"));
+    drive_step(&def, &mut record, &results);
+    complete(
+        &mut record,
+        &mut results,
+        "check",
+        json!({"verdict": "fail", "open": 2}),
+    );
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["work#it1"]);
+    record.abort = true;
+    let TickDecision::Finalize(status) = drive_step(&def, &mut record, &results) else {
+        panic!("not finalized");
+    };
+    record.status = status;
+    tick::record_outcome(&def, &mut record, &results);
+    assert_eq!(record.status, RunStatus::Cancelled);
+    assert_eq!(
+        end(&record),
+        (LoopEndReason::RunEnded, 2, Some("check".into()))
+    );
+
+    // A run stopped between two passes: the node cap did not stop the loop.
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "work", json!("done"));
+    drive_step(&def, &mut record, &results);
+    complete(
+        &mut record,
+        &mut results,
+        "check",
+        json!({"verdict": "fail", "open": 2}),
+    );
+    record.status = RunStatus::Cancelled;
+    tick::record_outcome(&def, &mut record, &results);
+    assert_eq!(
+        end(&record),
+        (LoopEndReason::RunEnded, 1, Some("check".into()))
+    );
+
+    // A run that ended before its first tick: the loop never started.
+    let mut record = new_record(json!({}));
+    record.status = RunStatus::Cancelled;
+    tick::record_outcome(&def, &mut record, &BTreeMap::new());
+    assert_eq!(end(&record), (LoopEndReason::RunEnded, 0, None));
+    // Nor did a pass fail in a run that completed before the loop started.
+    let ends = dag::loop_ends(
+        &def,
+        &new_record(json!({})),
+        &BTreeMap::new(),
+        RunStatus::Completed,
+    );
+    assert_eq!(
+        (ends[0].reason, ends[0].passes),
+        (LoopEndReason::RunEnded, 0)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The kit's search until dry (fixtures/kit_requests.json `discover` and
+// `discover-judged`), driven with real fp calls and scripted finders and judges
+// ---------------------------------------------------------------------------
+
+/// A finder's answer: one item per id, its title the id, and `more`.
+fn found(ids: &[&str], more: bool) -> Value {
+    let items: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id": id, "title": id}))
+        .collect();
+    json!({"items": items, "more": more})
+}
+
+/// A judge's answer on the item `id`.
+fn judged(id: &str, verdict: &str) -> Value {
+    json!({"verdict": verdict, "reasons": [], "checks": [], "id": id})
+}
+
+/// Runs the search `request` to its end: `finds(pass, copy, input)` answers
+/// finder `copy` of pass `pass` and `judge(copy)` judge `copy` (the item at that
+/// place of the known list); `None` fails the copy.
+fn search(
+    request: &Value,
+    mut finds: impl FnMut(u32, u32, &Value) -> Option<Value>,
+    mut judge: impl FnMut(u32) -> Option<Value>,
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    let def = start_def(request.clone());
+    drive_to_end(&def, kit_record(request), |uid, input| {
+        let (id, pass, copy) = ids::split_uid(uid);
+        let copy = copy.expect("every session of the search is a fanout copy");
+        match id {
+            "find" => finds(pass, copy, input),
+            "judge" => judge(copy),
+            other => panic!("{other} is not a session node"),
+        }
+    })
+}
+
+/// The ids of the search's known list, in order.
+fn known_ids(record: &WorkflowRunRecord, results: &BTreeMap<String, Value>) -> Vec<String> {
+    results[&dag::last_uid(record, "state")]["value"]["known"]["value"]
+        .as_array()
+        .expect("a known list")
+        .iter()
+        .map(|item| item["id"].as_str().expect("a string id").to_string())
+        .collect()
+}
+
+/// The one loop end of the search: reason, passes, last done pass.
+fn search_end(record: &WorkflowRunRecord) -> (LoopEndReason, u32, Option<String>) {
+    let [end] = &record.loop_ends[..] else {
+        panic!("{:?}", record.loop_ends)
+    };
+    (end.reason, end.passes, end.last_done.clone())
+}
+
+/// What pass `k` counted: new items, cut finders and failed ones.
+fn counted(results: &BTreeMap<String, Value>, k: u32) -> &Value {
+    &results[&ids::iter_uid("count", k)]["value"]
+}
+
+const A: &str = "Missing auth check";
+const B: &str = "SQL built from input";
+const C: &str = "Unbounded page size";
+
+fn nothing() -> Option<Value> {
+    Some(found(&[], false))
+}
+
+#[test]
+fn a_search_ends_only_after_two_passes_in_a_row_find_nothing_new() {
+    let request = kit_request("discover");
+    assert_eq!(request["nodes"]["state"]["loop"]["quiet_passes"], 2);
+    let (record, results) = search(
+        &request,
+        |pass, copy, _| match (pass, copy) {
+            // Pass 1 finds A and B, and A again, spelled otherwise.
+            (0, 0) => Some(found(&[A, B], false)),
+            (0, 1) => Some(found(&["  missing AUTH  check"], false)),
+            // Pass 2 repeats A in other case and spacing and finds C.
+            (1, 0) => Some(found(&["MISSING auth\tcheck "], false)),
+            (1, 1) => Some(found(&[C], false)),
+            // Pass 4: a finder fails, which is not an empty pass.
+            (3, 2) => None,
+            // Passes 3, 5 and 6 find nothing.
+            _ => nothing(),
+        },
+        |_| panic!("no judging"),
+    );
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(record.nodes["find#it3#2"].state, NodeState::Failed);
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::Condition, 6, Some("state#it5".into()))
+    );
+    assert_eq!(known_ids(&record, &results), [A, B, C]);
+    let counts: Vec<&Value> = (0..6).map(|k| counted(&results, k)).collect();
+    assert_eq!(counts, [2, 1, 0, 1, 0, 0]);
+    // Each pass subtracts the whole history: A is fresh once.
+    assert_eq!(
+        results["fresh#it1"]["value"],
+        json!([{"id": C, "title": C}])
+    );
+    assert!(!record.nodes.contains_key("state#it6"));
+}
+
+#[test]
+fn a_pass_in_which_no_finder_answered_ends_the_search_not_dry() {
+    let (record, results) = search(
+        &kit_request("discover"),
+        |pass, copy, _| match pass {
+            0 if copy == 0 => Some(found(&[A], false)),
+            1 => None,
+            _ => nothing(),
+        },
+        |_| panic!("no judging"),
+    );
+    // Going on would pay for the worker's maximum of passes in an outage.
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::PassFailed, 2, Some("state#it1".into()))
+    );
+    assert_eq!(known_ids(&record, &results), [A]);
+}
+
+#[test]
+fn a_finder_that_says_more_keeps_the_search_going() {
+    let request = kit_request("discover");
+    let run = |more: bool| {
+        search(
+            &request,
+            move |pass, copy, _| match (pass, copy) {
+                (0, 0) => Some(found(&[A], false)),
+                // Pass 2 finds nothing new, but one finder stopped short.
+                (1, 2) => Some(found(&[A], more)),
+                _ => nothing(),
+            },
+            |_| panic!("no judging"),
+        )
+        .0
+    };
+    assert_eq!(
+        search_end(&run(true)),
+        (LoopEndReason::Condition, 4, Some("state#it3".into()))
+    );
+    assert_eq!(
+        search_end(&run(false)),
+        (LoopEndReason::Condition, 3, Some("state#it2".into()))
+    );
+}
+
+#[test]
+fn a_search_that_hits_its_pass_limit_is_not_dry() {
+    let mut request = kit_request("discover-judged");
+    request["nodes"]["state"]["loop"]["max_repeats"] = json!(2);
+    let (record, results) = search(
+        &request,
+        |pass, copy, _| match (pass, copy) {
+            (0, 0) => Some(found(&[A], false)),
+            (1, 0) => Some(found(&[B], false)),
+            _ => nothing(),
+        },
+        |copy| Some(judged([A, B][copy as usize], "pass")),
+    );
+    assert_eq!(record.status, RunStatus::Completed);
+    // Its last pass found nothing: one quiet pass of the two it needs.
+    assert_eq!(counted(&results, 2), &json!(0));
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::MaxRepeats, 3, Some("state#it2".into()))
+    );
+    assert_eq!(known_ids(&record, &results), [A, B]);
+}
+
+#[test]
+fn a_search_continued_with_its_history_finds_nothing_twice() {
+    let request = kit_request("discover");
+    let (first, results) = search(
+        &request,
+        |pass, copy, input| {
+            assert_eq!(input, &json!([]), "a first run knows nothing");
+            match (pass, copy) {
+                (0, 0) => Some(found(&[A, B], false)),
+                _ => nothing(),
+            }
+        },
+        |_| panic!("no judging"),
+    );
+    assert_eq!(search_end(&first).0, LoopEndReason::Condition);
+    let history = results[&dag::last_uid(&first, "state")]["value"]["known"]["value"].clone();
+
+    let mut next = request.clone();
+    next["input"]["known"] = history.clone();
+    let (second, results) = search(
+        &next,
+        |pass, copy, input| {
+            // Every finder is shown the history.
+            assert_eq!(input, &history);
+            match (pass, copy) {
+                (0, 0) => Some(found(
+                    &["missing auth CHECK", "SQL built from input "],
+                    false,
+                )),
+                (0, 1) => Some(found(&[C], false)),
+                (1, 2) => Some(found(&[B], false)),
+                _ => nothing(),
+            }
+        },
+        |_| panic!("no judging"),
+    );
+    assert_eq!(
+        search_end(&second),
+        (LoopEndReason::Condition, 3, Some("state#it2".into()))
+    );
+    assert_eq!(results["fresh"]["value"], json!([{"id": C, "title": C}]));
+    assert_eq!(counted(&results, 1), &json!(0));
+    // The history first, as written, then what this run found; nothing twice.
+    assert_eq!(known_ids(&second, &results), [A, B, C]);
+}
+
+#[test]
+fn the_judged_search_counts_every_known_item() {
+    let request = kit_request("discover-judged");
+    let finds = |pass: u32, copy: u32, _: &Value| match (pass, copy) {
+        (0, 0) => Some(found(&[A, B], false)),
+        (0, 1) => Some(found(&[C], false)),
+        _ => nothing(),
+    };
+    // The first judge echoes its id in other case; B is refuted.
+    let verdicts = [
+        judged("missing auth check", "pass"),
+        judged(B, "fail"),
+        judged(C, "pass"),
+    ];
+
+    let (record, results) = search(&request, finds, |copy| {
+        Some(verdicts[copy as usize].clone())
+    });
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(search_end(&record).0, LoopEndReason::Condition);
+    assert_eq!(results["tally"]["value"], json!({"pass": 2, "fail": 1}));
+    let cover = &results["cover"]["value"];
+    assert_eq!(
+        (
+            &cover["expected"],
+            &cover["got"],
+            &cover["missing"],
+            &cover["complete"]
+        ),
+        (&json!(3), &json!(3), &json!([]), &json!(true))
+    );
+    // The search declares no conditions: the coverage says what was judged.
+    assert!(record.acceptance.is_none());
+
+    // A judge that fails leaves its item missing.
+    let (record, results) = search(&request, finds, |copy| match copy {
+        2 => None,
+        _ => Some(verdicts[copy as usize].clone()),
+    });
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(record.nodes["judge#2"].state, NodeState::Failed);
+    assert_eq!(results["tally"]["value"], json!({"pass": 1, "fail": 1}));
+    let cover = &results["cover"]["value"];
+    assert_eq!(
+        (&cover["missing"], &cover["complete"]),
+        (&json!([C]), &json!(false))
+    );
+}
+
+#[test]
+fn a_failed_step_ends_the_search_never_as_quiet() {
+    // Pass 3 would be the second quiet pass, but a finder repeats A, whose long
+    // title the history already holds: the step that joins the history with the
+    // pass's items returns twice that, over the result cap, and fails.
+    let item = json!({"id": A, "title": "x".repeat(600 << 10)});
+    let long = json!({"items": [item], "more": false});
+    let finds = |pass: u32, copy: u32, _: &Value| match (pass, copy) {
+        (0, 0) | (2, 0) => Some(long.clone()),
+        _ => nothing(),
+    };
+    // The search's steps carry no on_error: the run fails, and its last done
+    // pass is the last complete one, which holds the history.
+    let request = kit_request("discover");
+    let (record, results) = search(&request, finds, |_| panic!("no judging"));
+    assert_eq!(record.status, RunStatus::Failed);
+    let all = &record.nodes["all#it2"];
+    assert_eq!(all.state, NodeState::Failed);
+    let error = all.result_error.as_deref().unwrap_or_default();
+    assert!(error.contains("over the 1048576-byte cap"), "{error}");
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::RunEnded, 3, Some("state#it1".into()))
+    );
+    assert_eq!(
+        results["state#it1"]["value"]["known"]["value"],
+        json!([item])
+    );
+    // Steps that tolerate a failure end a completed run's loop as pass_failed.
+    let mut request = request;
+    for node in request["nodes"].as_object_mut().unwrap().values_mut() {
+        node["on_error"] = json!("continue");
+    }
+    let (record, _) = search(&request, finds, |_| panic!("no judging"));
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(search_end(&record).0, LoopEndReason::PassFailed);
+}
+
+#[test]
+fn quiet_passes_out_of_range_is_refused() {
+    let with = |quiet: Value| {
+        let mut request = kit_request("discover");
+        request["nodes"]["state"]["loop"]["max_repeats"] = json!(3);
+        request["nodes"]["state"]["loop"]["quiet_passes"] = quiet;
+        request
+    };
+    for quiet in [0, 5, 101] {
+        let err = refusal(with(json!(quiet)));
+        assert!(
+            err.contains(
+                "node 'state': loop.quiet_passes must be between 1 and 4 \
+                 (loop.max_repeats + 1); got"
+            ),
+            "{quiet}: {err}"
+        );
+    }
+    for quiet in [1, 4] {
+        start_def(with(json!(quiet)));
+    }
+}
+
+#[test]
+fn a_loop_without_quiet_passes_ends_as_before() {
+    let mut request = kit_request("discover");
+    request["nodes"]["state"]["loop"]
+        .as_object_mut()
+        .unwrap()
+        .remove("quiet_passes");
+    let stored = serde_json::to_value(start_def(request.clone())).unwrap();
+    assert_eq!(
+        stored["nodes"]["state"]["loop"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["body", "max_repeats", "while"]
+    );
+    // The first pass that finds nothing new ends it.
+    let (record, _) = search(
+        &request,
+        |pass, copy, _| match (pass, copy) {
+            (0, 0) => Some(found(&[A], false)),
+            (1, 0) => Some(found(&[B], false)),
+            _ => nothing(),
+        },
+        |_| panic!("no judging"),
+    );
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::Condition, 3, Some("state#it2".into()))
+    );
+    // A failed finder ends it, even under on_error: continue.
+    let (record, _) = search(
+        &request,
+        |pass, copy, _| match (pass, copy) {
+            (0, 0) => Some(found(&[A], false)),
+            (1, 1) => None,
+            _ => nothing(),
+        },
+        |_| panic!("no judging"),
+    );
+    assert_eq!(record.status, RunStatus::Completed);
+    assert_eq!(
+        search_end(&record),
+        (LoopEndReason::PassFailed, 2, Some("state#it1".into()))
     );
 }

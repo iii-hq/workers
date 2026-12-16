@@ -15,7 +15,9 @@
 //! (`removeRules`, `removeDirectories`; the default mode once), asked again
 //! by the PreToolUse gate for every call it covers until then (also while
 //! the worker is away, from [`gate_file`]), and dropped by restarting the
-//! session at its first idle point.
+//! session at its first idle point. A removed rule that set a mode has the
+//! next start pass the mode the remaining rules give (`Worker::restart_mode`):
+//! Claude Code would resume in the mode it last ran in.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -124,7 +126,7 @@ fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// How many times a settings file changed by someone else (Claude Code, an
 /// editor) while the worker wrote it is read and changed again.
-const SETTINGS_TRIES: usize = 3;
+pub(crate) const SETTINGS_TRIES: usize = 3;
 
 /// `<state>/rules/projects/<sha256(folder)>.json`.
 pub fn project_file(state: &Path, folder: &str) -> PathBuf {
@@ -188,7 +190,7 @@ fn create_temp(dir: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
 /// rename (a new file stays the owner's only). An error leaves `path` as it
 /// was; once the rename happened the write counts, a failed folder sync
 /// only logged.
-fn replace_file(
+pub(crate) fn replace_file(
     path: &Path,
     bytes: &[u8],
     unchanged: impl FnOnce() -> bool,
@@ -227,7 +229,7 @@ fn replace_file(
 }
 
 /// Whether `path` holds `before` (None: no file).
-fn holds(path: &Path, before: Option<&[u8]>) -> bool {
+pub(crate) fn holds(path: &Path, before: Option<&[u8]>) -> bool {
     match std::fs::read(path) {
         Ok(now) => before == Some(now.as_slice()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => before.is_none(),
@@ -582,7 +584,7 @@ fn unknown_conversation(session_id: &str) -> Error {
 }
 
 /// `value` as a settings file holds it: pretty, ending with a line break.
-fn json_file(value: &Value) -> serde_json::Result<Vec<u8>> {
+pub(crate) fn json_file(value: &Value) -> serde_json::Result<Vec<u8>> {
     let mut out = serde_json::to_vec_pretty(value)?;
     out.push(b'\n');
     Ok(out)
@@ -721,6 +723,45 @@ fn rule_texts(update: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The permission mode a conversation's rules and settings give, as Claude
+/// Code's settings name it: an active conversation rule's mode, else
+/// `--permission-mode` in `claude_args`, else the first `defaultMode` of
+/// `files` (the folder's `.claude/settings.local.json`,
+/// `.claude/settings.json`, then the account folder's `settings.json`),
+/// else `auto`: background sessions start in auto unless told otherwise.
+fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) -> String {
+    ledger
+        .rules
+        .iter()
+        .filter(|r| r.state == ACTIVE)
+        .flat_map(|r| r.entries())
+        .find(|e| e["type"] == "setMode")
+        .and_then(|e| e["mode"].as_str().map(str::to_string))
+        .or_else(|| args_mode(claude_args))
+        .or_else(|| {
+            files
+                .iter()
+                .flatten()
+                .find_map(|f| f["permissions"]["defaultMode"].as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| "auto".into())
+}
+
+/// The settings files whose `defaultMode` counts for a conversation in
+/// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
+fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+    [
+        Path::new(cwd).join(".claude/settings.local.json"),
+        Path::new(cwd).join(".claude/settings.json"),
+        config.config_dir.join("settings.json"),
+    ]
+}
+
+/// Whether a conversation rule's entries set a permission mode.
+fn sets_mode(rule: &Rule) -> bool {
+    rule.entries().iter().any(|e| e["type"] == "setMode")
+}
+
 /// `--permission-mode <m>` in Claude Code's arguments, as a settings mode.
 fn args_mode(args: &[String]) -> Option<String> {
     let at = args.iter().position(|a| a == "--permission-mode")?;
@@ -734,10 +775,43 @@ fn args_mode(args: &[String]) -> Option<String> {
 
 impl Worker {
     /// The conversation whose rules `id` follows (a sub-agent's are its parent's).
-    fn rules_owner(&self, id: &str) -> Option<String> {
+    pub(crate) fn rules_owner(&self, id: &str) -> Option<String> {
         self.with(id, |s| {
             s.parent.clone().unwrap_or_else(|| s.session_id.clone())
         })
+    }
+
+    /// The `--permission-mode` value the start after a removed mode rule
+    /// passes (`Launch::mode_reset`), so that Claude Code runs in the mode
+    /// the conversation's remaining rules and settings give ([`rules_mode`],
+    /// as the rules screen shows it). Claude Code 2.1.348 resumes a session
+    /// in the mode it last ran in: from its daemon's saved flags (a mode
+    /// changed while it runs goes there as `--permission-mode`), and, once
+    /// the daemon forgot it, from its transcript; a `--permission-mode` on
+    /// the resume wins over both. None when nothing is to be added:
+    /// `harness.claude_args` name a mode already (they are in the flags),
+    /// or the settings ask for bypass (left to them and to the skip flag),
+    /// or a mode Claude Code would not take.
+    pub fn restart_mode(&self, id: &str) -> Option<String> {
+        if args_mode(&self.config.claude_args).is_some() {
+            return None;
+        }
+        let owner = self.rules_owner(id)?;
+        let (cwd, folder, delegated) = self.with(&owner, |s| {
+            (s.cwd.clone(), s.config_dir.clone(), s.delegated)
+        })?;
+        let config = self.config.on(folder.as_deref());
+        let files: Vec<Option<Value>> = settings_files(&cwd, &config)
+            .iter()
+            .map(|p| read_json(p))
+            .collect();
+        let (_, ledger) = self.session_ledger(&owner);
+        let mode = crate::cli::delegated::shown_mode(delegated, rules_mode(&ledger, &[], &files));
+        match mode.as_str() {
+            "default" | "manual" => Some("manual".into()),
+            "acceptEdits" | "auto" | "dontAsk" | "plan" => Some(mode),
+            _ => None,
+        }
     }
 
     fn session_ledger(&self, id: &str) -> (PathBuf, Ledger) {
@@ -1149,9 +1223,7 @@ impl Worker {
             })
             .collect();
         let records = load(&project_file(&self.config.state_dir, &cwd));
-        let local_path = Path::new(&cwd).join(".claude/settings.local.json");
-        let team_path = Path::new(&cwd).join(".claude/settings.json");
-        let global_path = config.config_dir.join("settings.json");
+        let [local_path, team_path, global_path] = settings_files(&cwd, &config);
         let files: Vec<Option<Value>> = [&local_path, &team_path, &global_path]
             .iter()
             .map(|p| read_json(p))
@@ -1212,25 +1284,21 @@ impl Worker {
                 "rules": rows(&files[2], "g", false),
             },
         ]);
-        let session_mode = ledger
-            .rules
-            .iter()
-            .filter(|r| r.state == ACTIVE)
-            .flat_map(|r| r.entries())
-            .find(|e| e["type"] == "setMode")
-            .and_then(|e| e["mode"].as_str().map(str::to_string));
-        // Background sessions start in auto unless told otherwise.
-        let mode = session_mode
-            .or_else(|| args_mode(&self.config.claude_args))
-            .or_else(|| {
-                files
-                    .iter()
-                    .flatten()
-                    .find_map(|f| f["permissions"]["defaultMode"].as_str().map(str::to_string))
-            })
-            .unwrap_or_else(|| "auto".into());
+        let mode = rules_mode(&ledger, &self.config.claude_args, &files);
         // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
-        let delegated = self.with(&owner, |s| s.delegated) == Some(true);
+        let (delegated, launch) = self
+            .with(&owner, |s| (s.delegated, s.launch.clone()))
+            .unwrap_or_default();
+        // Started with --dangerously-skip-permissions (the Chat's skip
+        // setting, or `harness.claude_args`), as its start recorded it or,
+        // for one started before the setting, as its transcript said once
+        // read (`settle_skip_seen`, before this list): nothing is asked
+        // (D9). What cannot be proven is not shown.
+        let mode = if crate::cli::skip::runs_skipping(launch.as_ref(), delegated) {
+            "bypassPermissions".to_string()
+        } else {
+            mode
+        };
         let mode = crate::cli::delegated::shown_mode(delegated, mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
@@ -1387,8 +1455,7 @@ impl Worker {
                         // a dialog), or here since the idle look (a turn the
                         // terminal started, which takes no launch lock): the
                         // next pass looks again.
-                        let busy = row.status.as_deref() == Some("working")
-                            || row.state.as_deref() == Some("blocked");
+                        let busy = row.busy();
                         let screen_busy = self
                             .pane(&id)
                             .is_some_and(|p| !crate::cli::pane::idle_screen(&p.screen()));
@@ -1396,6 +1463,9 @@ impl Worker {
                             continue;
                         }
                         tracing::info!(session = %id, bg = %bg_id, "restarting Claude Code without the removed permission rules");
+                        if self.with(&id, |s| s.background.busy()) == Some(true) {
+                            tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
+                        }
                         let attached = self.pane(&id).is_some();
                         self.set_pane(&id, None);
                         let stopped = match bg::stop(&config, &bg_id).await {
@@ -1421,6 +1491,25 @@ impl Worker {
                     }
                 }
             }
+            // Claude Code would come back in the removed rule's mode: the
+            // next start passes the mode the remaining rules give.
+            if ledger
+                .rules
+                .iter()
+                .any(|r| r.state == REMOVING && sets_mode(r))
+            {
+                let marked = self.with(&id, |s| match s.launch.as_mut() {
+                    Some(launch) => {
+                        launch.mode_reset = true;
+                        true
+                    }
+                    None => false,
+                });
+                if marked == Some(true) {
+                    tracing::info!(session = %id, "a removed rule set a permission mode: the next start passes the mode the remaining rules give");
+                    self.save_state();
+                }
+            }
             {
                 let _lock = rules_lock();
                 match read_ledger(&path) {
@@ -1440,16 +1529,15 @@ impl Worker {
     }
 
     /// Whether the conversation `id` is at an idle point a restart may take:
-    /// no turn, card, hook, terminal card or background shell or monitor
-    /// running (the launch lock aside, which the caller takes).
+    /// no turn, card, hook, terminal card or sub-agent running (the launch
+    /// lock aside, which the caller takes). Background shells and monitors
+    /// do not hold it: one may run for ever, and the removed rule with it.
+    /// They end with the restart.
     fn rules_idle(&self, id: &str) -> bool {
         self.with(id, |s| {
-            s.turn.is_none()
-                && s.asks.is_empty()
-                && s.hooks_in_flight == 0
-                && s.term_card.is_none()
-                && !s.background.busy()
+            s.turn.is_none() && s.asks.is_empty() && s.hooks_in_flight == 0 && s.term_card.is_none()
         }) == Some(true)
+            && self.running_subagents(id) == 0
     }
 }
 

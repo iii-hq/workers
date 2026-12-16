@@ -259,6 +259,64 @@ async fn a_child_is_a_nested_read_only_session_with_its_own_transcript_and_a_car
     );
 }
 
+#[tokio::test]
+async fn a_childs_notice_is_in_its_transcript() {
+    let notice =
+        json!({"sessionUpdate": "notice", "severity": "warning", "title": "Codex warning"});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        task("child-1", "Find the bug"),
+        on("child-1", notice),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let notices: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "notice")
+        .map(|e| &e["custom"]["data"])
+        .collect();
+    assert_eq!(
+        notices,
+        [&json!({"reason": "agent_notice", "message": "Codex warning", "tone": "warn"})],
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_childs_compaction_is_in_its_transcript() {
+    let compacted =
+        json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        task("child-1", "Find the bug"),
+        on("child-1", compacted),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let notices: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "notice")
+        .map(|e| &e["custom"]["data"])
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            &json!({"reason": "compaction", "message": "The agent compacted the conversation.", "tone": "info"})
+        ],
+        "{entries:?}"
+    );
+}
+
 /// The child ends with `end`; returns its statuses and its card's result.
 async fn ends_with(end: Value) -> (Vec<(String, Option<String>)>, Value, String) {
     let script = json!({"prompts": [{"updates": [

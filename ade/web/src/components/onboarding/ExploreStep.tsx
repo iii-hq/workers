@@ -13,10 +13,11 @@ import {
   MessageSquareText,
   Receipt,
   Sparkles,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { m, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DEFAULT_AGENT_ID } from '@/components/chat/agent-defaults'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import type { KitInstall } from '@/lib/onboarding/kits'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
@@ -72,10 +73,10 @@ function promptIcon(
  */
 
 const PICK_CLASS =
-  'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
-const PICK_IDLE = 'border-border hover:border-input hover:bg-muted'
+  'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
+const PICK_IDLE = 'border-border hover:border-input hover:bg-surface-hover'
 const PICK_CHECKED =
-  'border-input bg-muted shadow-[inset_0_0_0_1px_var(--color-ink)]'
+  'border-input bg-surface-selected shadow-[inset_0_0_0_1px_var(--color-ink)]'
 
 /** Rows rise in one after another as the screen opens; nothing waits on it. */
 const ROW_ENTER = { duration: 0.2, ease: [0.23, 1, 0.32, 1] as const }
@@ -88,10 +89,10 @@ function Tick({ checked }: { checked: boolean }) {
       aria-hidden
       data-pick-mark="checkbox"
       className={cn(
-        'flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
+        'flex size-4.5 shrink-0 items-center justify-center rounded-sm border transition-colors duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
         checked
           ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-muted-foreground/60 bg-background group-hover:border-muted-foreground',
+          : 'border-input bg-transparent shadow-xs group-hover:border-ring dark:bg-input/30',
       )}
     >
       <Check
@@ -140,9 +141,8 @@ function Pick({
       animate={{ opacity: 1, y: 0 }}
       transition={{ ...ROW_ENTER, delay: order * ROW_STAGGER_S }}
     >
-      <button
+      <Pressable
         ref={buttonRef}
-        type="button"
         role="radio"
         aria-checked={checked}
         tabIndex={tabbable ? 0 : -1}
@@ -152,7 +152,7 @@ function Pick({
       >
         {lead}
         <span className="flex min-w-0 flex-1 flex-col gap-px">
-          <span className="text-[16.5px] font-medium leading-6 text-ink">
+          <span className="text-base font-medium leading-6 text-ink">
             {title}
           </span>
           {body ? (
@@ -170,7 +170,7 @@ function Pick({
         <span className="flex self-stretch items-center">
           <Tick checked={checked} />
         </span>
-      </button>
+      </Pressable>
     </m.li>
   )
 }
@@ -338,7 +338,7 @@ export function ExampleList({
           className="flex flex-col gap-2.5"
         >
           {[0, 1, 2, 3].map((key) => (
-            <Skeleton key={key} className="h-[74px] rounded-lg" />
+            <Skeleton key={key} className="h-18.5 rounded-lg" />
           ))}
         </div>
       ) : (

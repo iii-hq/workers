@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { Library as LibraryIcon } from 'lucide-react'
+import { Library as LibraryIcon } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'
@@ -279,9 +279,10 @@ const ADAPTERS: Record<FileCollection, BrowserAdapter> = {
 
 /** Kits route from a `host.panels.open` context: `{ collection: 'kits',
  * plan_id? , kit? }` (the chat cards' "Review install" button). */
-export function kitsRouteFromContext(context: { plan_id?: unknown; kit?: unknown }): KitsRoute {
+export function kitsRouteFromContext(context: { action?: unknown; plan_id?: unknown; kit?: unknown }): KitsRoute {
   if (typeof context.plan_id === 'string' && context.plan_id) return { view: 'plan', planId: context.plan_id }
   if (typeof context.kit === 'string' && context.kit) return { view: 'kit', kit: context.kit }
+  if (context.action === 'install') return { view: 'install' }
   return { view: 'home' }
 }
 

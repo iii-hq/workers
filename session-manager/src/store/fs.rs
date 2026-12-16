@@ -42,7 +42,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{CommitAppendResult, SessionStore, StoreError};
+use super::{CommitAppendResult, SessionStore, StoreError, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -1401,6 +1401,64 @@ impl SessionStore for FsStore {
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
         self.with_attachment_index(|index| index.get(attachment_id).cloned().unwrap_or_default())
     }
+
+    /// One `stat` of each session's log plus one of each file in its
+    /// attachment folder; no log is read.
+    async fn stored_sizes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<HashMap<String, StoredSize>, StoreError> {
+        let paths: Vec<(String, PathBuf, PathBuf)> = session_ids
+            .iter()
+            .map(|id| (id.clone(), self.file_path(id), self.attachments_dir(id)))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            let mut sizes = HashMap::with_capacity(paths.len());
+            for (session_id, log, attachments) in paths {
+                let transcript_bytes = match std::fs::metadata(&log) {
+                    Ok(stat) => stat.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                    Err(e) => return Err(StoreError(format!("stat {}: {e}", log.display()))),
+                };
+                let attachment_bytes = folder_bytes(&attachments)?;
+                sizes.insert(
+                    session_id,
+                    StoredSize {
+                        transcript_bytes,
+                        attachment_bytes,
+                    },
+                );
+            }
+            Ok(sizes)
+        })
+        .await
+        .map_err(|e| StoreError(format!("stat sessions: {e}")))?
+    }
+}
+
+/// The total size of the regular files directly in `dir` (0 when it does
+/// not exist): an attachment folder holds each attachment's `.bin` and
+/// `.json`, and any temp file a crash left, all of which a delete frees.
+fn folder_bytes(dir: &Path) -> Result<u64, StoreError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(StoreError(format!("read {}: {e}", dir.display()))),
+    };
+    let mut total = 0;
+    for dent in entries {
+        let dent = dent.map_err(|e| StoreError(format!("read attachments entry: {e}")))?;
+        match dent.metadata() {
+            Ok(stat) if stat.is_file() => total += stat.len(),
+            Ok(_) => {}
+            // Removed between the listing and the stat.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(StoreError(format!("stat {}: {e}", dent.path().display())));
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// Write `bytes` to `path` via a sibling temp file + rename, so a reader
@@ -2932,5 +2990,50 @@ mod tests {
         store.delete_attachments("s_b").await.unwrap();
         assert!(store.attachment_owners("a_1").await.unwrap().is_empty());
         assert_eq!(store.attachment_owners("a_3").await.unwrap(), vec!["s_c"]);
+    }
+
+    /// The log's length as stored (every superseded record included) and
+    /// every file of the attachment folder, straight from the disk.
+    #[tokio::test]
+    async fn stored_sizes_stat_the_log_and_the_attachment_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "first")).await.unwrap();
+        store.put_meta(&meta("s_1", "renamed")).await.unwrap();
+        store
+            .put_entry("s_1", &entry("e_1", None, "hello", 0))
+            .await
+            .unwrap();
+        let data = vec![7u8; 4_096];
+        store
+            .put_attachment(&attachment("s_1", "a_1", "blob.bin", &data), &data)
+            .await
+            .unwrap();
+        store.put_meta(&meta("s_2", "empty")).await.unwrap();
+
+        let log = std::fs::metadata(store.file_path("s_1")).unwrap().len();
+        let folder = store.attachments_dir("s_1");
+        let sidecar = std::fs::metadata(folder.join(format!("{}.json", encode_session_id("a_1"))))
+            .unwrap()
+            .len();
+        let sizes = store
+            .stored_sizes(&["s_1".into(), "s_2".into(), "s_unknown".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            sizes["s_1"],
+            StoredSize {
+                transcript_bytes: log,
+                attachment_bytes: 4_096 + sidecar,
+            }
+        );
+        assert!(sizes["s_2"].transcript_bytes > 0);
+        assert_eq!(sizes["s_2"].attachment_bytes, 0);
+        assert_eq!(sizes["s_unknown"], StoredSize::default());
+
+        // Superseded records stay on disk until a delete, so they count.
+        store.put_meta(&meta("s_1", "renamed again")).await.unwrap();
+        let again = store.stored_sizes(&["s_1".into()]).await.unwrap();
+        assert!(again["s_1"].transcript_bytes > log);
     }
 }

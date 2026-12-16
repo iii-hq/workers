@@ -61,9 +61,33 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     expect(rig.controller.getState().status).toBe('idle')
     response.resolve({ session_id: 'opening', model: 'test', sample_rate: 16000 })
     await vi.waitFor(() => expect(rig.stop).toHaveBeenCalledOnce())
-    expect(startCapture).not.toHaveBeenCalled()
+    // The microphone opened with the session request; Stop released it.
+    expect(startCapture).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(rig.captureStop).toHaveBeenCalledOnce())
     expect(rig.stop).toHaveBeenCalledWith({ session_id: 'opening' })
     expect(rig.controller.getState().status).toBe('idle')
+  })
+
+  it('keeps the words spoken while the session is still opening', async () => {
+    const rig = setup()
+    const response = deferred<Awaited<ReturnType<typeof rig.start>>>()
+    rig.start.mockReturnValueOnce(response.promise)
+    let onChunk!: (chunk: { pcm16: Int16Array }) => void
+    vi.mocked(startCapture).mockImplementationOnce(async (options) => {
+      onChunk = options.onChunk
+      return { stop: rig.captureStop }
+    })
+    const starting = rig.controller.start()
+    await vi.waitFor(() => expect(onChunk).toBeTypeOf('function'))
+    onChunk({ pcm16: new Int16Array([1, 2, 3]) })
+    onChunk({ pcm16: new Int16Array([4, 5, 6]) })
+    expect(rig.push).not.toHaveBeenCalled()
+    response.resolve({ session_id: 'early', model: 'test', sample_rate: 16000 })
+    await starting
+    expect(rig.push.mock.calls.map(([req]) => (req as { seq: number; session_id: string }).seq)).toEqual([0, 1])
+    expect(rig.push.mock.calls[0][0]).toMatchObject({ session_id: 'early' })
+    expect(rig.controller.getState().status).toBe('listening')
+    await rig.controller.cancel()
   })
 
   it('releases a microphone that finishes opening after Stop', async () => {

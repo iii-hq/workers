@@ -2,7 +2,7 @@ import { useDraftRegistration, useDraftScope, useDraftState, usePageState } from
 import { Button, Input, StatusPanel, type Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronDown, Copy, RefreshCw, Send } from 'lucide-react'
+import { Check, ChevronDown, Copy, RefreshCw, Send } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { cloudRecipient, cloudTextError } from './cloud-model'
 import { identityLabel, mergeMessages, type ChatTarget, type MessagePage, type MessageView } from './inbox-model'

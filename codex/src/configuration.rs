@@ -51,7 +51,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&Config>) -> Result<(
     let mut payload = json!({
         "id": config_id(),
         "name": "Codex",
-        "description": "OpenAI Codex worker: per-turn defaults (model, sandbox mode, approval policy, reasoning effort, working directory), the codex CLI path, an optional API base URL, and whether to inject the iii runtime context as developer_instructions.",
+        "description": "Defaults for Codex chats.",
         "schema": Config::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

@@ -13,7 +13,7 @@ import {
   ShadcnKbd,
   ShadcnSkeleton,
 } from '@iii-dev/console-ui'
-import { ChevronRight, Plus, Search, SearchX, X } from 'lucide-react'
+import { ChevronRight, Plus, Search, SearchX, X } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode, Ref } from 'react'
 import { useMemo, useRef } from 'react'
 import type { BrowserRow } from './browser'
@@ -44,6 +44,7 @@ export function Library({
   query,
   onQuery,
   searchRef,
+  onRegistry,
   onCreate,
   groupOrder,
   fallbackGroupLabel,
@@ -65,6 +66,7 @@ export function Library({
   onOpen: (key: string) => void
   query: string
   onQuery: (next: string) => void
+  onRegistry?: (term: string) => void
   searchRef: Ref<HTMLInputElement>
   onCreate?: () => void
   groupOrder?: readonly string[]
@@ -106,8 +108,13 @@ export function Library({
       e.preventDefault()
       onQuery('')
     } else if (e.key === 'Enter') {
-      // The row at the top of the list as drawn (not the adapter's order),
-      // or the best "did you mean" when nothing matched.
+      if (onRegistry && (rows === null || error)) return
+      if (onRegistry && needle && !visible.length && !suggestions.length) {
+        e.preventDefault()
+        onRegistry(query.trim())
+        return
+      }
+      // Open the first row as drawn, or the best "did you mean" when nothing matched.
       const first = firstShownRow(groups, { filtering: !!needle, collapsed }) ?? suggestions[0]
       if (!first) return
       e.preventDefault()
@@ -157,7 +164,7 @@ export function Library({
         ))}
       </div>
     )
-  } else if (rows.length === 0) {
+  } else if (rows.length === 0 && !(onRegistry && needle)) {
     body = (
       <div className="dir-lib-state">
         <p className="dir-lib-state-title">{emptyTitle}</p>
@@ -188,6 +195,11 @@ export function Library({
             Check the spelling, or search by what it does.
           </p>
         </div>
+        {onRegistry ? (
+          <ShadcnButton variant="secondary" size="sm" className="dir-kit-jump" onClick={() => onRegistry(shown)}>
+            Search the registry for “{shown}”
+          </ShadcnButton>
+        ) : null}
         <ShadcnButton variant="secondary" size="sm" onClick={() => onQuery('')}>
           Clear search
           <ShadcnKbd aria-hidden>Esc</ShadcnKbd>
@@ -264,8 +276,8 @@ export function Library({
             value={query}
             onChange={(e) => onQuery(e.currentTarget.value)}
             onKeyDown={onSearchKeyDown}
-            placeholder={`Search ${plural}`}
-            aria-label={`Search ${plural}`}
+            placeholder={onRegistry ? 'Filter installed kits' : `Search ${plural}`}
+            aria-label={onRegistry ? 'Filter installed kits' : `Search ${plural}`}
             spellCheck={false}
             autoComplete="off"
           />

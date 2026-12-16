@@ -9,11 +9,13 @@
 
 import { IconButton } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Mic } from 'lucide-react'
+import { Mic } from '@iii-workers/icons'
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { MIC_DENIED, MIC_INSECURE, micUnavailableReason } from './capture'
 import type { DictationController } from './dictation'
 import { useDictation } from './dictation'
+import { MicHelpDialog, type MicHelpKind } from './mic-help'
 import {
   deepActiveElement,
   editableTarget,
@@ -63,6 +65,11 @@ export interface MicPointer {
   /** The pointer is held down on the mic: push-to-talk, ending on release. */
   holding: boolean
   errorFlash: string | null
+  /** The microphone cannot open and the person can fix it: the help to show. */
+  help: MicHelpKind | null
+  dismissHelp: () => void
+  /** Ask for the microphone again, from the help's own button. */
+  retry: () => void
   onPointerDown: () => void
   onPointerUp: () => void
   onPointerCancel: () => void
@@ -71,6 +78,7 @@ export interface MicPointer {
 export function useMicPointer(controller: DictationController, onFinish: (text: string) => void): MicPointer {
   const { state, start, stop, cancel } = useDictation(controller)
   const [errorFlash, setErrorFlash] = useState<string | null>(null)
+  const [help, setHelp] = useState<MicHelpKind | null>(null)
   const [holding, setHolding] = useState(false)
   const holdTimerRef = useRef<number | null>(null)
   const heldRef = useRef(false)
@@ -78,6 +86,11 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
 
   useEffect(() => {
     if (state.status !== 'error' || !state.error) return
+    // A refused or unreachable microphone needs the person's hand: say how,
+    // in a dialog that stays until they close it (a tooltip never shows on
+    // a phone, and a flash is gone before the steps are read).
+    if (state.error === MIC_DENIED) setHelp('denied')
+    else if (state.error === MIC_INSECURE) setHelp('insecure')
     setErrorFlash(state.error)
     if (messageTimerRef.current !== null) window.clearTimeout(messageTimerRef.current)
     messageTimerRef.current = window.setTimeout(() => setErrorFlash(null), MESSAGE_DISPLAY_MS)
@@ -98,6 +111,15 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
     if (text) onFinish(text)
   }, [stop, onFinish])
 
+  /** Start, unless this page can never reach the microphone: then explain. */
+  function startOrExplain() {
+    if (micUnavailableReason()) {
+      setHelp('insecure')
+      return
+    }
+    void start()
+  }
+
   function clearHold() {
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current)
@@ -110,13 +132,19 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
     listening,
     holding,
     errorFlash,
+    help,
+    dismissHelp: () => setHelp(null),
+    retry() {
+      setHelp(null)
+      startOrExplain()
+    },
     onPointerDown() {
       heldRef.current = false
       holdTimerRef.current = window.setTimeout(() => {
         heldRef.current = true
         setHolding(true)
         const status = controller.getState().status
-        if (status === 'idle' || status === 'error') void start()
+        if (status === 'idle' || status === 'error') startOrExplain()
       }, HOLD_THRESHOLD_MS)
     },
     onPointerUp() {
@@ -127,7 +155,7 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
         if (status === 'listening' || status === 'starting') void finish()
         return
       }
-      if (status === 'idle' || status === 'error') void start()
+      if (status === 'idle' || status === 'error') startOrExplain()
       else if (status === 'listening' || status === 'starting') void finish()
     },
     onPointerCancel() {
@@ -193,6 +221,11 @@ export function MicButton({
       <Mic />
     </IconButton>
   )
+}
+
+/** The mic's help dialog; render it beside the `MicButton` it belongs to. */
+export function MicHelp({ pointer }: { pointer: MicPointer }) {
+  return <MicHelpDialog kind={pointer.help} onClose={pointer.dismissHelp} onRetry={pointer.retry} />
 }
 
 /** Hand dictated text to the composer, or the clipboard when no composer slot exists. */

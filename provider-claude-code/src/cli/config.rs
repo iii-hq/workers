@@ -42,7 +42,7 @@ pub struct HarnessFile {
     /// can run a conversation.
     pub stream: Option<bool>,
     pub proxy_port: Option<u16>,
-    /// Whether the Chat's own `/compact` reaches the harness.
+    /// Whether the Chat's own `/compact` reaches the harness (on unless `false`).
     pub compact: Option<bool>,
     /// Logs every API request the proxy sees (no header, body or token).
     pub debug: Option<bool>,
@@ -101,7 +101,8 @@ pub struct Config {
     /// Whether the Chat gets replies token by token (the stream proxy).
     pub stream: bool,
     pub proxy_port: u16,
-    /// Whether the Chat's own `/compact` reaches this worker (`capabilities.compact`).
+    /// Whether the Chat's own `/compact` reaches this worker (`capabilities.compact`): on
+    /// unless the file says `compact: false`.
     pub compact: bool,
     pub debug: bool,
     /// MCP tool name parts that read what other people wrote.
@@ -143,7 +144,7 @@ impl Config {
                 .unwrap_or_else(|| home.join(".local/state/provider-claude-code")),
             stream: file.stream != Some(false),
             proxy_port: file.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
-            compact: file.compact == Some(true),
+            compact: file.compact != Some(false),
             debug: file.debug == Some(true),
             others_content: file
                 .permissions
@@ -218,6 +219,9 @@ pub fn clean_env(config: &Config) -> Vec<(String, String)> {
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "SSH_AUTH_SOCK",
+        // A root worker in a container that says it is one: Claude Code
+        // takes --dangerously-skip-permissions as root only then (`skip.rs`).
+        "IS_SANDBOX",
     ];
     let mut env: Vec<(String, String)> = KEEP
         .iter()
@@ -257,7 +261,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(config.stream);
-        assert!(!config.compact);
+        // The Chat's /compact reaches Claude Code unless the file turns it off.
+        assert!(config.compact);
         assert_eq!(config.proxy_port, DEFAULT_PROXY_PORT);
         assert!(config.config_dir.ends_with(".claude"));
         assert!(config.config_dir_env.is_none());
@@ -271,7 +276,7 @@ mod tests {
     #[test]
     fn the_harness_block_sets_its_keys_and_other_keys_are_kept_apart() {
         let file = FileConfig::parse(
-            "api_url: https://example.com\nharness:\n  claude: ~/bin/claude\n  claude_args: [\"--permission-mode\", \"manual\"]\n  state_dir: /tmp/cc\n  proxy_port: 47400\n  stream: false\n  compact: true\n",
+            "api_url: https://example.com\nharness:\n  claude: ~/bin/claude\n  claude_args: [\"--permission-mode\", \"manual\"]\n  state_dir: /tmp/cc\n  proxy_port: 47400\n  stream: false\n  compact: false\n",
         )
         .unwrap();
         assert!(file.other.contains_key("api_url"));
@@ -284,7 +289,7 @@ mod tests {
         assert_eq!(config.state_dir, PathBuf::from("/tmp/cc"));
         assert_eq!(config.proxy_port, 47400);
         assert!(!config.stream);
-        assert!(config.compact);
+        assert!(!config.compact);
     }
 
     #[test]

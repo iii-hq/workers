@@ -22,7 +22,8 @@ pub struct CreateRequest {
     pub harness: Option<String>,
     /// App-defined metadata persisted onto `SessionMeta` — the tenancy
     /// hook (e.g. `{ "owner": "u_1" }`) that `session::list` filters on and
-    /// every session event carries as `session_metadata`.
+    /// every session event carries as `session_metadata`. `archived_at` is
+    /// refused (`session/invalid_request`): only `session::archive` writes it.
     pub metadata: Option<JsonMap>,
 }
 

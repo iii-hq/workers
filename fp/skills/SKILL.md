@@ -73,6 +73,15 @@ for small values).
   partial-object match / dedupe / dedupe by a pointer key on arrays.
 - `fp::differenceBy` — `value: [array, ...arrays to exclude]`: the elements
   of the first array whose pointer key is in none of the others.
+- `fold: true` on `fp::uniqBy`, `fp::differenceBy` and `fp::coverage`: a
+  string key is compared trimmed, lowercased and with each run of whitespace
+  made one space; the elements, and the keys coverage reports, stay as written.
+- `fp::coverage` — `value: [expected, got]`, `path`, `ordered?`: reconcile by
+  pointer key (compared as strings) → `{ expected, got, missing, unknown,
+  duplicate, null, unkeyed, misplaced (only with ordered), complete, exact }`.
+  `complete`: nothing missing or unknown, no null or keyless element; `exact`:
+  also no duplicate or misplaced key. An expected element with no key or a
+  repeated key errors naming its index.
 - `fp::split` / `fp::join` — string ↔ array.
 - `fp::size` / `fp::nth` — count a collection / element at index
   (negative counts from the end).

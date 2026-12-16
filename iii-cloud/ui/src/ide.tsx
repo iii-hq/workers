@@ -1,7 +1,7 @@
 // Opening the console's IDE page on a folder, a file or a commit. The IDE is another worker's page, optional on older consoles.
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { Code } from 'lucide-react'
+import { Code } from '@iii-workers/icons'
 import type { Status } from './types'
 
 /** What the IDE page understands (`ide/ui/src/page/panel-context.ts`). */

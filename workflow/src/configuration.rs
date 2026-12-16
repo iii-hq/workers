@@ -65,9 +65,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "Workflow",
-        description: "Workflow worker settings: default node-pending timeout, \
-                      cron sweep schedule, RPC dispatch timeout, max node retries, \
-                      and the default run concurrency cap.",
+        description: "How workflow runs time out and retry.",
         schema: WorkerConfig::json_schema(),
         default_value: WorkerConfig::default().to_json(),
     }

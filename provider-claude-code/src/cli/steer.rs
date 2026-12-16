@@ -26,7 +26,9 @@
 //! A question card waiting for its answer refuses it: the message waits in
 //! the harness's queue, and once the asking turn has ended (it does when
 //! the card opens) answers the card in a turn of its own, as the apps
-//! expect a card's answer to arrive.
+//! expect a card's answer to arrive. In an agent's sub-agent the asking
+//! turn runs on (only the person answers its cards, on the card): the
+//! message waits until Claude Code ends that turn.
 
 use std::sync::Arc;
 
@@ -821,6 +823,7 @@ esac
         let want = crate::cli::sess::Want {
             model: Some("claude-haiku-5-5".into()),
             effort: None,
+            skip_permissions: None,
         };
         // Its terminal shows no prompt: the launch fails after the start.
         assert!(w.ensure_claude("s1", &want).await.is_err());

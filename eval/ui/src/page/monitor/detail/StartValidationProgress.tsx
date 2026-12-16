@@ -5,7 +5,7 @@
 // counted as done.
 import { Button, CardHighlight, Chip, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { formatDuration } from '@iii-dev/console-ui/format'
-import { CircleAlert, ExternalLink, FlaskConical, LoaderCircle, RefreshCw } from 'lucide-react'
+import { CircleAlert, ExternalLink, FlaskConical, LoaderCircle, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { ValidationRun } from '../../../types'

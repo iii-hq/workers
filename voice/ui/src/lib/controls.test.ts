@@ -37,7 +37,12 @@ vi.mock('react', async (original) => {
   }
 })
 vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
-vi.mock('./capture', () => ({ startCapture: vi.fn() }))
+vi.mock('./capture', () => ({
+  startCapture: vi.fn(),
+  micUnavailableReason: () => null,
+  MIC_DENIED: 'microphone access was denied',
+  MIC_INSECURE: 'the microphone needs a secure (https) page',
+}))
 vi.mock('./client', () => ({
   speak: vi.fn(),
   // The footer row asks the worker whether it should show at all.
