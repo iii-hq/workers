@@ -123,7 +123,7 @@ fn bounded_length_strict_tuple_shape_and_expected_id() {
     }
     for rows in [
         serde_json::json!([["slot", "/data", 0, true]]),
-        serde_json::json!([["slot", "/data", false, true, 1]]),
+        serde_json::json!([["slot", "/data", false, true, null, 1]]),
         serde_json::json!([["slot", "/data/../data", false, true]]),
     ] {
         let frame = serde_json::to_vec(&(VERSION, ID, rows)).unwrap();
@@ -146,5 +146,133 @@ fn rejects_duplicate_overlapping_and_excess_slots_before_writing() {
         let mut host = Duplex::default();
         assert!(HostGate::install(&mut host, ID, &slots).is_err());
         assert!(host.sent.is_empty());
+    }
+}
+
+/// Entry `i`: a folder is read-only, a file here too.
+fn entry(tag: &str, path: &str, file: bool, i: u32) -> MountSpec {
+    MountSpec {
+        entry: Some(i),
+        read_only: true,
+        ..slot(tag, path, file)
+    }
+}
+/// The widest legal plan: every folder, every exact file and the snapshot,
+/// each with a destination near the 4 KiB bound.
+fn widest() -> Vec<MountSpec> {
+    let long = |kind: &str, i: usize| {
+        let mut path = format!("/{kind}{i}");
+        while path.len() + 256 < 4096 {
+            path.push('/');
+            path.push_str(&"d".repeat(255));
+        }
+        path
+    };
+    let folders = (0..MAX_FOLDERS).map(|j| entry(FOLDERS_TAG, &long("f", j), false, j as u32));
+    let files = (0..MAX_EXACT_FILES).map(|i| entry(FILES_TAG, &long("x", i), true, i as u32));
+    folders
+        .chain(files)
+        .chain([MountSpec::source_snapshot()])
+        .collect()
+}
+
+#[test]
+fn the_widest_plan_round_trips_within_the_plan_bound() {
+    let slots = widest();
+    assert_eq!(slots.len(), MAX_SLOTS);
+    assert_eq!(MAX_SLOTS, 1057);
+    let mut host = Duplex::new(reply(b'I', ID));
+    drop(HostGate::install(&mut host, ID, &slots).unwrap());
+    let n = u32::from_be_bytes(host.sent[..4].try_into().unwrap()) as usize;
+    assert!(n > 3 * 1024 * 1024 && n <= MAX_PLAN, "{n}");
+    assert_eq!(MAX_PLAN, 8 * 1024 * 1024);
+    let gate = GuestGate::receive(Duplex::new(host.sent), ID).unwrap();
+    assert_eq!(gate.mounts(), slots);
+    // One slot more, or a frame above the bound, is refused before writing.
+    let mut more = slots.clone();
+    more.push(entry(FILES_TAG, "/one-more", true, MAX_EXACT_FILES as u32));
+    let mut host = Duplex::default();
+    assert!(HostGate::install(&mut host, ID, &more).is_err());
+    assert!(host.sent.is_empty());
+    let header = ((MAX_PLAN + 1) as u32).to_be_bytes();
+    assert!(GuestGate::receive(Duplex::new(header.to_vec()), ID).is_err());
+}
+
+#[test]
+fn the_plan_is_version_two_with_an_entry_column() {
+    let slots = [
+        entry(FOLDERS_TAG, "/notas/0", false, 0),
+        entry(FILES_TAG, "/data/a", true, 0),
+        MountSpec::source_snapshot(),
+    ];
+    let mut host = Duplex::new(reply(b'I', ID));
+    drop(HostGate::install(&mut host, ID, &slots).unwrap());
+    let plan: serde_json::Value = serde_json::from_slice(&host.sent[4..]).unwrap();
+    assert_eq!(
+        plan,
+        serde_json::json!([
+            "iii.seal/2",
+            ID,
+            [
+                ["folders", "/notas/0", false, true, 0],
+                ["files", "/data/a", true, true, 0],
+                ["workspace", "/mnt/host-src", false, true, null],
+            ]
+        ])
+    );
+    // A version 1 plan, or a row without its entry, is not this protocol.
+    for (version, row) in [
+        (
+            "iii.seal/1",
+            serde_json::json!(["files", "/data/a", true, true, 0]),
+        ),
+        (
+            "iii.seal/2",
+            serde_json::json!(["files", "/data/a", true, true]),
+        ),
+        (
+            "iii.seal/2",
+            serde_json::json!(["files", "/data/a", true, true, -1]),
+        ),
+        (
+            "iii.seal/2",
+            serde_json::json!(["files", "/data/a", true, true, "0"]),
+        ),
+    ] {
+        let frame = serde_json::to_vec(&(version, ID, [row])).unwrap();
+        let wire = [(frame.len() as u32).to_be_bytes().as_slice(), &frame].concat();
+        assert!(GuestGate::receive(Duplex::new(wire), ID).is_err());
+    }
+}
+
+#[test]
+fn entries_of_one_tag_are_adjacent_and_count_from_zero() {
+    let ok = |slots: &[MountSpec]| validate(slots).is_ok();
+    let f = |i, path: &str| entry(FILES_TAG, path, true, i);
+    let d = |i, path: &str| entry(FOLDERS_TAG, path, false, i);
+    assert!(ok(&[d(0, "/n/0"), d(1, "/n/1"), f(0, "/a"), f(1, "/b")]));
+    assert!(ok(&[f(0, "/a"), MountSpec::source_snapshot()]));
+    assert!(ok(&[MountSpec::source_snapshot(), f(0, "/a")]));
+    for slots in [
+        // Not from 0, a gap, a repeat or out of order.
+        vec![f(1, "/a")],
+        vec![f(0, "/a"), f(2, "/b")],
+        vec![f(0, "/a"), f(0, "/b")],
+        vec![f(1, "/a"), f(0, "/b")],
+        // A tag that returns after another one.
+        vec![f(0, "/a"), d(0, "/n"), f(1, "/b")],
+        // A device mount and an entry of the same tag, or two device mounts.
+        vec![slot(FILES_TAG, "/a", true), f(0, "/b")],
+        vec![f(0, "/a"), slot(FILES_TAG, "/b", true)],
+        vec![
+            slot("workspace", "/a", false),
+            slot("workspace", "/b", false),
+        ],
+        // Overlapping destinations, near or far apart in sort order.
+        vec![f(0, "/a"), f(1, "/a")],
+        vec![d(0, "/a"), d(1, "/a-x"), f(0, "/a/b")],
+        vec![d(0, "/a/b"), f(0, "/a-x"), f(1, "/a")],
+    ] {
+        assert!(!ok(&slots), "{slots:?}");
     }
 }

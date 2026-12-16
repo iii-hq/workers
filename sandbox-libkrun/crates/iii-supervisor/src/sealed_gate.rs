@@ -38,7 +38,7 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     validate_argv(&argv)?;
     Ok(argv)
 }
-const VERSION: &str = "iii.seal/1";
+const VERSION: &str = "iii.seal/2";
 /// Most exact files (read-only or read-write) in one sealed run.
 pub const MAX_EXACT_FILES: usize = 1024;
 /// Most read-only folders in one sealed run.
@@ -51,11 +51,10 @@ pub const FILES_TAG: &str = "files";
 pub fn entry_name(i: u32) -> String {
     i.to_string()
 }
-// TODO(A): `iii.seal/2`, rows with `entry`, MAX_EXACT_FILES + MAX_FOLDERS + 1
-// slots, an 8 MiB plan and an O(n log n) overlap check.
-// 64 descriptor grants and an optional installer-owned workspace snapshot.
-const MAX_SLOTS: usize = 65;
-const MAX_PLAN: usize = 512 * 1024;
+// Every folder and exact file, and the installer-owned workspace snapshot.
+// The widest plan (every destination near 4 KiB) is about 4 MiB.
+const MAX_SLOTS: usize = MAX_EXACT_FILES + MAX_FOLDERS + 1;
+const MAX_PLAN: usize = 8 * 1024 * 1024;
 const ID_BYTES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,16 +96,15 @@ fn validate_id(id: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn contains(parent: &str, child: &str) -> bool {
-    child
-        .strip_prefix(parent)
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
-}
-
+/// Per slot: a safe tag and a canonical absolute destination. Per tag: one
+/// device mount (`entry: None`), or entries `0..n` in order; the slots of a
+/// tag are adjacent. No destination is at or under another (sorted by
+/// component, a path under another follows it or a path under it).
 fn validate(mounts: &[MountSpec]) -> io::Result<()> {
     if mounts.len() > MAX_SLOTS {
         return Err(invalid("too many sealed mount slots"));
     }
+    let mut started = std::collections::HashSet::new();
     for (i, slot) in mounts.iter().enumerate() {
         let tag = &slot.tag;
         let path = &slot.guest_path;
@@ -129,13 +127,28 @@ fn validate(mounts: &[MountSpec]) -> io::Result<()> {
         {
             return Err(invalid("invalid sealed mount destination"));
         }
-        if mounts[..i].iter().any(|old| {
-            old.tag == *tag || contains(&old.guest_path, path) || contains(path, &old.guest_path)
-        }) {
-            return Err(invalid(
-                "duplicate tag or overlapping sealed mount destinations",
-            ));
+        let previous = i
+            .checked_sub(1)
+            .map(|p| &mounts[p])
+            .filter(|p| p.tag == *tag);
+        let next = match previous {
+            None => Some(0),
+            Some(p) => p.entry.and_then(|e| e.checked_add(1)),
+        };
+        if (previous.is_none() && !started.insert(tag))
+            || slot.entry.is_some_and(|e| Some(e) != next)
+            || (slot.entry.is_none() && previous.is_some())
+        {
+            return Err(invalid("duplicate tag or out-of-order sealed mount entry"));
         }
+    }
+    let mut parts: Vec<Vec<&str>> = mounts
+        .iter()
+        .map(|m| m.guest_path.split('/').collect())
+        .collect();
+    parts.sort_unstable();
+    if parts.windows(2).any(|w| w[1].starts_with(&w[0])) {
+        return Err(invalid("overlapping sealed mount destinations"));
     }
     Ok(())
 }
@@ -197,7 +210,7 @@ impl<S: Read + Write> HostGate<S> {
         validate(mounts)?;
         let rows: Vec<_> = mounts
             .iter()
-            .map(|m| (&m.tag, &m.guest_path, m.file, m.read_only))
+            .map(|m| (&m.tag, &m.guest_path, m.file, m.read_only, m.entry))
             .collect();
         let frame = serde_json::to_vec(&(VERSION, seal_id, rows))?;
         if frame.len() > MAX_PLAN {
@@ -243,7 +256,7 @@ impl<S: Read + Write> GuestGate<S> {
         }
         let mut frame = vec![0; n];
         stream.read_exact(&mut frame)?;
-        type Rows = Vec<(String, String, bool, bool)>;
+        type Rows = Vec<(String, String, bool, bool, Option<u32>)>;
         let (version, id, rows): (String, String, Rows) =
             serde_json::from_slice(&frame).map_err(|_| invalid("malformed sealed plan"))?;
         if version != VERSION || id != expected_seal_id || rows.len() > MAX_SLOTS {
@@ -251,12 +264,12 @@ impl<S: Read + Write> GuestGate<S> {
         }
         let mounts: Vec<_> = rows
             .into_iter()
-            .map(|(tag, guest_path, file, read_only)| MountSpec {
+            .map(|(tag, guest_path, file, read_only, entry)| MountSpec {
                 tag,
                 guest_path,
                 file,
                 read_only,
-                entry: None,
+                entry,
             })
             .collect();
         validate(&mounts)?;
