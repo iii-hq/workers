@@ -142,6 +142,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             &req.state_key,
             mount_claims::ReservationPins::Eligible(&set),
             &labels,
+            &[],
             None,
         )
         .unwrap();

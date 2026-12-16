@@ -595,11 +595,19 @@ impl WorkerVms {
             Pins::Released => unreachable!(),
         };
         attempting!(GenerationReservation);
+        #[cfg(target_os = "linux")]
+        let roots = match &admitted {
+            Some(admitted) => admitted.writable_roots()?,
+            None => vec![],
+        };
+        #[cfg(not(target_os = "linux"))]
+        let roots = vec![];
         let reservation = self.reserve_sealed_generation(
             &req.auth,
             &req.state_key,
             evidence,
             &labels,
+            &roots,
             Some(process.clone()),
         )?;
         let finished = unallocated.take().expect("single preparation owner");
