@@ -137,6 +137,18 @@ impl<'a> BootFileGrants<'a> {
     pub(crate) fn pin(self, root: &ProjectMountRoot, state: &[File]) -> Result<PinnedMountSet> {
         PinnedMountSet::admit(root, self.mounts, self.authority, state)
     }
+
+    /// `pin` for mediated exact files: their guest paths reach the guest in
+    /// the private boot plan, never on the kernel command line, so its budget
+    /// does not apply (R7 rev 3: no caps).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pin_private(
+        self,
+        root: &ProjectMountRoot,
+        state: &[File],
+    ) -> Result<PinnedMountSet> {
+        PinnedMountSet::admit_paths(root, self.mounts, self.authority, state, false)
+    }
 }
 
 pub(crate) struct ProjectMountRoot {
@@ -209,6 +221,16 @@ impl PinnedMountSet {
         authority: MountAuthority,
         additional_state: &[File],
     ) -> Result<Self> {
+        Self::admit_paths(root, mounts, authority, additional_state, true)
+    }
+
+    fn admit_paths(
+        root: &ProjectMountRoot,
+        mounts: &[SealMount],
+        authority: MountAuthority,
+        additional_state: &[File],
+        on_cmdline: bool,
+    ) -> Result<Self> {
         let mut state = ReservedState::default();
         if mounts.is_empty() {
             return Ok(Self {
@@ -216,7 +238,7 @@ impl PinnedMountSet {
                 state,
             });
         }
-        validate(mounts, authority)?;
+        check_paths(mounts, authority, on_cmdline)?;
         state.collect_project(&root.dir)?;
         for dir in additional_state {
             state.reserve(dir.try_clone().map_err(|_| MountError::StateUnavailable)?)?;
@@ -246,13 +268,9 @@ impl PinnedMountSet {
     }
 }
 
-fn validate(mounts: &[SealMount], authority: MountAuthority) -> Result<()> {
-    check_paths(mounts, authority, true)
-}
-
-/// Rev 3.4: `validate` for host-admitted exact files. Their guest paths reach
-/// the guest in the private boot plan, so the kernel command line budget does
-/// not apply.
+/// `check_paths` for host-admitted exact files. Their guest paths reach the
+/// guest in the private boot plan, so the kernel command line budget does not
+/// apply.
 #[cfg(target_os = "linux")]
 fn validate_private(mounts: &[SealMount], authority: MountAuthority) -> Result<()> {
     check_paths(mounts, authority, false)

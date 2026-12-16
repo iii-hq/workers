@@ -9,7 +9,6 @@
 use super::*;
 use crate::sealed::mounts::{PinnedMount, PinnedMountSet};
 use iii_filesystem::GrantMode;
-use std::cell::Cell;
 use std::os::fd::AsFd;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -38,7 +37,28 @@ impl ReservationPins<'_> {
     }
 }
 pub(super) const STATE_ENTRY_LIMIT: usize = 4096;
-const SCOPE_LIMIT: usize = 64;
+
+/// The hard `RLIMIT_NOFILE`, the most writable scopes one record may hold
+/// (R7 rev 3: no count cap; the host is the limit). A sealed scope is a
+/// pinned mount and holds a descriptor. 0 when the limit cannot be read.
+fn scope_limit() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } {
+        0 => usize::try_from(limit.rlim_max).unwrap_or(usize::MAX),
+        _ => 0,
+    }
+}
+/// An adapter-state limit (not a grant limit) was reached: the typed
+/// `ResourceLimit` with the limit's name and value.
+pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError {
+    SandboxError::ResourceLimit(format!(
+        "{what}: at most {value} ({name}, an adapter state limit)"
+    ))
+}
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
@@ -48,23 +68,30 @@ fn state_io(e: io::Error) -> SandboxError {
 
 pub(super) struct Exclusions {
     held: Vec<Witness>,
-    remaining: Cell<usize>,
+    index: index::Held,
 }
 
 impl Exclusions {
     fn new() -> Self {
         Self {
             held: vec![],
-            remaining: Cell::new(index::NODE_LIMIT),
+            index: index::Held::default(),
         }
     }
-    fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
-        let mut n = self.remaining.get();
-        w.validate(vms, &mut n)?;
-        self.remaining.set(n);
-        Ok(())
+    fn hold(&mut self, w: Witness) {
+        self.index.insert(&w);
+        self.held.push(w);
     }
+    /// No count bound on what one audit walks (R7 rev 3).
+    fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
+        w.validate(vms)
+    }
+    /// The index proves most candidates clear in O(depth); only a possible
+    /// conflict scans every held scope, for the exact first refusal.
     fn compare(&self, w: &Witness, missing: bool) -> Result<(), SandboxError> {
+        if !self.index.may_conflict(w, missing) {
+            return Ok(());
+        }
         for held in &self.held {
             held.exclude(w, missing)?;
         }
@@ -200,7 +227,7 @@ impl WorkerVms {
             }
             for w in record.scopes()? {
                 seals.audit(self, &w)?;
-                seals.held.push(w);
+                seals.hold(w);
             }
         }
         Ok(seals)
@@ -221,8 +248,8 @@ impl WorkerVms {
         let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
         let seals = self.build_exclusions(lock.as_ref(), key)?;
         if !seals.held.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
-            return Err(refused(
-                "too many concurrent writer generations for sealed coexistence",
+            return Err(ledger::full(
+                "build writer generations next to a sealed write",
             ));
         }
         let writes = || {
@@ -242,7 +269,7 @@ impl WorkerVms {
         let scopes = (|| {
             let mut scopes = vec![];
             for path in std::iter::once(dir.as_path()).chain(writes()) {
-                if scopes.len() == SCOPE_LIMIT {
+                if scopes.len() == scope_limit() {
                     return Err(refused("too many writable scopes"));
                 }
                 scopes.push(Witness::directory(path)?);
@@ -300,7 +327,7 @@ impl WorkerVms {
         if writes {
             self.authorize(auth, None)?;
         }
-        if mounts.mounts().len() != labels.len() || labels.len() > SCOPE_LIMIT {
+        if mounts.mounts().len() != labels.len() || labels.len() > scope_limit() {
             return Err(refused("missing or excessive sealed mount evidence"));
         }
         let vm = vm_id(state_key);
@@ -319,7 +346,7 @@ impl WorkerVms {
         let start = self.starts.fetch_add(1, Ordering::SeqCst);
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
-            return Err(refused("too many active sealed generations"));
+            return Err(ledger::full("sealed generations with a write claim"));
         }
         let mut batch = Exclusions::new();
         let mut pins = Vec::new();
@@ -334,13 +361,27 @@ impl WorkerVms {
             if pin.mode == GrantMode::ReadOnly {
                 continue;
             }
-            if self.admit(path)? != *path {
+            // Each label by its own admission. A placement is outside the
+            // host roots: its label is the canonical path of a file
+            // directly in the placement the pin came from.
+            let canonical = match &mounts {
+                #[cfg(target_os = "linux")]
+                ReservationPins::Eligible(e) => {
+                    e.placement_dir()
+                        .is_some_and(|dir| path.parent() == Some(dir))
+                        && path.canonicalize().is_ok_and(|c| c == *path)
+                }
+                _ => self.admit(path)? == *path,
+            };
+            if !canonical {
                 return Err(refused("noncanonical writable label"));
             }
             let scope = match &mounts {
                 #[cfg(target_os = "linux")]
                 ReservationPins::Host(_) => Witness::host_leaf(path, pin)?,
-                _ => Witness::pinned(path, pin)?,
+                #[cfg(target_os = "linux")]
+                ReservationPins::Eligible(_) => Witness::placement_leaf(path, pin)?,
+                ReservationPins::Direct(_) => Witness::pinned(path, pin)?,
             };
             if let Some(control) = &control {
                 match &mounts {
@@ -354,7 +395,7 @@ impl WorkerVms {
             batch.compare(&scope, false)?;
             batch.audit(self, &scope)?;
             pins.push(pin.as_fd().try_clone_to_owned().map_err(state_io)?);
-            batch.held.push(scope);
+            batch.hold(scope);
         }
         for record in records.into_iter().chain(ledger::writers(&self.base)?) {
             if record.vm == vm {

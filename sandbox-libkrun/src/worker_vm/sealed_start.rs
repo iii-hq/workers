@@ -113,45 +113,94 @@ fn closed() -> SandboxError {
     boot_error("no live confirmed seal for this run")
 }
 
-/// The VM, else the jail; or why neither runs here, one line per cause:
-/// `vm: ...`, `jail: ...` and, when the delegated cgroup both need is
-/// missing, `cgroup: ...`. A backend that fails only on that cgroup points
-/// at the `cgroup` line.
-fn availability() -> Result<SealBoundary, Vec<String>> {
+/// Why neither backend runs here: each one's first failed check, and the
+/// delegated cgroup's error when it is missing (both need it).
+#[derive(Debug, Default)]
+struct Missing {
+    vm: String,
+    jail: String,
+    cgroup: Option<String>,
+}
+
+/// The VM, else the jail.
+#[cfg(target_os = "linux")]
+fn backend() -> Result<SealBoundary, Missing> {
     let vm = crate::cli::sealed_vm::unavailable();
-    #[cfg(target_os = "linux")]
     if vm.is_none() {
         return Ok(SealBoundary::Vm);
     }
     let jail = crate::cli::sealed_jail::unavailable();
-    #[cfg(target_os = "linux")]
     if jail.is_none() {
         return Ok(SealBoundary::Jail);
     }
-    #[cfg(target_os = "linux")]
     let cgroup = crate::sealed::cgroup::delegated()
         .err()
         .map(|e| e.to_string());
-    #[cfg(not(target_os = "linux"))]
-    let cgroup: Option<String> = None;
-    let mut reasons: Vec<String> = [("vm", vm), ("jail", jail)]
+    Err(Missing {
+        vm: vm.unwrap_or_default(),
+        jail: jail.unwrap_or_default(),
+        cgroup,
+    })
+}
+/// Both sealed backends are Linux only.
+#[cfg(not(target_os = "linux"))]
+fn backend() -> Result<SealBoundary, Missing> {
+    Err(Missing {
+        vm: "needs Linux".into(),
+        jail: "needs Linux".into(),
+        cgroup: None,
+    })
+}
+
+const MODE_OFF: &str = "worker.seal needs the overlay rootfs mode: III_ROOTFS_MODE turns it off";
+const NO_INIT: &str =
+    "worker.seal needs the overlay rootfs mode: this build has no embedded iii-init";
+
+/// `adapter::info.seal_unavailable` and the start's refusal, one line per
+/// cause: the rootfs mode (a sealed start stages in the overlay mode only),
+/// then `vm: `, `jail: ` and `cgroup: `. A backend that fails only on the
+/// delegated cgroup points at the `cgroup` line. Empty = nothing stops it.
+fn reasons(mode_off: bool, no_init: bool, backend: Option<&Missing>) -> Vec<String> {
+    let mut lines: Vec<String> = [(mode_off, MODE_OFF), (no_init, NO_INIT)]
         .into_iter()
-        .filter_map(|(name, why)| {
-            let why = why?;
-            Some(if Some(&why) == cgroup.as_ref() {
+        .filter(|&(missing, _)| missing)
+        .map(|(_, line)| line.to_string())
+        .collect();
+    if let Some(m) = backend {
+        for (name, why) in [("vm", &m.vm), ("jail", &m.jail)] {
+            lines.push(if Some(why) == m.cgroup.as_ref() {
                 format!("{name}: needs the delegated cgroup (see cgroup)")
             } else {
                 format!("{name}: {why}")
-            })
-        })
-        .collect();
-    reasons.extend(cgroup.map(|e| format!("cgroup: {e}")));
-    Err(reasons)
+            });
+        }
+        lines.extend(m.cgroup.as_ref().map(|e| format!("cgroup: {e}")));
+    }
+    lines
+}
+
+/// The one source for `adapter::info` and a sealed start: the backend, or
+/// every reason why not.
+fn readiness() -> Result<SealBoundary, Vec<String>> {
+    let backend = backend();
+    let why = reasons(
+        !crate::cli::overlay::overlay_enabled(),
+        !iii_filesystem::init::has_init(),
+        backend.as_ref().err(),
+    );
+    match backend {
+        Ok(selected) if why.is_empty() => Ok(selected),
+        _ => Err(why),
+    }
 }
 
 fn select() -> Result<SealBoundary, SandboxError> {
-    availability()
-        .map_err(|_| SandboxError::BoundaryUnavailable("no supported sealed worker backend".into()))
+    readiness().map_err(|why| {
+        SandboxError::BoundaryUnavailable(format!(
+            "no supported sealed worker backend: {}",
+            why.join("; ")
+        ))
+    })
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
@@ -159,9 +208,9 @@ pub(super) fn supported() -> bool {
     select().is_ok()
 }
 
-/// Why `select` finds no backend here; `None` when it finds one.
+/// Why `select` refuses here; `None` when it selects a backend.
 pub(super) fn unavailable() -> Option<Vec<String>> {
-    availability().err()
+    readiness().err()
 }
 
 fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
@@ -338,10 +387,7 @@ impl LaunchGrants {
         socket: std::os::unix::net::UnixDatagram,
         run: &SealRun,
         folders: &[crate::sealed::boot_plan::FolderSlot],
-        exact: Option<(
-            &[crate::sealed::boot_plan::ExactSlot],
-            &handoff::exact::Channels,
-        )>,
+        exact: Option<(&[crate::sealed::boot_plan::ExactSlot], &ExactChannels)>,
     ) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if self.tree.is_some() || exact.is_some() {
@@ -359,6 +405,12 @@ impl LaunchGrants {
         handoff::send_mounts(socket, &self.pins)
     }
 }
+
+#[cfg(target_os = "linux")]
+use handoff::exact::Channels as ExactChannels;
+/// No exact-file channels off Linux: `send` always gets `None`.
+#[cfg(not(target_os = "linux"))]
+type ExactChannels = std::convert::Infallible;
 
 impl WorkerVms {
     pub(crate) async fn start_sealed(

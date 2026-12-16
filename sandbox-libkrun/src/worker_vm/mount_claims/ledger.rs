@@ -8,8 +8,30 @@ use uuid::Uuid;
 const SEALS: &str = ".sealed-write-claims-v1";
 const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
-const BYTES: usize = 128 * 1024;
 const RECORD_LIMIT: usize = 128;
+/// Every field of a record but its scopes, with room to spare (the v1 limit).
+const FIXED: usize = 128 * 1024;
+/// One witness at most: its keys, a label of `PATH_MAX` bytes at up to 6
+/// bytes per JSON escape, and `LEVELS` identities of three 20-digit numbers.
+pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::LEVELS * 96;
+
+/// The largest record: `scope_limit()` witnesses plus the fixed part. It
+/// scales with the hard `RLIMIT_NOFILE`; no fixed count.
+fn ceiling() -> usize {
+    ceiling_for(scope_limit())
+}
+fn ceiling_for(scopes: usize) -> usize {
+    scopes.saturating_mul(WITNESS_ROW).saturating_add(FIXED)
+}
+
+#[cfg(test)]
+#[test]
+fn the_record_ceiling_scales_with_the_scope_limit() {
+    assert_eq!(ceiling_for(0), FIXED);
+    assert_eq!(ceiling_for(10_000), 10_000 * WITNESS_ROW + FIXED);
+    assert_eq!(ceiling_for(usize::MAX), usize::MAX);
+    assert!(ceiling() >= ceiling_for(scope_limit()));
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +64,7 @@ impl Record {
     }
     pub(super) fn scopes(self) -> Result<Vec<Witness>, SandboxError> {
         self.scopes
-            .filter(|s| (self.start.is_some() || !s.is_empty()) && s.len() <= SCOPE_LIMIT)
+            .filter(|s| (self.start.is_some() || !s.is_empty()) && s.len() <= scope_limit())
             .ok_or_else(|| refused("unproved or oversized writer footprint"))
     }
 }
@@ -66,12 +88,13 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         || m.nlink() != 1
         || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
-        || m.len() > BYTES as u64
+        || m.len() > ceiling() as u64
     {
         return Err(refused("untrusted mount claim record"));
     }
+    // Never past the checked length: a file that grew is refused below.
     let mut data = Vec::new();
-    f.take(BYTES as u64 + 1)
+    f.take(m.len().saturating_add(1))
         .read_to_end(&mut data)
         .map_err(state_io)?;
     if data.len() as u64 != m.len() {
@@ -111,7 +134,7 @@ pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     let mut records = vec![];
     for item in std::fs::read_dir(dir).map_err(state_io)? {
         if records.len() >= RECORD_LIMIT {
-            return Err(refused("too many sealed generations"));
+            return Err(full("sealed generations with a write claim"));
         }
         records.push(read(base, &item.map_err(state_io)?.path())?);
     }
@@ -122,7 +145,11 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
     let mut records = vec![];
     for (i, entry) in std::fs::read_dir(base).map_err(state_io)?.enumerate() {
         if i >= STATE_ENTRY_LIMIT {
-            return Err(refused("mount ledger inventory exceeds limit"));
+            return Err(state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                STATE_ENTRY_LIMIT,
+            ));
         }
         let entry = entry.map_err(state_io)?;
         if entry
@@ -131,7 +158,7 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
             .starts_with(WRITER.as_bytes())
         {
             if records.len() >= RECORD_LIMIT {
-                return Err(refused("too many writer generations"));
+                return Err(full("build writer generations"));
             }
             records.push(read(base, &entry.path())?);
         }
@@ -175,7 +202,7 @@ impl Marker {
         }
         let mut data =
             serde_json::to_vec(&record).map_err(|_| refused("invalid mount ledger entry"))?;
-        if data.len() > BYTES {
+        if data.len() > ceiling() {
             if !allow_unknown {
                 return Err(refused("mount ledger entry exceeds limit"));
             }
@@ -312,4 +339,9 @@ pub(in crate::worker_vm) fn launch_key(
 
 pub(super) fn has_room(records: &[Record]) -> bool {
     records.len() < RECORD_LIMIT
+}
+
+/// `RECORD_LIMIT` reached, for `what`.
+pub(super) fn full(what: &str) -> SandboxError {
+    state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }

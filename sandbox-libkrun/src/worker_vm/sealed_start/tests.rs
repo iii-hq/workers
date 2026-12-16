@@ -1139,3 +1139,91 @@ async fn a_project_token_sealed_run_is_leased() {
     .await
     .unwrap();
 }
+
+/// The reasons are pure: the mode lines first, then one line per backend
+/// and the delegated cgroup; never empty while anything stops a start, and
+/// never a host path.
+#[test]
+fn reasons_name_each_cause_once_and_no_host_path() {
+    assert!(reasons(false, false, None).is_empty());
+    assert_eq!(reasons(true, false, None), [MODE_OFF]);
+    assert_eq!(reasons(false, true, None), [NO_INIT]);
+    assert_eq!(reasons(true, true, None), [MODE_OFF, NO_INIT]);
+    let own = Missing {
+        vm: "missing KVM device".into(),
+        jail: "refuses to run as root".into(),
+        cgroup: None,
+    };
+    assert_eq!(
+        reasons(false, false, Some(&own)),
+        ["vm: missing KVM device", "jail: refuses to run as root"]
+    );
+    let cgroup = "delegation is not on cgroup v2".to_string();
+    let shared = Missing {
+        vm: cgroup.clone(),
+        jail: cgroup.clone(),
+        cgroup: Some(cgroup),
+    };
+    assert_eq!(
+        reasons(false, true, Some(&shared)),
+        [
+            NO_INIT,
+            "vm: needs the delegated cgroup (see cgroup)",
+            "jail: needs the delegated cgroup (see cgroup)",
+            "cgroup: delegation is not on cgroup v2",
+        ]
+    );
+    for mode_off in [false, true] {
+        for no_init in [false, true] {
+            for backend in [None, Some(&own), Some(&shared)] {
+                let why = reasons(mode_off, no_init, backend);
+                assert_eq!(why.is_empty(), !mode_off && !no_init && backend.is_none());
+                assert!(
+                    why.iter()
+                        .all(|l| !l.contains("/sys/") && !l.contains("/proc/"))
+                );
+            }
+        }
+    }
+    // This host's own reasons, whatever they are.
+    for line in unavailable().into_iter().flatten() {
+        assert!(
+            !line.contains("/sys/") && !line.contains("/proc/"),
+            "{line}"
+        );
+    }
+}
+
+/// `adapter::info` and a sealed start read one source: outside the overlay
+/// mode a start without `build` is refused before any backend, with the
+/// reasons that info shows.
+#[tokio::test]
+async fn a_sealed_start_refuses_where_info_says_worker_seal_is_unavailable() {
+    match select() {
+        Ok(_) => assert!(unavailable().is_none()),
+        Err(e) => assert!(
+            e.to_string().contains(&unavailable().unwrap().join("; ")),
+            "{e}"
+        ),
+    }
+    if crate::cli::overlay::overlay_active() {
+        return; // A real start here would boot a backend.
+    }
+    let f = Fixture::new();
+    let vms = f.manager();
+    let error = vms
+        .start_sealed(f.req("legacy", None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, SandboxError::BoundaryUnavailable(_)),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("worker.seal needs the overlay rootfs mode"),
+        "{error}"
+    );
+    assert!(vms.slot(&vm_id("legacy")).is_err());
+}
