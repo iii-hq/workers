@@ -118,8 +118,9 @@ use crate::sandbox_daemon::errors::{Payload, SandboxErrorWire};
 use crate::wire::{
     AdapterInfo, AdapterInfoRequest, ContractVersion, FEATURE_BINARY, FEATURE_BUILD, FEATURE_LEASE,
     FEATURE_LOGS_FROM_END, FEATURE_MOUNTS, FEATURE_NETWORK_POLICY, FEATURE_PRUNE,
-    FEATURE_SCOPED_AUTH, WORKER_BUILD, WORKER_DESTROY, WORKER_LOGS, WORKER_PREPARE, WORKER_START,
-    WORKER_STATUS, WORKER_STOP,
+    FEATURE_SCOPED_AUTH, FEATURE_WORKER_SEAL, WORKER_BUILD, WORKER_DESTROY, WORKER_LOGS,
+    WORKER_PREPARE, WORKER_SEAL_EVENTS, WORKER_START, WORKER_START_SEALED, WORKER_STATUS,
+    WORKER_STOP,
 };
 use crate::worker_vm::WorkerVms;
 
@@ -331,6 +332,32 @@ pub fn register_all(
         ),
         register_worker_op(
             iii,
+            vms.clone(),
+            WORKER_START_SEALED,
+            "Boot `state_key`'s worker sealed by `seal`, as its next instance, on the \
+             strongest boundary this host runs (a VM, else a jail); never unsealed. \
+             `env` reaches the guest without `III_*` names other than III_TOKEN, \
+             III_NAMESPACE, III_CONFIG_NAME and III_COMPOSE_DIR. Answers only after the \
+             boundary confirmed the seal: the run and its boundary. Every run is \
+             leased: it stops when nothing follows its logs. Needs the project token \
+             or the VM's scoped token; S305 when no boundary takes the seal, S502 \
+             while that VM is preparing or running.",
+            |vms, req| async move { vms.start_sealed(req).await },
+        ),
+        register_worker_op(
+            iii,
+            vms.clone(),
+            WORKER_SEAL_EVENTS,
+            "The refused connections of a sealed run after `after`: `next` is the next \
+             cursor and `dropped` counts lost events. Once the run's stop or exit is \
+             reaped, its final page, until the next start of the key or 120 s; a read \
+             before the reap waits for it, up to 30 s. S300 \
+             when no final page holds (lost control, or an end not in order). Needs \
+             the project token or the VM's scoped token.",
+            |vms, req| async move { vms.seal_events(req).await },
+        ),
+        register_worker_op(
+            iii,
             vms,
             WORKER_DESTROY,
             "Remove the state of `state_key`'s worker VM: with `prune`, all of it; without, \
@@ -368,13 +395,15 @@ pub fn adapter_info() -> AdapterInfo {
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
+        crate::worker_vm::sealed_backend_supported(),
     )
 }
 
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
 /// so only it advertises `worker.build`, and the mounts that go with one.
-/// `boundaries`: what `sandbox::create` makes on this host now.
-fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>) -> AdapterInfo {
+/// `boundaries`: what `sandbox::create` makes on this host now. `sealed`: a
+/// sealed start finds a backend here; it stages in the overlay mode only.
+fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>, sealed: bool) -> AdapterInfo {
     let mut features = vec![
         FEATURE_SCOPED_AUTH,
         FEATURE_LEASE,
@@ -385,6 +414,9 @@ fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>) -> AdapterInfo
     // which only the overlay mode does.
     if overlay {
         features.extend([FEATURE_BUILD, FEATURE_BINARY, FEATURE_PRUNE, FEATURE_MOUNTS]);
+        if sealed {
+            features.push(FEATURE_WORKER_SEAL);
+        }
     }
     AdapterInfo {
         adapter: ADAPTER_NAME.to_string(),
@@ -772,11 +804,35 @@ mod registration_tests {
             WORKER_LOGS,
             WORKER_STOP,
             WORKER_DESTROY,
+            WORKER_START_SEALED,
+            WORKER_SEAL_EVENTS,
         ]
         .iter()
         .map(|s| format!("sandbox-libkrun::{s}"))
         .collect();
         assert_eq!(ids, want);
+    }
+
+    /// Compose calls the two direct operations of `worker.seal` in the adapter's
+    /// own namespace; the router publishes neither.
+    #[tokio::test]
+    async fn start_sealed_and_seal_events_are_registered() {
+        let iii = iii_sdk::IIIClient::new("ws://127.0.0.1:9");
+        let ids: BTreeSet<String> = register_all(
+            &iii,
+            Arc::new(SandboxConfig::default()),
+            Arc::new(SandboxRegistry::default()),
+        )
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+        for id in [
+            "sandbox-libkrun::worker::start-sealed",
+            "sandbox-libkrun::worker::seal-events",
+        ] {
+            assert!(ids.contains(id), "{id}");
+        }
+        assert!(!ids.iter().any(|id| id.starts_with("sandbox::")));
     }
 
     /// Their requests carry the project token, and `worker::start`'s the guest's
@@ -810,6 +866,8 @@ mod registration_tests {
             WORKER_LOGS,
             WORKER_STOP,
             WORKER_DESTROY,
+            WORKER_START_SEALED,
+            WORKER_SEAL_EVENTS,
         ]
         .map(|op| format!("sandbox-libkrun::{op}"));
         let mut frames = std::collections::BTreeMap::new();
@@ -857,7 +915,7 @@ mod registration_tests {
         assert_eq!((i.contract.major, i.contract.minor), (1, 8));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
-            adapter_info_for(true, vec![]).features,
+            adapter_info_for(true, vec![], false).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",
@@ -871,12 +929,35 @@ mod registration_tests {
         );
     }
 
+    /// `worker.seal` only where a sealed start can select a backend, and only
+    /// with the overlay mode a sealed start stages its worker in.
+    #[test]
+    fn worker_seal_is_advertised_only_with_a_sealed_backend() {
+        let seal = |overlay, sealed| {
+            adapter_info_for(overlay, vec![], sealed)
+                .features
+                .iter()
+                .any(|f| f == FEATURE_WORKER_SEAL)
+        };
+        assert!(seal(true, true));
+        assert!(!seal(true, false));
+        assert!(!seal(false, true));
+        assert!(!seal(false, false));
+        assert_eq!(
+            adapter_info_for(true, vec![], true)
+                .features
+                .last()
+                .unwrap(),
+            "worker.seal"
+        );
+    }
+
     /// `boundaries` is always sent from 1.7 on, empty when the host makes
     /// none, so a caller can tell "none" from an adapter before 1.7.
     #[test]
     fn adapter_info_lists_the_boundaries_the_host_makes() {
         let wire = |b: Vec<&'static str>| {
-            serde_json::to_value(adapter_info_for(true, b)).unwrap()["boundaries"].clone()
+            serde_json::to_value(adapter_info_for(true, b, false)).unwrap()["boundaries"].clone()
         };
         assert_eq!(wire(vec!["vm", "jail"]), serde_json::json!(["vm", "jail"]));
         assert_eq!(wire(vec![]), serde_json::json!([]));
@@ -889,7 +970,7 @@ mod registration_tests {
     #[test]
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(
-            adapter_info_for(false, vec![]).features,
+            adapter_info_for(false, vec![], true).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",

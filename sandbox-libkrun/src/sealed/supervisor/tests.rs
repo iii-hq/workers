@@ -43,7 +43,7 @@ fn deadline() -> Instant {
 
 struct MockProcess {
     stop: oneshot::Receiver<()>,
-    reaped: oneshot::Sender<()>,
+    reaped: oneshot::Sender<Reaped>,
 }
 
 fn stopper() -> (StopAndReap, MockProcess) {
@@ -66,7 +66,7 @@ fn stopper() -> (StopAndReap, MockProcess) {
 impl MockProcess {
     async fn finish(self) {
         self.stop.await.unwrap();
-        self.reaped.send(()).unwrap();
+        self.reaped.send(Reaped::InOrder).unwrap();
     }
 }
 
@@ -157,7 +157,7 @@ async fn confirms_only_exact_live_run_and_boundary_and_closes_after_reap() {
         let close = tokio::spawn(owner.close());
         process.stop.await.unwrap();
         assert!(!close.is_finished());
-        process.reaped.send(()).unwrap();
+        process.reaped.send(Reaped::InOrder).unwrap();
         close.await.unwrap().unwrap();
         assert_eq!(child.await.unwrap(), Err(control::Error::Disconnected));
     }
@@ -229,7 +229,12 @@ async fn control_loss_withholds_history_even_before_reap_and_after_replacement()
         lost.events(&request(&r, 0)).await,
         Err(Error::Closed)
     ));
-    process.reaped.send(()).unwrap();
+    // A control stream lost while live is no end in order: no final page either.
+    process.reaped.send(Reaped::Lost).unwrap();
+    assert!(matches!(
+        lost.ending().page(&request(&r, 0), FINAL_PAGE_WAIT).await,
+        Err(Error::Closed)
+    ));
     let (next, process, _, _child) = start_live(run(6), SealBoundary::Vm, 0, bus).await;
     assert!(matches!(
         next.events(&request(&r, 0)).await,
@@ -375,7 +380,7 @@ async fn lost_waiter_is_not_a_normal_close() {
 async fn positive_exit_revokes_live_control_without_signalling_again() {
     let (owner, process, _, child) =
         start_live(run(7), SealBoundary::Vm, 0, broadcast::channel(2).0).await;
-    process.reaped.send(()).unwrap();
+    process.reaped.send(Reaped::InOrder).unwrap();
     assert!(process.stop.await.is_err()); // Captured callback dropped without calling it.
     assert!(matches!(
         owner.events(&request(&run(7), 0)).await,
@@ -433,6 +438,118 @@ async fn partial_frame_survives_queries_and_a_terminal_protocol_error_revokes_ac
         owner.confirm(&r, SealBoundary::Vm).await,
         Err(Error::Closed)
     ));
-    process.reaped.send(()).unwrap();
+    let ending = owner.ending();
+    process.reaped.send(Reaped::InOrder).unwrap();
     owner.close().await.unwrap();
+    // A terminal protocol error leaves no final page, even reaped in order.
+    assert!(matches!(
+        ending.page(&request(&r, 0), FINAL_PAGE_WAIT).await,
+        Err(Error::Closed)
+    ));
+}
+
+fn events_frame(r: &SealRun, sequence: u64) -> serde_json::Value {
+    serde_json::json!({"events":{"run":r,"next":sequence,"dropped":0,"events":[
+        {"sequence":sequence,"at_ms":1900,"host":"example.test","port":443}
+    ]}})
+}
+
+async fn released(
+    r: &SealRun,
+) -> (
+    Supervisor,
+    MockProcess,
+    DuplexStream,
+    broadcast::Receiver<WorkerSealBreach>,
+) {
+    let (p, mut c) = duplex(4096);
+    let (guard, process) = stopper();
+    let (bus, notices) = broadcast::channel(8);
+    let start = Supervisor::start(p, r.clone(), SealBoundary::Vm, deadline(), guard, bus);
+    read_release(&mut c).await;
+    write_frame(&mut c, serde_json::json!({"released":r})).await;
+    (start.await.unwrap(), process, c, notices)
+}
+
+/// The manager's stop does not end the reading: pages the run sends while its
+/// reap is pending, and after it until EOF, all reach the final page. No page
+/// is served before the reap, and none after the TTL.
+#[tokio::test]
+async fn teardown_reads_to_eof_before_the_final_page() {
+    let r = run(1);
+    let (owner, process, mut c, mut notices) = released(&r).await;
+    write_frame(&mut c, events_frame(&r, 1)).await;
+    through(&mut notices, &r, 1).await;
+    let ending = owner.ending();
+    let early = ending.page(&request(&r, 0), Duration::ZERO).await;
+    assert!(matches!(early, Err(Error::Closed)));
+    drop(owner); // The manager's stop.
+    process.stop.await.unwrap();
+    write_frame(&mut c, events_frame(&r, 2)).await;
+    through(&mut notices, &r, 2).await;
+    let pending = ending.page(&request(&r, 0), Duration::ZERO).await;
+    assert!(
+        matches!(pending, Err(Error::Closed)),
+        "no page before the reap"
+    );
+    // A frame split across the reap: its length now, its body after.
+    let bytes = serde_json::to_vec(&events_frame(&r, 3)).unwrap();
+    c.write_u32(bytes.len() as u32).await.unwrap();
+    process.reaped.send(Reaped::InOrder).unwrap();
+    // After the reap our side ends; the run's own EOF is still read.
+    assert_eq!(c.read(&mut [0]).await.unwrap(), 0);
+    c.write_all(&bytes).await.unwrap();
+    drop(c);
+    let page = ending.page(&request(&r, 0), FINAL_PAGE_WAIT).await.unwrap();
+    let sequences: Vec<_> = page.events.iter().map(|e| e.sequence.get()).collect();
+    assert_eq!((sequences, page.next, page.dropped), (vec![1, 2, 3], 3, 0));
+    let tail = ending.page(&request(&r, 2), Duration::ZERO).await.unwrap();
+    assert_eq!(tail.events.len(), 1);
+    assert!(matches!(
+        ending.page(&request(&run(2), 0), Duration::ZERO).await,
+        Err(Error::Mismatch)
+    ));
+    tokio::time::pause();
+    tokio::time::advance(FINAL_PAGE_TTL).await;
+    assert!(matches!(
+        ending.page(&request(&r, 0), Duration::ZERO).await,
+        Err(Error::Closed)
+    ));
+}
+
+/// No final page unless the run was reaped in order AND its stream read to a
+/// clean EOF: a run's own failure, a bad or cut frame after the stop, no EOF
+/// after the reap, or an unconfirmed reap each withhold it.
+#[tokio::test]
+async fn a_run_not_reaped_in_order_or_not_read_to_eof_has_no_final_page() {
+    for case in ["lost", "bad-frame", "cut-frame", "no-eof", "unreaped"] {
+        let r = run(1);
+        let (owner, process, mut c, mut notices) = released(&r).await;
+        write_frame(&mut c, events_frame(&r, 1)).await;
+        through(&mut notices, &r, 1).await;
+        let ending = owner.ending();
+        let close = tokio::spawn(owner.close());
+        process.stop.await.unwrap();
+        if case == "bad-frame" {
+            write_frame(&mut c, serde_json::json!({"released":r})).await;
+        }
+        if case == "cut-frame" {
+            // A page cut by the child's end: its length and half its body, then EOF.
+            let bytes = serde_json::to_vec(&events_frame(&r, 2)).unwrap();
+            c.write_u32(bytes.len() as u32).await.unwrap();
+            c.write_all(&bytes[..bytes.len() / 2]).await.unwrap();
+        }
+        match case {
+            "lost" => process.reaped.send(Reaped::Lost).unwrap(),
+            "unreaped" => drop(process.reaped),
+            _ => process.reaped.send(Reaped::InOrder).unwrap(),
+        }
+        // "no-eof" keeps its end open past the drain bound.
+        let held = (case == "no-eof").then_some(c);
+        let page = ending.page(&request(&r, 0), FINAL_PAGE_WAIT).await;
+        assert!(matches!(page, Err(Error::Closed)), "{case}");
+        let closed = close.await.unwrap();
+        assert_eq!(closed.is_ok(), case != "unreaped", "{case}");
+        drop(held);
+    }
 }

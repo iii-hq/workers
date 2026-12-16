@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::cli::erofs::build_erofs_from_tar;
+use crate::cli::project::ProjectInfo;
 use crate::sealed::boot_plan::Lower;
 use crate::wire::{WorkerBuildRef, WorkerSource};
 use sha2::{Digest, Sha256};
@@ -532,4 +533,101 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     exercise_source_copy(&bundle, &home);
     let command = workload.argv.join(" ");
     assert!(command.contains("setup-fixture") && command.contains("install-fixture"));
+}
+
+fn project(env: &[(&str, &str)]) -> ProjectInfo {
+    ProjectInfo {
+        name: "fixture".into(),
+        kind: None,
+        setup_cmd: String::new(),
+        install_cmd: String::new(),
+        run_cmd: "true".into(),
+        env: env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        base_image: None,
+    }
+}
+
+/// The guest gets the `SEALED_GUEST_ENV` names of the request, and no other
+/// `III_*` name: not `III_FX` or `III_INTERFACE`, and not one from the
+/// manifest or the image either.
+#[test]
+fn sealed_guest_env_keeps_only_the_allow_list() {
+    use crate::wire::SEALED_GUEST_ENV;
+    let mut req = request();
+    req.env = [
+        ("III_TOKEN", "run-token"),
+        ("III_NAMESPACE", "orders-ns"),
+        ("III_CONFIG_NAME", "orders"),
+        ("III_COMPOSE_DIR", "/workspace"),
+        ("III_FX", r#"{"ceiling":"pure"}"#),
+        ("III_INTERFACE", "/workspace/interface.json"),
+        ("III_COMPOSE_FILE", "/p/iii.compose.yaml"),
+        ("III_COMPOSE_NAMESPACE", "orders-ns"),
+        ("III_SANDBOX_WORKER_TOKEN", "never"),
+        ("FIXTURE", "kept"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into();
+    let env = super::linux::worker_env(
+        &req,
+        &project(&[("III_NAMESPACE", "manifest"), ("III_SEAL_X", "manifest")]),
+        vec![("III_TOKEN".into(), "image".into())],
+    )
+    .unwrap();
+    for key in SEALED_GUEST_ENV {
+        assert_eq!(env.get(key), req.env.get(key), "{key}");
+    }
+    assert_eq!(env["FIXTURE"], "kept");
+    let names: Vec<_> = env.keys().filter(|k| k.starts_with("III_")).collect();
+    assert_eq!(
+        names,
+        [
+            "III_COMPOSE_DIR",
+            "III_CONFIG_NAME",
+            "III_ENGINE_URL",
+            "III_NAMESPACE",
+            "III_TOKEN",
+            "III_URL",
+            "III_WORKER_NAME"
+        ]
+    );
+    // A name the request leaves out is absent, never taken from elsewhere.
+    req.env
+        .retain(|k, _| k != "III_TOKEN" && k != "III_NAMESPACE");
+    let env = super::linux::worker_env(
+        &req,
+        &project(&[("III_NAMESPACE", "manifest")]),
+        vec![("III_TOKEN".into(), "image".into())],
+    )
+    .unwrap();
+    assert!(!env.contains_key("III_TOKEN") && !env.contains_key("III_NAMESPACE"));
+}
+
+/// The adapter sets the engine route and the worker name; no request,
+/// manifest or image value replaces them.
+#[test]
+fn allow_list_cannot_override_url_engine_url_or_worker_name() {
+    let mut req = request();
+    req.engine_url = "ws://127.0.0.1:49200".into();
+    req.worker_name = "orders".into();
+    req.env = [
+        ("III_URL", "ws://evil.test:1"),
+        ("III_ENGINE_URL", "ws://evil.test:2"),
+        ("III_WORKER_NAME", "other"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into();
+    let env = super::linux::worker_env(
+        &req,
+        &project(&[("III_URL", "ws://evil.test:3"), ("III_WORKER_NAME", "x")]),
+        vec![("III_ENGINE_URL".into(), "ws://evil.test:4".into())],
+    )
+    .unwrap();
+    let gateway = format!("ws://{}:49200", crate::wire::SEALED_ENGINE_GATEWAY);
+    assert_eq!(env["III_URL"], gateway);
+    assert_eq!(env["III_ENGINE_URL"], gateway);
+    assert_eq!(env["III_WORKER_NAME"], "orders");
 }

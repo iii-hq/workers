@@ -1314,18 +1314,24 @@ mod sealed_network {
     use tokio::time::timeout;
 
     const SERVICE: &str = "service.localhost";
+    /// TEST-NET-3, never dialled: a name never pins host loopback, which only
+    /// the gateway grant reaches.
+    const SERVICE_PIN: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
     const DEADLINE: Duration = Duration::from_secs(5);
 
-    fn prepared(host: &str, port: u16) -> (Arc<SharedState>, SealRun, Arc<SealJournal>) {
+    fn prepared(grants: &[(&str, u16)]) -> (Arc<SharedState>, SealRun, Arc<SealJournal>) {
         let run: SealRun = from_value(json!({
             "vm_id": "echo-fixture", "instance": 3, "seal_id": "00000000000040008000000000000001"
         }))
         .unwrap();
         let journal = Arc::new(SealJournal::new(run.clone(), 8).unwrap());
-        let destination = from_value(json!({ "host": host, "port": port })).unwrap();
-        let policy = SealPolicy::compile(&[destination], |name| {
+        let destinations: Vec<_> = grants
+            .iter()
+            .map(|(host, port)| from_value(json!({ "host": host, "port": port })).unwrap())
+            .collect();
+        let policy = SealPolicy::compile(&destinations, |name| {
             assert_eq!(name, SERVICE);
-            Ok(Ipv4Addr::LOCALHOST.into())
+            Ok(SERVICE_PIN.into())
         })
         .unwrap();
         let seal = SealedNetwork::new(policy, journal.clone());
@@ -1363,7 +1369,7 @@ mod sealed_network {
         let refused_port = unlisted.local_addr().unwrap().port();
         let config = test_config();
         let host = config.gateway_ipv4.to_string();
-        let (shared, run, journal) = prepared(&host, port);
+        let (shared, run, journal) = prepared(&[(&host, port)]);
         let mut notices = journal.subscribe();
         let handle = tokio::runtime::Handle::current();
         let mut state = build_state(&shared, &config, &handle);
@@ -1464,9 +1470,10 @@ mod sealed_network {
         let port = echo.local_addr().unwrap().port();
         let unlisted = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let refused_port = unlisted.local_addr().unwrap().port();
-        let (shared, run, journal) = prepared(SERVICE, port);
-        let mut notices = journal.subscribe();
         let config = test_config();
+        let gateway = config.gateway_ipv4.to_string();
+        let (shared, run, journal) = prepared(&[(&gateway, port), (SERVICE, port)]);
+        let mut notices = journal.subscribe();
         let handle = tokio::runtime::Handle::current();
         let mut state = build_state(&shared, &config, &handle);
         let guest = TestGuest::new(&config, config.gateway_ipv4, 33333, 53);
@@ -1506,13 +1513,22 @@ mod sealed_network {
             }
         }
         let dst = service_ip.unwrap();
+        assert_ne!(dst, SERVICE_PIN, "the guest sees an alias, not the pin");
+        // Host loopback only through the gateway grant.
         let server = async {
             let mut buf = [0; 32];
             let (n, peer) = echo.recv_from(&mut buf).await.unwrap();
             assert_eq!(&buf[..n], b"datagram");
             echo.send_to(&buf[..n], peer).await.unwrap();
         };
-        let client = udp_exchange(&mut state, &shared, &config, dst, port, b"datagram");
+        let client = udp_exchange(
+            &mut state,
+            &shared,
+            &config,
+            config.gateway_ipv4,
+            port,
+            b"datagram",
+        );
         let ((), reply) = timeout(DEADLINE, async { tokio::join!(server, client) })
             .await
             .expect("UDP echo round trip");
