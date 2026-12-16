@@ -47,8 +47,8 @@ on navigation; re-snapshot before acting after any page change.
 
 - Do not start a browser session just to read a page once. One-shot fetching
   is `browser::fetch` (no browser) or `browser::dynamic-fetch`
-  (Chromium, when the page needs JS). Sessions are for flows that need state
-  between steps.
+  (Chromium, when the page needs JS); `browser::auto-fetch` chooses between
+  the two for one url. Sessions are for flows that need state between steps.
 - Parsing HTML you already have needs neither a session nor a fetch: use the
   `browser::*` parse function below. Starting Chromium to run a
   CSS selector over a string you are already holding is pure waste.
@@ -163,8 +163,8 @@ These reach the network, so they need approval. All return one envelope —
 `{status, url, headers, cookies, encoding}` — and can extract or render inline
 via `selectors` / `format: markdown|text` / `include_html` /
 `include_metadata` / `include_links` (session-fetch: on each call), so you
-rarely need a second call to parse what you fetched. Each takes a single `url`
-or a bulk `urls` list.
+rarely need a second call to parse what you fetched. Each takes a single `url`;
+all but `browser::auto-fetch` also take a bulk `urls` list.
 
 - `browser::fetch` — plain HTTP, no browser. The default choice: fastest,
   cheapest. Safe mode uses bounded native HTTP; certified compat mode uses the
@@ -174,6 +174,10 @@ or a bulk `urls` list.
 - `browser::dynamic-fetch` — real Chromium over CDP, for pages that
   need JavaScript. Supports `wait_selector` (+ `wait_selector_state`),
   `network_idle`, and a plain `wait`.
+- `browser::auto-fetch` — one `url`: HTTP first, Chromium only for a
+  JavaScript shell or a refused page (403, 503, Cloudflare challenge). `tier`
+  says which one the result came from; `warnings` says why the HTTP page was
+  kept after Chromium was tried. Takes only `url` and the output options.
 - `browser::stealthy-fetch` — same, plus masking of the automation
   tells a page can read. Escalate here only when `dynamic-fetch` is detected.
 - `browser::screenshot-url` — page as image tiles (≤1024px wide, ≤6

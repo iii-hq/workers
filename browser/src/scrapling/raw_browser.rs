@@ -661,12 +661,13 @@ impl RawBrowser {
             None
         };
 
-        let (client, profile, remote) = if let Some(url) = &options.cdp_url {
+        // Drops run last to first: a cancelled start kills Chromium before its profile is removed.
+        let (profile, client, remote) = if let Some(url) = &options.cdp_url {
             (
+                None,
                 CdpClient::connect_websocket_url(url)
                     .await
                     .map_err(|e| e.to_string())?,
-                None,
                 true,
             )
         } else {
@@ -681,13 +682,16 @@ impl RawBrowser {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))
             {
-                certify_chromium(&executable)?;
+                let executable = executable.clone();
+                tokio::task::spawn_blocking(move || certify_chromium(&executable))
+                    .await
+                    .map_err(|e| e.to_string())??;
             }
             let profile = TempProfile::new()?;
             let mut command =
                 launch_command(&executable, &profile.path, options, stealth, gate.as_ref());
             let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
-            (client, Some(profile), false)
+            (Some(profile), client, false)
         };
 
         initialize_root(&client, persistent && !remote).await?;
@@ -2226,11 +2230,16 @@ fn domain_matches(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+/// The Cloudflare browser-check marker in a page; never `"embedded"` (see `cloudflare_challenge`).
+pub(crate) fn cloudflare_challenge_type(html: &str) -> Option<&'static str> {
+    ["non-interactive", "managed", "interactive"]
+        .into_iter()
+        .find(|challenge| html.contains(&format!("cType: '{challenge}'")))
+}
+
 fn cloudflare_challenge(html: &str) -> Option<&'static str> {
-    for challenge in ["non-interactive", "managed", "interactive"] {
-        if html.contains(&format!("cType: '{challenge}'")) {
-            return Some(challenge);
-        }
+    if let Some(challenge) = cloudflare_challenge_type(html) {
+        return Some(challenge);
     }
     let document = crate::scrapling::dom::parse(html);
     crate::scrapling::query::css_query(

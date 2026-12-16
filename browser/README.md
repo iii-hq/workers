@@ -370,7 +370,7 @@ available.
 ## Scraping and HTML parsing (`browser::*`)
 
 The worker also ships a native Rust port of the [Scrapling](https://github.com/D4Vinci/Scrapling)
-surface: 20 functions covering HTTP and browser fetching, screenshots,
+surface: 21 functions covering HTTP and browser fetching, screenshots,
 persistent sessions, crawling, and — the part that needs no browser at all —
 parsing HTML you already have.
 
@@ -413,7 +413,7 @@ worker's hardcoded cap.
 
 ### Fetching, sessions and crawl
 
-Ten more functions go out to the network (plus `browser::crawl::items`,
+Eleven more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
 (from `selectors`), `content`+`format` (`markdown`/`text`), `html`, `metadata`
@@ -426,8 +426,8 @@ rest without a marker. `metadata` takes at most half of the budget when another
 of these fields is asked for, and a value that does not fit whole is `null` (an
 `og` key is left out). In every mode a metadata string is cut at 2,048 bytes
 with a marker, a longer `canonical_url` is `null`, `og` keeps 64 keys, and a
-page's links are read up to 32 MiB of URLs. A `<base href>` over 2,048 bytes is
-ignored. When the
+page's links are read up to 32 MiB of URLs. A `<base href>` that resolves to
+more than 2,048 bytes is ignored. When the
 `Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
 read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
 In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
@@ -459,6 +459,22 @@ All three take a single `url` or a bulk `urls` list (bulk returns
 `{results: [...]}`, where a failed URL contributes `{url, error}` instead of
 sinking the batch). `dynamic-fetch` and `stealthy-fetch` additionally accept
 `wait_selector` (+ `wait_selector_state`), `network_idle`, and `wait`.
+
+`browser::auto-fetch` takes one `url` and picks the tier itself. It fetches
+over HTTP and loads the page in Chromium, as `dynamic-fetch` would, only when
+the answer is an HTML page that is a JavaScript shell (a script and almost no
+text) or was refused (status 403 or 503, or a Cloudflare challenge page).
+`tier` says which produced the result: `http` or `dynamic`. An HTML page over
+1 MiB is never taken for a shell. In safe mode, with `format` set, a PDF or
+Office answer on the HTTP tier comes back as markdown, as on `fetch`.
+When Chromium fails or its page is no better, you get the HTTP page and a
+`warnings` entry saying why. It takes only `url` and the output options
+`fetch` takes; any other key is ignored, so each tier uses its own timeout and
+no cookies or headers are sent. A refused connection or a timeout fails the
+call, as on `fetch`; a 4xx or 5xx answer comes back as a page with its
+`status`. A call takes at most about 2.5 minutes: 1.5 for HTTP, then 60 s for
+one Chromium load, its start included. A document never goes to Chromium; its
+conversion can add up to `max_timeout_ms` (2 minutes by default).
 
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,
@@ -546,7 +562,7 @@ loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
 ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
-enabled only for trusted calls. All ten functions remain at the
+enabled only for trusted calls. All eleven functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
 functions. The crawl's `robots.txt` request always uses the checked HTTP
 engine, in compat mode too, and never a proxy. A host the policy refuses gets
