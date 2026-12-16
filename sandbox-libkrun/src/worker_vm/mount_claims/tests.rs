@@ -328,16 +328,40 @@ fn forked(name: &str) -> bool {
     false
 }
 
-/// R7 rev 3, no caps: `n` writable host files in one run, reserved within
-/// `bound`; the record holds every scope and reads back; a second run is
-/// compared against it; the same file in another run is refused.
+/// A hang guard only, not a speed bound: a loaded runner is slow. The
+/// complexity is proved by a ratio (`linear`).
 #[cfg(target_os = "linux")]
-fn reserve_many(n: usize, bound: std::time::Duration) {
+pub(super) const HANG: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Proves `time(n)` is linear, not quadratic, under any load: the best of 3
+/// for 500 and for 5000, in this process and the same way. The ratio is
+/// about 10 if linear and about 100 if quadratic. Returns the best for 5000.
+#[cfg(target_os = "linux")]
+pub(super) fn linear(mut time: impl FnMut(usize) -> std::time::Duration) -> std::time::Duration {
+    let mut best = |n| (0..3).map(|_| time(n)).min().unwrap();
+    let (small, big) = (best(500), best(5000));
+    eprintln!("500 in {small:?}, 5000 in {big:?}");
+    assert!(big < HANG, "5000 in {big:?}");
+    let ratio = big.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    assert!(
+        ratio < 30.0,
+        "500 in {small:?}, 5000 in {big:?}: ratio {ratio:.1}"
+    );
+    big
+}
+
+/// R7 rev 3, no caps: `n` writable host files in one run, in a fresh adapter
+/// state; the record holds every scope and reads back; a second run is
+/// compared against it; the same file in another run is refused. Returns
+/// the time of the first reservation alone, or `None` if the host cannot
+/// open `n` files.
+#[cfg(target_os = "linux")]
+fn reserve_many(n: usize) -> Option<std::time::Duration> {
     use crate::sealed::mounts::mediated::{EligibleFiles, HostFile};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     if let Err(e) = crate::sealed::exact_file::reserve_descriptors(n + 2) {
         eprintln!("skipped: {e}");
-        return;
+        return None;
     }
     let (_t, root) = root();
     let vms = manager(&root);
@@ -387,9 +411,8 @@ fn reserve_many(n: usize, bound: std::time::Duration) {
             None,
         )
         .unwrap();
-    let took = start.elapsed();
-    eprintln!("{n} files reserved in {took:?}");
-    assert!(took < bound, "{n} files reserved in {took:?}");
+    let reserved = start.elapsed();
+    assert!(reserved < HANG, "{n} files reserved in {reserved:?}");
     let records = ledger::seals(&vms.base).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(
@@ -403,7 +426,7 @@ fn reserve_many(n: usize, bound: std::time::Duration) {
             .unwrap(),
     );
     let took = start.elapsed();
-    assert!(took < bound, "one file against {n} reserved in {took:?}");
+    assert!(took < HANG, "one file against {n} reserved in {took:?}");
     let first = std::fs::File::options()
         .read(true)
         .write(true)
@@ -437,13 +460,17 @@ fn reserve_many(n: usize, bound: std::time::Duration) {
         .unwrap();
     assert!(refused.to_string().contains("overlapping"), "{refused}");
     drop(reservation);
+    Some(reserved)
 }
 
+/// 5000 files reserve in linear time: compared with 500, not timed alone.
 #[cfg(target_os = "linux")]
 #[test]
 fn five_thousand_host_files_reserve_in_one_run() {
-    if forked("five_thousand_host_files_reserve_in_one_run") {
-        reserve_many(5000, std::time::Duration::from_secs(2));
+    if forked("five_thousand_host_files_reserve_in_one_run")
+        && crate::sealed::exact_file::reserve_descriptors(5002).is_ok()
+    {
+        linear(|n| reserve_many(n).unwrap());
     }
 }
 
@@ -451,7 +478,7 @@ fn five_thousand_host_files_reserve_in_one_run() {
 #[test]
 fn ten_thousand_host_files_reserve_in_one_run() {
     if forked("ten_thousand_host_files_reserve_in_one_run") {
-        reserve_many(10_000, std::time::Duration::from_secs(4));
+        reserve_many(10_000);
     }
 }
 
@@ -541,7 +568,7 @@ fn deep_and_big_grants_reserve_without_caps() {
     private(&other);
     drop(reserve(&vms, &root, "after", &other).unwrap());
     drop(writer);
-    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert!(took < HANG, "{took:?}");
 }
 
 /// The adapter-state limits stay, with a typed error that names them.

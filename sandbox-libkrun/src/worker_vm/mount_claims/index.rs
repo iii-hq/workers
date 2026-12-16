@@ -32,7 +32,8 @@ pub(super) struct Witness {
     #[serde(default, skip_serializing_if = "is_false")]
     host: bool,
     /// A file directly in a provisioned exact-file placement in /dev/shm,
-    /// outside the host roots: admitted by its placement, not by the roots.
+    /// outside the host roots: admitted by its placement, not by the roots,
+    /// and compared by the host rule (one regular file, as a host leaf).
     #[serde(default, skip_serializing_if = "is_false")]
     placement: bool,
 }
@@ -57,9 +58,9 @@ pub(super) struct Held {
     leaves: std::collections::HashSet<(u64, u64)>,
     /// (dev, ino) of each part of each held chain.
     parts: std::collections::HashSet<(u64, u64)>,
-    /// (dev, mount) of each leaf that is not a host leaf.
+    /// (dev, mount) of each leaf that is not compared by the host rule.
     plain: std::collections::HashSet<(u64, u64)>,
-    /// The mounts of each device: of all held leaves, and of host leaves.
+    /// The mounts of each device: of all held leaves, and of host-rule leaves.
     mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
     host_mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
     /// A held scope with no chain: every compare scans.
@@ -74,11 +75,11 @@ impl Held {
         };
         self.leaves.insert((a.dev, a.ino));
         self.parts.extend(w.chain.iter().map(|x| (x.dev, x.ino)));
-        if !w.host {
+        if !w.by_host_rule() {
             self.plain.insert((a.dev, a.mount));
         }
         self.mounts.entry(a.dev).or_default().insert(a.mount);
-        if w.host {
+        if w.by_host_rule() {
             self.host_mounts.entry(a.dev).or_default().insert(a.mount);
         }
     }
@@ -98,9 +99,13 @@ impl Held {
             // The candidate at or above a held scope.
             || (!missing && self.parts.contains(&(b.dev, b.ino)))
             // Two plain scopes on different devices or mounts.
-            || (!c.host && self.plain.iter().any(|&k| k != (b.dev, b.mount)))
-            // A host pair on the same device and another mount.
-            || other_mount(if c.host { &self.mounts } else { &self.host_mounts })
+            || (!c.by_host_rule() && self.plain.iter().any(|&k| k != (b.dev, b.mount)))
+            // A host-rule pair on the same device and another mount.
+            || other_mount(if c.by_host_rule() {
+                &self.mounts
+            } else {
+                &self.host_mounts
+            })
     }
 }
 
@@ -176,6 +181,11 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
 }
 
 impl Witness {
+    /// One regular file, a host or a placement leaf: compared by `host_rule`.
+    fn by_host_rule(&self) -> bool {
+        self.host || self.placement
+    }
+
     pub(super) fn locate(path: &Path) -> Result<(Self, File), SandboxError> {
         if !path.is_absolute() || path.as_os_str().len() >= libc::PATH_MAX as usize {
             return Err(unknown());
@@ -321,7 +331,8 @@ impl Witness {
         self.host_rule(leaf, false)
     }
 
-    /// Rev 3.4: the rule when either scope is a host-admitted leaf.
+    /// Rev 3.4: the rule when either scope is a host-admitted or a placement
+    /// leaf, one regular file with one link.
     /// - Another device: disjoint, unless one chain holds the other (a mount
     ///   of that file system inside it), which is refused. Identities match
     ///   by (device, inode), so a bind view of the same directory matches.
@@ -356,7 +367,7 @@ impl Witness {
         candidate: &Self,
         missing_suffix: bool,
     ) -> Result<(), SandboxError> {
-        if self.host || candidate.host {
+        if self.by_host_rule() || candidate.by_host_rule() {
             return self.host_rule(candidate, missing_suffix);
         }
         let a = self.chain.last().ok_or_else(unknown)?;
@@ -565,6 +576,28 @@ mod host_tests {
         assert!(unknown_topology(direct.exclude(&build, true).unwrap_err()));
     }
 
+    /// R7 code 97: a placement file (one regular file in /dev/shm) next to a
+    /// build directory on another device is disjoint, in either order; the
+    /// same device on another mount stays unknown.
+    #[test]
+    fn a_placement_leaf_takes_the_host_rule() {
+        let placement = |chain| Witness {
+            placement: true,
+            ..witness(chain, false)
+        };
+        let b = placement(vec![at(1, 2, 1), at(3, 2, 3), at(3, 8, 3), at(3, 9, 3)]);
+        let build = witness(vec![at(1, 2, 1), at(1, 60, 1), at(1, 61, 1)], false);
+        b.exclude(&build, false).unwrap();
+        b.exclude(&build, true).unwrap();
+        build.exclude(&b, false).unwrap();
+        // A build directory above the placement.
+        let above = witness(vec![at(1, 2, 1), at(3, 2, 3)], false);
+        assert!(overlap(b.exclude(&above, false).unwrap_err()));
+        assert!(overlap(above.exclude(&b, false).unwrap_err()));
+        let alias = witness(vec![at(1, 2, 1), at(3, 8, 7), at(3, 10, 7)], false);
+        assert!(unknown_topology(b.exclude(&alias, false).unwrap_err()));
+    }
+
     #[test]
     fn a_host_leaf_is_kept_in_the_ledger_with_its_kind() {
         let plain = serde_json::to_string(&state()).unwrap();
@@ -592,7 +625,17 @@ mod host_tests {
         }
         let witnesses: Vec<Witness> = chains
             .iter()
-            .flat_map(|c| [witness(c.clone(), false), witness(c.clone(), true)])
+            .flat_map(|c| {
+                let placement = Witness {
+                    placement: true,
+                    ..witness(c.clone(), false)
+                };
+                [
+                    witness(c.clone(), false),
+                    witness(c.clone(), true),
+                    placement,
+                ]
+            })
             .collect();
         let mut cleared = 0;
         for h in &witnesses {
@@ -610,8 +653,9 @@ mod host_tests {
         assert!(cleared > 0);
     }
 
-    /// 5000 synthetic leaves in one folder: each is cleared by the index, so
-    /// the batch is linear; the same leaf again is refused by the scan.
+    /// Synthetic leaves in one folder: each is cleared by the index, so the
+    /// batch is linear (5000 against 500); the same leaf again is refused by
+    /// the scan.
     #[test]
     fn five_thousand_leaves_compare_in_linear_time() {
         let file = |i: u64| {
@@ -622,17 +666,18 @@ mod host_tests {
                 at(1, 1000 + i, 1),
             ])
         };
-        let start = std::time::Instant::now();
-        let mut batch = super::super::Exclusions::new();
-        for i in 0..5000 {
-            let w = file(i);
-            assert!(!batch.index.may_conflict(&w, false));
-            batch.compare(&w, false).unwrap();
-            batch.hold(w);
-        }
-        assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        super::super::tests::linear(|n| {
+            let start = std::time::Instant::now();
+            let mut batch = super::super::Exclusions::new();
+            for i in 0..n as u64 {
+                let w = file(i);
+                assert!(!batch.index.may_conflict(&w, false));
+                batch.compare(&w, false).unwrap();
+                batch.hold(w);
+            }
+            assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
+            start.elapsed()
+        });
     }
 
     /// The largest witness fits the ledger's row: a `PATH_MAX` label of
