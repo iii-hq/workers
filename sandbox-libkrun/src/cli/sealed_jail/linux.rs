@@ -250,14 +250,15 @@ fn run(
     } else {
         cmd.arg("-");
     }
-    // F4: one folders stage, then one files stage.
+    // R3: one folders stage, then one files stage.
     if let Some(served) = &served {
         let modes: Vec<_> = served
             .files
             .iter()
             .flat_map(|view| view.slots.iter().map(|s| s.read_only))
             .collect();
-        cmd.args(frame::view_args(served.folders.len(), &modes));
+        // TODO(integration): `frame::view_args(plan.folders.len(), modes.len())` (A, R3).
+        cmd.args(frame::view_args(plan.folders.len(), &modes));
     }
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();
@@ -425,26 +426,36 @@ mod tests {
         )
         .unwrap()
     }
-    /// The grants as the boot child receives them: FRV2 with `views`, then
-    /// EFM1 with `files` (a view of those slots, unchecked here).
-    fn mediated(views: &[(&str, &UnixStream)], files: Option<&[ExactSlot]>) -> ReceivedGrants {
+    /// The grants as the boot child receives them: FRV3 with the proxy's
+    /// stream for `folders`, then EFM1 with `files` (a view of those slots,
+    /// unchecked here). Also returns the proxy's end.
+    fn mediated(
+        folders: Option<&[FolderSlot]>,
+        files: Option<&[ExactSlot]>,
+    ) -> (ReceivedGrants, Option<UnixStream>) {
         use crate::sealed::handoff::{self, MediatedGrants};
-        let folders = if views.is_empty() {
-            vec![]
-        } else {
-            let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
-            handoff::filtered::send_endpoints(&tx, &run(), views).unwrap();
-            let paths: Vec<String> = views.iter().map(|(p, _)| p.to_string()).collect();
-            handoff::filtered::receive(&rx, &run(), &paths).unwrap()
+        let (tree, proxy) = match folders {
+            Some(folders) => {
+                let (proxy, stream) = UnixStream::pair().unwrap();
+                let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+                handoff::filtered::send_tree(&tx, &run(), folders, &stream).unwrap();
+                let tree = handoff::filtered::receive_tree(&rx, &run(), folders).unwrap();
+                (Some(tree), Some(proxy))
+            }
+            None => (None, None),
         };
-        ReceivedGrants::Mediated(MediatedGrants {
-            folders,
+        let grants = ReceivedGrants::Mediated(MediatedGrants {
+            folders: tree,
             files: files.map(|slots| handoff::exact::View {
                 slots: slots.to_vec(),
                 generation: [0; 32],
                 channels: (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0),
             }),
-        })
+        });
+        (grants, proxy)
+    }
+    fn files_only(files: Option<&[ExactSlot]>) -> ReceivedGrants {
+        mediated(None, files).0
     }
     fn spec(tag: &str, path: &str, file: bool, read_only: bool, entry: u32) -> MountSpec {
         MountSpec {
@@ -458,9 +469,9 @@ mod tests {
     #[test]
     fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
         let planned = [slot("/data/a", true), slot("/data/b", true)];
-        let (specs, served) = jail_slots(&[], &planned, mediated(&[], Some(&planned))).unwrap();
+        let (specs, served) = jail_slots(&[], &planned, files_only(Some(&planned))).unwrap();
         let served = served.unwrap();
-        assert!(served.folders.is_empty());
+        assert!(served.folders.is_none());
         assert!(served.files.is_some_and(|v| v.slots == planned));
         assert_eq!(
             specs,
@@ -471,7 +482,7 @@ mod tests {
         );
         // A writable file is a read-write slot of the same mediated view.
         let writable = [slot("/data/a", true), slot("/data/b", false)];
-        let (specs, _) = jail_slots(&[], &writable, mediated(&[], Some(&writable))).unwrap();
+        let (specs, _) = jail_slots(&[], &writable, files_only(Some(&writable))).unwrap();
         assert_eq!(
             specs.iter().map(|s| s.read_only).collect::<Vec<_>>(),
             [true, false]
@@ -479,18 +490,18 @@ mod tests {
         assert!(specs.iter().all(|s| s.file));
         // Only the planned modes: a view that changes one is not this plan.
         let flipped = [slot("/data/a", true), slot("/data/b", true)];
-        assert!(jail_slots(&[], &writable, mediated(&[], Some(&flipped))).is_err());
+        assert!(jail_slots(&[], &writable, files_only(Some(&flipped))).is_err());
         // Only the planned slots, and never as raw files.
         let folder = [FolderSlot {
             guest_path: "/notas".into(),
             read_only: true,
         }];
         for (folders, plan, received) in [
-            (&[][..], &planned[..1], mediated(&[], Some(&planned))),
-            (&[], &planned[..], mediated(&[], Some(&planned[..1]))),
-            (&[], &[][..], mediated(&[], Some(&[]))),
-            (&[], &[][..], mediated(&[], None)),
-            (&folder, &planned[..], mediated(&[], Some(&planned))),
+            (&[][..], &planned[..1], files_only(Some(&planned))),
+            (&[], &planned[..], files_only(Some(&planned[..1]))),
+            (&[], &[][..], files_only(Some(&[]))),
+            (&[], &[][..], files_only(None)),
+            (&folder, &planned[..], files_only(Some(&planned))),
             (&[], &planned[..], ReceivedGrants::Files(vec![])),
         ] {
             assert!(jail_slots(folders, plan, received).is_err());
@@ -498,29 +509,24 @@ mod tests {
         let (specs, served) = jail_slots(&[], &[], ReceivedGrants::Files(vec![])).unwrap();
         assert!(specs.is_empty() && served.is_none());
     }
-    /// F2 on the jail: every folder entry of the one `folders` stage, then
-    /// every file entry of the one `files` stage, the same as on the VM.
+    /// R3 on the jail: every folder entry of the one `folders` stage, each in
+    /// its own mode, then every file entry of the one `files` stage.
     #[test]
     fn a_mixed_jail_run_serves_one_folders_and_one_files_stage() {
         let folders: Vec<_> = (0..3)
             .map(|j| FolderSlot {
                 guest_path: format!("/notas/{j}"),
-                read_only: true,
+                read_only: j != 1,
             })
             .collect();
-        let pairs: Vec<_> = (0..3).map(|_| UnixStream::pair().unwrap()).collect();
-        let views: Vec<_> = folders
-            .iter()
-            .zip(&pairs)
-            .map(|(f, (_, v))| (f.guest_path.as_str(), v))
-            .collect();
         let files = [slot("/data/a", true), slot("/data/b", false)];
-        let (specs, served) = jail_slots(&folders, &files, mediated(&views, Some(&files))).unwrap();
+        let (received, proxy) = mediated(Some(&folders), Some(&files));
+        let (specs, served) = jail_slots(&folders, &files, received).unwrap();
         assert_eq!(
             specs,
             [
                 spec("folders", "/notas/0", false, true, 0),
-                spec("folders", "/notas/1", false, true, 1),
+                spec("folders", "/notas/1", false, false, 1),
                 spec("folders", "/notas/2", false, true, 2),
                 spec("files", "/data/a", true, true, 0),
                 spec("files", "/data/b", true, false, 1),
@@ -528,34 +534,27 @@ mod tests {
         );
         let served = served.unwrap();
         assert!(served.files.is_some_and(|v| v.slots == files));
-        // The folders stage gets each issuer endpoint, in folder order.
-        for (j, (endpoint, (host, _))) in served.folders.iter().zip(&pairs).enumerate() {
+        // The folders stage gets the proxy's stream.
+        {
             use std::io::{Read, Write};
-            (&*host).write_all(&[j as u8]).unwrap();
-            let mut b = [0];
-            (&*endpoint).read_exact(&mut b).unwrap();
-            assert_eq!(b[0], j as u8);
+            (&proxy.unwrap()).write_all(b"tree").unwrap();
+            let mut b = [0; 4];
+            (&served.folders.unwrap()).read_exact(&mut b).unwrap();
+            assert_eq!(&b, b"tree");
         }
-        // The launcher's view words: one folders stage, then one files stage.
-        assert_eq!(
-            frame::view_args(folders.len(), &[true, false]),
-            ["folders-v2:3", "exact-files-v3:ro,rw"]
-        );
         // Folders alone, and every mismatch, as on the VM.
-        let (specs, served) = jail_slots(&folders, &[], mediated(&views, None)).unwrap();
+        let (received, _proxy) = mediated(Some(&folders), None);
+        let (specs, served) = jail_slots(&folders, &[], received).unwrap();
         assert_eq!(specs.len(), 3);
-        assert!(served.is_some_and(|s| s.folders.len() == 3 && s.files.is_none()));
-        let reversed: Vec<_> = folders.iter().rev().cloned().collect();
+        assert!(served.is_some_and(|s| s.folders.is_some() && s.files.is_none()));
+        let (both, _a) = mediated(Some(&folders), Some(&files));
+        let (both2, _b) = mediated(Some(&folders), Some(&files));
+        let (no_files, _c) = mediated(Some(&folders), None);
         for (plan_folders, plan_files, received) in [
-            (&reversed[..], &files[..], mediated(&views, Some(&files))),
-            (&folders[..2], &files[..], mediated(&views, Some(&files))),
-            (
-                &folders[..],
-                &files[..],
-                mediated(&views[..2], Some(&files)),
-            ),
-            (&folders[..], &files[..], mediated(&views, None)),
-            (&folders[..], &[][..], mediated(&views, Some(&files))),
+            (&[][..], &files[..], both),
+            (&folders[..], &files[..], files_only(Some(&files))),
+            (&folders[..], &files[..], no_files),
+            (&folders[..], &[][..], both2),
             (&folders[..], &files[..], ReceivedGrants::Files(vec![])),
         ] {
             assert!(jail_slots(plan_folders, plan_files, received).is_err());

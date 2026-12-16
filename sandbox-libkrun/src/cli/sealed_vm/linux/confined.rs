@@ -456,13 +456,10 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
     let views: Vec<RawFd> = cfg.views().collect();
     filter::install(&views)?;
     progress(b'F')?;
-    if !views.is_empty() {
-        // SAFETY: this exec owns the unique, checked, retained view descriptors.
-        let sockets = views
-            .iter()
-            .map(|&fd| unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) })
-            .collect();
-        exports.push(super::grants::folders_export(sockets)?);
+    if let Some(fd) = cfg.folders {
+        // SAFETY: this exec owns the unique, checked, retained stream.
+        let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+        exports.push(super::grants::folders_export(stream)?);
     }
     if let Some(e) = cfg.exact {
         // SAFETY: inventory and socket checks proved unique ownership before confinement.

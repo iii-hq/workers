@@ -63,7 +63,10 @@ const IOCTLS: &[u32] = &[
     0xaea3,
     0xaea2, // clocks, VAPIC, TSC
 ];
-/// `views`: the folders' issuer endpoints (at most `MAX_FOLDERS`).
+/// The largest view count whose jumps fit (`SO_SNDTIMEO` skips `k + 1`).
+const MAX_VIEWS: usize = u8::MAX as usize - 1;
+/// `views`: the view streams (the folder proxy's one stream), each with its
+/// own deadlines. A jump offset is one byte, so at most `MAX_VIEWS`.
 fn policy(pid: u32, views: &[RawFd]) -> io::Result<Vec<Ins>> {
     let mut p = vec![
         load(4),
@@ -228,10 +231,9 @@ fn policy(pid: u32, views: &[RawFd]) -> io::Result<Vec<Ins>> {
         ret(ALLOW),
     ]);
     if !views.is_empty() {
-        // A jump offset is one byte: a few dozen views at most.
         let k = u8::try_from(views.len())
             .ok()
-            .filter(|&k| usize::from(k) <= crate::sealed::caps::MAX_FOLDERS)
+            .filter(|&k| usize::from(k) <= MAX_VIEWS)
             .ok_or_else(|| super::unsupported("too many sealed folder views"))?;
         p.extend([
             eq(SO_RCVTIMEO as u32, 1, 0),
@@ -374,9 +376,8 @@ mod tests {
     /// Every folder's endpoint, and only those, gets its deadlines.
     #[test]
     fn each_folder_view_and_only_those_take_deadlines() {
-        use crate::sealed::caps::MAX_FOLDERS;
         let len = size_of::<timeval>() as u32;
-        for k in [1, 2, 5, MAX_FOLDERS] {
+        for k in [1, 2, 5, MAX_VIEWS] {
             let views: Vec<RawFd> = (0..k as RawFd).map(|i| 40 + 2 * i).collect();
             let timeout = |fd, opt, len| {
                 decide_profile(
@@ -399,7 +400,7 @@ mod tests {
             assert_eq!(timeout(views[0] as u32, SO_RCVBUF as u32, len), DENY);
             assert_eq!(timeout(7, SO_SNDBUF as u32, 0), ALLOW);
         }
-        let too_many: Vec<RawFd> = (0..=MAX_FOLDERS as RawFd).map(|i| 40 + i).collect();
+        let too_many: Vec<RawFd> = (0..=MAX_VIEWS as RawFd).map(|i| 40 + i).collect();
         assert!(policy(42, &too_many).is_err());
     }
     #[test]

@@ -27,6 +27,7 @@ use nix::fcntl::{FcntlArg, fcntl};
 pub(crate) mod exact;
 mod exec;
 #[cfg(target_os = "linux")]
+#[allow(dead_code)] // TODO(C): FRV2 and `ReadView` go; FRV3 replaces them.
 pub(crate) mod filtered;
 #[cfg(target_os = "linux")]
 pub(crate) mod packet;
@@ -162,23 +163,23 @@ pub(crate) enum ReceivedGrants {
     Mediated(MediatedGrants),
 }
 
-/// Every mediated grant of one run: `FRV2` (folders, in plan order), then
-/// `EFM1` (exact files). At least one of the two is present.
+/// Every mediated grant of one run: `FRV3` (one TreeFs stream for every
+/// folder), then `EFM1` (exact files). At least one of the two is present.
 #[cfg(target_os = "linux")]
 pub(crate) struct MediatedGrants {
-    pub(crate) folders: Vec<filtered::ReadView>,
+    pub(crate) folders: Option<UnixStream>,
     pub(crate) files: Option<exact::View>,
 }
 
-/// The gate's slots of a run's mediated grants and what serves them (F2,
-/// F3), the same on the VM and the jail.
+/// The gate's slots of a run's mediated grants and what serves them (R3),
+/// the same on the VM and the jail.
 #[cfg(target_os = "linux")]
 pub(crate) struct Planned {
     /// Every folder entry (`folders`, `0..K`), then every file entry
     /// (`files`, `0..N`), each in its own mode.
     pub(crate) specs: Vec<iii_supervisor::sealed_gate::MountSpec>,
-    /// One issuer endpoint per folder, in folder order.
-    pub(crate) folders: Vec<UnixStream>,
+    /// The folder proxy's TreeFs stream, bound to the plan's folders.
+    pub(crate) folders: Option<UnixStream>,
     pub(crate) files: Option<exact::View>,
 }
 
@@ -193,35 +194,26 @@ impl MediatedGrants {
         use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec};
         let differs = || invalid("sealed grants differ from authorized boot plan");
         let entry = |i: usize| u32::try_from(i).map_err(|_| differs());
-        if (self.folders.is_empty() && self.files.is_none()) || self.folders.len() != folders.len()
-        {
-            return Err(differs());
+        // The stream came with FRV3, bound to these folders and modes.
+        match (folders.is_empty(), &self.folders, &self.files) {
+            (_, None, None) | (true, Some(_), _) | (false, None, _) => return Err(differs()),
+            _ => (),
         }
-        let mut planned = Planned {
-            specs: Vec::with_capacity(folders.len() + files.len()),
-            folders: Vec::with_capacity(folders.len()),
-            files: None,
-        };
-        for (j, (view, expected)) in self.folders.into_iter().zip(folders).enumerate() {
-            // ReadView is constructed only by the checked run/path handoff.
-            let (guest_path, endpoint) = view.into_parts();
-            if guest_path != expected.guest_path {
-                return Err(differs());
-            }
-            planned.specs.push(MountSpec {
+        let mut specs = Vec::with_capacity(folders.len() + files.len());
+        for (j, slot) in folders.iter().enumerate() {
+            specs.push(MountSpec {
                 tag: FOLDERS_TAG.into(),
-                guest_path,
+                guest_path: slot.guest_path.clone(),
                 file: false,
-                read_only: true,
+                read_only: slot.read_only,
                 entry: Some(entry(j)?),
             });
-            planned.folders.push(endpoint);
         }
-        match (files, self.files) {
-            ([], None) => (),
+        let files = match (files, self.files) {
+            ([], None) => None,
             ([_, ..], Some(view)) if view.slots == files => {
                 for (i, slot) in files.iter().enumerate() {
-                    planned.specs.push(MountSpec {
+                    specs.push(MountSpec {
                         tag: FILES_TAG.into(),
                         guest_path: slot.guest_path.clone(),
                         file: true,
@@ -229,15 +221,19 @@ impl MediatedGrants {
                         entry: Some(entry(i)?),
                     });
                 }
-                planned.files = Some(view);
+                Some(view)
             }
             _ => return Err(differs()),
-        }
-        Ok(planned)
+        };
+        Ok(Planned {
+            specs,
+            folders: self.folders,
+            files,
+        })
     }
 }
 
-/// Every grant of one run, in the frozen order (F6): `FRV2` if the plan has
+/// Every grant of one run, in the frozen order (R5): `FRV3` if the plan has
 /// folders, then `EFM1` if it has exact files; `MFD1` only if it has neither.
 /// The plan chooses the packets: a mediated grant is never read as ordinary
 /// file grants, and a VM run takes no external file descriptor. Blocking.
@@ -245,7 +241,7 @@ impl MediatedGrants {
 pub(crate) fn receive_grants(
     socket: UnixDatagram,
     run: &crate::wire::SealRun,
-    folders: &[String],
+    folders: &[super::boot_plan::FolderSlot],
     files: Vec<super::boot_plan::ExactSlot>,
     selected: crate::wire::SealBoundary,
 ) -> io::Result<ReceivedGrants> {
@@ -257,9 +253,9 @@ pub(crate) fn receive_grants(
         return Ok(ReceivedGrants::Files(files));
     }
     let folders = if folders.is_empty() {
-        vec![]
+        None
     } else {
-        filtered::receive(&socket, run, folders)?
+        Some(filtered::receive_tree(&socket, run, folders)?)
     };
     let files = if files.is_empty() {
         None

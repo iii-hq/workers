@@ -2,7 +2,7 @@
 //! endpoints and lanes, never a host path.
 use super::{MountSpec, ReceivedGrants, unsupported};
 use crate::sealed::boot_plan::{ExactSlot, FolderSlot};
-use iii_filesystem::{DynFileSystem, FolderSetFs, LiveViewFs};
+use iii_filesystem::{DynFileSystem, TreeViewFs};
 use iii_supervisor::sealed_gate::FOLDERS_TAG;
 use std::{
     io,
@@ -21,18 +21,12 @@ pub(super) struct ExactFds {
     pub(super) read_only: Vec<bool>,
 }
 
-/// One issuer endpoint per read-only folder, in plan order.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct FolderFds {
-    pub(super) fds: Vec<RawFd>,
-}
-
 #[derive(Default)]
 pub(super) struct GrantPlan {
     pub(super) specs: Vec<MountSpec>,
     pub(super) exact: Option<ExactFds>,
-    pub(super) folders: Option<FolderFds>,
+    /// The folder proxy's one TreeFs stream.
+    pub(super) folders: Option<RawFd>,
     pub(super) keep: Vec<OwnedFd>,
 }
 impl GrantPlan {
@@ -59,12 +53,9 @@ impl GrantPlan {
             }
         };
         plan.specs = planned.specs;
-        if !planned.folders.is_empty() {
-            plan.folders = Some(FolderFds {
-                fds: planned.folders.iter().map(AsRawFd::as_raw_fd).collect(),
-            });
-            plan.keep
-                .extend(planned.folders.into_iter().map(OwnedFd::from));
+        if let Some(stream) = planned.folders {
+            plan.folders = Some(stream.as_raw_fd());
+            plan.keep.push(OwnedFd::from(stream));
         }
         if let Some(view) = planned.files {
             let (control, bytes) = view.channels;
@@ -82,12 +73,8 @@ impl GrantPlan {
 
 pub(super) type Export = (String, Box<dyn DynFileSystem + Send + Sync>);
 
-/// Called after confinement. The same admission as the jail's view: a closed
-/// or revoked service cannot be installed merely because its fd is a stream.
-pub(super) fn folders_export(endpoints: Vec<UnixStream>) -> io::Result<Export> {
-    let views = endpoints
-        .into_iter()
-        .map(LiveViewFs::connect)
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok((FOLDERS_TAG.into(), Box::new(FolderSetFs::new(views)?)))
+/// Called after confinement. The view greets the proxy (`HELLO`) first: a
+/// closed or revoked proxy is no device.
+pub(super) fn folders_export(stream: UnixStream) -> io::Result<Export> {
+    Ok((FOLDERS_TAG.into(), Box::new(TreeViewFs::new(stream)?)))
 }

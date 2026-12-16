@@ -195,13 +195,12 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
         _ => Err(unsupported("missing private filtered jail descriptor")),
     }
 }
-/// F5: `__jail-view folders <K>`: fd 1 = the folders device, fds 3..3+K =
-/// the issuer endpoints in folder order. Returns the command and K watch
-/// clones (a hang-up on any one stops the run).
+/// R8: `__jail-view folders`: fd 1 = the folders device, fd 3 = the folder
+/// proxy's TreeFs stream. Returns the command and its watch clones.
 #[allow(dead_code)] // TODO(C)
 pub(super) fn folders_command(
     _device: File,
-    _endpoints: Vec<UnixStream>,
+    _stream: UnixStream,
 ) -> io::Result<(Command, Vec<UnixStream>)> {
     todo!("C: the folders helper command")
 }
@@ -301,8 +300,8 @@ impl Helper {
 
 /// What the boot owner serves the launcher's private FUSE stages from.
 pub(super) struct Served {
-    /// The `folders` stage: every folder's issuer endpoint, in folder order.
-    pub(super) folders: Vec<UnixStream>,
+    /// The `folders` stage: the folder proxy's TreeFs stream.
+    pub(super) folders: Option<UnixStream>,
     /// The `files` stage: the mediated lanes to the manager's owner.
     pub(super) files: Option<exact::View>,
 }
@@ -314,17 +313,17 @@ pub(super) struct Helpers(Vec<Helper>);
 impl Helpers {
     pub(super) fn start(ctl: &UnixStream, served: Served, stop: &Stop) -> io::Result<Self> {
         let Served { folders, files } = served;
-        if folders.is_empty() && files.is_none() {
+        if folders.is_none() && files.is_none() {
             return Err(unsupported("no private jail stage to serve"));
         }
         // The launcher sends every device before it verifies any root, so
         // none of its stages waits on a helper that is not yet started.
-        let folders_device = (!folders.is_empty()).then(|| device(ctl)).transpose()?;
+        let folders_device = folders.is_some().then(|| device(ctl)).transpose()?;
         let files_device = files.is_some().then(|| device(ctl)).transpose()?;
         announce_confinement()?;
         let mut commands = Vec::with_capacity(2);
-        if let Some(device) = folders_device {
-            commands.push(folders_command(device, folders)?);
+        if let (Some(device), Some(stream)) = (folders_device, folders) {
+            commands.push(folders_command(device, stream)?);
         }
         if let (Some(device), Some(view)) = (files_device, files) {
             commands.push(files_command(device, view)?);
@@ -664,7 +663,7 @@ mod tests {
         let ctl = UnixStream::from(ctl);
         let stop = Stop::default();
         let none = Served {
-            folders: vec![],
+            folders: None,
             files: None,
         };
         assert!(Helpers::start(&ctl, none, &stop).is_err());
@@ -672,17 +671,17 @@ mod tests {
         let not_fuse = tempfile::tempfile().unwrap();
         crate::sealed::handoff::packet::send(&peer, frame::DEVICE, &[not_fuse.as_raw_fd()])
             .unwrap();
-        let (endpoint, _issuer) = UnixStream::pair().unwrap();
+        let (stream, _proxy) = UnixStream::pair().unwrap();
         let served = Served {
-            folders: vec![endpoint],
+            folders: Some(stream),
             files: None,
         };
         assert!(Helpers::start(&ctl, served, &stop).is_err());
         // A missing device is no stage either.
         drop(peer);
-        let (endpoint, _issuer) = UnixStream::pair().unwrap();
+        let (stream, _proxy) = UnixStream::pair().unwrap();
         let served = Served {
-            folders: vec![endpoint],
+            folders: Some(stream),
             files: None,
         };
         assert!(Helpers::start(&ctl, served, &stop).is_err());

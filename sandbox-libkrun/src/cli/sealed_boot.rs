@@ -81,10 +81,10 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
         lifecycle::supervise(control, run, plan.selected, move |journal| async move {
-            // Bounded SCM_RIGHTS packets in the plan's order (FRV2, EFM1, or
+            // Bounded SCM_RIGHTS packets in the plan's order (FRV3, EFM1, or
             // MFD1 alone), each checked against the plan and the run. No
             // backend resource is created in this blocking task.
-            let folders: Vec<String> = plan.folders.iter().map(|f| f.guest_path.clone()).collect();
+            let folders = plan.folders.clone();
             let expected_run = plan.run.clone();
             let slots = plan.mediated_files.clone();
             let selected = plan.selected;
