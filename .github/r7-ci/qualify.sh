@@ -55,6 +55,11 @@ stage=tighten
 # shellcheck disable=SC2154 # rc is set inside the trap
 trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; status=%d\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT
 r7_tighten
+# The reference expects what the base product's root step installs, read
+# from the base tree like the scripts above. Set in both roles, so no
+# inherited value is ever used.
+stage=base-copies
+r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs")
 stage=host-packages
 apt-get update -qq
 apt-get install -y --no-install-recommends debootstrap acl apparmor-utils e2fsprogs ubuntu-keyring
@@ -221,10 +226,14 @@ stage=controls-after
 r7_control PC3 granted "$jail" jail iii-jail
 r7_control NC4 denied "$neutral" jail unconfined
 r7_control NC5 no-grant "$neutral" jail iii-jail change-onexec
-if [[ $role == candidate ]]; then
+# The VMM path has a grant only when the root step under test installs it.
+installed=" $(r7_expected_names "$role") "
+if [[ $installed == *' iii-sealed-vmm '* ]]; then
   r7_control PC3v granted "$vmm" vmm iii-sealed-vmm
 else
   r7_control NC2w denied "$vmm" vmm unconfined
+fi
+if [[ $role == reference ]]; then
   r7_jail_probe NC7b refused /infra/iii-jail "$base/adapter/iii-jail"
   r7_jail_probe NC7c works "$jail" "$jail"
   # Trusted evidence that the adapter path itself has no grant (the KVM gap).
