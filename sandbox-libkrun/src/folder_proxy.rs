@@ -109,4 +109,6 @@ pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+mod kernel_tests;
+#[cfg(test)]
+mod tests; // D
