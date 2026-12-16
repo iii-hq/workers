@@ -110,6 +110,8 @@ chroot "$r" /usr/bin/apt-get install -y --no-install-recommends "${packages[@]}"
 chroot "$r" /usr/bin/apt-get check
 audit=$(chroot "$r" /usr/bin/dpkg --audit)
 if [[ -n $audit ]]; then printf '%s\n' 'R7 image has unconfigured packages' >&2; exit 1; fi
+# The .deb cache is not needed in the image: big-file adds 1.25 GiB to its 6G.
+chroot "$r" /usr/bin/apt-get clean
 printf 'R7 image stage: package database clean\n'
 stage=identity-setup
 n=27000

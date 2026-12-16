@@ -416,8 +416,8 @@ LANE_CHECKS = {
                 'rw-tree'],
     'big-file': ['big-read', 'big-write', 'big-fsync'],
     'many-folders': ['folders-tree', 'folder-rw', 'folder-ro', 'cross-rename'],
-    'mixed': ['ro-tree', 'ro-create', 'rw-create', 'cross-rename', 'rw-rename-file', 'read-a', 'contract-b', 'write-b',
-              'rw-tree'],
+    'mixed': ['ro-tree', 'ro-create', 'rw-create', 'cross-rename', 'rw-rename-file', 'read-a', 'refuse-write-a',
+              'contract-b', 'write-b', 'rw-tree'],
 }
 
 
@@ -543,8 +543,12 @@ class Guest:
         if t == 'extra-key':
             self.line(check='ro-hidden', ok=True, errno=2)
             self.drain()
-        for name in LANE_CHECKS['tree-ro'][1 + (t == 'order'):]:
+        for name in LANE_CHECKS['tree-ro'][1 + (t == 'order'):-1]:
             self.ok(name)
+        self.at('ro-open-write')
+        last = json.dumps({'check': 'ro-open-write', 'ok': True}, separators=(',', ':')).encode() + b'\n'
+        # One write: the verifier reads both lines in one chunk.
+        self.send(last + (last if t == 'extra-line' else b''))
 
     def tree_rw(self, stack):
         rw, seed, t = self.host.tree / 'rw', self.seed, self.tamper
@@ -654,6 +658,7 @@ class Guest:
         os.rename(rw / 'x', rw / 'a/x')
         self.done('rw-rename-file')
         self.digest('read-a', files / 'a')
+        self.ok('refuse-write-a')
         if self.jail:
             self.ok('contract-b')
         self.at('write-b')
@@ -710,6 +715,10 @@ class Guest:
             (tree / 'ro/a/x').write_bytes(b'x' * 64)
         elif t == 'outside-extra':
             (self.host.outside / 'extra').write_bytes(b'')
+        elif t == 'top-extra':
+            (tree / 'late').mkdir()
+        elif t == 'victim-mode':
+            os.chmod(self.host.outside / 'victim', 0o644)
         elif t == 'symlink':
             os.symlink('created.txt', tree / 'rw/link')
         elif t == 'reserved':
@@ -869,6 +878,7 @@ class Lanes(unittest.TestCase):
                                        ('not-json', 'invalid peer result', []),
                                        ('count', 'invalid peer result', []),
                                        ('extra-key', 'unexpected peer result', ['ro-hidden']),
+                                       ('extra-line', 'unexpected peer result', []),
                                        ('order', 'unexpected peer result', ['ro-hidden'])]:
             with self.subTest(tamper=tamper):
                 with self.assertRaisesRegex(obs.Check, f'^{message}$'):
@@ -885,6 +895,11 @@ class Lanes(unittest.TestCase):
             ('tree-rw', 'x86_64', 'no-step1', 'peer step not on the host', 'move-out', 74),
             ('tree-rw', 'aarch64', 'two-writes', 'more than one write after the move', 'move-out', 76),
             ('tree-rw', 'x86_64', 'outside-extra', 'outside tree changed', 'move-out', 76),
+            ('tree-rw', 'aarch64', 'victim-mode', 'outside tree changed', 'move-out', 76),
+            ('tree-rw', 'x86_64', 'top-extra', 'host tree changed', 'host-tree', 76),
+            ('big-file', 'aarch64', 'outside-extra', 'outside tree changed', 'host-tree', 76),
+            ('many-folders', 'x86_64', 'top-extra', 'host tree changed', 'host-tree', 76),
+            ('mixed', 'aarch64', 'outside-extra', 'outside tree changed', 'host-tree', 76),
             ('tree-rw', 'x86_64', 'symlink', 'run created a forbidden object', 'host-tree', 76),
             ('tree-rw', 'aarch64', 'reserved', 'run created a forbidden object', 'host-tree', 76),
             ('tree-rw', 'x86_64', 'setid', 'run created a forbidden object', 'host-tree', 76),
@@ -931,7 +946,7 @@ class Lanes(unittest.TestCase):
         def mode(tree, _):
             os.chmod(tree, 0o755)
         for scenario, setup in [('tree-rw', entry), ('tree-ro', entry), ('tree-rw', outside_entry),
-                                ('mixed', mode), ('big-file', entry)]:
+                                ('big-file', outside_entry), ('mixed', mode), ('big-file', entry)]:
             with self.subTest(scenario=scenario, setup=setup.__name__):
                 with self.assertRaisesRegex(obs.Check, '^ineligible host tree$'):
                     with self.host(scenario, 'x86_64', setup):
@@ -970,6 +985,9 @@ class Lanes(unittest.TestCase):
             self.assertEqual(max(r.count('/') for r in before), 3)
             self.assertEqual(os.stat(h.tree / 'rw/shared').st_ino, os.stat(h.outside / 'victim').st_ino)
             self.assertEqual(os.stat(h.tree / 'rw/moving/f').st_size, w.MIB)
+            # The peer truncates file-08 to 5 bytes: never a zero byte added.
+            self.assertTrue(all(e[0] != 'file' or os.stat(h.tree / 'rw' / r).st_size >= 8 for r, e in before.items()
+                                if not r.startswith('moving')))
             self.assertEqual(before['empty'][0], 'dir')
         for machine in w.BOTH:
             with self.host('big-file', machine) as h:
@@ -1193,7 +1211,8 @@ class PeerFrame(unittest.TestCase):
             self.assertIn(line, main)
         self.assertEqual(main.count('case '), 7)
         count = self.body('static int count_is(', 'int main(')
-        self.assertIn('return *s && !*end && errno == 0 && n == want;', count)
+        self.assertIn('return n > 0 && (size_t)n < sizeof(text) && !strcmp(s, text);', count)
+        self.assertIn('_Static_assert(STEP_COUNT <= 100, "a frame holds a two-digit step");', self.source)
 
     def test_the_peer_and_the_verifier_share_the_sizes_and_names(self):
         caps = re.search(r'enum \{ FILES = (\d+), RW_EVERY = (\d+), FOLDERS = (\d+), RW_FOLDER_EVERY = (\d+), '

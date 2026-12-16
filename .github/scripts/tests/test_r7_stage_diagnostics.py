@@ -25,7 +25,7 @@ FAILED = (b'running 1 test\ntest x ... FAILED\n\nfailures:\n\n---- x stdout ----
           b'5 filtered out; finished in 0.10s\n')
 
 
-CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_live_folder'
+CASE = 'worker_vm::sealed_start::platform_tests::selected_managed_tree_ro'
 PANICKED = (b'running 1 test\ntest ' + CASE.encode() + b' ... FAILED\n\nfailures:\n\n---- ' + CASE.encode() + b' stdout ----\n'
             b"thread 'tokio-runtime-worker' (4242) panicked at src/worker_vm.rs:10:5:\nstop receipt: ##[error]x \x1b[31mred\x00\rcr\n"
             b'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    ' + CASE.encode() +

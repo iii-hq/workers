@@ -45,8 +45,9 @@ SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': (
              'mixed': BOTH}
 # The scenarios with a private exact project (execute.py makes it).
 EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
-# The scenarios with host folders below TREE (setup() builds them before the
-# harness starts); tree-ro and tree-rw also have OUTSIDE, never granted.
+# The scenarios with host folders below TREE (Trees builds them before the
+# harness starts). OUTSIDE is never granted; only tree-ro and tree-rw put
+# files there, and the harness gets R7_OUTSIDE only on those.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 OUTSIDE_LANES = ('tree-ro', 'tree-rw')
 TREE, OUTSIDE = '/srv/r7-tree', '/srv/r7-outside'  # accept.sh makes both, on one filesystem
@@ -62,7 +63,7 @@ BIG = {'x86_64': 1 << 30, 'aarch64': 256 << 20}  # big.bin: runner disk and time
 LINE = 512  # peer.c's LINE_SIZE
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
-RW_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
+RW_TREE_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
                  for i in range(n, n + 4)) + ('p/file-16', 'p/file-17', 'p/q/file-18', 'p/q/file-19')
 
 
@@ -261,7 +262,9 @@ def host_tree(root):
                     tree[rel] = ('dir', None, mode, st.st_dev != top)
                     visit(open_at(stack, fd, name, os.O_RDONLY | os.O_DIRECTORY), rel + '/')
                 elif stat.S_ISREG(st.st_mode):
-                    tree[rel] = ('file', digest(open_at(stack, fd, name, os.O_RDONLY)), mode, st.st_dev != top)
+                    f = open_at(stack, fd, name, os.O_RDONLY | os.O_NONBLOCK)
+                    require(stat.S_ISREG(os.fstat(f).st_mode), 'host tree changed')
+                    tree[rel] = ('file', digest(f), mode, st.st_dev != top)
                 elif stat.S_ISLNK(st.st_mode):
                     tree[rel] = ('link', os.readlink(name, dir_fd=fd), mode, False)
                 else:
@@ -375,19 +378,20 @@ class Trees:
         self.env = {'R7_TREE': TREE}
         try:
             self.tree = self.root(TREE)
-            self.outside = None
             entries = ['ro'] if scenario == 'tree-ro' else []
             require(sorted(os.listdir(self.tree)) == entries, 'ineligible host tree')
+            # accept.sh makes OUTSIDE for every folder lane; only tree-ro and
+            # tree-rw use it, and no lane may write to it.
+            self.outside = self.root(OUTSIDE)
+            require(not os.listdir(self.outside) and
+                    os.fstat(self.outside).st_dev == os.fstat(self.tree).st_dev, 'ineligible host tree')
             if scenario in OUTSIDE_LANES:
-                self.outside = self.root(OUTSIDE)
-                require(not os.listdir(self.outside) and
-                        os.fstat(self.outside).st_dev == os.fstat(self.tree).st_dev, 'ineligible host tree')
                 self.env['R7_OUTSIDE'] = OUTSIDE
             getattr(self, 'build_' + scenario.replace('-', '_'))(arch)
+            self.names = sorted(os.listdir(self.tree))
             for name, fd in self.dirs.items():
                 self.before[name] = host_tree(fd)
-            if self.outside is not None:
-                self.before['outside'] = host_tree(self.outside)
+            self.before['outside'] = host_tree(self.outside)
         except BaseException:
             self.stack.close()
             raise
@@ -456,8 +460,8 @@ class Trees:
 
     def build_tree_rw(self, _):
         rw = self.folder('rw')
-        for rel in RW_FILES:
-            self.put(rw, rel, secrets.token_bytes(1 + secrets.randbelow(4096)))
+        for rel in RW_TREE_FILES:  # At least 8 bytes: the peer truncates file-08 to 5.
+            self.put(rw, rel, secrets.token_bytes(8 + secrets.randbelow(4089)))
         os.mkdir('empty', 0o755, dir_fd=rw)
         self.put(self.outside, 'victim', secrets.token_bytes(64))
         os.link('victim', 'shared', src_dir_fd=self.outside, dst_dir_fd=rw, follow_symlinks=False)
@@ -550,7 +554,6 @@ def tree_rw(peer, trees, seed, step):
 
 
 def tree_rw_after(trees, seed, expected, step):
-    step('host-tree')
     host = trees.after('rw')
     clean(host)
     require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == 0o755,
@@ -561,8 +564,8 @@ def tree_rw_after(trees, seed, expected, step):
     outside = host_tree(trees.outside)
     victim = trees.content[(trees.outside, 'victim')]
     require(set(outside) == {'victim', 'moved', 'moved/f', 'moved/step1'} and
-            outside['victim'][:2] == ('file', sha(victim)) and outside['moved/step1'][:2] == ('file', sha(b'')),
-            'outside tree changed')
+            outside['victim'] == trees.before['outside']['victim'] and outside['victim'][1] == sha(victim) and
+            outside['moved/step1'][:2] == ('file', sha(b'')), 'outside tree changed')
     original = trees.content[(trees.dirs['rw'], 'moving/f')]
     with ExitStack() as stack:
         moved = trees.dir_of(stack, trees.outside, 'moved')
@@ -598,22 +601,23 @@ def mixed_rw_expected(trees, seed):
     return tree
 
 
-def trees_after(scenario, trees, seed, expected, step):
+def trees_after(scenario, trees, label, seed, expected, step):
     """The host folders after the stop receipt."""
-    if scenario == 'tree-ro':
-        step('host-tree')
-        require(trees.after('ro') == trees.before['ro'], 'host tree changed')
+    step('host-tree')
+    # Nothing new at the top of TREE: the lane's folders and the workspace.
+    require(sorted(os.listdir(trees.tree)) == sorted(trees.names + [label]), 'host tree changed')
+    if scenario != 'tree-rw':  # tree-rw's moved folder is checked below.
         require(host_tree(trees.outside) == trees.before['outside'], 'outside tree changed')
+    if scenario == 'tree-ro':
+        require(trees.after('ro') == trees.before['ro'], 'host tree changed')
     elif scenario == 'tree-rw':
         tree_rw_after(trees, seed, expected, step)
     elif scenario == 'big-file':
-        step('host-tree')
         require(trees.after('big') == trees.before['big'], 'host tree changed')
         out = trees.after('bigw')
         require(set(out) == {'out.bin'} and out['out.bin'][:2] == ('file', pattern_sha256(seed, 'out.bin', BIG_MIB * MIB)),
                 'host tree differs from the peer view')
     elif scenario == 'many-folders':
-        step('host-tree')
         for j in range(FOLDERS):
             name = f'f{j:02d}'
             host = trees.after(name)
@@ -627,7 +631,6 @@ def trees_after(scenario, trees, seed, expected, step):
                 want['x'] = ('file', sha(b''))
             require(view(host) == want, 'host tree differs from the peer view')
     else:
-        step('host-tree')
         require(trees.after('ro') == trees.before['ro'], 'host tree changed')
         host = trees.after('rw')
         clean(host)
@@ -793,6 +796,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             for name in ('ro-create', 'rw-create', 'cross-rename', 'rw-rename-file'):
                 peer.ok(name)
             peer.digest('read-a', sha(first))
+            peer.ok('refuse-write-a')
             if boundary == 'jail':
                 peer.ok('contract-b')
             peer.ok('write-b')
@@ -807,6 +811,8 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             kept = [(b, written), (a, first)]
             step('unchanged-a')
             confirm_bytes(a, first)
+        if folders:
+            require(not peer.buffer, 'unexpected peer result')  # Nothing after the last result.
         step('unchanged-guard')
         confirm_bytes(guard, guard_value)
         step('deny-listener')
@@ -837,5 +843,5 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         for fd, meta in modes:
             require(owner(fd) == meta, 'granted file mode or owner changed')
         if folders:
-            trees_after(scenario, trees, seed, expected, step)
+            trees_after(scenario, trees, label, seed, expected, step)
         send(ctrl, {'stage': 'verified'}, until)

@@ -46,6 +46,7 @@
 #define STEP_NAME(id, name) name,
 enum { NO_STEP, STEPS(STEP_ID) STEP_COUNT };
 static const char *const step_names[STEP_COUNT] = { "none", STEPS(STEP_NAME) };
+_Static_assert(STEP_COUNT <= 100, "a frame holds a two-digit step");
 /* The lanes' fixed sizes, equal to witness.py's. many-files: FILES exact
  * files, RW when i % RW_EVERY == 0. many-folders: FOLDERS folders, RW when
  * j % RW_FOLDER_EVERY == 0. big-file: the peer writes BIG_MIB MiB. */
@@ -491,15 +492,16 @@ static void mixed(int sock, int jail) {
     step = CROSS_RENAME; fails(rename("/data/rw/x", "/data/ro/x"), EXDEV); pass();
     step = RW_RENAME_FILE; need(rename("/data/rw/x", "/data/rw/a/x") == 0); pass();
     step = READ_A; digest_line("/data/a");
+    step = REFUSE_WRITE_A; refused("/data/a", O_WRONLY); pass();
     if (jail) { contract_b(); step = CONTRACT_B; pass(); }
     step = WRITE_B; int fd = open("/data/b", O_RDWR | O_CLOEXEC); need(fd >= 0);
     pattern_block("b"); pattern_chunk(0); need(pwrite(fd, block, 64, 0) == 64 && close(fd) == 0); pass();
     step = RW_TREE; list_root("/data/rw", ""); list_end();
 }
-/* A count from the harness's env that must equal the lane's constant. */
-static int count_is(const char *s, long want) {
-    char *end = NULL; errno = 0; long n = strtol(s, &end, 10);
-    return *s && !*end && errno == 0 && n == want;
+/* A count from the harness's env: exactly the lane's constant, in decimal. */
+static int count_is(const char *s, int want) {
+    char text[16]; int n = snprintf(text, sizeof(text), "%d", want);
+    return n > 0 && (size_t)n < sizeof(text) && !strcmp(s, text);
 }
 int main(void) {
     int sock=dial("ALLOW_PORT"); need(sock>=0);

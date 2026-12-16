@@ -195,6 +195,9 @@ class PlanTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertNotIn(word, driver)
                 self.assertNotIn(word, (INFRA / 'accept.sh').read_text())
+        # No setuid or setgid file stays in the image: one strip, with no exception.
+        self.assertEqual([line for line in driver.splitlines() if '/6000' in line],
+                         ['find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +'])
 
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())
