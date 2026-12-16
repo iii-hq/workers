@@ -223,29 +223,42 @@ pub(super) fn readdir(t: &Tree, handle: u64, cookie: u64, max: u32) -> Result<Re
         if entries.is_empty() {
             return Ok(Reply::Dir(page));
         }
-        for (ino, next, name) in entries {
-            if name == b"." || name == b".." {
+        for listing in entries {
+            let Some(entry) = listed(t, &dir, listing)? else {
                 continue;
-            }
-            let kind = match t.admit(&dir, &name) {
-                Ok(Some(fd)) if sys::stat(fd.as_fd())?.is_dir() => libc::DT_DIR,
-                Ok(Some(_)) => libc::DT_REG,
-                // Hidden, or gone since the listing.
-                Ok(None) | Err(errno::HIDDEN) => continue,
-                Err(e) => return Err(e),
             };
-            if used + encoded(&name) > max {
+            if used + encoded(&entry.name) > max {
                 return Ok(Reply::Dir(page));
             }
-            used += encoded(&name);
-            page.push(DirEntry {
-                ino: ino.max(1),
-                next,
-                kind,
-                name,
-            });
+            used += encoded(&entry.name);
+            page.push(entry);
         }
     }
+}
+
+/// One host entry `(d_ino, d_off, name)` as READDIR shows it. `None`: `.`,
+/// `..`, a name over `MAX_NAME` bytes (the codec cannot send it), hidden,
+/// or gone since the listing.
+fn listed(
+    t: &Tree,
+    dir: &OwnedFd,
+    (ino, next, name): (u64, u64, Vec<u8>),
+) -> Result<Option<DirEntry>, Errno> {
+    if name == b"." || name == b".." || name.len() > MAX_NAME {
+        return Ok(None);
+    }
+    let kind = match t.admit(dir, &name) {
+        Ok(Some(fd)) if sys::stat(fd.as_fd())?.is_dir() => libc::DT_DIR,
+        Ok(Some(_)) => libc::DT_REG,
+        Ok(None) | Err(errno::HIDDEN) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(Some(DirEntry {
+        ino: ino.max(1),
+        next,
+        kind,
+        name,
+    }))
 }
 
 pub(super) fn releasedir(t: &Tree, handle: u64) -> Result<Reply, Errno> {

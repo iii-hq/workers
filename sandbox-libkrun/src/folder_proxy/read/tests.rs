@@ -245,3 +245,21 @@ fn a_refused_write_open_never_opens_the_host_file_for_write() {
     }
     assert_eq!(std::fs::read(d.path().join("outside")).unwrap(), b"shared");
 }
+
+/// Rev 3.3: a host name over 255 bytes (possible on some filesystems, not
+/// on the ext4 or tmpfs of the tests) is not listed: the codec cannot send
+/// it. This feeds such a name to the listing step directly.
+#[test]
+fn a_host_name_over_255_bytes_is_not_listed() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("f"), b"f").unwrap();
+    let t = tree(&[(d.path(), false)]);
+    let dir = OwnedFd::from(File::open(d.path()).unwrap());
+    let long = vec![b'a'; MAX_NAME + 1];
+    assert_eq!(listed(&t, &dir, (7, 1, long)), Ok(None));
+    let shown = listed(&t, &dir, (7, 2, b"f".to_vec())).unwrap().unwrap();
+    assert_eq!((shown.name, shown.next), (b"f".to_vec(), 2));
+    // LOOKUP cannot reach one either.
+    let root = entry_of(lookup(&t, TOP, b"0")).node;
+    assert!(lookup(&t, root, &vec![b'a'; MAX_NAME + 1]).is_err());
+}
