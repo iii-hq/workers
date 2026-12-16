@@ -373,11 +373,11 @@ async fn stop(vms: &WorkerVms, run: &SealRun) {
     .unwrap();
 }
 
-/// Read-only exact files pass the jail's S305 gate into the mediated
-/// admission, which needs the provisioned placement (none here); writable
-/// ones stay VM only. Neither reaches spawn.
+/// Exact files, read-only or read-write, pass the jail's S305 gate into the
+/// mediated admission, which needs the provisioned placement (none here).
+/// None reaches spawn.
 #[tokio::test]
-async fn exact_files_on_a_jail_are_read_only_and_mediated() {
+async fn exact_files_on_a_jail_are_mediated_in_either_mode() {
     use std::sync::atomic::AtomicUsize;
     let f = Fixture::new();
     let vms = f.manager();
@@ -399,7 +399,7 @@ async fn exact_files_on_a_jail_are_read_only_and_mediated() {
             // A scoped caller never gets a writable file, on any boundary.
             assert!(matches!(error, SandboxError::ScopeRefused(_)), "{error}");
             assert_eq!(selections.load(Ordering::SeqCst), 0);
-        } else if read_only {
+        } else {
             // The VM's own lane: the exact-file placement, never a direct bind.
             assert_eq!(
                 error.to_string(),
@@ -409,20 +409,32 @@ async fn exact_files_on_a_jail_are_read_only_and_mediated() {
                 .to_string()
             );
             assert_eq!(selections.load(Ordering::SeqCst), 1);
-        } else {
-            let SandboxError::BoundaryUnavailable(reason) = &error else {
-                panic!("expected a boundary refusal, got {error}")
-            };
-            assert_eq!(reason, EXACT_FILES_NEED_VM);
-            assert_eq!(
-                error.code(),
-                crate::sandbox_daemon::errors::SandboxErrorCode::S305
-            );
-            assert_eq!(selections.load(Ordering::SeqCst), 1);
         }
         assert!(vms.slot(&vm_id("files")).is_err());
         // No staging or reservation: at most the empty state directory.
         assert!(std::fs::read_dir(&vms.base).map_or(true, |mut d| d.next().is_none()));
+    }
+}
+
+/// The jail's gate: any set of regular files, in either mode (Linux only);
+/// a directory in the set keeps it VM only.
+#[test]
+fn the_jail_mediates_regular_files_in_either_mode_only() {
+    let grant = |kind, read_only| SealMount {
+        host_path: "/h".into(),
+        guest_path: "/g".into(),
+        kind,
+        read_only,
+    };
+    let file = |ro| grant(SealMountKind::File, ro);
+    let linux = cfg!(target_os = "linux");
+    assert_eq!(super::jail_mediates(&[file(true), file(false)]), linux);
+    assert_eq!(super::jail_mediates(&[file(false)]), linux);
+    for set in [
+        vec![grant(SealMountKind::Directory, true)],
+        vec![file(false), grant(SealMountKind::Directory, true)],
+    ] {
+        assert!(!super::jail_mediates(&set));
     }
 }
 

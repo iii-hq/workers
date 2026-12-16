@@ -1,6 +1,6 @@
 //! No host file or folder descriptor becomes a guest mount. Each slot must
 //! come from a private stage this launcher mounted for its own FUSE device:
-//! the one folder view, or one read-only stage per exact file.
+//! the one folder view, or one stage per exact file, in the file's mode.
 use super::{Args, View, frame, step, unsupported, view};
 use crate::jail::sys;
 use iii_supervisor::sealed_gate::MountSpec;
@@ -97,7 +97,8 @@ fn target(root: &Path, name: &str, file: bool) -> io::Result<PathBuf> {
 }
 
 /// The gate's slots must be exactly the stages: none, the one read-only
-/// folder, or N read-only files tagged `grant0`..`grantN-1` in order.
+/// folder, or N files tagged `grant0`..`grantN-1` in order, each with its
+/// stage's mode.
 fn check_slots(view: View, specs: &[MountSpec], stages: usize) -> io::Result<()> {
     let ok = match view {
         View::None => specs.is_empty() && stages == 0,
@@ -105,18 +106,17 @@ fn check_slots(view: View, specs: &[MountSpec], stages: usize) -> io::Result<()>
             stages == 1
                 && matches!(specs, [s] if !s.file && s.read_only && s.tag == frame::FILTERED)
         }
-        View::Files(n) => {
-            stages == n
-                && specs.len() == n
-                && specs
-                    .iter()
-                    .enumerate()
-                    .all(|(i, s)| s.file && s.read_only && s.tag == format!("grant{i}"))
+        View::Files { count, .. } => {
+            stages == count
+                && specs.len() == count
+                && specs.iter().enumerate().all(|(i, s)| {
+                    s.file && s.read_only == view.read_only(i) && s.tag == format!("grant{i}")
+                })
         }
     };
     if !ok {
         return Err(unsupported(
-            "jail slots do not match the launcher's private read-only stages",
+            "jail slots do not match the launcher's private stages",
         ));
     }
     Ok(())
@@ -202,13 +202,18 @@ pub fn build(args: &Args, specs: &[MountSpec], stages: &[fs::File]) -> io::Resul
             attach(&descriptor(stages[0].as_raw_fd()), &dst, view::FLAGS)?;
             view::verify_bind(&stages[0], &dst)?;
         }
-        // As the VM guest: the stage's one leaf, bound onto the file target.
-        View::Files(_) => {
+        // As the VM guest: the stage's one leaf, bound onto the file target
+        // in the slot's mode (`check_slots`: the spec's is the stage's).
+        View::Files { .. } => {
             for (spec, stage) in specs.iter().zip(stages) {
                 let leaf = view::leaf(stage)?;
                 let dst = target(&root, &spec.guest_path, true)?;
-                attach(&descriptor(leaf.as_raw_fd()), &dst, view::FLAGS)?;
-                view::verify_leaf_bind(&leaf, &dst)?;
+                attach(
+                    &descriptor(leaf.as_raw_fd()),
+                    &dst,
+                    view::flags(spec.read_only),
+                )?;
+                view::verify_leaf_bind(&leaf, &dst, spec.read_only)?;
             }
         }
         View::None => (),
@@ -256,23 +261,42 @@ mod tests {
         }
     }
     #[test]
-    fn every_slot_must_be_one_of_the_launchers_read_only_stages() {
+    fn every_slot_must_be_one_of_the_launchers_stages_in_its_mode() {
+        let ro = |count| View::Files { count, writable: 0 };
         let files = [slot("grant0", true, true), slot("grant1", true, true)];
-        check_slots(View::Files(2), &files, 2).unwrap();
+        check_slots(ro(2), &files, 2).unwrap();
+        // Slot 1 read-write: the spec and the stage agree.
+        let mixed = [slot("grant0", true, true), slot("grant1", true, false)];
+        let rw1 = View::Files {
+            count: 2,
+            writable: 0b10,
+        };
+        check_slots(rw1, &mixed, 2).unwrap();
         check_slots(View::None, &[], 0).unwrap();
         let folder = [slot(frame::FILTERED, false, true)];
         check_slots(View::Filtered, &folder, 1).unwrap();
         for (view, specs, stages) in [
             // A slot with no stage of its own: no host file is mounted.
             (View::None, &files[..1], 0),
-            (View::Files(2), &files[..1], 2),
-            (View::Files(2), &files[..], 1),
-            (View::Files(1), &files[..], 1),
-            (View::Files(1), &[slot("grant0", true, false)][..], 1),
-            (View::Files(1), &[slot("grant0", false, true)][..], 1),
-            (View::Files(1), &[slot("grant1", true, true)][..], 1),
-            (View::Files(2), &[files[1].clone(), files[0].clone()][..], 2),
-            (View::Files(1), &folder[..], 1),
+            (ro(2), &files[..1], 2),
+            (ro(2), &files[..], 1),
+            (ro(1), &files[..], 1),
+            // A read-write spec on a read-only stage, and the reverse.
+            (ro(1), &[slot("grant0", true, false)][..], 1),
+            (ro(2), &mixed[..], 2),
+            (rw1, &files[..], 2),
+            (
+                View::Files {
+                    count: 2,
+                    writable: 0b01,
+                },
+                &mixed[..],
+                2,
+            ),
+            (ro(1), &[slot("grant0", false, true)][..], 1),
+            (ro(1), &[slot("grant1", true, true)][..], 1),
+            (ro(2), &[files[1].clone(), files[0].clone()][..], 2),
+            (ro(1), &folder[..], 1),
             (View::Filtered, &files[..1], 1),
             (View::Filtered, &folder[..], 0),
         ] {
@@ -291,6 +315,7 @@ mod tests {
             SAFE | libc::MS_RDONLY,
             SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
             view::FLAGS,
+            view::flags(false),
         ] {
             for held in [0, libc::ST_NOSUID | libc::ST_NODEV, libc::ST_NOATIME] {
                 // Never weaker than asked; atime stays the bind's own.

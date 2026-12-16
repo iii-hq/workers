@@ -6,8 +6,9 @@ pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
 // Internal launcher-only variant, never accepted as a file descriptor number.
 pub const FILTERED: &str = "filtered-read-v1";
-// `exact-read-v1:<N>`: N read-only exact files, one private FUSE stage each.
-pub const EXACT: &str = "exact-read-v1";
+// `exact-files-v2:<modes>`: one private FUSE stage per exact file. `<modes>`
+// is `ro` or `rw` per slot, in slot order, joined by commas (1 to 64).
+pub const EXACT: &str = "exact-files-v2";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
@@ -105,6 +106,28 @@ impl Work {
     }
 }
 
+/// The `<modes>` of `EXACT` (and of the files view argv): `true` is read-only.
+pub fn exact_modes(read_only: &[bool]) -> String {
+    let words: Vec<_> = read_only
+        .iter()
+        .map(|&ro| if ro { "ro" } else { "rw" })
+        .collect();
+    words.join(",")
+}
+
+/// Strict: 1 to 64 items, each `ro` or `rw`; nothing else.
+pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
+    let read_only = modes
+        .split(',')
+        .map(|word| match word {
+            "ro" => Some(true),
+            "rw" => Some(false),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (1..=64).contains(&read_only.len()).then_some(read_only)
+}
+
 /// Host half. Both private streams must have deadlines set by the installer.
 /// Receive the install confirmation and send the workload only after isolation.
 /// Neither leg can, on its own, construct an installed owner.
@@ -137,6 +160,25 @@ pub fn install_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_modes_are_one_strict_word_per_slot() {
+        for modes in [
+            vec![true],
+            vec![false],
+            vec![true, false, true],
+            vec![false; 64],
+        ] {
+            let text = exact_modes(&modes);
+            assert_eq!(parse_exact_modes(&text), Some(modes));
+        }
+        assert_eq!(exact_modes(&[true, false]), "ro,rw");
+        let many = vec!["ro"; 65].join(",");
+        for bad in [
+            "", ",", "ro,", ",ro", "ro,,rw", "RO", "r", "rwx", "ro rw", " ro", "1", &many,
+        ] {
+            assert_eq!(parse_exact_modes(bad), None, "{bad:?}");
+        }
+    }
     #[test]
     fn mock_pid1_receives_work_only_after_isolation_and_waits_for_release() {
         use iii_supervisor::sealed_gate::GuestGate;

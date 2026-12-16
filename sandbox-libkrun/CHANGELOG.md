@@ -63,18 +63,24 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   or `EPERM` from an outer filter) the boot owner says so on stderr and the
   view runs on the filter alone; any other Landlock query error stops the
   start with a line that names it.
-- **Read-only exact files on the jail.** A sealed worker on a jail can take
-  exact host files read-only, through the same mediator as the VM: the
+- **Exact files on the jail.** A sealed worker on a jail can take exact host
+  files, read-only or read-write, through the same mediator as the VM: the
   manager's owner serves each file over the two private lanes, and
   `__jail-view files` runs the VM's client and export, one FUSE stage per
-  file that the launcher mounts and binds onto its target (`ro,nodev,nosuid,
-  noexec`). No host file descriptor reaches the jail; the direct bind of a
-  pinned file is gone. The export caches nothing (direct IO, zero entry and
-  attribute timeouts). Writable exact files stay VM only (`S305`). The same
-  confinement applies, with a wait on the held lanes in place of the issuer
-  socket. A stop revokes the files only after the launcher's unmount
-  receipt, and the end of the lanes after the boot owner's drain proof is no
-  provider loss.
+  file that the launcher mounts in the file's mode and binds onto its target
+  (`nodev,nosuid,noexec`, and `ro` for a read-only file). No host file
+  descriptor reaches the jail; the direct bind of a pinned file is gone. The
+  export caches nothing (direct IO, zero entry and attribute timeouts). A
+  read-write file has the VM's semantics: positional reads and writes only
+  (no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change, or
+  shared writable `mmap`); a write clears the host file's set-ID bits and
+  can grow the file. **`fsync` is not durable on the host, on either
+  boundary:** it succeeds, and the owner never syncs the host file. A
+  directory grant other than the provisioned read folder stays VM only
+  (`S305`). The same confinement applies, with a wait on the held lanes in
+  place of the issuer socket. A stop revokes the files only after the
+  launcher's unmount receipt, and the end of the lanes after the boot
+  owner's drain proof is no provider loss.
 
 ## 0.5.3
 

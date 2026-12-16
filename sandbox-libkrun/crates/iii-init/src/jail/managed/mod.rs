@@ -28,8 +28,12 @@ enum View {
     None,
     /// The live folder view: one read-only directory.
     Filtered,
-    /// N read-only exact files, one stage each (1 to 64).
-    Files(usize),
+    /// `count` exact files (1 to 64), one stage each. Bit `i` of
+    /// `writable` set: slot `i` is read-write.
+    Files {
+        count: usize,
+        writable: u64,
+    },
 }
 impl View {
     fn parse(tail: &[String]) -> io::Result<Self> {
@@ -38,13 +42,30 @@ impl View {
             [v] if v == frame::FILTERED => Ok(Self::Filtered),
             [v] => v
                 .strip_prefix(frame::EXACT)
-                .and_then(|n| n.strip_prefix(':'))
-                .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|n| n.parse().ok())
-                .filter(|n| (1..=64).contains(n))
-                .map(Self::Files)
+                .and_then(|m| m.strip_prefix(':'))
+                .and_then(frame::parse_exact_modes)
+                .map(|modes| Self::files(&modes))
                 .ok_or_else(|| unsupported("invalid managed view")),
             _ => Err(unsupported("invalid managed view")),
+        }
+    }
+    /// `read_only` has 1 to 64 slots (`frame::parse_exact_modes`).
+    fn files(read_only: &[bool]) -> Self {
+        let writable = read_only
+            .iter()
+            .enumerate()
+            .filter(|(_, ro)| !**ro)
+            .fold(0, |w, (i, _)| w | 1 << i);
+        Self::Files {
+            count: read_only.len(),
+            writable,
+        }
+    }
+    /// The mode of stage `i`: the folder view and every unset bit are read-only.
+    fn read_only(self, i: usize) -> bool {
+        match self {
+            Self::Files { writable, .. } => writable >> i & 1 == 0,
+            _ => true,
         }
     }
 }
@@ -366,23 +387,38 @@ mod tests {
                 .collect::<Vec<_>>();
             Args::parse(&args).map(|a| a.view)
         };
-        assert_eq!(parse("exact-read-v1:1").unwrap(), View::Files(1));
-        assert_eq!(parse("exact-read-v1:64").unwrap(), View::Files(64));
+        let files = |count, writable| View::Files { count, writable };
+        assert_eq!(parse("exact-files-v2:ro").unwrap(), files(1, 0));
+        assert_eq!(parse("exact-files-v2:rw").unwrap(), files(1, 1));
+        assert_eq!(
+            parse("exact-files-v2:ro,rw,ro,rw").unwrap(),
+            files(4, 0b1010)
+        );
+        let all = vec!["rw"; 64].join(",");
+        assert_eq!(
+            parse(&format!("exact-files-v2:{all}")).unwrap(),
+            files(64, u64::MAX)
+        );
+        let view = parse("exact-files-v2:rw,ro").unwrap();
+        assert!(!view.read_only(0) && view.read_only(1));
+        let many = vec!["ro"; 65].join(",");
         // A pinned host file descriptor is no longer a grant.
         for tail in [
-            "8",
-            "8 9",
-            "exact-read-v1:0",
-            "exact-read-v1:65",
-            "exact-read-v1:01",
-            "exact-read-v1:+1",
-            "exact-read-v1:",
-            "exact-read-v1",
-            "exact-read-v1:1 exact-read-v1:1",
-            "exact-read-v1:1 8",
-            "filtered-read-v1 exact-read-v1:1",
+            "8".to_owned(),
+            "8 9".into(),
+            "exact-read-v1:1".into(),
+            "exact-files-v2".into(),
+            "exact-files-v2:".into(),
+            "exact-files-v2:1".into(),
+            "exact-files-v2:ro,".into(),
+            "exact-files-v2:ro,,rw".into(),
+            "exact-files-v2:wo".into(),
+            format!("exact-files-v2:{many}"),
+            "exact-files-v2:ro exact-files-v2:ro".into(),
+            "exact-files-v2:ro 8".into(),
+            "filtered-read-v1 exact-files-v2:ro".into(),
         ] {
-            assert!(parse(tail).is_err(), "{tail}");
+            assert!(parse(&tail).is_err(), "{tail}");
         }
     }
 }

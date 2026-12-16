@@ -31,6 +31,7 @@ pub(super) enum Scenario {
     LiveFolder,
     ExactFiles,
     ExactRo,
+    ExactRw,
 }
 impl Scenario {
     fn name(self) -> &'static str {
@@ -38,6 +39,7 @@ impl Scenario {
             Self::LiveFolder => "live-folder",
             Self::ExactFiles => "exact-files",
             Self::ExactRo => "exact-ro",
+            Self::ExactRw => "exact-rw",
         }
     }
 }

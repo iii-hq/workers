@@ -98,7 +98,7 @@ fn staged(base: &File, rel: &Path) -> io::Result<File> {
     )?
     .into())
 }
-/// The jail takes no raw file grant: read-only exact files come mediated
+/// The jail takes no raw file grant: exact files come mediated
 /// (`ReceivedGrants::Mediated`), and the manager refuses the rest before
 /// launch. This is the second check.
 fn file_grant(kind: SealMountKind) -> io::Error {
@@ -261,7 +261,8 @@ fn run(
             cmd.arg(frame::FILTERED);
         }
         Some(Served::Files(view)) => {
-            cmd.arg(format!("{}:{}", frame::EXACT, view.slots.len()));
+            let modes: Vec<_> = view.slots.iter().map(|s| s.read_only).collect();
+            cmd.arg(format!("{}:{}", frame::EXACT, frame::exact_modes(&modes)));
         }
         None => (),
     }
@@ -376,7 +377,7 @@ fn run(
 enum Served {
     /// The live folder view's issuer endpoint.
     Folder(UnixStream),
-    /// Read-only exact files: the mediated lanes to the manager's owner.
+    /// Exact files: the mediated lanes to the manager's owner.
     Files(crate::sealed::handoff::exact::View),
 }
 
@@ -407,12 +408,10 @@ fn jail_slots(
             };
             Ok((vec![spec], Some(Served::Folder(endpoint))))
         }
+        // Each slot in its own mode, read-only or read-write.
         ReceivedGrants::Mediated(view)
             if filtered.is_none() && !view.slots.is_empty() && view.slots == mediated =>
         {
-            if view.slots.iter().any(|s| !s.read_only) {
-                return Err(file_grant(SealMountKind::File));
-            }
             let specs = view
                 .slots
                 .iter()
@@ -421,7 +420,7 @@ fn jail_slots(
                     tag: format!("grant{i}"),
                     guest_path: slot.guest_path.clone(),
                     file: true,
-                    read_only: true,
+                    read_only: slot.read_only,
                 })
                 .collect();
             Ok((specs, Some(Served::Files(view))))
@@ -450,7 +449,7 @@ mod tests {
         }
     }
     #[test]
-    fn read_only_exact_files_are_the_only_mediated_jail_slots() {
+    fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
         let slot = |path: &str, read_only| ExactSlot {
             guest_path: path.into(),
             read_only,
@@ -475,15 +474,18 @@ mod tests {
                 read_only: true,
             })
         );
-        // A writable file stays VM only, with the manager's S305.
+        // A writable file is a read-write slot of the same mediated view.
         let writable = [slot("/data/a", true), slot("/data/b", false)];
-        let refused = jail_slots(None, &writable, mediated(&writable))
-            .err()
-            .unwrap();
+        let (specs, served) = jail_slots(None, &writable, mediated(&writable)).unwrap();
+        assert!(matches!(served, Some(Served::Files(v)) if v.slots == writable));
         assert_eq!(
-            refused.to_string(),
-            crate::sealed::control::EXACT_FILES_NEED_VM
+            specs.iter().map(|s| s.read_only).collect::<Vec<_>>(),
+            [true, false]
         );
+        assert!(specs.iter().all(|s| s.file));
+        // Only the planned modes: a view that changes one is not this plan.
+        let flipped = [slot("/data/a", true), slot("/data/b", true)];
+        assert!(jail_slots(None, &writable, mediated(&flipped)).is_err());
         // Only the planned slots, and never with a folder or as raw files.
         let folder = String::from("/notas");
         for (filtered, plan, received) in [
@@ -509,7 +511,7 @@ mod tests {
         let directory = file_grant(SealMountKind::Directory);
         assert_eq!(directory.kind(), io::ErrorKind::Unsupported);
         assert_eq!(typed(&directory), None);
-        // A raw file, read-only or read-write: read-only files come mediated.
+        // A raw file, read-only or read-write: exact files come mediated.
         let file = file_grant(SealMountKind::File);
         assert_eq!(file.kind(), io::ErrorKind::Unsupported);
         assert_eq!(typed(&file), Some(StartupFailure::ExactFilesNeedVm));
