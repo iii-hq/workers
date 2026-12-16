@@ -44,7 +44,7 @@ impl Screen {
 
 #[cfg(unix)]
 mod pty {
-    use std::io::{ErrorKind, Read, Write};
+    use std::io::{Error, ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, BorrowedFd};
     use std::time::Duration;
 
@@ -111,7 +111,11 @@ mod pty {
                             revents: 0,
                         };
                         // SAFETY: one pollfd, on a descriptor this thread owns.
-                        if unsafe { libc::poll(&mut ready, 1, 1000) } <= 0 {
+                        let found = unsafe { libc::poll(&mut ready, 1, 1000) };
+                        let woken = || Error::last_os_error().kind() == ErrorKind::Interrupted;
+                        // Any other failure reads: a system whose poll takes no
+                        // terminal waits there, as long as it must.
+                        if found == 0 || (found < 0 && woken()) {
                             continue;
                         }
                         match reader.read(&mut chunk) {

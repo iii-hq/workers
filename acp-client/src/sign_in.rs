@@ -175,6 +175,7 @@ const REPAINT_AFTER: Duration = Duration::from_millis(50);
 type End = (Phase, Option<&'static str>);
 
 /// One `input`.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Input {
     /// What was typed, with its part of `MAX_WAITING`.
     typed: Option<(String, OwnedSemaphorePermit)>,

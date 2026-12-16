@@ -908,6 +908,29 @@ async fn a_size_is_kept_and_the_same_size_repaints() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn the_same_size_again_and_again_does_not_hold_the_repaint() {
+    let command = "trap 'stty size' WINCH; echo up; while :; do sleep 0.01; done";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("up")).await;
+    // Closer together than the repaint takes: the size must still come back.
+    let again = async {
+        loop {
+            resize(&s, id, 80, 24).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let text = tokio::select! {
+        () = again => unreachable!(),
+        text = printed(&s, id, |t| t.contains("24 80")) => text,
+    };
+    assert!(text.contains("24 80"), "{text}");
+    s.manager.sign_in_cancel(id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn the_window_that_asks_owns_the_terminal_to_the_end() {
     let OnAccount { s, _dir, .. } =
         boot_login("echo up; sleep 30", json!({}), false, timings()).await;
@@ -947,6 +970,8 @@ async fn the_window_that_asks_owns_the_terminal_to_the_end() {
         assert_eq!(refused, "An owner is 1 to 64 bytes.");
     }
     input(None, None, Some(&"x".repeat(64))).await.unwrap();
+    // Seen before the cancel, which else may win.
+    newer(version + 2).await.unwrap();
     let end = s.manager.sign_in_cancel(id).await.unwrap();
     assert_eq!(end.state, Phase::Cancelled);
     assert_eq!(end.owner, Some("x".repeat(64)));
@@ -1106,6 +1131,8 @@ async fn input_a_command_does_not_read_waits_up_to_a_bound() {
             Ok(_) => taken += 1,
             Err(refused) => break refused,
         }
+        // The worker passes it on to the terminal, where the write blocks.
+        tokio::time::sleep(Duration::from_millis(5)).await;
     };
     // 1 MiB always waits; the kernel holds some more.
     assert!(taken >= 16, "{taken}");
