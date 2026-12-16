@@ -160,8 +160,6 @@ pub struct WorkerVmState {
     #[cfg(target_os = "linux")]
     #[allow(dead_code)] // TODO(B): pin_grants reads it.
     exact_root: Option<PathBuf>,
-    #[cfg(target_os = "linux")]
-    folder_provider: Option<crate::folder_host::client::Enrollment>,
     seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
     /// How long a VM a scoped `start` booted may go without a log follower before
     /// it is stopped. A field so tests can shorten it.
@@ -239,8 +237,6 @@ impl WorkerVms {
                 project_placement: None,
                 #[cfg(target_os = "linux")]
                 exact_root: None,
-                #[cfg(target_os = "linux")]
-                folder_provider: None,
                 seal_notices: tokio::sync::broadcast::channel(64).0,
                 lease_grace: LEASE_GRACE,
             }),

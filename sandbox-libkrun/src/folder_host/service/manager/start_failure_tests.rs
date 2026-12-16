@@ -12,12 +12,12 @@ async fn unauthorized_real_sessions_never_issue_ready() {
     let mut req: WorkerStartSealedRequest =
         serde_json::from_value(fixture["start"].clone()).unwrap();
     req.auth = "wrong".into();
-    for mounted in [false, true] {
+    for grants in [false, true] {
         let (_admin, parent) = Socket::pair().unwrap();
         let (mut delivery, output) = Socket::pair().unwrap();
-        let result = if mounted {
+        let result = if grants {
             manager
-                .private_folder_session(req.clone(), Path::new("/fixture/notes"), parent, output)
+                .private_grants_session(req.clone(), parent, output)
                 .await
         } else {
             manager
@@ -27,17 +27,13 @@ async fn unauthorized_real_sessions_never_issue_ready() {
         assert!(result.is_err());
         let mut bytes = Vec::new();
         delivery.read_to_end(&mut bytes).await.unwrap();
-        if mounted {
-            assert!(bytes.is_empty(), "preflight does not disclose a reason");
-        } else {
-            assert_eq!(
-                bytes,
-                packet(&StartRefusal::StartFailed {
-                    code: StartCode::Authorization
-                })
-                .unwrap()
-            );
-        }
+        assert_eq!(
+            bytes,
+            packet(&StartRefusal::StartFailed {
+                code: StartCode::Authorization
+            })
+            .unwrap()
+        );
     }
 }
 

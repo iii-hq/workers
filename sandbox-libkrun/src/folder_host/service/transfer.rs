@@ -1,17 +1,11 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Reuse the sealed handoff's ancillary parser, including atomic CLOEXEC and
-//! ownership of every received fd on all rejection paths. On a stream use
-//! exactly one byte: the preceding offer must have been read without overread.
+//! The shape check of a private socket received or inherited from the manager.
 
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-
-use crate::sealed::handoff::packet;
-
-const VIEW: u8 = b'V';
 
 fn invalid() -> io::Error {
     io::Error::new(
@@ -52,54 +46,23 @@ pub(crate) fn check_pair(s: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn send(s: &UnixStream, view: &UnixStream) -> io::Result<()> {
-    check_pair(view)?;
-    packet::send(s, &[VIEW], &[view.as_raw_fd()])
-}
-
-pub(super) fn receive(s: &UnixStream) -> io::Result<UnixStream> {
-    let mut byte = [0];
-    let (n, files) = packet::receive(s, &mut byte)?;
-    let [file] = <[_; 1]>::try_from(files).map_err(|_| invalid())?;
-    if n != 1 || byte != [VIEW] {
-        return Err(invalid());
-    }
-    let view = UnixStream::from(OwnedFd::from(file));
-    check_pair(&view)?;
-    Ok(view)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixDatagram, UnixListener};
 
     #[test]
-    fn view_is_independent_of_control_and_does_not_survive_provider_shutdown() {
-        let (host, client) = UnixStream::pair().unwrap();
-        let (mut owner, view) = UnixStream::pair().unwrap();
-        send(&host, &view).unwrap();
-        drop(view);
-        let mut reader = receive(&client).unwrap();
-        owner.write_all(b"note").unwrap();
-        let mut note = [0; 4];
-        reader.read_exact(&mut note).unwrap();
-        assert_eq!(&note, b"note");
-        drop(owner);
-        assert_eq!(reader.read(&mut note).unwrap(), 0);
-    }
-
-    #[test]
-    fn rejects_missing_extra_and_non_socket_rights() {
-        let (a, b) = UnixStream::pair().unwrap();
-        let file = tempfile::tempfile().unwrap();
-        for rights in [
-            &[][..],
-            &[a.as_raw_fd(), a.as_raw_fd()],
-            &[file.as_raw_fd()],
-        ] {
-            packet::send(&a, &[VIEW], rights).unwrap();
-            assert!(receive(&b).is_err());
-        }
+    fn only_an_unnamed_stream_pair_passes() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(check_pair(&a).is_ok());
+        let (d, _e) = UnixDatagram::pair().unwrap();
+        let datagram = UnixStream::from(OwnedFd::from(d));
+        assert!(check_pair(&datagram).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let named = UnixStream::connect(&path).unwrap();
+        assert!(check_pair(&named).is_err());
     }
 }

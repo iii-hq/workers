@@ -1,70 +1,102 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Manager-only authority. Neither directory pin enters the boot descriptor manifest.
+//! Manager-only authority: the folder proxy's loss signal, the exact
+//! project's placement and the private manager sessions. No pin enters the
+//! boot descriptor manifest.
 
 use super::*;
-use crate::folder_host::{
-    PinId,
-    client::{ConfirmedRead, Enrollment},
-};
-use crate::wire::SealMount;
+use crate::sealed::mounts::ObjectIdentity;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::path::Component;
 use tokio::io::unix::AsyncFd;
 
-struct FolderPins {
-    project: File,
-    folder: File,
-}
-fn pin_error() -> SandboxError {
-    SandboxError::BoundaryUnavailable("live-dir-v1: cannot verify project and folder pins".into())
-}
 fn ordinary(c: Component<'_>) -> bool {
     matches!(c, Component::Normal(n) if !is_compose_state(n.as_encoded_bytes()))
 }
-fn how(flags: OFlag) -> OpenHow {
-    OpenHow::new()
-        .flags(flags | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
-        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS)
-}
-impl FolderPins {
-    fn project(path: &Path, flags: OFlag) -> io::Result<File> {
-        let relative = path
-            .strip_prefix("/")
-            .map_err(|_| io::ErrorKind::InvalidInput)?;
-        if relative.as_os_str().is_empty() || !relative.components().all(ordinary) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let slash = File::open("/")?;
-        Ok(openat2(&slash, relative, how(flags))?.into())
+
+/// The exact project `path`, opened `O_PATH` from `/` without symlinks.
+fn open_project(path: &Path) -> io::Result<File> {
+    let relative = path
+        .strip_prefix("/")
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    if relative.as_os_str().is_empty() || !relative.components().all(ordinary) {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    fn open(project: &Path, label: &Path) -> Result<Self, SandboxError> {
-        let name = label.file_name().ok_or_else(pin_error)?;
-        if project.join(name).as_os_str() != label.as_os_str() || !ordinary(Component::Normal(name))
-        {
-            return Err(pin_error());
-        }
-        let project = Self::project(project, OFlag::O_PATH).map_err(|_| pin_error())?;
-        let folder = openat2(&project, name, how(OFlag::O_PATH))
-            .map_err(|_| pin_error())?
-            .into();
-        Ok(Self { project, folder })
-    }
-    fn id(file: &File) -> io::Result<PinId> {
-        if !file.metadata()?.is_dir() {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-        PinId::from_pin(file)
-    }
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS);
+    Ok(openat2(File::open("/")?, relative, how)?.into())
 }
 
-/// Non-consuming liveness evidence, not ownership or authority. The epoll
-/// descriptor becomes readable on control input/EOF or view failure, never on
-/// an ordinary response to a guest read. No lease or directory can be recovered from it.
+/// A directory's device, inode and unique mount ID: the same directory
+/// reached through another mount is not the same placement.
+fn project_id(file: &File) -> io::Result<(ObjectIdentity, u64)> {
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let mask = libc::STATX_INO | libc::STATX_MNT_ID_UNIQUE;
+    let mut out = std::mem::MaybeUninit::uninit();
+    // SAFETY: the fd and the output live through statx; AT_EMPTY_PATH queries the fd itself.
+    if unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            mask,
+            out.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statx succeeded; every field is checked before use.
+    let stat = unsafe { out.assume_init() };
+    if stat.stx_mask & mask != mask || stat.stx_mnt_id == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok((
+        (
+            libc::makedev(stat.stx_dev_major, stat.stx_dev_minor),
+            stat.stx_ino,
+        ),
+        stat.stx_mnt_id,
+    ))
+}
+
+/// Non-consuming liveness evidence, not ownership or authority: an epoll set
+/// that becomes readable on input or a hang-up of what it watches (the
+/// proxy's control end and its pidfd), never on TreeFs traffic.
 pub(super) struct Health(AsyncFd<File>);
 impl Health {
+    /// Watches each `(fd, epoll events)`; HUP and ERR are always reported.
+    /// Call in a Tokio runtime. A closed fd leaves the set.
+    #[allow(dead_code)] // The folder proxy uses it (next commit).
+    pub(super) fn watching(fds: &[(BorrowedFd<'_>, i32)]) -> io::Result<Self> {
+        // SAFETY: no pointer arguments; a fresh fd on success.
+        let raw = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a fresh descriptor owned only here.
+        let set = unsafe { File::from_raw_fd(raw) };
+        for (fd, events) in fds {
+            let mut event = libc::epoll_event {
+                events: *events as u32,
+                u64: 0,
+            };
+            // SAFETY: both fds and the event are live for the call.
+            if unsafe { libc::epoll_ctl(raw, libc::EPOLL_CTL_ADD, fd.as_raw_fd(), &mut event) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        // SAFETY: the owned epoll descriptor stays open as long as the AsyncFd.
+        unsafe { AsyncFd::register(set) }
+            .map(Self)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
     pub(super) fn live(&self) -> bool {
         let mut event = libc::pollfd {
             fd: self.0.get_ref().as_raw_fd(),
@@ -79,112 +111,50 @@ impl Health {
     }
 }
 
-#[must_use]
-pub(super) struct VerifiedFolder {
-    grant: Option<(ConfirmedRead, FolderPins)>,
-    health: Option<Arc<Health>>,
-    pub(super) guest_path: String,
-}
-impl VerifiedFolder {
-    /// The loss signal of this folder's lease. The caller registers every
-    /// folder's health with the process (`Process::watch_folders`).
-    pub(super) fn watch(&mut self, run: &SealRun) -> Result<Arc<Health>, SandboxError> {
-        let (lease, _) = self.grant.as_ref().ok_or_else(closed)?;
-        lease.endpoint_for(run).map_err(boot_error)?;
-        let signal = lease.loss_signal().map_err(boot_error)?;
-        // SAFETY: the owned epoll descriptor remains live until deregistration.
-        let health = Arc::new(Health(
-            unsafe { AsyncFd::register(signal) }.map_err(boot_error)?,
-        ));
-        self.health = Some(health.clone());
-        Ok(health)
-    }
-    pub(super) fn send(
-        &self,
-        socket: std::os::unix::net::UnixDatagram,
-        run: &SealRun,
-    ) -> io::Result<()> {
-        let (lease, _) = self.grant.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        handoff::filtered::send(&socket, run, &[(&self.guest_path, lease)])
-    }
-    /// F6: every folder's endpoint in one `FRV2` datagram, in plan order.
-    #[allow(dead_code)] // TODO(C): replaces `send`.
-    pub(super) fn send_all(
-        _folders: &[VerifiedFolder],
-        _socket: &std::os::unix::net::UnixDatagram,
-        _run: &SealRun,
-    ) -> io::Result<()> {
-        todo!("C: FRV2 for every folder")
-    }
-    pub(super) fn invalidate(&self) -> io::Result<()> {
-        self.grant
-            .as_ref()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .0
-            .invalidate()
-    }
-    pub(super) async fn drain(&mut self) -> io::Result<()> {
-        self.grant
-            .as_mut()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .0
-            .revoke()
-            .await?;
-        // The issuer has been positively waited. Dropping pins now cannot block on it.
-        drop(self.grant.take());
-        Ok(())
-    }
-}
-impl Drop for VerifiedFolder {
-    fn drop(&mut self) {
-        if let Some((lease, pins)) = self.grant.take() {
-            // Revocation on cancellation is synchronous. Waiting for an issuer that
-            // failed its handshake/drain is not: never run its blocking Drop on Tokio.
-            let _ = lease.invalidate();
-            let cleanup = move || {
-                drop(lease);
-                drop(pins);
-            };
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn_blocking(cleanup);
-            } else {
-                std::thread::spawn(cleanup);
-            }
-        }
-    }
-}
-
 impl WorkerVms {
-    pub(crate) fn with_exact_project(mut self, project: File) -> io::Result<Self> {
-        let [root] = self.roots.as_slice() else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        let expected = FolderPins::project(root, OFlag::O_PATH)?;
-        if FolderPins::id(&expected)? != FolderPins::id(&project)? {
+    /// The exact project `root`, held as `project`: their identities must match.
+    fn place_exact(mut self, project: File, root: &Path) -> io::Result<Self> {
+        let expected = open_project(root)?;
+        if project_id(&expected)? != project_id(&project)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.project_placement = Some(project);
         Ok(self)
     }
 
-    /// F10b: the exact project `root`, held as `project`, apart from the
-    /// source root. Requires the identity of `project` to equal that of `root`.
-    #[allow(dead_code)] // TODO(C)
-    pub(crate) fn with_exact_placement(self, _project: File, _root: PathBuf) -> io::Result<Self> {
-        todo!("C: set project_placement and exact_root")
+    /// The exact project is the one host root.
+    pub(crate) fn with_exact_project(self, project: File) -> io::Result<Self> {
+        let [root] = self.roots.as_slice() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let root = root.clone();
+        self.place_exact(project, &root)
     }
 
-    /// F12: one run with the publisher folders `labels`, in order, and any
-    /// exact files of the mediated lane.
-    #[allow(dead_code)] // TODO(C)
+    /// F10b: the exact project `root`, held as `project`, apart from the
+    /// source root (a mixed run). Requires the identity of `project` to
+    /// equal that of `root`.
+    pub(crate) fn with_exact_placement(self, project: File, root: PathBuf) -> io::Result<Self> {
+        let mut vms = self.place_exact(project, &root)?;
+        vms.exact_root = Some(root);
+        Ok(vms)
+    }
+
+    pub(crate) fn has_exact_project(&self) -> bool {
+        self.project_placement.is_some()
+    }
+
+    /// F12 v2: one run with host folders (any mode, plain host paths) and
+    /// exact files. Both boundaries serve every folder and mediate every
+    /// exact file, so the run takes the selected boundary.
     pub(crate) async fn private_grants_session(
         &self,
-        _req: WorkerStartSealedRequest,
-        _labels: &[PathBuf],
-        _parent: tokio::net::UnixStream,
-        _output: tokio::net::UnixStream,
+        req: WorkerStartSealedRequest,
+        parent: tokio::net::UnixStream,
+        output: tokio::net::UnixStream,
     ) -> io::Result<()> {
-        todo!("C: authorize, check the folder mounts, then private_folder_exchange")
+        self.private_folder_exchange(req, parent, output, select, boot_command)
+            .await
     }
 
     pub(crate) async fn private_exact_session(
@@ -209,90 +179,7 @@ impl WorkerVms {
         )
         .await
     }
-
-    /// Explicit trusted deployment only, before accepting requests. `self` must be the
-    /// sandbox adapter executable with its `__folder-host` mode. Never call from worker
-    /// request parsing or autodetect a provider. Deploy in one private provisioned root.
-    pub(crate) fn with_mounted_publisher(mut self) -> io::Result<(Self, PathBuf)> {
-        let [project] = self.roots.as_slice() else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        let pin = FolderPins::project(project, OFlag::O_RDONLY)?;
-        let (provider, name) = Enrollment::deploy(&pin)?;
-        let label = project.join(name);
-        self.folder_provider = Some(provider);
-        Ok((self, label))
-    }
-    #[cfg(test)]
-    pub(crate) fn with_folder_provider(mut self, provider: Enrollment) -> Self {
-        self.folder_provider = Some(provider);
-        self
-    }
-    /// Every folder of one run, in plan order, from the one deployment
-    /// (`Deployed::obtain` with K folder pins). None is watched yet.
-    #[allow(dead_code)] // TODO(C): replaces `verify_read_folder`.
-    pub(super) async fn verify_read_folders(
-        &self,
-        _run: SealRun,
-        _mounts: &[&SealMount],
-        _uncertain: &mut bool,
-        _process: &Process,
-    ) -> Result<Vec<VerifiedFolder>, SandboxError> {
-        todo!("C: K folders from one deployment")
-    }
-    pub(super) async fn verify_read_folder(
-        &self,
-        run: SealRun,
-        mount: &SealMount,
-        uncertain: &mut bool,
-        process: &Process,
-    ) -> Result<VerifiedFolder, SandboxError> {
-        let unavailable = || {
-            SandboxError::BoundaryUnavailable(MountError::DirectoryAuthorityUnavailable.to_string())
-        };
-        let provider = self.folder_provider.as_ref().ok_or_else(unavailable)?;
-        let [project] = self.roots.as_slice() else {
-            return Err(pin_error());
-        };
-        let label = PathBuf::from(&mount.host_path);
-        let project = project.clone();
-        let guest_path = mount.guest_path.clone();
-        let deployed = provider.claim().map_err(|_| unavailable())?;
-        let cancel = match deployed.cancellation() {
-            Ok(cancel) => cancel,
-            Err(_) => {
-                let _ = tokio::task::spawn_blocking(move || drop(deployed)).await;
-                return Err(unavailable());
-            }
-        };
-        let attempted = Arc::new(AtomicBool::new(false));
-        let sent = attempted.clone();
-        let mut task = tokio::task::spawn_blocking(move || {
-            if !deployed.matches_name(Path::new(label.file_name().ok_or_else(pin_error)?)) {
-                return Err(pin_error());
-            }
-            let pins = FolderPins::open(&project, &label)?;
-            let project = FolderPins::id(&pins.project).map_err(|_| pin_error())?;
-            let folder = FolderPins::id(&pins.folder).map_err(|_| pin_error())?;
-            sent.store(true, Ordering::Release);
-            let lease = deployed
-                .obtain(run.clone(), project, folder)
-                .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
-            Ok(VerifiedFolder {
-                grant: Some((lease, pins)),
-                health: None,
-                guest_path,
-            })
-        });
-        let result = tokio::select! {
-            result = &mut task => { if matches!(result, Ok(Ok(_))) { cancel.disarm(); } result }
-            _ = async { tokio::select! { _ = process.cancelled() => (), _ = tokio::time::sleep(START_LIMIT) => () } } => {
-                process.stop();
-                drop(cancel);
-                task.await
-            }
-        };
-        *uncertain = attempted.load(Ordering::Acquire);
-        result.map_err(|_| unavailable())?
-    }
 }
+
+#[cfg(test)]
+mod tests;
