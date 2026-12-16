@@ -277,7 +277,7 @@ pub(super) fn validate_ports(cfg: &Config) -> io::Result<()> {
     }
     if let Some(exact) = &cfg.exact {
         for fd in exact.channels {
-            super::grants::require_idle(fd)?;
+            iii_filesystem::require_idle(fd)?;
         }
     }
     Ok(())

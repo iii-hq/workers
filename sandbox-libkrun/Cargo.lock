@@ -1358,7 +1358,9 @@ version = "0.1.0"
 dependencies = [
  "dashmap",
  "libc",
+ "msb-vm-memory",
  "msb_krun",
+ "msb_krun_devices",
  "tempfile",
 ]
 

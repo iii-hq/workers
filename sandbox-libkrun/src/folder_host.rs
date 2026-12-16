@@ -8,6 +8,7 @@
 pub(crate) mod client;
 pub(crate) mod service;
 mod store;
+pub(crate) use store::publisher::{MODE as PUBLISHER_MODE, serve as serve_publisher};
 
 use std::io;
 use std::num::NonZeroU64;

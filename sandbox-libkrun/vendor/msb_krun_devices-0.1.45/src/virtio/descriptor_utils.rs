@@ -197,6 +197,17 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// iii: a reader over a request already copied out of a host FUSE device
+    /// (`/dev/fuse`), in host buffers. No guest memory or descriptor chain.
+    pub fn from_slices(bufs: impl IntoIterator<Item = &'a mut [u8]>) -> Reader<'a> {
+        Reader {
+            buffer: DescriptorChainConsumer {
+                buffers: bufs.into_iter().map(VolatileSlice::from).collect(),
+                bytes_consumed: 0,
+            },
+        }
+    }
+
     /// Construct a new Reader wrapper over `desc_chain`.
     pub fn new(mem: &'a GuestMemoryMmap, chain: DescriptorChain<'a>) -> Result<Reader<'a>> {
         let mut total_len: usize = 0;
@@ -352,6 +363,19 @@ pub struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
+    /// iii: a writer into host buffers for a reply to a host FUSE device. No
+    /// guest memory or descriptor chain. `split_at` keeps the right bytes only
+    /// at a buffer boundary, so give the out header its own buffer, as the
+    /// guest's virtio-fs driver does.
+    pub fn from_slices(bufs: impl IntoIterator<Item = &'a mut [u8]>) -> Writer<'a> {
+        Writer {
+            buffer: DescriptorChainConsumer {
+                buffers: bufs.into_iter().map(VolatileSlice::from).collect(),
+                bytes_consumed: 0,
+            },
+        }
+    }
+
     /// Construct a new Writer wrapper over `desc_chain`.
     pub fn new(mem: &'a GuestMemoryMmap, chain: DescriptorChain<'a>) -> Result<Writer<'a>> {
         let mut total_len: usize = 0;
@@ -554,6 +578,27 @@ pub fn create_descriptor_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // iii: host buffers, as a /dev/fuse loop passes them.
+    #[test]
+    fn host_slices_read_and_split_at_their_boundary() {
+        use std::io::{Read, Write};
+        let mut request = *b"header--body";
+        let mut r = Reader::from_slices([&mut request[..]]);
+        let mut head = [0; 8];
+        r.read_exact(&mut head).unwrap();
+        assert_eq!((&head, r.available_bytes()), (b"header--", 4));
+
+        let (mut header, mut body) = ([0u8; 4], [0u8; 8]);
+        {
+            let mut w = Writer::from_slices([&mut header[..], &mut body[..]]);
+            let mut data = w.split_at(4).unwrap();
+            data.write_all(b"data").unwrap();
+            w.write_all(b"head").unwrap();
+            assert_eq!((w.bytes_written(), data.available_bytes()), (4, 4));
+        }
+        assert_eq!((&header, &body[..4]), (b"head", &b"data"[..]));
+    }
 
     #[test]
     fn reader_test_simple_chain() {

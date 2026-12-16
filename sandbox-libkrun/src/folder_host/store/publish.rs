@@ -1,9 +1,10 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! A private writer connection, never a reader lease. Kernel FUSE framing and
-//! mounting belong to pyfuse3/libfuse, not to this protocol. The helper cannot
-//! enroll a run or select a backing path. No shell, listener or automatic setup.
+//! A private writer connection, never a reader lease. Kernel FUSE framing
+//! belongs to `publisher.rs` and mounting to fusermount3, not to this
+//! protocol. The publisher cannot enroll a run or select a backing path. No
+//! shell, listener or automatic setup.
 use super::{Publisher, data::MAX_SIZE};
 use iii_filesystem::FlatRead;
 use serde::Deserialize;

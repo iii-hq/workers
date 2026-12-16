@@ -11,6 +11,8 @@ pub(crate) mod drain;
 #[cfg(target_os = "linux")]
 mod filtered;
 #[cfg(target_os = "linux")]
+pub(crate) use filtered::{VIEW_MODE, serve_view};
+#[cfg(target_os = "linux")]
 #[allow(dead_code)] // Shared encoder/decoder; each endpoint uses one direction.
 #[path = "../../crates/iii-init/src/jail/managed/frame.rs"]
 mod frame;

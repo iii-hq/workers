@@ -10,6 +10,8 @@ pub mod init;
 pub(crate) mod live_read;
 #[cfg(target_os = "linux")]
 pub use live_read::{FlatRead, serve_flat_read};
+#[cfg(target_os = "linux")]
+pub mod fuse_dev;
 
 // Re-export DynFileSystem types from msb_krun (per D-08)
 pub use msb_krun::backends::fs::{
@@ -33,4 +35,4 @@ pub enum GrantMode {
 pub use backends::exact_file::ExactFileFs;
 
 #[cfg(target_os = "linux")]
-pub use backends::live_view::LiveViewFs;
+pub use backends::live_view::{LiveViewFs, require_idle, synthetic_statfs};

@@ -131,6 +131,50 @@ fn device(name: &str) -> io::Result<File> {
     Ok(fd)
 }
 
+/// The publisher process: this binary in its hidden mode, with the writer
+/// connection and the device as its only descriptors.
+pub(super) fn publisher_process(peer: UnixStream, device: File) -> Command {
+    let mut cmd = publisher_exec(peer, device);
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: only prctl/getppid/errno between fork and exec. The publisher
+    // can consume the device but cannot elevate via another fusermount3 or set-ID tool.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+#[cfg(not(test))]
+fn publisher_exec(peer: UnixStream, device: File) -> Command {
+    let mut cmd = command("/proc/self/exe");
+    cmd.arg(super::publisher::MODE)
+        .stdin(Stdio::from(OwnedFd::from(peer)))
+        .stdout(Stdio::from(device));
+    cmd
+}
+/// A test binary does not dispatch the hidden mode (only `main` does), and
+/// libtest prints its report on fd 1. Run the one test that serves the mode,
+/// with the device on fd 2.
+#[cfg(test)]
+fn publisher_exec(peer: UnixStream, device: File) -> Command {
+    use super::publisher::tests::{PROCESS, PROCESS_ENV};
+    let mut cmd = command("/proc/self/exe");
+    cmd.args(["--exact", PROCESS, "--test-threads=1", "-q"])
+        .env(PROCESS_ENV, "1")
+        .stdin(Stdio::from(OwnedFd::from(peer)))
+        .stderr(Stdio::from(device));
+    cmd
+}
+
 pub(super) struct Session {
     pub(super) placement: Arc<Placement>,
     device: Arc<Mutex<Option<File>>>,
@@ -160,26 +204,7 @@ impl Session {
         };
         let (mut rpc, peer) = UnixStream::pair()?;
         rpc.set_read_timeout(Some(LIMIT))?;
-        let mut cmd = command("/usr/bin/python3");
-        cmd.args(["-I", "-B", "-c", include_str!("publisher.py")])
-            .stdin(Stdio::from(OwnedFd::from(peer)))
-            .stdout(Stdio::from(fd));
-        let parent = std::process::id() as libc::pid_t;
-        // SAFETY: only prctl/getppid/errno between fork and exec. Python can
-        // consume fd 1 but cannot elevate via another fusermount3 or set-ID tool.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(())
-            });
-        }
+        let mut cmd = publisher_process(peer, fd);
         session.process = Some(Process(cmd.spawn()?));
         // Command retains its configured stdio. Do not keep another device fd:
         // closing the child must abort pending kernel requests on startup loss.

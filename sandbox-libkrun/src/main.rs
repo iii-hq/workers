@@ -47,6 +47,10 @@ fn main() -> anyhow::Result<()> {
         );
         return Ok(sandbox_libkrun::run_inherited_folder_host()?);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(code) = sandbox_libkrun::try_fuse_server_early() {
+        std::process::exit(code);
+    }
 
     // FIRST, before the tokio runtime spawns worker threads: capture (and
     // scrub from the env) any inherited lifeline facts. The capture mutates
