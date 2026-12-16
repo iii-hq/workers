@@ -39,6 +39,8 @@ export interface ReviewProps {
   host: Host
   record: PlanRecord
   onBack: () => void
+  onLater?: () => void
+  backLabel?: string
   onDiscard: () => void
   onReplanned: (plan: Plan, message: string) => void
   onOpenProfile?: (id: string) => void
@@ -57,6 +59,8 @@ export function InstallReview({
   host,
   record,
   onBack,
+  onLater = onBack,
+  backLabel,
   onDiscard,
   onReplanned,
   onOpenProfile,
@@ -114,7 +118,7 @@ export function InstallReview({
 
   return (
     <div className="dir-ui-kit-screen">
-      <PlanHeader title={title} plan={plan} onBack={onBack} />
+      <PlanHeader title={title} plan={plan} backLabel={backLabel} onBack={onBack} />
       <div className="dir-ui-kit-scroll">
         {notice ? <p className="dir-ui-kit-notice">{notice}</p> : null}
         {blocked ? (
@@ -229,7 +233,7 @@ export function InstallReview({
         </Button>
         <span className="dir-ui-kit-foot-gap" />
         <span className="dir-ui-kit-fine">expires {new Date(plan.expires_at).toLocaleString()}</span>
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onLater}>
           Not now
         </Button>
         {blocked ? null : (

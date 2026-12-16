@@ -40,6 +40,33 @@ pub enum BrowserEngine {
     Obscura,
 }
 
+/// How the console's live view reaches the viewer. `screencast` (default)
+/// sends Chromium's JPEG screencast frames over the iii bus; `webrtc`
+/// captures the tab inside Chromium and streams it as video straight to the
+/// viewer, with input coming back on the same connection (see
+/// `crate::live`). Incognito tabs and the non-Chromium engines stay on the
+/// screencast either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveView {
+    /// JPEG frames over the bus (`browser::on-frame-event`).
+    #[default]
+    Screencast,
+    /// Video over WebRTC, peer-to-peer (`browser::stream::*`). Experimental.
+    Webrtc,
+}
+
+/// One ICE server for the WebRTC live view, as `RTCPeerConnection` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IceServer {
+    /// `stun:` or `turn:` urls.
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
 impl BrowserEngine {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -325,6 +352,19 @@ pub struct WorkerConfig {
     /// `screenshot_quality`: agents' screenshots stay small, the view people
     /// watch stays sharp.
     pub live_view_quality: u64,
+    /// How the live view streams: `screencast` (JPEG frames over the iii
+    /// bus, the default) or `webrtc` (experimental: the tab captured inside
+    /// Chromium and streamed as hardware-encoded video straight to the
+    /// viewer, with input on the same connection; incognito tabs keep the
+    /// screencast). Applies when the browser next launches.
+    pub live_view: LiveView,
+    /// ICE servers for the `webrtc` live view when the viewer is on another
+    /// machine or network (`stun:`/`turn:` urls). Empty on one machine.
+    pub live_view_ice_servers: Vec<IceServer>,
+    /// Most bits per second one `webrtc` live-view stream may use (kbps,
+    /// 500-100000). The stream adapts below it to what the network carries.
+    #[schemars(range(min = 500, max = 100000))]
+    pub live_view_max_kbps: u64,
     /// URL schemes `browser::navigate` accepts.
     ///
     /// `file` ships enabled so a local document can be opened and rendered —
@@ -384,6 +424,9 @@ impl Default for WorkerConfig {
             screenshot_quality: 60,
             frame_density: DEFAULT_FRAME_DENSITY,
             live_view_quality: 70,
+            live_view: LiveView::Screencast,
+            live_view_ice_servers: Vec::new(),
+            live_view_max_kbps: 25_000,
             allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
             max_snapshot_nodes: 2_000,
             default_origin_policy: None,
@@ -451,6 +494,11 @@ impl WorkerConfig {
         } else {
             DEFAULT_FRAME_DENSITY
         }
+    }
+
+    /// `live_view_max_kbps` held to 500..100000.
+    pub fn live_view_max_kbps(&self) -> u64 {
+        self.live_view_max_kbps.clamp(500, 100_000)
     }
 
     pub fn live_view_quality(&self) -> i64 {

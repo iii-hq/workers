@@ -781,6 +781,8 @@ async fn finalize(
     // Record the stop in the run: a sibling left Running on a terminal run would
     // otherwise show as "running" in workflow::status forever.
     cancel_running_checkpoints(&mut record.nodes);
+    // After the status and the node states are final, so the event carries them.
+    record_outcome(def, record, results);
 
     // Emit terminal callbacks CONCURRENTLY (independent best-effort calls — was
     // serial awaits holding the per-run lock for their sum). This stays BEFORE
@@ -797,6 +799,18 @@ async fn finalize(
     );
 
     Ok(())
+}
+
+/// Writes the ended run's `loop_ends` and `acceptance` from its definition, its
+/// final status and node states, and `results`. Pure: a second call, after a
+/// restart or for a duplicate completion, writes the same values.
+pub fn record_outcome(
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+) {
+    record.loop_ends = dag::loop_ends(def, record, results, record.status);
+    record.acceptance = dag::acceptance(def, record, results, record.status, &record.loop_ends);
 }
 
 /// Stamp `finished_at = now` on every ended checkpoint (`NodeState::has_ended`) that has none.
@@ -1172,6 +1186,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1196,6 +1211,9 @@ mod tests {
             from_run: None,
             idem_key: None,
             usage: Default::default(),
+            loop_ends: Vec::new(),
+            acceptance: None,
+            profile_digests: BTreeMap::new(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1509,6 +1527,7 @@ mod tests {
             },
             default_functions,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1995,7 +2014,7 @@ mod tests {
         WorkflowRunRecord {
             budget: Some(crate::budget::RunBudget {
                 max_total_tokens: Some(1000),
-                max_cost_usd: None,
+                ..Default::default()
             }),
             ..record
         }
@@ -2029,7 +2048,8 @@ mod tests {
                     "harness::send",
                     "router::chat",
                     "router::complete",
-                    "workflow::start"
+                    "workflow::start",
+                    "workflow::objective::raise"
                 ]),
                 "{uid}"
             );
@@ -2041,7 +2061,13 @@ mod tests {
             payload["options"]["functions"],
             json!({
                 "allow": ["workflow::start", "harness::send"],
-                "deny": ["router::chat", "router::complete", "workflow::start", "harness::send"]
+                "deny": [
+                    "router::chat",
+                    "router::complete",
+                    "workflow::start",
+                    "harness::send",
+                    "workflow::objective::raise"
+                ]
             })
         );
         // A run without a ceiling sends no ledger.
@@ -2591,6 +2617,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -2639,6 +2666,8 @@ mod tests {
                     result,
                     result_error,
                     failed_nodes: vec![],
+                    acceptance: None,
+                    loop_ends: Vec::new(),
                 }
             );
         }
@@ -2758,6 +2787,72 @@ mod tests {
         let event: RunCompletedEvent =
             serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
         assert_eq!(event.status, RunStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn finalize_stores_and_emits_the_outcome_and_accepts_only_a_completed_run() {
+        use crate::types::{AcceptanceState, LoopEnd, LoopEndReason};
+        let mut def = loop_def();
+        def.accept = Some(
+            serde_json::from_value(json!({"when": [{"field": "v.verdict", "equals": "pass"}],
+                                          "subject": "w", "reviewer": "v"}))
+            .expect("accept"),
+        );
+        let big = json!("x".repeat(crate::reconcile::MAX_RESULT_BYTES));
+        let cases = [
+            (RunStatus::Completed, done_cp(), json!("report"), None),
+            (
+                RunStatus::Failed,
+                failed_cp(Some("boom")),
+                Value::Null,
+                Some("run failed"),
+            ),
+            (
+                RunStatus::Cancelled,
+                done_cp(),
+                json!("report"),
+                Some("run cancelled"),
+            ),
+            // Refused as oversized: finalize turns it Failed before the outcome.
+            (RunStatus::Completed, done_cp(), big, Some("run failed")),
+        ];
+        for (status, out, out_result, unmet) in cases {
+            let (deps, events) = recording_deps(true);
+            let mut record = fresh_record();
+            record.nodes.insert("w".into(), done_cp());
+            record.nodes.insert("v".into(), done_cp());
+            record.nodes.insert("out".into(), out);
+            let results = BTreeMap::from([
+                ("w".to_string(), json!("work")),
+                ("v".to_string(), json!({"verdict": "pass"})),
+                ("out".to_string(), out_result),
+            ]);
+
+            finalize(&deps, &def, &mut record, status, &results)
+                .await
+                .expect("finalize");
+
+            let acceptance = record.acceptance.clone().expect("acceptance");
+            let state = match unmet {
+                None => AcceptanceState::Accepted,
+                Some(_) => AcceptanceState::NotAccepted,
+            };
+            assert_eq!(acceptance.state, state, "{status:?}: {acceptance:?}");
+            assert_eq!(acceptance.unmet, Vec::from_iter(unmet), "{status:?}");
+            assert_eq!(
+                record.loop_ends,
+                [LoopEnd {
+                    node: "v".into(),
+                    passes: 1,
+                    reason: LoopEndReason::Condition,
+                    last_done: Some("v".into()),
+                }]
+            );
+            let event: RunCompletedEvent =
+                serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
+            assert_eq!(event.acceptance, record.acceptance, "{status:?}");
+            assert_eq!(event.loop_ends, record.loop_ends, "{status:?}");
+        }
     }
 
     #[tokio::test]

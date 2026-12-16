@@ -167,7 +167,9 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
 
 - `browser::fetch` — plain HTTP, no browser. The default choice: fastest,
   cheapest. Safe mode uses bounded native HTTP; certified compat mode uses the
-  frozen curl-impersonate wire behavior.
+  frozen curl-impersonate wire behavior. With `format`, a PDF, Office, EPUB or
+  RTF URL comes back as markdown through `document::to-markdown` (needs the
+  document worker; cut at 64 KiB).
 - `browser::dynamic-fetch` — real Chromium over CDP, for pages that
   need JavaScript. Supports `wait_selector` (+ `wait_selector_state`),
   `network_idle`, and a plain `wait`.
@@ -182,8 +184,13 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   ids (`session-close` on a tab id fails: tabs close with
   `browser::sessions::stop`). Close sessions when done.
 - `browser::crawl` — breadth-first from `start_urls`, same-domain by
-  default, capped by `max_pages` (20) and `max_depth` (2). The response holds
-  only a ≤10-item sample; page through every item with
+  default, capped by `max_pages` (20) and `max_depth` (2).
+  `include_subdomains: false` drops subdomains of the seed and of
+  `allowed_domains` (`www.` ignored); `same_domain: false` follows any host.
+  `include_paths`/`exclude_paths` are regexes on the link path (unanchored,
+  exclude wins);
+  `include_paths: ["^/docs(/|$)"]` keeps a crawl under /docs. The response
+  holds only a ≤10-item sample; page through every item with
   `browser::crawl::items { crawl_id: <crawl.id>, after?, limit? }` (retained
   in memory for 1 h, last 32 crawls). For items live while it runs, observe
   `browser::on-crawl-item` with args `{ crawl_id }`, wait until the observer
@@ -192,6 +199,9 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   events (`seq` gaps, `dropped_events`) are read back with
   `browser::crawl::items`.
   `stream_name` is deprecated and ignored (a `warnings` entry says so).
+  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`): skipped
+  URLs come back in `robots_skipped`, and an unreachable robots.txt skips its
+  whole origin. Pass `ignore_robots: true` only when the user asks for it.
 
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local

@@ -219,7 +219,7 @@ async fn the_sign_in_error_answers_the_catalogues_sentence_and_changes_nothing()
     let answer = sessions(&s, json!({})).await;
     assert_eq!(
         answer,
-        json!({"status": "sign_in", "message": "Run `fake login` in the terminal"})
+        json!({"status": "sign_in", "message": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"})
     );
     // Nothing recorded: the catalogue still says what the probe found.
     assert_eq!(
@@ -646,7 +646,7 @@ async fn an_initialize_that_asks_for_sign_in_answers_sign_in() {
     s.agent.rewrite(json!({"answers": {"initialize": error}}));
     assert_eq!(
         sessions(&s, json!({})).await,
-        json!({"status": "sign_in", "message": "Run `fake login` in the terminal"})
+        json!({"status": "sign_in", "message": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"})
     );
     assert!(lists(&s).is_empty());
 }

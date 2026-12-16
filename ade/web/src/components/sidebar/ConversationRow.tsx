@@ -455,7 +455,11 @@ export function ConversationRow({
           <ChevronRight aria-hidden />
         </Pressable>
       ) : caretColumn ? (
-        <span aria-hidden className={uiClasses.treeItemCaret} data-slot="" />
+        <span
+          aria-hidden
+          className={uiClasses.treeItemCaret}
+          data-caret-placeholder=""
+        />
       ) : null}
       <ConversationDetailsDialog
         open={renaming}

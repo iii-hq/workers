@@ -135,8 +135,9 @@ pub struct ResponseLanguage {
 }
 
 /// A budget ledger several root sessions share, keyed by an opaque id (the
-/// workflow worker sends `wf:<run id>`). Created by the first send that names
-/// it; its limits are frozen then.
+/// workflow worker sends `wf:<run id>`, or `wfo:<objective>` for runs that share
+/// one). Created by the first send that names it; only `harness::budget::raise`
+/// changes its limits after that.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetLedger {
@@ -149,6 +150,11 @@ pub struct BudgetLedger {
     /// advertise catalog pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Objective ledgers (`wfo:`) only: how many generations of every session
+    /// on the ledger, sub-agents included, may be in flight at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_parallel: Option<u32>,
 }
 
 /// Per-send options frozen onto the turn record when it is created; they

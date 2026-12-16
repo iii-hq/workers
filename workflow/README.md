@@ -2,7 +2,8 @@
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
 `workflow::start` / `workflow::stop` / `workflow::pause` /
-`workflow::resume` / `workflow::skip` calls; persists run
+`workflow::resume` / `workflow::skip` / `workflow::objective::raise` calls;
+persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
 
@@ -35,7 +36,8 @@ guidance to every other session.
 the outcome; prefer push over polling `workflow::status` in a loop.
 
 0. **Observe the run (for an AGENT caller).** For a call from an agent turn,
-   `workflow::start` returns `{run_id, next}`. `next` is the
+   `workflow::start` returns `{run_id, next}`, plus `budget` when the run joins
+   an objective whose ledger exists. `next` is the
    `harness::observe` call that wakes your session when the run ends. Make it
    exactly as given, then end your turn:
 
@@ -71,8 +73,8 @@ the outcome; prefer push over polling `workflow::status` in a loop.
 
 1. **Completion callback (push), for a WORKER caller.** Pass `notify` to
    `workflow::start`. When the run reaches a terminal state the worker calls
-   your function once with `{run_id, status, result, result_error, failed_nodes?}`
-   (`failed_nodes` is omitted when no node failed; see [Events](#events)):
+   your function once with `{run_id, status, result, result_error, failed_nodes?,
+   loop_ends?, acceptance?}` (each `?` key is omitted when empty; see [Events](#events)):
 
    ```jsonc
    workflow::start {
@@ -138,6 +140,9 @@ for each moved key.
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
 | `from_run` | none | Id of an ended run (completed, failed or cancelled) whose finished nodes this run reuses instead of running them again; see [Reusing an earlier run](#reusing-an-earlier-run). Blank counts as omitted. |
 | `max_total_tokens`, `max_cost_usd` | none | A ceiling on the tokens (an integer, at least 1) or the US dollars (a number above 0) that every node session of the run and its sub-agents may spend; see [Run budget](#run-budget). |
+| `objective` | none | A budget that spans runs: the name (1 to 100 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` and `-`) of the objective the run counts against. Its first run sets the limits; a later run omits them or repeats them. See [Objective budgets](#objective-budgets). |
+| `max_parallel` | none | With `objective` only: model calls (generations) of every run of the objective, sub-agents included, in flight at once; an integer, at least 1. A limit like the two above. Without `objective` it is refused: `max_concurrency` bounds one run. |
+| `accept` | none | What the final results must meet, apart from `status`, and which node reviews which: `{"when": [...], "subject": "<id>", "reviewer": "<id>"}`. The run reports the verdict as `acceptance`; see [Acceptance](#acceptance). |
 
 | Node key | Default | Meaning |
 |---|---|---|
@@ -445,39 +450,62 @@ Findings deduped by key before one node fixes them:
 `fp::uniqBy` keeps the first element per `id`; `"path": ""` compares whole
 elements, as `fp::uniq` does.
 
-Parallel finders, repeated until a pass finds nothing new. Each pass dedupes
-its findings, drops those an earlier pass found, and verifies only the fresh
-ones:
+A search repeated until it is dry: parallel finders, repeated until two passes
+in a row find nothing new. Each pass keeps the items no earlier pass, and no
+earlier run (`input.known`), found:
 
 ```jsonc
-{"nodes": {
-   "find":   {"fanout": ["security", "performance", "api"],
-              "task": "Find problems from the angle in `input`, each {\"id\", \"text\"}. loop_previous.value.known.value lists what earlier passes found.",
-              "schema": {"type": "array"}},
-   "flat":   {"reads": "find", "call": {"function_id": "fp::flatten", "at": "/input"}},
-   "uniq":   {"reads": "flat.value", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}, "at": "/input"}},
-   "prev":   {"call": {"function_id": "fp::getOr", "args": {"path": "/loop_previous/value/known/value", "default": []}}},
-   "fresh":  {"reads": ["uniq.value", "prev.value"],
-              "call": {"function_id": "fp::differenceBy", "args": {"path": "/id"},
-                       "at": ["/input/uniq.value", "/input/prev.value"]}},
-   "verify": {"fanout": "fresh.value", "task": "Check this finding."},
-   "known":  {"reads": ["prev.value", "fresh.value"],
-              "call": {"function_id": "fp::flatten", "at": ["/input/prev.value", "/input/fresh.value"]}},
-   "count":  {"reads": "fresh.value", "call": {"function_id": "fp::size", "at": "/input"}},
-   "state":  {"reads": ["known", "count", "verify"], "call": {"function_id": "fp::get", "args": {"path": "/input"}},
-              "loop": {"body": ["find", "flat", "uniq", "prev", "fresh", "verify", "known", "count"],
-                       "while": {"field": "value.count.value", "gt": 0}, "max_repeats": 5}}}}
+{"input": {"known": []},
+ "nodes": {
+   "seed":    {"call": {"function_id": "fp::getOr", "args": {"path": "/known", "default": []}}},
+   "find":    {"fanout": ["handlers", "middleware", "tests"], "reads": "seed.value", "on_error": "continue",
+               "task": "Search from the angle in fanout_item. The input lists the items known before this run, and loop_previous.value.known.value, from the second pass on, every item known so far: answer only others. Answer more: true when you stopped before you had looked everywhere.",
+               "schema": {"type": "object", "required": ["items", "more"], "properties": {
+                 "items": {"type": "array", "items": {"type": "object", "required": ["id", "title"],
+                           "properties": {"id": {"type": "string"}, "title": {"type": "string"}}}},
+                 "more": {"type": "boolean"}}}},
+   "answers": {"reads": "find", "call": {"function_id": "fp::compact", "at": "/input"}},
+   "lists":   {"reads": "answers.value", "call": {"function_id": "fp::map", "args": {"path": "/items"}, "at": "/input"}},
+   "flat":    {"reads": "lists.value", "call": {"function_id": "fp::flatten", "at": "/input"}},
+   "prev":    {"call": {"function_id": "fp::getOr", "args": {"path": "/loop_previous/value/known/value", "default": []}}},
+   "all":     {"reads": ["seed.value", "prev.value", "flat.value"],
+               "call": {"function_id": "fp::flatten", "at": ["/input/seed.value", "/input/prev.value", "/input/flat.value"]}},
+   "known":   {"reads": "all.value", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id", "fold": true}, "at": "/input"}},
+   "fresh":   {"reads": ["known.value", "prev.value", "seed.value"],
+               "call": {"function_id": "fp::differenceBy", "args": {"path": "/id", "fold": true},
+                        "at": ["/input/known.value", "/input/prev.value", "/input/seed.value"]}},
+   "done":    {"reads": "find", "call": {"function_id": "fp::filter", "args": {"matches": {"more": false}}, "at": "/input"}},
+   "open":    {"reads": ["find", "done.value"],
+               "call": {"function_id": "fp::differenceBy", "args": {"path": ""}, "at": ["/input/find", "/input/done.value"]}},
+   "new":     {"reads": ["fresh.value", "open.value"],
+               "call": {"function_id": "fp::flatten", "at": ["/input/fresh.value", "/input/open.value"]}},
+   "count":   {"reads": "new.value", "call": {"function_id": "fp::size", "at": "/input"}},
+   "state":   {"reads": ["known", "count"], "call": {"function_id": "fp::get", "args": {"path": "/input"}},
+               "loop": {"body": ["find", "answers", "lists", "flat", "prev", "all", "known", "fresh", "done", "open", "new", "count"],
+                        "while": {"field": "value.count.value", "gt": 0}, "quiet_passes": 2, "max_repeats": 100}}},
+ "output": "state"}
 ```
 
-`prev` is `[]` in the first pass (`loop_previous` is `null`, so the pointer
-misses) and the `known` list of the pass before in every later one. `fresh`
-keeps the findings `prev` does not list (`fp::differenceBy`), `verify` runs
-one copy per fresh finding, and `known` adds them to the list. The loop node
-`state` delivers `{"value": {"known": {"value": […]}, "count": {"value": n},
-"verify": […]}}`; a pass with no fresh finding has no `verify` copy and a
-`count` of 0, which ends the loop. `state` reads `verify` because every body
-node must feed the loop node. A node after the loop reads
-`state.value.known.value`.
+- `known` is the history: the seed, then each item as first found. `fold`
+  compares ids trimmed, lowercased and with their spaces collapsed, so
+  `" missing  AUTH check"` repeats `"Missing auth check"`. `fresh` is what the
+  pass added; `prev` is `[]` in the first pass (`loop_previous` is `null`).
+- `count` is the new items plus `open`: the finders that answered
+  `more: true`, and the `null` of each that failed. A pass is empty only when
+  every finder answered `more: false` and none found anything new; two empty
+  passes in a row end the loop (`quiet_passes`, see [Loops](#loops)).
+- `loop_ends` says why it stopped: `condition` is dry and `max_repeats` cut
+  short. Only the finders tolerate a failure: a failed step fails the run
+  (`run_ended`), so `last_done`, the newest pass whose `state` is done, is
+  still a complete pass and its `state.value.known.value` holds the history.
+  A later run continues with `"input": {"known": <that list>}`.
+- Each pass adds 12 nodes plus one per angle; at most 101 passes stay far
+  below the run's 50,000.
+- To judge each item once after the search: a fanout over
+  `state.value.known.value` answering with the item's `id`, `fp::compact`,
+  `fp::countBy` on `/verdict`, and `fp::coverage` `{"path": "/id", "fold":
+  true}` at the known list and the judged one. `cover.value.complete` under
+  [`accept`](#acceptance) holds only when every item was judged.
 
 A fanout over the files every copy of another fanout listed:
 
@@ -558,8 +586,8 @@ run behaves as before.
   the shared 200000-token budget`. `(used …)` is left out when the ledger
   cannot be read. A node that delivered its result before its turn hit the
   budget settles `done`; the next generation of any node stops the run.
-- In such a run no node may call `workflow::start` or `harness::send`: both
-  are added to every node's `deny`, whatever its `functions` allows, since a
+- In such a run no node may call `workflow::start`, `harness::send` or
+  `workflow::objective::raise`: they are added to every node's `deny`, whatever its `functions` allows, since a
   nested run or a session it sends to would spend outside the ledger.
 - `workflow::start` asks the harness for budget ledgers first
   (`harness::budget::delete` of `wf:probe`) and refuses a capped run when the
@@ -568,9 +596,96 @@ run behaves as before.
   `workflow`.
 - `workflow::status` returns the limits and the ledger in `budget`. The ledger
   stays until the sweep collects the run, 24 h after it ends, and is deleted
-  with it.
+  with it; an objective's ledger is kept.
 - A repeated `idempotency_key` returns the original run with its original
   limits.
+
+### Objective budgets
+
+`objective` names a budget that spans runs: every run that names it joins one
+harness ledger, `wfo:<objective>`, in place of its own `wf:<run_id>`. A
+second run, a resume with `from_run`, a rerun after a failed model: each that
+names it gets what the runs before it left, and none starts it over. A run
+does not inherit it: a resume (`from_run`) that omits `objective` gets a budget
+of its own, from its own limits or none, so every start must name it. Without
+`objective` a run behaves, and its records and replies read, as before.
+
+- **The first run sets the limits.** It needs at least one of
+  `max_total_tokens`, `max_cost_usd` and `max_parallel`; the harness creates
+  the ledger with them at the run's first node send. A later run omits the
+  limits and takes the ledger's, or repeats them (cost compared in whole
+  micro-dollars, rounded down). Other limits, or a limit the objective was
+  created without, refuse the start with the ledger's limits, what it used,
+  and the way to raise them: ``objective `kit-0.2.6` has a budget of
+  max_total_tokens 1000, 600 tokens used; a start cannot change it: omit the
+  limits, or raise it with workflow::objective::raise``.
+- **`max_parallel` caps the model calls in flight at once** across every run
+  of the objective and their sub-agents: a generation past it waits, inside
+  its node's `timeout_ms`, until one ends. It counts generations, not node
+  sessions; `max_concurrency` still bounds each run's sessions.
+- **A spent objective refuses the start**, before any node runs:
+  ``objective `kit-0.2.6` is spent: 1000 of 1000 tokens used``. Room held by
+  generations in flight counts as spent too (`, 400 reserved`). A repeated
+  `idempotency_key` still returns its run: the check comes after it.
+- **The reply says what is left.** When the ledger already exists, the
+  `workflow::start` reply carries `budget`, as `workflow::status` gives it.
+  `workflow::status` `budget` of such a run gains `objective`, shows the
+  objective's limits (raised since the run started or not), `max_parallel`
+  when it has one, `open` (generations in flight now, when the harness
+  reports it), and `stranded` (below).
+- **The ledger outlives its runs.** The sweep that collects a run never
+  deletes an objective's ledger.
+- **Only a person raises it.** `workflow::objective::raise {"objective",
+  "max_total_tokens"?, "max_cost_usd"?, "max_parallel"?}` lifts the limits,
+  each at least the current one and only on a limit the objective was created
+  with, sets `max_parallel` up or down (also where there was none), and
+  returns its `budget`. A missing objective, a lower token or cost value or a
+  new token or cost dimension is refused with the reason. The repository's `iii-permissions.yaml` has no rule
+  that matches it, so the approval worker holds an agent's call for a person,
+  except where the gate lets through a call no rule matches: `full` mode, an
+  `approved_always` grant, `always_allow` in `auto` mode, or a configured
+  `policy` that answers allow. Listing it in the gate's `always_ask` holds it
+  in every mode, short of an `approved_always` grant. Where the approval
+  worker is not installed, nothing holds it. No node of a capped run may call
+  it: it joins `workflow::start` and `harness::send` in every node's `deny`.
+  A node or run already running keeps the limits it started with; the raised
+  ledger still takes them, and its next generations see the new room.
+- **A harness restart charges the worst case.** Each generation in flight
+  when the harness process stopped reserved its context plus the model's
+  maximum output; on an objective's ledger that whole reservation is charged
+  as used, since a provider may have billed it. `stranded` in the budget
+  (`{"tokens", "cost_usd"}`) is the total charged that way so far, already
+  inside `used`.
+- `workflow::start` also needs `harness::budget::raise` on the harness for a
+  run with an objective, and refuses it otherwise ("update the harness
+  worker").
+
+What the objective's ledger holds, and what it only shows:
+
+| | Counted on the ledger and capped | Not on the ledger |
+|---|---|---|
+| Node sessions of every run that names the objective | every generation, before it runs | |
+| Their sub-agents | every generation | |
+| A function node, a skipped node, a node reused by `from_run` | spends nothing | |
+| The lead session that calls `workflow::start` | | its own turns: read them from `harness::metrics` |
+| Sub-agents the lead spawns itself | | read them from `harness::metrics` |
+| A run that does not name the objective, a `from_run` resume of one of its runs included | | its own `wf:<run_id>` ledger, or none |
+| Model calls outside a turn (a compaction summary) | | not counted |
+
+Two failures, and how a run ends on them:
+
+- **Two runs create one objective at once.** Both starts find no ledger and
+  pass. The first node send of either creates the ledger, so there is one;
+  when their limits are equal the other run joins it. When they differ, the
+  run whose first node send comes second fails: that send is refused at once
+  (`send failed: … budget ledger wfo:<objective> already exists with other
+  limits …`), and the run fails as with any failed node its output needs.
+- **The ledger is gone, or refuses a send, mid-run.** A send the ledger
+  refuses fails its node at once, as above. A ledger deleted mid-run (only
+  the workflow worker may delete one, and it never deletes an objective's)
+  fails the next generation with `harness.budget_unavailable`, an ordinary
+  node failure, as for a run's own ledger. A node send after that would
+  create the ledger again, empty: so never delete a `wfo:` row by hand.
 
 ## Conditional nodes
 
@@ -665,11 +780,20 @@ condition on a field of its JSON result holds, as a do-while:
   non-number value counts as not lower. `passes` is at least 1 and below
   `max_repeats`, and the start checks `stall.field` like `while.field`, as a
   number.
+- `quiet_passes` (optional, 1 to `max_repeats` + 1, default 1): the loop ends
+  on its condition only when `while` was false in each of the last
+  `quiet_passes` passes; a pass where it holds starts the count again. The
+  stall stop compares only passes where `while` holds, so a quiet pass starts
+  its count again: quiet passes whose stall field does not change never end
+  the loop as `stall`, and neither does the first busy pass after a quiet one.
 - A new pass starts only when every node of the loop is `done` in the last
   pass (for a fanout node, every copy of that pass; a pass with no copy is
   done). A failed or skipped node or copy ends the loop, even with
   `on_error: "continue"`; to retry a pass that timed out, set the body node's
-  `retries`. A body fanout over a skipped node outside the loop is skipped
+  `retries`. One exception: in a loop that sets `quiet_passes`, a copy of a
+  body fanout with `on_error: "continue"` that failed does not, while another
+  copy of the pass is done: it reads `null`, and the condition decides, so
+  count it there (the search in [Function nodes](#function-nodes) does). A body fanout over a skipped node outside the loop is skipped
   too, so the loop ends after its first pass.
 - Pass `k` of a node runs as uid `<id>#it<k>` (the first pass keeps `<id>`), in
   its own session, with the node's `timeout_ms` and `retries`.
@@ -699,10 +823,18 @@ condition on a field of its JSON result holds, as a do-while:
   `workflow::node-result` and `<id>#it<k>`. Without `on_error: "continue"`, a
   failed pass of any node of a loop the output needs fails the run.
 - Put the loop node in `output`, or read it from a later node. After the run,
-  a result that still meets `while` means the loop gave up: the repeats ran
-  out, `stall` ended it, or a node of the last pass failed (see
-  `failed_nodes`). Any other value means the condition stopped holding. The
-  pass count is the number of `<id>#it<k>` uids in `nodes`, plus one.
+  `loop_ends` (in `workflow::status` and the completion event) says for each
+  loop why it ended: `{"node": "check", "passes": 2, "reason": "condition",
+  "last_done": "check#it1"}`. `reason` is the first of these that holds on the
+  last pass: a node of the pass is not `done` (`pass_failed` in a completed
+  run, `run_ended` otherwise), `while` stopped holding, for `quiet_passes`
+  passes in a row (`condition`), the repeats ran out (`max_repeats`), `stall`
+  fired (`stall`), else the run-wide node cap (`node_cap`; `run_ended` when the
+  run stopped between two passes). Only `condition` passed: any other reason gave up,
+  whatever the last result says, and the run can still be `completed`.
+  `passes` counts the materialized passes, so a run stopped as a pass was
+  created counts that pass; a loop the run ended before starting has 0 passes
+  and `run_ended`. `last_done` is the loop node's newest `done` pass.
 - Pass and copy numbers have as many digits as they need (`v#it10`), so a
   uid sorted as text puts `v#it10` before `v#it2`. The `workflow::status` maps
   are keyed by uid in text order; take the numbers from the uid. `node_details`
@@ -721,6 +853,64 @@ condition on a field of its JSON result holds, as a do-while:
   ready uids in node-id order, so an earlier node's pass can take a slot
   before a later node's first pass.
 
+## Acceptance
+
+`status` says whether the run finished; `accept` asks whether its result is
+good enough. Declare the conditions the final results must meet and, for a
+checked result, the node that reviews which node:
+
+```jsonc
+"accept": {
+  "when": [{"field": "report-check.verdict", "equals": "pass"}],
+  "subject": "report",
+  "reviewer": "report-check"
+}
+```
+
+- `when` holds 1 to 16 conditions in [`when`'s shape](#conditional-nodes):
+  `"<node id>.<path>"` and one operator. Each is read on the last pass of its
+  node; a missing result or field does not hold. Its node is not a fanout,
+  has a `schema` (a function node needs none), and `output` reads it, directly
+  or through other nodes, so the run waits for it.
+- `subject` and `reviewer` come together. Both are session nodes (not
+  `call`, not `fanout`), two different ones, and `output` reads both,
+  directly or through other nodes. The reviewer reads the whole subject in
+  `reads` (`"report"`, not `"report.summary"`), and a `when` condition reads
+  the reviewer. Each node pass is its own
+  session, and in a loop the reviewer reads the same pass of the subject.
+- Once the run ended, `workflow::status` and the completion event carry
+  `acceptance`:
+
+  ```json
+  {"state": "accepted",
+   "reviewed": {"subject": "report#it1", "reviewer": "report-check#it1",
+                "subject_session": "wf_r_…_report#it1@r0",
+                "reviewer_session": "wf_r_…_report-check#it1@r0",
+                "subject_digest": "3f2a9c1e0b7d4a68"}}
+  ```
+
+  `accepted`: the run completed, every condition holds, every loop ended on its
+  `condition`, and the reviewer and the subject both ended `done`. Only a loop
+  in the closure of `output` counts, and it must end on its `condition`, a
+  skipped one included; `loop_ends` still lists every loop.
+  `conditions_met`: the same with no reviewer named, so nothing reviewed the
+  result. `not_accepted`: anything else, with `unmet` naming each rule that
+  failed, one line each, at most 200 characters: `<field> <operator>: is
+  <value>` (or `no result`, `missing`), `run failed` or `run cancelled`,
+  `reviewer <uid> <state>[: <error>]` (also for the subject), and `loop <node>
+  ended at <reason>`. A reviewer that failed, was skipped or ran out of
+  repeats is never `accepted`; one that answered `unsure` is not either when
+  its condition names the passing answer (`"equals": "pass"`), while
+  `"not_equals": "fail"` lets `unsure` through.
+- `reviewed` names the passes the last verdict was about, when both ended
+  `done`; `subject_digest` is 16 hex digits of FNV-1a 64 over the JSON text of
+  the subject's result, so a copy of the text can be matched to what was
+  reviewed (change detection, not a signature).
+- `acceptance` and `loop_ends` are computed at the end from the definition,
+  the run's node states and results and its final status, so a finalize that
+  runs again writes the same values; a run started with `from_run` computes
+  its own.
+
 ## Reusing an earlier run
 
 `"from_run": "<run id>"` resumes an earlier run after an edit, a failure or a
@@ -737,7 +927,19 @@ the worker decides per node. A node is reused when all of these hold:
   `retries`, `read_only` and `on_error` may change;
 - every node it reads (or gates on) was reused, so a change reruns the node
   and every node downstream of it, and nothing else;
-- a node that receives the run `input` gets the same `input`.
+- a node that receives the run `input` gets the same `input`;
+- a node with a `profile` runs as the same profile content. Every start reads
+  each distinct profile of its request once (`directory::agents::get`, in
+  parallel) and stores a digest of what the harness takes from it: the
+  resolved `system_prompt`, `skills`, `functions`, `functions_policy`,
+  `model`, `reasoning_effort` and `skills_index`. The node runs again when
+  the earlier run has a digest for its profile and the new start read another
+  or none. An earlier run without one (stored before digests, or its read
+  failed) compares as before. A failed read never fails the start. The bodies
+  of preloaded skills and function contracts are not in the digest: an edit
+  there is not seen. The earlier run's digest is of the profile as it was at
+  that run's start, so an edit made while that run waited, then undone, is
+  not seen either.
 
 A fanout node that passes these keeps the earlier run's array: each copy that
 was `done` is reused and the others run; its readers are reused only when every
@@ -753,8 +955,8 @@ the same from the same inputs, so its readers can be reused. A node
 `workflow::skip` skipped is not: a person's skip is no decision of its inputs,
 so it runs again, and so do its readers. A model or
 folder a node inherits from its caller is part of the node, so a start from
-another model or folder reruns those nodes. A profile edited since the earlier
-run is not detected: the node stores only the profile id.
+another model or folder reruns those nodes. The new run's `acceptance` is
+computed from its own nodes, reused or not; the earlier run's is never copied.
 
 - A reused node adds no `usage` to the new run: its tokens stay counted in the
   earlier run. It has no session or start time; `workflow::node-result` on the
@@ -774,11 +976,20 @@ run is not detected: the node stores only the profile id.
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
 (when the run has one), `paused: true` (while [paused](#workflowpause-workflowresume-and-workflowskip)), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
 `created_at`, `updated_at`, `phases`, `usage` and, for a run with a
-[budget](#run-budget), `budget`. A run started with
+[budget](#run-budget), `budget`. Once the run ended, `loop_ends` (a run with a
+[loop](#loops)) and `acceptance` (a request with [`accept`](#acceptance)). A run started with
 `from_run` also returns `from_run`, and `reused_nodes`, the uids settled from it
 (each `done`, and `"reused": true` in `node_details`). `reused_nodes` is left
 out when no node was reused: read a missing list as empty.
 
+- `counters`, left out when all are 0, says what the run did beyond each
+  node's first attempt, summed over its nodes: `loop_repeats` (loop passes
+  after the first, of every loop node), `refires` (new attempts the sweep
+  started after a timeout), `corrections` (messages sent for a JSON answer
+  that did not parse or match its schema, counted in each node's latest
+  attempt only: a refire starts that count again) and `transient_retries`
+  (continues after a transient provider failure). It is read from the
+  record, not sent with the completion event.
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id (in a loop, each unexpanded
   pass of it under `<id>#it<k>`); a fanout over an empty array lists nothing.
@@ -822,7 +1033,9 @@ out when no node was reused: read a missing list as empty.
   as `≥`; a running attempt whose turns have all settled can read as complete. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
-- `budget`, only for a run started with `max_total_tokens` or `max_cost_usd`:
+- `budget`, only for a run started with `max_total_tokens`, `max_cost_usd`
+  or `objective` (which adds `objective`, the objective's limits and
+  `stranded`; see [Objective budgets](#objective-budgets)):
   the limits, and the run ledger read live from `harness::budget::get` (5 s
   timeout), with or without `details`:
   `{"max_total_tokens": 200000, "max_cost_usd": 1.5, "tokens": {"total":
@@ -1087,14 +1300,17 @@ only its own runs. The console's Workflow section calls it.
 
 | Function | Args | Filter on | Event |
 |---|---|---|---|
-| `workflow::on-run-completed` | `{ run_id? }`: one run, replayed if it already ended; omitted: every run | `input.run_id`, `input.status` (no replay) | `RunCompletedEvent { run_id, status: completed \| failed \| cancelled, result, result_error, failed_nodes? }` |
+| `workflow::on-run-completed` | `{ run_id? }`: one run, replayed if it already ended; omitted: every run | `input.run_id`, `input.status` (no replay) | `RunCompletedEvent { run_id, status: completed \| failed \| cancelled, result, result_error, failed_nodes?, loop_ends?, acceptance? }` |
 
 The function is private (only this worker calls it; anyone may observe it) and
 returns the event it is called with. The worker calls it once per terminal run,
 at least once (a crash mid-finalize re-fires it), and only while an observer
 wants that run; dedup on `run_id`. `failed_nodes` lists the
 `node '<uid>': <error>` of each node a completed run tolerated failing
-(`on_error: continue`), and is omitted when there are none.
+(`on_error: continue`), and is omitted when there are none. `loop_ends` and
+`acceptance` are those of [`workflow::status`](#workflowstatus). A
+notification cut at its length limit shortens the event's arrays first, so
+`loop_ends` may lose entries; `workflow::status` has them all.
 
 An observer with args `{ run_id }` gets only that run. Adding it for a run that
 already ended replays the event to it at once, through the observer: a call

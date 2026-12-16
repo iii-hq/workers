@@ -101,8 +101,8 @@ entries and the held posts together.
 
 ## The vendored C
 
-`vendor/` is a byte-for-byte copy of the iii app's `native/iiiui` and `native/third_party/quickjs`; the app's copy
-is the canonical one. `vendor/MANIFEST.sha256` names the app's commit and each file's sha256, and
+`vendor/` is a byte-for-byte copy of the iii app's `native/iiiui`, `native/third_party/quickjs` and `native/windows`;
+the app's copy is the canonical one. `vendor/MANIFEST.sha256` names the app's commit and each file's sha256, and
 `tests/vendor_manifest.rs` checks them. To update:
 
 ```bash
@@ -110,7 +110,13 @@ scripts/vendor-iiiui.sh ~/path/to/iii/app
 cargo test --test vendor_manifest
 ```
 
-`build.rs` compiles it with the flags of the app's `native/Package.swift`.
+`build.rs` compiles it with the flags of the app's `native/Package.swift`. On Windows (`*-pc-windows-msvc`, x64 and
+arm64) it uses `clang-cl` (on `PATH`, or LLVM's install folder; a `CC_<target>` or `CC` wins), never MSVC's `cl`,
+which has none of the GNU extensions QuickJS is written in, with `vendor/windows` for the `pthread.h` and
+`sys/time.h` QuickJS takes from a Unix. The app's `native/README.md` has the rest: the watchdog on Windows's own
+lock and thread, and the local patch Microsoft's ABI needed. The 128-bit division of QuickJS's BigInt (`__udivti3`)
+links against Rust's compiler builtins. CI runs the tests on Windows x64 and builds arm64 (`ci.yml`,
+`ui-runtime-windows`). From Linux: `cargo xwin test --target x86_64-pc-windows-msvc` (cargo-xwin, with Wine).
 
 ## Development
 

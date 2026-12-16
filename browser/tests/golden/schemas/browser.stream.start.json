@@ -1,0 +1,116 @@
+{
+  "function_id": "browser::stream::start",
+  "description": "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's input returns on the same connection. Answer with browser::stream::answer, keep it with browser::stream::renew. Console-UI plumbing, not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StreamStartInput",
+    "type": "object",
+    "required": [
+      "session_id",
+      "viewer_id"
+    ],
+    "properties": {
+      "lease_ms": {
+        "description": "How long the stream lives without a renew (ms; default 20000, held to 5000..120000).",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "scale": {
+        "description": "Frame pixels the viewer wants per CSS pixel (0.5..3, default 1): its screen's density. Held to the `frame_density` setting.",
+        "default": null,
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double"
+      },
+      "screen_height": {
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "screen_width": {
+        "description": "The viewer's screen in CSS px: the largest its pane can grow to. The capture is opened that large, so a pane resized up to it never needs a new one (a new capture freezes the picture for a moment).",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "viewer_id": {
+        "description": "Names the viewer (up to 128 characters). Starting again with the same id replaces that viewer's stream (a reconnect).",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StreamStartOutput",
+    "description": "The offer a viewer answers with `browser::stream::answer`.",
+    "type": "object",
+    "required": [
+      "frame_height",
+      "frame_width",
+      "height",
+      "ice_servers",
+      "input",
+      "sdp",
+      "stream_id",
+      "width"
+    ],
+    "properties": {
+      "frame_height": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "frame_width": {
+        "description": "Pixel size the frames are captured at (viewport x density).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "height": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "ice_servers": {
+        "description": "The ICE servers the worker's side uses; the viewer should use the same ones (empty on a local machine).",
+        "type": "array",
+        "items": true
+      },
+      "input": {
+        "description": "False on a read-only session: the picture streams, input is ignored.",
+        "type": "boolean"
+      },
+      "sdp": {
+        "description": "The SDP offer (non-trickle: every candidate is in it).",
+        "type": "string"
+      },
+      "stream_id": {
+        "type": "string"
+      },
+      "width": {
+        "description": "The page's viewport in CSS pixels: the coordinate space of the input the viewer sends back. Later changes arrive on the data channel.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      }
+    }
+  }
+}

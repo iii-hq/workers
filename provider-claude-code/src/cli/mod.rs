@@ -28,6 +28,7 @@ pub mod permit;
 pub mod proxy;
 pub mod rules;
 pub mod sess;
+pub mod skip;
 pub mod steer;
 pub mod stream;
 pub mod subagents;

@@ -173,6 +173,9 @@ impl Default for Timings {
 #[derive(Debug, Clone)]
 pub struct ManagerOptions {
     pub stdio_enabled: bool,
+    /// `III_MCP_CLIENT_PUBLIC_URL`, checked: the origin browsers reach the
+    /// http worker at, which sign-ins return to. `None`: `127.0.0.1`.
+    pub public_url: Option<String>,
     pub timings: Timings,
     pub worker_cwd: PathBuf,
 }
@@ -2609,6 +2612,11 @@ impl Manager {
         self.opts.stdio_enabled
     }
 
+    /// The redirect URI of every sign-in: on the public URL when one is set.
+    pub fn redirect_uri(&self, port: Option<u16>) -> String {
+        auth::redirect_uri_with(self.opts.public_url.as_deref(), port)
+    }
+
     /// How long the callback route waits for a connection.
     pub fn callback_wait(&self) -> Duration {
         self.opts.timings.callback_wait
@@ -2803,7 +2811,7 @@ impl Manager {
         let view = |s: &Arc<Server>| s.view(&registered, self.logins.pending(&s.name, now));
         ServersList {
             stdio_enabled: self.opts.stdio_enabled,
-            callback_url: auth::redirect_uri(port),
+            callback_url: self.redirect_uri(port),
             servers: servers.values().map(view).collect(),
         }
     }
@@ -2839,9 +2847,15 @@ impl Manager {
         let resolved = resolve_all(&*self.host, &entry.refs()).await;
         let resolved = resolved.map_err(|e| e.message)?;
         let url = resolved_url(http, &resolved)?;
-        let redirect_uri = auth::redirect_uri(self.host.http_port().await);
+        let redirect_uri = self.redirect_uri(self.host.http_port().await);
         let mut request =
             AuthorizationRequest::new(&redirect_uri).with_client_name("iii mcp-client");
+        // A self-registered client with an https callback is a web client: OIDC
+        // Dynamic Client Registration lets a native one use only custom schemes
+        // and loopback http, rmcp's default.
+        if redirect_uri.starts_with("https://") {
+            request = request.with_application_type("web");
+        }
         request = match &http.auth {
             Auth::OAuth { scopes, .. } if !scopes.is_empty() => request.with_scopes(scopes),
             // The challenge's scope is then the default.

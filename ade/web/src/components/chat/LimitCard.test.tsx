@@ -77,6 +77,8 @@ const switched: GlobalResult = {
   restarted: [],
   afterTurn: [],
   waitingFor: [],
+  waitingForSessions: [],
+  sessionsError: null,
 }
 
 let root: Root | null = null
@@ -237,6 +239,89 @@ describe('the limit card', () => {
     h.rerender({ data: dataWith({ global: 'default' }) })
     expect(h.onRetry).toHaveBeenCalledTimes(1)
     expect(card().querySelector('[data-limit-waiting]')).toBeNull()
+  })
+
+  it('names the Claude Code conversations a waiting switch waits for', async () => {
+    const h = render({
+      model: model(failed('week')),
+      data: onPersonal,
+      followsGlobal: true,
+    })
+    h.onSetGlobal.mockResolvedValueOnce({
+      ...switched,
+      global: 'personal',
+      state: 'waiting',
+      waitingForSessions: [
+        {
+          id: '0b1c2d3e',
+          name: 'Fix the login',
+          cwd: '/home/dev/acme-web',
+          sessionId: null,
+          state: 'working',
+        },
+      ],
+    })
+    await act(async () => q('[data-limit-make-global]')?.click())
+    expect(card().querySelector('[data-limit-waiting]')?.textContent).toBe(
+      'Switching to Work when "Fix the login" (/home/dev/acme-web) finishes its turn.',
+    )
+    expect(card().querySelector('[data-waiting-lines]')).toBeNull()
+    h.rerender({
+      data: dataWith({
+        global: 'personal',
+        pending_global: {
+          account: 'default',
+          by: 'person',
+          waiting_for: [],
+          waiting_for_sessions: [
+            {
+              id: '0b1c2d3e',
+              name: 'Fix the login',
+              cwd: '/home/dev/acme-web',
+              state: 'working',
+            },
+            { id: '1c2d3e4f', cwd: '/home/dev/acme-api', state: 'waiting' },
+          ],
+          at_ms: NOW,
+        },
+      }),
+    })
+    expect(card().querySelector('[data-limit-waiting]')?.textContent).toBe(
+      'Switching to Work when 2 conversations on it finish their turn.',
+    )
+    expect(
+      [...card().querySelectorAll('[data-waiting-lines] li')].map(
+        (li) => li.textContent,
+      ),
+    ).toEqual([
+      '"Fix the login" · /home/dev/acme-web · working',
+      '/home/dev/acme-api · waiting for you',
+    ])
+    // Claude Code couldn't list them: said in words, its own beneath.
+    const why = 'claude agents took too long.'
+    h.rerender({
+      data: dataWith({
+        global: 'personal',
+        pending_global: {
+          account: 'default',
+          by: 'person',
+          waiting_for: ['%3'],
+          waiting_for_sessions: [],
+          sessions_error: why,
+          at_ms: NOW,
+        },
+      }),
+    })
+    expect(card().querySelector('[data-limit-waiting]')?.textContent).toBe(
+      'Switching to Work when 1 window pinned to it finishes its turn.',
+    )
+    const line = card().querySelector('[data-waiting-lines] li')
+    expect(line?.querySelector('[data-waiting-line]')?.textContent).toBe(
+      "Claude Code couldn't tell whether its conversations on Work are busy.",
+    )
+    expect(line?.querySelector('[data-waiting-detail]')?.textContent).toBe(why)
+    expect(line?.getAttribute('title')).toBe(why)
+    expect(h.onRetry).not.toHaveBeenCalled()
   })
 
   it('drops a waiting switch tmux called off, without a re-run', async () => {

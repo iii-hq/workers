@@ -268,6 +268,10 @@ class AgentProfileTests(unittest.TestCase):
         self.assertIn("takes only `task`, `display`, `model`, `provider`", self.body)
         self.assertIn("No `agent`,\n  `options.system_prompt` or `functions`", self.body)
 
+    def test_iii_runs_a_sub_agent_whatever_its_delegation_flag_says(self):
+        # harness::harnesses::list reports `delegation: false` for iii; 0.2.2 let an agent read that as "cannot spawn".
+        first = " ".join(self.body.split("\n## First move\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("`iii` always runs one, although it lists `delegation: false`: omit `harness`", first)
 
     def test_a_tool_the_user_names_is_never_swapped_without_asking(self):
         # 0.2.1: the agent once tried its own browser and asked to install one instead of handing the job to a ready
@@ -283,6 +287,19 @@ class AgentProfileTests(unittest.TestCase):
                 self.assertIn(needed, section)
         refuse = self.body.split("\n## Refuse\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("Replacing a tool, product or service the user named", refuse)
+
+
+    def test_claude_codes_sign_in_is_managed_outside_any_session(self):
+        # 0.2.3: an agent read Claude Code's "Not logged in · Please run /login" in its child's failure and told the
+        # person to open a Claude Code session and sign in. The sign-ins are tmux's, managed from the apps.
+        lifecycle = " ".join(self.body.split("\n## Lifecycle\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Claude Code's own sign-in is managed by iii",
+                       "Claude Code accounts in the iii app or the ADE",
+                       "Never tell the person to run `claude` or `/login`, or to set `CLAUDE_CONFIG_DIR`",
+                       "retry it with a `harness::spawn` into the same `session_id`",
+                       "agents cannot call `harness::retry`"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, lifecycle)
 
 
 class AgnosticTests(unittest.TestCase):

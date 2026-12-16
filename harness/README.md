@@ -278,6 +278,8 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
+  skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -687,17 +689,20 @@ the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an
 older one (the bare `{ session_id }`) read. Unconfirmed work fails
 closed with data retained. See [recovery, safety boundaries and tests](architecture/session-tree-deletion.md).
 
-## Run budget ledgers (workflow runs)
+## Run budget ledgers (workflow runs and objectives)
 
 `options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
 one root session and the sub-agents it spawns. A workflow run spans many root
 sessions, so the harness lets the workflow worker join each node session to
-one shared **run ledger** instead. This is the harness side only: the
-workflow worker's side ships separately (iii-hq/workers#2043), and until it
-does a workflow run joins no ledger. The request shape:
+one shared **ledger** instead. The workflow worker names it: `wf:<run_id>` is
+a **run ledger**, one per run, which the worker deletes when it collects the
+run; `wfo:<objective>` is an **objective ledger**, shared by every run that
+names the objective and kept across runs. The harness treats both alike,
+except for what a restart does (the table below). The request shape:
 
 ```json
 "options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
+"options": { "budget_ledger": { "id": "wfo:audit", "max_total_tokens": 2000000, "max_parallel": 4 } }
 ```
 
 - Only the workflow worker may pass it: the harness reads the engine-stamped
@@ -707,8 +712,12 @@ does a workflow run joins no ledger. The request shape:
   the workflow worker (caller: <name>)`.
 - `id` is opaque, 1 to 128 characters. At least one limit is required; the
   limit rules are those of `max_total_tokens` and `max_cost_usd`.
+  `max_parallel` (an integer of at least 1) is accepted only on an objective
+  ledger, which may carry it alone, with no token or USD cap; on any other id
+  the send is refused (`max_parallel is accepted only on an objective ledger`).
 - The first send that names an id creates the ledger with its limits; a later
-  send naming the same id with other limits is refused. A session's ledger is
+  send naming the same id with other limits is refused (after a raise: with
+  a limit above the stored one, see below). A session's ledger is
   fixed by the first send that names one: later sends omit it (or repeat it)
   and inherit it, and a sub-agent charges its parent's. A side chat does not.
   A session whose finished turn charged no ledger joins one with its next
@@ -716,30 +725,98 @@ does a workflow run joins no ledger. The request shape:
   refused before its message lands if the session's turn charges another
   ledger, or none while it runs, and a spawn that re-tasks a session keeps
   that session's ledger.
-- Each generation reserves its worst case on the session's own budget (if
-  any) and on the run ledger; both must have room. A generation that does
-  not fit the run ledger only because of other sessions' reservations waits
+- Each generation reserves its worst case on the ledger, then on the
+  session's own budget (if any); both must have room. A generation that does
+  not fit the ledger only because of other sessions' reservations waits
   for them to settle (a stop ends the wait), and is refused only when the
-  ledger's used amount leaves no room for it. A refused generation fails
+  ledger's used amount leaves no room for it. One the session's own budget
+  cannot fit is refused once the ledger has room, not before. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
   `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
   limit. A deleted ledger fails the next generation with
   `harness.budget_unavailable`; a generation already in flight still settles
   on the session's own budget.
+- Each reservation has an id and stays listed in the ledger row (`open`)
+  until it is settled. Settling it a second time, or releasing it after it
+  was charged, changes nothing: a completion delivered twice, or a settle
+  retried after it failed on another ledger, is charged once.
+- `max_parallel` caps the generations in flight at once on the objective:
+  every open reservation counts, whatever run, node session or sub-agent
+  made it. Under the ledger lock a reservation first charges stranded
+  entries (the table below), then is refused if the used amount leaves no
+  room for it, and only then waits when `max_parallel` reservations are
+  already open. That wait is the one above: the generation polls the ledger
+  every 250 ms, holding nothing, until a slot frees. A slot frees when a
+  generation settles, when its entry is charged as stranded (the table
+  below), or when a raise lifts `max_parallel`. The wait has no timeout of its
+  own: it ends with a slot, a refusal or a stop. Waiting counts against the
+  node's own timeout: the
+  workflow worker stops a node session that runs past it, and the stop ends
+  the wait. Only turn generations reserve: a compaction summary or any other
+  model call outside the turn loop is on no ledger and takes no slot.
+
+| | Run ledger (`wf:`) | Objective ledger (`wfo:`) |
+|---|---|---|
+| What is charged | Every generation of the sessions on it and their sub-agents: its worst case while in flight, then the usage the provider reported (the whole reservation when it reported none) | The same |
+| When | Reserved before the router call, settled after it | The same |
+| What a harness restart does | A generation that was in flight keeps its reservation until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full (its worst case), adds it to `stranded` and frees its slot |
+| A settle that failed (see Risks) | Its reservation stays until the run's ledger is deleted | The next reserve, `get` or `raise` charges it in full like a stranded one |
+| `max_parallel` | Refused | Optional, at least 1 |
+| Who may raise | The workflow worker (`harness::budget::raise`) | The same |
 
 `harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
-remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
-dimension without a cap), or `null` when the ledger does not exist. Any worker
-may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
+remaining }, cost_usd: { … }, stranded: { tokens, cost_usd }, max_parallel?,
+open? }` (USD; `total` and `remaining` are null for a dimension without a
+cap; `stranded` is the part of `used` charged for generations a restart cut
+off or whose settle failed, a worst case rather than observed use, and
+always zero on a run ledger; `max_parallel` is absent without one; `open`,
+the number of generations in flight, is present on objective ledgers only),
+or `null` when the ledger does not exist. Any worker may read it.
+
+`harness::budget::raise { id, max_total_tokens?, max_cost_usd?, max_parallel? }`
+returns the ledger as `get` does, or `null` when it does not exist. Only the
+workflow worker may call it, and it needs at least one value. A token or USD
+value must be at least the stored one (USD compared in whole micro-dollars,
+rounded down) and its dimension must already be capped; otherwise
+`harness/invalid_request` names the field and nothing changes.
+`max_parallel` may be set to any value of at least 1, up or down, also on an
+objective ledger created without one; it is refused on any other ledger. A
+lower `max_parallel` lets the generations already in flight finish; new ones
+wait until fewer than the new limit are open. Every raise counts in the row's
+`limits_rev`. Once a ledger was raised, a send whose token and USD limits are
+each at most the stored ones joins it, whatever `max_parallel` it names, so a
+session that started before the raise keeps working, on the raised limits; a
+ledger never raised still needs the exact limits it was created with,
+`max_parallel` included. A send to an existing session still omits
+`budget_ledger` or repeats the limits that session first named.
+
+`harness::budget::delete { id }` returns `{ deleted }`; only the
 workflow worker may call it, since deleting a ledger resets its meter.
-`iii-permissions.yaml` denies both to agents. Its counters stay readable
-through `state::get` on scope `harness_budget_ledger`, like a session's
-`harness_budget` row: they are usage numbers, not secrets.
+`iii-permissions.yaml` denies `get`, `raise` and `delete` to agents. Its counters stay
+readable through `state::get` on scope `harness_budget_ledger`, like a
+session's `harness_budget` row: they are usage numbers, not secrets.
 
 Risks: every generation reserves its context plus the model's maximum output,
-so parallel sessions take turns once their reservations fill a ledger. A
-reservation left by a process killed mid-generation holds its room until the
-run ends, and its waiters wait for their node's timeout. A session's own
+so parallel sessions take turns once their reservations fill a ledger. On a
+run ledger, a reservation left by a process killed mid-generation holds its
+room until the run ends, and its waiters wait for their node's timeout. On
+an objective ledger, a restart charges the worst case of each generation
+that was in flight, since nothing can settle it and the provider may have
+billed it. That rule assumes one harness process per engine, as the
+in-process ledger lock already does: a second harness on the same engine
+would charge the first one's live generations as stranded. Rolling the
+harness back to a release without reservation ids over rows that hold open
+reservations is not supported: the older harness drops the `open` entries,
+so their amounts stay reserved for good, and compares a raised ledger's
+limits by equality; it also cannot read a turn record whose
+`budget_ledger` names `max_parallel`. A settle that times out is tried once
+more; one that fails again, or with another error, fails the turn, and its
+reservation stays open. On a run ledger it holds its room until the run
+ends. On an objective ledger the next reserve, `get` or `raise` charges it
+in full and frees its slot: an entry of this harness process counts as in
+flight for as long as the turn that made it can still settle it, however
+long that takes. A reserve whose write fails, even one that landed with its
+answer lost, releases what it wrote before the turn fails. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
@@ -1318,7 +1395,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1331,8 +1408,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1348,7 +1425,10 @@ keeps it out on purpose. `bring_existing` stamps the root conversations whose
 `project_id` from its conversations; `assign` moves each conversation with its
 sub-agents (`parent_session_id`) and side chats (`side_chat_of`).
 `harness::send` stamps `project_id` on a conversation that has none when its
-working folder belongs to a project, and a sub-agent copies its parent's.
+working folder belongs to a project, before its turn starts, whatever harness
+runs it (an iii or a `claude-code` conversation alike; the default folder
+counts only for a conversation the send creates), and a sub-agent copies its
+parent's.
 Every write goes through `session::patch-meta`, with `touch: false`: moving
 a conversation in or out of a project keeps its `updated_at`, so the lists
 sorted by it keep their order. A refusal is one JSON object
@@ -1361,6 +1441,16 @@ Claude Code account its conversations run on (see
 [Claude Code accounts](#claude-code-accounts)). Its `autocompact` is
 `{ mode: "inherit" }` (the default), `{ mode: "off", tokens? }` (the size
 kept, inert) or `{ mode: "tokens", tokens }` (see [Autocompact](#autocompact)).
+Its `skip_permissions` is `{ mode: "inherit" }` (the default: the Chat
+settings' `claude_code.skip_permissions`), `{ mode: "on" }` (Claude Code runs
+with `--dangerously-skip-permissions` in its conversations) or `{ mode: "off" }`
+(it always asks); any other value is `bad_setting` with `field:
+"skip_permissions"`, an `update` without it (or with `skip_permissions: null`,
+as for `autocompact`) keeps the stored value, and a project stored before it
+reads as `inherit`. A stored value this harness cannot read (written by hand,
+or by a later harness) is kept as written until an update sets it, but counts
+as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
+[Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1426,15 +1516,29 @@ wrote since is never replaced.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
-default_model: { model, thinking_level } | null, titles: "harness" }`
+default_model: { model, thinking_level } | null, titles: "harness",
+claude_code: { skip_permissions } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`claude_code.skip_permissions` (claude-code-skip-permissions) is the global
+default of whether the `claude-code` harness's Claude Code skips its
+permission prompts, `false` until someone turns it on; a project's
+`skip_permissions` overrides it (see
+[Skipping Claude Code's permission prompts](#claude-code-accounts)). The key is
+always in the answer and in `on-changed`: a client hides its controls on a
+harness whose answer has no `claude_code`. `{ "patch": { "claude_code": {
+"skip_permissions": true } } }` turns it on; `false` or `null` turns it off,
+which is not stored. A `claude_code` that is not an object, another key in it,
+or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
+naming it (`claude_code`, `claude_code.<key>` or
+`claude_code.skip_permissions`).
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -1708,6 +1812,30 @@ carries it. The worker reports a usage limit with `harness::turn::report`
 window?, resets_at_ms?, account?}}`, which `harness::status` answers as the
 turn's `failure`, and writes the same `error` notice as the iii loop, which
 the Chat's limit card reads.
+
+**Skipping Claude Code's permission prompts.** Every turn of the harness
+`claude-code` (provider-claude-code) that reaches its worker resolves, when it
+starts, whether its Claude Code runs with `--dangerously-skip-permissions`
+(claude-code-skip-permissions): the conversation's project, when its
+`skip_permissions` is `{ mode: "on" }` or `{ mode: "off" }` (a mode this
+harness cannot read counts as `off`), decides; otherwise the Chat settings'
+`claude_code.skip_permissions` does. A sub-agent's or a side chat's project is
+its root conversation's, found by walking up `parent_session_id` and
+`side_chat_of` (at most 16 links), not the copy it got when it started: a
+conversation moved to another project takes its sub-agents and side chats
+with it at their next turn. An ancestor that is gone leaves the deepest
+conversation that still exists to decide. `<namespace>::harness::turn` gets
+`skip_permissions { on, source }`, `source` being `project`, `global` or
+`unresolved`, always, `on: false` included, so the worker tells "ask" from a
+harness without this setting (no key). When the project cannot be told (the
+conversation's metadata, an ancestor's, or the projects cannot be read, or the
+parents loop or run deeper than 16), the turn asks: `{ on: false, source:
+"unresolved" }`, and the harness logs a warning; it never fails a turn for
+this. Doubt never turns the prompts off. No other harness gets the key. The turn record
+keeps it, and the verbose `harness::status` shows it next to `account`. The
+worker applies it: it starts Claude Code with the flag, never for a
+conversation an iii agent started as its sub-agent, and a running Claude Code
+takes a change at its next idle turn.
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the

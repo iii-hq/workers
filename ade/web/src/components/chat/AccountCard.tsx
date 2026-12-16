@@ -35,6 +35,7 @@ import {
   THIS_WEEK,
   type TimeStyle,
   type UsageLevel,
+  type WaitingLine,
 } from '@/lib/claude-accounts-words'
 import { CANCEL_SIGN_IN } from '@/lib/claude-sign-in-words'
 import { cn } from '@/lib/utils'
@@ -80,6 +81,33 @@ const LEVEL_ACCENT: Record<UsageLevel, string | undefined> = {
   normal: undefined,
   high: 'var(--color-warn)',
   full: 'var(--color-alert)',
+}
+
+/**
+ * Under a waiting switch's line, what it waits for that the line doesn't
+ * name: each Claude Code conversation on the account, or why they could not
+ * be listed.
+ */
+export function WaitingLines({ lines }: { lines: WaitingLine[] }) {
+  if (lines.length === 0) return null
+  return (
+    <ul data-waiting-lines="" className="flex flex-col gap-0.5 text-ink-faint">
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: two conversations may read the same
+        <li key={index} title={line.detail}>
+          <span data-waiting-line="">{line.text}</span>
+          {line.detail ? (
+            <span
+              data-waiting-detail=""
+              className="block font-mono text-meta break-all"
+            >
+              {line.detail}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 /** "5 hours 38%" over its meter. */

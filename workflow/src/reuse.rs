@@ -39,10 +39,21 @@ fn reads_run_input(node: &NodeDef) -> bool {
         .any(|s| !s.starts_with("node:") && (s != "fanout_item" || node.fanout.is_none()))
 }
 
-/// Settles in `record` (a new run: `run_id`, `input` and `caller_fs_root` set, no
-/// checkpoints) every node `src` finished that still matches: outside any loop, the
-/// same canonical definition, every dependency reused, and the same run `input`
-/// when it reads it. A fanout that matches takes the source's frozen items, and
+/// The node's profile may serve other content than at `src`'s start: `src` read a
+/// digest of it and `record`'s start read another or none. A source without
+/// one (stored before digests, or its read failed) compares as before. Pure.
+fn profile_changed(node: &NodeDef, record: &WorkflowRunRecord, src: &WorkflowRunRecord) -> bool {
+    node.agent.profile.as_ref().is_some_and(|p| {
+        src.profile_digests
+            .get(p)
+            .is_some_and(|digest| record.profile_digests.get(p) != Some(digest))
+    })
+}
+
+/// Settles in `record` (a new run: `run_id`, `input`, `caller_fs_root` and
+/// `profile_digests` set, no checkpoints) every node `src` finished that still
+/// matches: outside any loop, the same canonical definition and profile content,
+/// every dependency reused, and the same run `input` when it reads it. A fanout that matches takes the source's frozen items, and
 /// each copy Done there is reused; the others stay Pending. A matching node `src`
 /// skipped is skipped again, as the tick would decide from the same inputs, so
 /// its readers can be reused. Returns uid → result, for the caller to store under
@@ -70,6 +81,7 @@ pub fn reuse_finished(
             || src_groups.contains_key(id)
             || !node.depends_on.iter().all(|d| whole.contains(d.as_str()))
             || (reads_run_input(node) && record.input != src.input)
+            || profile_changed(node, record, src)
             || canonical(node, def, record.caller_fs_root.as_ref())
                 != canonical(src_node, src_def, src.caller_fs_root.as_ref())
         {

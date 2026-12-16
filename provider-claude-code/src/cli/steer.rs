@@ -355,6 +355,12 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     if turn.stopping {
         return Some("the turn is being stopped");
     }
+    // Ended on Claude Code's sign-in error, it waits to run again on a
+    // Claude Code that restarts (`accounts.rs`): nothing is typed into the
+    // one that refused the sign-in, and the message waits for the new one.
+    if turn.recovering {
+        return Some("Claude Code restarts on its account's sign-in");
+    }
     if turn.untyped || !turn.prompt_seen {
         return Some("the turn's own message has not reached Claude Code yet");
     }
@@ -575,6 +581,24 @@ mod tests {
         let launching = s.launching.clone();
         let _held = launching.try_lock().unwrap();
         assert_eq!(refusal(&s, "t1"), Some("Claude Code is starting"));
+    }
+
+    // Prevents: a message typed into the Claude Code that refused its
+    // sign-in while tmux is asked where the account's sign-in lives (the
+    // turn's prompt was seen, its terminal shows no dialog), then lost when
+    // it restarts: it waits in the queue until the turn runs again.
+    // `Sess` starts its write chain on the runtime.
+    #[tokio::test]
+    async fn a_turn_waiting_to_run_again_after_a_sign_in_error_refuses_a_message() {
+        let mut s = running("t1");
+        s.turn.as_mut().unwrap().recovering = true;
+        assert_eq!(
+            refusal(&s, "t1"),
+            Some("Claude Code restarts on its account's sign-in")
+        );
+        // Once its message is typed again, it takes messages as before.
+        s.turn.as_mut().unwrap().recovering = false;
+        assert_eq!(refusal(&s, "t1"), None);
     }
 
     // Prevents: a message typed while Claude Code waits on a question card
@@ -823,6 +847,7 @@ esac
         let want = crate::cli::sess::Want {
             model: Some("claude-haiku-5-5".into()),
             effort: None,
+            skip_permissions: None,
         };
         // Its terminal shows no prompt: the launch fails after the start.
         assert!(w.ensure_claude("s1", &want).await.is_err());

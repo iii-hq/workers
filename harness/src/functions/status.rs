@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::turn::{TurnFailure, TurnStatus};
+use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StatusRequest {
@@ -47,6 +47,11 @@ pub struct StatusReport {
     /// turns, chat-projects phase 4). Verbose only.
     #[serde(default)]
     pub account: Option<crate::accounts::AccountRef>,
+    /// Whether the turn's Claude Code skips permission prompts, and which
+    /// level decided (`claude-code` harness turns,
+    /// claude-code-skip-permissions §3). Verbose only.
+    #[serde(default)]
+    pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     pub children: Vec<ChildRef>,
     /// The session owns an armed wake (a one-shot notify subscription, claimed
     /// or not, until its delivery has seeded the woken turn), or its finished
@@ -143,6 +148,7 @@ impl Serialize for StatusReport {
                 &self.pending_function_calls,
             )?;
             serialize_optional(&mut report, "account", &self.account)?;
+            serialize_optional(&mut report, "skip_permissions", &self.skip_permissions)?;
         }
 
         report.serialize_entry("children", &self.children)?;
@@ -363,11 +369,15 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
                     .map(crate::accounts::TurnAccount::public)
             })
             .flatten(),
+        // iii's own loop never runs the claude-code harness.
+        skip_permissions: None,
         children,
         queued,
         result: record.result.clone(),
-        result_error: record.result_error.clone(),
-        stop_reason: record.stop_reason.clone(),
+        // A turn on the Claude Code provider: its sign-in errors in words
+        // that say where Claude Code's sign-ins are managed (`child_report`).
+        result_error: claude_code_text(&record, record.result_error.as_deref()),
+        stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
         expects_wake,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
@@ -375,6 +385,19 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         context,
         todo,
     }))
+}
+
+/// `text` of `record` as `harness::status` hands it out: on the Claude Code
+/// provider, without Claude Code's own sign-in words.
+fn claude_code_text(record: &TurnRecord, text: Option<&str>) -> Option<String> {
+    let text = text?;
+    Some(match record.options.provider.as_deref() {
+        Some(crate::child_report::CLAUDE_CODE) => crate::child_report::without_claude_code_sign_in(
+            text,
+            record.status == TurnStatus::Failed,
+        ),
+        _ => text.to_string(),
+    })
 }
 
 #[cfg(test)]

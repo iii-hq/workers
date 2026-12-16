@@ -757,6 +757,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        budget::RAISE_ID,
+        budget::RAISE_DESC,
+        |d, r| async move { budget::raise(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         budget::DELETE_ID,
         budget::DELETE_DESC,
         |d, r| async move { budget::delete(&d, r).await },

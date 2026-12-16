@@ -125,6 +125,10 @@ impl Between {
         }
     }
 
+    pub(crate) fn mapper(&mut self) -> &mut Mapper {
+        &mut self.mapper
+    }
+
     async fn update(&mut self, update: &Value) {
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
         if let Some("agent_message_chunk" | "agent_thought_chunk") = kind {
@@ -207,18 +211,22 @@ impl Live {
 
 /// Hands the process in `slot` to a task until a turn or a stop takes it
 /// back, in `conv.live`. It leaves `slot` only then, so a turn aborted
-/// meanwhile leaves it to the shutdown.
+/// meanwhile leaves it to the shutdown. `turn` is the mapper of the turn
+/// that ended.
 pub(crate) async fn park(
     manager: &Arc<Manager>,
     conv: &Arc<Conversation>,
     slot: &mut Option<Live>,
-    turn_id: &str,
+    turn: &mut Mapper,
 ) {
     let Some(live) = slot.as_mut() else { return };
     live.between.close().await;
+    live.between.mapper.take_compactions(turn);
     // A call still running keeps the mapper that wrote its card.
     if !live.between.mapper.has_running() {
-        live.between = Between::new(&live.subagents, &format!("{turn_id}_after"));
+        let mut after = Between::new(&live.subagents, &format!("{}_after", turn.id()));
+        after.mapper.take_compactions(&mut live.between.mapper);
+        live.between = after;
     }
     let run = &manager.options.run;
     let (idle, turn_idle) = manager.settings().await;
@@ -348,7 +356,7 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
             live.values.absorb_update(&update);
             manager
-                .update_cache(key, |c| c.absorb_update(&update))
+                .update_cache(key, live.sign_ins, |c| c.absorb_update(&update))
                 .await;
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {

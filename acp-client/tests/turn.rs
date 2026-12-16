@@ -329,6 +329,36 @@ async fn the_option_answer_is_kept_before_the_next_option() {
 }
 
 #[tokio::test]
+async fn a_thinking_select_is_the_effort_only_with_effort_levels() {
+    for (values, set) in [
+        (&["auto", "on", "off"][..], false),
+        (&["off", "low", "high"], true),
+    ] {
+        let session = json!({"sessionId": "fake-1", "configOptions": [
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("thinking", values[0], values),
+        ]});
+        let script = json!({"answers": {"session/new": {"result": session}},
+            "prompts": [{"updates": [msg("ok")]}]});
+        let s = boot(script, json!({}), fast_run()).await;
+        s.turn("s1", "t1", json!({"thinking_level": "high"}))
+            .await
+            .unwrap();
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "completed", "{values:?} {completed}");
+        let expected: Vec<Value> = set
+            .then(|| json!({"sessionId": "fake-1", "configId": "thinking", "value": "high"}))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            logged(&s, "session/set_config_option"),
+            expected,
+            "{values:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_value_the_agent_answers_otherwise_is_asked_again_next_turn() {
     let options = json!([
         select("model", "fake-smart", &["fake-fast", "fake-smart"]),
@@ -464,7 +494,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Run `fake login` in the terminal"}])
+        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");

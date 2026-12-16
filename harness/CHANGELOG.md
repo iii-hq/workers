@@ -4,6 +4,23 @@
 
 ### Added
 
+- Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
+  settings gain `claude_code: { skip_permissions }` (`false` by default, always in
+  `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
+  anything else with `bad_setting` and a `field`), stored in the `harness-chat` entry and left out
+  while off, so a rollback still boots. A project gains `skip_permissions: { mode: "inherit" |
+  "on" | "off" }` (`inherit` by default, also for projects stored before it), taken by
+  `harness::projects::create` and `update` (an update without it, or with `null`, keeps it;
+  another value is `bad_setting` with `field: "skip_permissions"`) and listed on every project
+  (a stored mode this harness cannot read is kept as written but lists, and counts, as `off`).
+  Each turn of the `claude-code` harness that reaches its worker resolves it when it starts (the
+  conversation's project when it says `on` or `off`, a sub-agent's or a side chat's being its
+  root conversation's, walking up the parents; else the global setting) and passes
+  `skip_permissions: { on, source: "project" | "global" | "unresolved" }` to
+  `claude-code::harness::turn`, always, `on: false` included; projects or metadata that cannot be
+  read make the turn ask (`on: false`, `unresolved`, a warning logged) and never fail it. The
+  turn record keeps it and the verbose `harness::status` shows it next to `account`. No other
+  harness gets it.
 - An agent's sub-agent in another harness (tech-specs/2026-12-chat-harnesses H32).
   `harness::spawn` takes `harness`, an id of `harness::harnesses::list`: from an agent's turn,
   `"harness": "claude-code"` starts the child as a Claude Code conversation, with an iii child's
@@ -76,6 +93,35 @@
 
 ### Fixed
 
+- A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
+  are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
+  "Not logged in · Please run /login" in its child's failure and told the person to run
+  `claude` with `CLAUDE_CONFIG_DIR` and `/login`. The parent's `[notification] child ended`
+  (and the wake's `child_report`) for a child of the `claude-code` harness now says, in place
+  of an error with a line of Claude Code's own sign-in errors, that its sign-in was refused,
+  that the accounts are signed in from the apps, not in a Claude Code session, and that a
+  `harness::spawn` into the same `session_id` runs it again once that is done. A line is one
+  when Claude Code's error opens it, or follows a label that ends in ": ", as Claude Code
+  writes it ("Not logged in ·", "Invalid API key ·", "OAuth token revoked ·", "Login
+  expired ·", "Please run /login · API Error: 401 …", "Failed to authenticate. API Error:
+  401 …", a 401 "API Error" about the sign-in, "Agent terminated early … error type
+  authentication_failed"); "Step 2 · Please run /login first" or "gh: not logged in (HTTP
+  500)" is not, even in a failed child's error. Only a failed child's error says so: its
+  quoted reply, failed or not, is the child's, and keeps every line but those, each left out
+  with a line that says so and claims nothing failed; a line that only mentions "/login" or
+  `authentication_error` (a page, a handler it wrote about) stays. `harness::status` (so what
+  an agent reads after `harness::observe` wakes it) hands out a `claude-code` session's
+  `result_error` and `stop_reason`, and those of an iii turn on the `claude-code` provider,
+  the same way: a failed turn's sign-in error in those words, any other text with only
+  Claude Code's own error lines left out. provider-claude-code already words these failures
+  so and runs the turn again once by itself; this covers an older worker's records and a
+  reply that quotes them. Other harnesses' and providers' words are untouched.
+- A conversation of an external harness (`claude-code`, an ACP agent) that `harness::send`
+  created, or sent to, never joined the project of its working folder: the external path left
+  before membership on send, so its project's account pin and `skip_permissions` were ignored
+  and the turn followed the global settings. It is now stamped as an iii conversation is
+  (only without a `project_id`, `"none"` kept; the default folder only for a conversation the
+  send creates), before the turn starts.
 - An iii agent's `harness::ask` card stayed `open` (and a `question` item of the Needs-you index
   for every app) after the person answered it the way its tool result says, with their next
   message: the apps send the card's `Header: answer` lines through `harness::send`, and only

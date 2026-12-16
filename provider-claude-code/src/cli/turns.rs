@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
@@ -44,7 +45,57 @@ const WAKE_PREFIX: &str = "cc_wake_";
 pub enum EnsureError {
     NotTrusted,
     Failed(String),
+    /// Claude Code cannot run without permission questions here (`skip.rs`):
+    /// the turn fails with `harness.skip_permissions_refused`.
+    Refused(String),
+    /// A turn that runs again after a sign-in error found Claude Code still
+    /// at work, or could not stop it: nothing is typed into the process
+    /// that refused the sign-in (`accounts.rs`).
+    SignInHeld,
+    /// The turn that asked for a restart on its sign-in was stopped or
+    /// replaced before it: nothing of the running session changed.
+    SignInStopped,
+    /// The global account a turn runs again on after a sign-in error has no
+    /// sign-in by the time Claude Code would restart on it (a switch
+    /// meanwhile, say), or tmux could not say: the turn ends on this.
+    SignInEnded(crate::cli::accounts::Failure),
 }
+
+/// The restart a turn that runs again after a sign-in error asks of its
+/// launch (`Worker::run_again`): bound to that turn, so a launch for
+/// another one, or for this one once stopped or replaced, restarts nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct SignInRestart {
+    /// The turn that asked for it.
+    pub turn_id: String,
+    /// The account whose sign-in it restarts on, for its notice: a pinned
+    /// one (the launch resolves its folder again by its id). For a
+    /// conversation on the global account the launch asks tmux again
+    /// which account that is.
+    pub label: String,
+    /// When its wait for an idle Claude Code ends ([`SIGN_IN_IDLE_MS`]
+    /// after the turn's end), in ms: the launch's own look at the session
+    /// goes on until then.
+    pub until: u64,
+}
+
+impl SignInRestart {
+    /// What is left of the wait.
+    fn left(&self) -> Duration {
+        Duration::from_millis(self.until.saturating_sub(now_ms()))
+    }
+
+    /// How long one listing of the launch's look may take: what is left of
+    /// the wait, and never less than [`SIGN_IN_LOOK_MS`] (a wait that ran
+    /// out as the session was read idle still has it read once more).
+    fn look_limit(&self) -> Duration {
+        self.left().max(Duration::from_millis(SIGN_IN_LOOK_MS))
+    }
+}
+
+/// How a failed start's reason opens: a run again after a sign-in error
+/// reads it (`Worker::run_again_after_sign_in`).
+const START_FAILED: &str = "Could not start Claude Code: ";
 
 /// What a Chat turn does in the session.
 #[derive(Debug)]
@@ -69,9 +120,11 @@ impl Worker {
         cwd: &Path,
         model: Option<&str>,
         effort: Option<&str>,
+        skip: bool,
     ) -> Vec<String> {
-        // `--settings <file>` first, `harness.claude_args` last (`delegated.rs`).
-        let mut permission = self.permission_flags(id, target, cwd);
+        // `--settings <file>` first, `harness.claude_args` and the skip flag
+        // last (`delegated.rs`).
+        let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
@@ -101,13 +154,37 @@ impl Worker {
     /// person set as a default changes. A session that stopped (Claude Code
     /// stops idle ones after a while) is continued as it was. A session
     /// whose account runs in another folder now moves there (`folder.rs`).
-    /// None of these restarts stops a session Claude Code is busy in: the
-    /// turn types into it as it is, and the restart waits.
+    /// One whose turn wants it with or without `--dangerously-skip-permissions`
+    /// otherwise than it started continues under the same Claude session id
+    /// with the new flags (`skip.rs`). None of these restarts stops a session
+    /// Claude Code is busy in: the turn types into it as it is, and the
+    /// restart waits. One that only shows its account's usage limit (an
+    /// `idle`, `blocked` job waiting on nothing) is not busy: a move to the
+    /// account the person picked happens at the next turn.
     pub async fn ensure_claude(
         self: &Arc<Self>,
         id: &str,
         want: &Want,
     ) -> Result<bool, EnsureError> {
+        self.ensure_claude_for(id, want, None).await
+    }
+
+    /// [`Self::ensure_claude`], for the turn that runs again after a
+    /// sign-in error when `restart` names it (`Worker::run_again`): Claude
+    /// Code restarts even where it runs as the turn wants, so it reads the
+    /// sign-in anew. Decided under the launch lock, from what holds then:
+    /// for a conversation on the global account, which account tmux says
+    /// that is now and that it is signed in (the notice names it); Claude
+    /// Code's daemon lists the session idle, or busy only on a dialog or a
+    /// prompt it waits on; and, right before anything of the session
+    /// changes, the turn still runs (not stopped, not replaced).
+    pub(crate) async fn ensure_claude_for(
+        self: &Arc<Self>,
+        id: &str,
+        want: &Want,
+        restart: Option<&SignInRestart>,
+    ) -> Result<bool, EnsureError> {
+        let sign_in = restart.is_some();
         // Before anything starts or is typed: a pinned account without the
         // stream proxy, or a boot that wrote no settings (worker.rs).
         if let Some(reason) = self.launch_refusal(id) {
@@ -123,7 +200,40 @@ impl Worker {
         // taking the conversation and its pane from the other. The next one
         // finds what the first started.
         let _launching = launching.lock().await;
-        let Some((bg_id, claude, started, launch, cwd, folder)) = self.with(id, |s| {
+        // The account a restart on its sign-in runs on: a pinned one is
+        // resolved by its id (`account_folder`); the global one is whichever
+        // tmux says now, signed in, not the one the turn's end found (a
+        // switch may have come since). A conversation with no account at
+        // all follows the global one (as `sign_in_end` reads it). tmux
+        // that does not answer in time is asked once more.
+        let mut sign_in_label = restart.map(|r| r.label.clone());
+        let follows_global =
+            self.with(id, |s| !s.account.as_ref().is_some_and(SessAccount::pinned)) == Some(true);
+        if let Some(restart) = restart
+            && follows_global
+        {
+            match self.sign_in_now_asking(None, 2).await {
+                Ok(place) => {
+                    if place.label != restart.label {
+                        tracing::info!(session = %id, turn = %restart.turn_id, was = %restart.label, now = %place.label, "the global Claude Code account changed before Claude Code restarted on its sign-in");
+                    }
+                    self.with(id, |s| {
+                        if let Some(turn) = s.turn.as_mut().filter(|t| t.id == restart.turn_id) {
+                            turn.sign_in_label = Some(place.label.clone());
+                        }
+                    });
+                    sign_in_label = Some(place.label);
+                }
+                Err(end) => {
+                    tracing::info!(session = %id, turn = %restart.turn_id, "the global Claude Code account has no sign-in to restart on any more");
+                    return Err(EnsureError::SignInEnded(end.into_failure()));
+                }
+            }
+        }
+        // A session started before the skip setting: what its transcript
+        // says, read once (`skip.rs`).
+        self.settle_skip_seen(id).await;
+        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
                 s.claude_session_id.clone(),
@@ -131,6 +241,7 @@ impl Worker {
                 s.launch.clone(),
                 s.cwd.clone(),
                 s.config_dir.clone(),
+                s.delegated,
             )
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
@@ -165,24 +276,101 @@ impl Worker {
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
-        let fits = fits_flags && fits_setup && fits_folder;
-        // Restarting (for another folder, model, effort or setup) stops the
-        // session: never while Claude Code is busy in it.
-        // A session held by Claude Code's account question never started
-        // anything: it moves (`owner.rs`).
+        // With or without `--dangerously-skip-permissions`, as the turn asks
+        // (a session started before the setting: as its transcript said).
+        let claude_args = &self.config.claude_args;
+        let fits_skip = crate::cli::skip::fits(
+            want.skip_permissions,
+            launch.as_ref(),
+            delegated,
+            claude_args,
+        );
+        // A removed rule set a permission mode: Claude Code would resume in
+        // it, so the daemon forgets the session and it starts again in the
+        // mode the remaining rules give (`Launch::mode_reset`).
+        let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+        // A turn that failed on Claude Code's sign-in runs again on a Claude
+        // Code that read the sign-in anew (`accounts.rs`): a process whose
+        // folder's sign-in changed under it keeps the one it read at start.
+        let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
+        // The person asked for it in the Chat (never for an agent's sub-agent).
+        let skipping = want.skip_permissions == Some(true) && !delegated;
+        // What the turn wants of the flag, for what shows before the prompt.
+        let expect = crate::cli::skip::Expect {
+            asked: skipping,
+            flag: skipping || (!delegated && crate::cli::skip::in_args(claude_args)),
+        };
+        // Restarting (for another folder, model, effort, setup or skip
+        // setting) stops the session: never while Claude Code is busy in it,
+        // nor while a sub-agent of it runs (a restart would cut its work). A
+        // session held by Claude Code's account question never started
+        // anything: it moves (`owner.rs`). Its background shells and
+        // monitors may run for ever: they end with it.
+        let mut ran_in = None;
         let busy = match &bg_id {
-            Some(bg_id) if running && !fits => {
-                self.claude_busy(&config, bg_id).await
-                    && !self.held_by_account_question(id, bg_id).await
-            }
+            Some(bg_id) if running && !fits => loop {
+                let look = self
+                    .restart_look_within(&config, bg_id, restart.map(SignInRestart::look_limit))
+                    .await;
+                ran_in = look.cwd.or(ran_in);
+                let subagents = self.running_subagents(id);
+                if subagents > 0 {
+                    tracing::info!(session = %id, subagents, "sub-agents of the session still run");
+                }
+                // A turn that failed on the sign-in, with Claude Code waiting
+                // only on a dialog or a prompt as its daemon lists it now:
+                // the restart goes on. Busy otherwise, or not listed in a
+                // row that can be read: it waits as any restart does.
+                let waits_only = sign_in && look.only_waits;
+                if waits_only {
+                    tracing::info!(session = %id, "Claude Code only waits on a dialog or a prompt after its sign-in error: it restarts");
+                }
+                if subagents == 0 && (!look.busy || waits_only) {
+                    break false;
+                }
+                // A restart on the sign-in looks again while its wait
+                // lasts: a Claude Code still ending the refused turn, or a
+                // daemon slow to answer, is not one at work yet.
+                if let Some(restart) = restart
+                    && !restart.left().is_zero()
+                    && self.turn_runs(id, &restart.turn_id)
+                {
+                    tokio::time::sleep(restart.left().min(Duration::from_millis(300))).await;
+                    continue;
+                }
+                break subagents > 0
+                    || (look.busy && !self.held_by_account_question(id, bg_id).await);
+            },
             _ => false,
         };
         let step = start_step(running, fits, busy);
+        // A restart on its sign-in is the turn's that asked for it: stopped
+        // or replaced since, nothing of the session changes.
+        if let Some(restart) = restart
+            && !self.turn_runs(id, &restart.turn_id)
+        {
+            tracing::info!(session = %id, turn = %restart.turn_id, "the turn stopped before Claude Code restarted on its sign-in: nothing restarts");
+            return Err(EnsureError::SignInStopped);
+        }
+        // A run again after a sign-in error never types into the process
+        // that refused the sign-in.
+        if step == Start::Keep && sign_in {
+            tracing::info!(session = %id, "Claude Code is still at work: the turn that failed on its sign-in does not run again on it");
+            return Err(EnsureError::SignInHeld);
+        }
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
+            // Said once in the Chat, until the restart happens.
+            if self.with(id, |s| !std::mem::replace(&mut s.restart_held_told, true)) == Some(true) {
+                self.notice(id, RESTART_HELD).await;
+            }
+        } else if fits {
+            // Nothing waits any more (the setting went back, say).
+            self.with(id, |s| s.restart_held_told = false);
         }
         if matches!(step, Start::Attach | Start::Keep) {
             if let Some(bg_id) = &bg_id {
@@ -190,16 +378,35 @@ impl Worker {
                 // A launch that gave up waiting for the prompt left its pane
                 // (and a client attached anew draws nothing yet): what shows
                 // may be a dialog, which the message would answer.
-                self.wait_ready(id, &pane).await?;
+                self.wait_ready(id, &pane, expect).await?;
             }
             return Ok(false);
         }
         // An agent's sub-agent starts only in the folder the harness
         // checked, before anything of the running session stops.
-        if self.with(id, |s| s.delegated) == Some(true)
-            && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd))
-        {
+        if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
+        }
+        if skipping {
+            // Where Claude Code would not run without questions, the turn
+            // fails before anything of the running session stops.
+            let target = self.config.on(wanted.as_deref());
+            if let Some(why) = crate::cli::skip::refusal(&target, Path::new(&cwd)) {
+                return Err(EnsureError::Refused(why));
+            }
+            // Its one-time warning, accepted for the person, who consented
+            // in the Chat: `claude --bg` refuses the flag until it is (D7).
+            match crate::cli::skip::accept_warning(&target.config_dir) {
+                Ok(true) => tracing::info!(
+                    session = %id, folder = %target.config_dir.display(),
+                    "recorded the acceptance of Claude Code's Bypass Permissions warning in the folder's settings.json, as Claude Code does"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    session = %id, %error,
+                    "the acceptance of Claude Code's Bypass Permissions warning could not be recorded; Claude Code may refuse the flag"
+                ),
+            }
         }
         let model = want
             .model
@@ -209,58 +416,128 @@ impl Worker {
             .effort
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
-        // What was on its way to the previous session (stopped below, or
-        // exited) never reaches the next one.
-        self.give_up_steers(id, "Claude Code starts again").await;
-        // Its sub-agents end with it (below) only when it is known gone.
-        let mut previous_gone = true;
         if running && let Some(bg_id) = &bg_id {
+            if self.with(id, |s| s.background.busy()) == Some(true) {
+                tracing::info!(session = %id, "the restart ends the session's background shells and monitors");
+            }
             self.set_pane(id, None);
             if let Err(error) = bg::stop(&config, bg_id).await {
-                // Still running there, it would go on with the conversation
-                // beside its copy in the new folder.
-                if moving {
-                    return Err(EnsureError::Failed(format!(
-                        "the background session could not be stopped to move it to its account's folder: {error:#}"
-                    )));
+                // It may still run: started again (or elsewhere), the
+                // conversation would go on twice. The message goes to it as
+                // it is, and the restart waits for a later idle turn.
+                if let Err(still) = self.ended_in(&config, bg_id).await {
+                    if sign_in {
+                        tracing::warn!(session = %id, %error, %still, "stopping the background session to restart it on its sign-in failed: the turn does not run again on it");
+                        return Err(EnsureError::SignInHeld);
+                    }
+                    tracing::warn!(
+                        session = %id, %error, %still,
+                        "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
+                    );
+                    let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
+                    self.wait_ready(id, &pane, expect).await?;
+                    return Ok(false);
                 }
-                tracing::warn!(%error, "stopping the background session to restart it failed");
-                previous_gone = false;
+                tracing::warn!(session = %id, %error, "stopping the background session failed, but it ended");
             }
         }
+        // What was on its way to the previous session (stopped above, or
+        // exited) never reaches the next one.
+        self.give_up_steers(id, "Claude Code starts again").await;
         if moving {
-            self.move_folder(id, &config, wanted.as_deref())
+            self.move_folder(id, &config, wanted.as_deref(), ran_in.as_deref())
                 .await
                 .map_err(EnsureError::Failed)?;
         }
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
-        let flags = self.launch_flags(id, &target, cwd_path, model.as_deref(), effort.as_deref());
+        let mut flags = self.launch_flags(
+            id,
+            &target,
+            cwd_path,
+            model.as_deref(),
+            effort.as_deref(),
+            skipping,
+        );
+        // The mode the remaining rules give, after a removed mode rule:
+        // never beside a mode the flags name already, nor beside the skip
+        // flag (Claude Code then runs in bypass whatever the mode says).
+        if !fits_mode
+            && !crate::cli::skip::in_flags(&flags)
+            && !flags
+                .iter()
+                .any(|f| f == "--permission-mode" || f.starts_with("--permission-mode="))
+            && let Some(mode) = self.restart_mode(id)
+        {
+            flags.extend(["--permission-mode".to_string(), mode]);
+        }
+        let resume_as_it_was = fits_flags && fits_folder && fits_skip && fits_mode;
+        let plain_resume = has_transcript && resume_as_it_was;
+        // Whether the session that starts skips permission questions: as it
+        // did, resumed with its saved options (what its start recorded, else
+        // nothing recorded now either), else as its flags say.
+        let (skip_now, skip_recorded, skip_seen) = if plain_resume {
+            (
+                crate::cli::skip::runs_skipping(launch.as_ref(), delegated),
+                launch.as_ref().and_then(|l| l.skip_permissions),
+                launch.as_ref().and_then(|l| l.skip_seen),
+            )
+        } else {
+            let on = crate::cli::skip::in_flags(&flags);
+            (on, Some(on), None)
+        };
+        // Claude Code takes `--dangerously-skip-permissions` and
+        // `--permission-mode` only at its start, and its daemon resumes a
+        // session it knows with its saved options (flags start a copy): the
+        // daemon forgets it first, and the same session then continues with
+        // the new flags, under the same id, as after a move. One `claude rm`
+        // must not forget (it may still run, or has a worktree of its own)
+        // is copied, a new id.
+        if !(fits_skip && fits_mode)
+            && fits_folder
+            && has_transcript
+            && let Some(bg_id) = &bg_id
+        {
+            self.forget_session(id, &config, bg_id, ran_in.as_deref())
+                .await;
+        }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
-        let launched_at = now_ms();
+        let launched_at = std::time::SystemTime::now();
         let result = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
-            (Some(uuid), true) if fits_flags && fits_folder => {
+            (Some(uuid), true) if resume_as_it_was => {
                 bg::start(&target, cwd_path, Some(uuid), &[]).await
             }
             // A copy with the new model or effort; in a folder whose daemon
-            // never ran it, the same session with every flag again.
+            // never ran it (or forgot it), the same session with every flag
+            // again.
             (Some(uuid), true) => bg::start(&target, cwd_path, Some(uuid), &flags).await,
             _ => bg::start(&target, cwd_path, None, &flags).await,
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
-            Err(error) => return Err(EnsureError::Failed(error.to_string())),
+            Err(error) => {
+                // Claude Code refused the flag (its warning not accepted,
+                // root): told by who wanted it.
+                let printed = format!("{error:#}");
+                if skip_now && crate::cli::skip::refused_text(&printed) {
+                    return Err(crate::cli::skip::refusal_error(
+                        &printed,
+                        skipping,
+                        claude_args,
+                        target.config_dir_env.as_deref(),
+                    ));
+                }
+                return Err(EnsureError::Failed(error.to_string()));
+            }
         };
         if let Some(old) = bg_id.as_ref().filter(|old| **old != new_bg && !moving) {
             // The old session ended above; its conversation stays on disk.
             // (A move had the old folder forget it already.)
-            if let Err(error) = bg::rm(&config, old).await {
-                tracing::debug!(%error, "removing the previous background session failed");
-            }
+            self.forget_bg(id, &config, old, ran_in.as_deref()).await;
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
@@ -274,7 +551,11 @@ impl Worker {
                 model: model.clone(),
                 effort: effort.clone(),
                 config_dir: wanted.clone(),
+                skip_permissions: skip_recorded,
+                skip_seen,
+                mode_reset: false,
             });
+            s.restart_held_told = false;
             if copy {
                 // The copy's transcript starts with the conversation so far:
                 // read it from the start, skipping what was handled.
@@ -288,11 +569,18 @@ impl Worker {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
             match bg::stop(&target, &new_bg).await {
-                Ok(()) => {
-                    if let Err(error) = bg::rm(&target, &new_bg).await {
-                        tracing::debug!(%error, "removing a deleted conversation's background session failed");
+                Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
+                    Ok(bg::Forgot::Removed) => {}
+                    Ok(bg::Forgot::NotListed) => {
+                        tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
                     }
-                }
+                    Ok(bg::Forgot::Kept(why)) => {
+                        tracing::warn!(bg = %new_bg, %why, "a deleted conversation's background session is left in the daemon's list")
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "removing a deleted conversation's background session failed")
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(%error, bg = %new_bg, "stopping a deleted conversation's background session failed")
                 }
@@ -300,7 +588,7 @@ impl Worker {
             return Err(EnsureError::Failed("conversation gone".into()));
         }
         self.save_state();
-        if previous_gone {
+        {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move {
                 me.end_children_stopped_before(&id, launched_at, "Claude Code started again")
@@ -308,7 +596,7 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}",
+            "{}{}{}",
             model
                 .as_deref()
                 .map(crate::cli::catalog::model_name)
@@ -316,10 +604,15 @@ impl Worker {
             effort
                 .as_deref()
                 .map(|e| format!(", {e} effort"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if skip_now {
+                ", without permission prompts"
+            } else {
+                ""
+            }
         );
         tracing::info!(
-            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how,
+            session = %id, bg = %new_bg, claude = %new_claude, %cwd, %how, skip = skip_now, sign_in,
             config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
@@ -333,13 +626,48 @@ impl Worker {
                 "Restarted Claude Code ({how}); the conversation goes on. To open the same terminal: {attach}"
             )
         };
-        self.notice(id, &line).await;
+        // A restart for a sign-in says so in words of its own, naming the
+        // account it restarted on.
+        match &sign_in_label {
+            Some(label) => {
+                self.notice(id, &crate::cli::accounts::running_again(label, moving))
+                    .await
+            }
+            None => self.notice(id, &line).await,
+        }
         let pane = self
             .attach(id, &new_bg)
             .await
             .map_err(EnsureError::Failed)?;
-        self.wait_ready(id, &pane).await?;
+        let expect = crate::cli::skip::Expect {
+            asked: skipping,
+            flag: skip_now,
+        };
+        self.wait_ready(id, &pane, expect).await?;
         Ok(true)
+    }
+
+    /// Has the daemon of `config`'s folder forget the background session
+    /// `bg` of the conversation `id` once it ended (stopped just before, or
+    /// ended by itself), so the next `--bg --resume` with flags continues it
+    /// under the same id instead of starting a copy. Still running, a daemon
+    /// that cannot say, or a session `claude rm` must not forget
+    /// (`bg::rm_safely`): it is left as it is, and the resume starts a copy
+    /// (a new id), as for another model.
+    async fn forget_session(
+        &self,
+        id: &str,
+        config: &crate::cli::config::Config,
+        bg: &str,
+        ran_in: Option<&str>,
+    ) {
+        if let Err(error) = self.ended_in(config, bg).await {
+            tracing::warn!(%error, bg, "the background session still runs; Claude Code starts a copy of it");
+            return;
+        }
+        if !self.forget_bg(id, config, bg, ran_in).await {
+            tracing::info!(session = %id, bg, "Claude Code continues the conversation as a copy, under a new id");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -435,6 +763,9 @@ impl Worker {
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
+            // One waiting to run again after a sign-in error never ended for
+            // the harness: it is reported, and the new one goes on.
+            let recovering = s.turn.take().filter(|t| t.recovering);
             let mut turn = Turn::new(&turn_id, now_ms());
             // Only the turn the harness started for a marker's own send
             // follows it: a Chat message it recorded before that send is
@@ -473,11 +804,18 @@ impl Worker {
             let entry = Some(entry_id)
                 .filter(|e| delivers && !e.is_empty())
                 .map(str::to_string);
-            Some((plan, message, entry))
+            Some((plan, message, entry, recovering))
         })
         .flatten();
         let (plan, message, entry) = match plan {
-            Some((plan, message, entry)) => (Some(plan), message, entry),
+            Some((plan, message, entry, recovering)) => {
+                if let Some(old) = recovering {
+                    tracing::info!(session = %session_id, old = %old.id, new = %turn_id, "a new turn came while the old one waited to run again after a sign-in error: the old one ends");
+                    let (me, sid) = (self.clone(), session_id.clone());
+                    tokio::spawn(async move { me.end_replaced(&sid, old).await });
+                }
+                (Some(plan), message, entry)
+            }
             None => (None, Value::Null, None),
         };
         match plan {
@@ -514,16 +852,32 @@ impl Worker {
                         .as_str()
                         .and_then(crate::cli::catalog::effort_for)
                         .map(str::to_string),
+                    skip_permissions: crate::cli::skip::from_turn(&payload),
                 };
+                // Kept on the turn: a run again after a sign-in error starts
+                // Claude Code the same way.
+                self.with(&session_id, |s| {
+                    if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
+                        turn.want = Some(want.clone());
+                        turn.entry = entry.clone();
+                    }
+                });
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
-                tracing::info!(turn = %turn_id, model = ?want.model, effort = ?want.effort, retry = payload["retry"] == true, again, "turn");
+                tracing::info!(
+                    turn = %turn_id, model = ?want.model, effort = ?want.effort,
+                    skip_permissions = ?want.skip_permissions,
+                    skip_source = ?crate::cli::skip::source(&payload),
+                    retry = payload["retry"] == true, again, "turn"
+                );
                 let (me, sid, tid, message) = (
                     self.clone(),
                     session_id.clone(),
                     turn_id.clone(),
                     message.clone(),
                 );
-                tokio::spawn(async move { me.run_turn(&sid, &tid, &message, entry, want).await });
+                tokio::spawn(
+                    async move { me.run_turn(&sid, &tid, &message, entry, want, None).await },
+                );
             }
             None => return json!({ "accepted": false }),
         }
@@ -546,7 +900,8 @@ impl Worker {
     /// Starts Claude Code when needed and types the message of `turn_id`,
     /// the turn the harness dispatched it with: a turn that started meanwhile
     /// (after a Stop, say) has a message of its own. `entry`: the transcript
-    /// entry of the person's message it types, if it types one.
+    /// entry of the person's message it types, if it types one. `restart`:
+    /// the turn runs again after a sign-in error (`Worker::run_again`).
     async fn run_turn(
         self: &Arc<Self>,
         id: &str,
@@ -554,8 +909,9 @@ impl Worker {
         message: &Value,
         entry: Option<String>,
         want: Want,
+        restart: Option<SignInRestart>,
     ) {
-        let turn_id = match self.ensure_claude(id, &want).await {
+        let turn_id = match self.ensure_claude_for(id, &want, restart.as_ref()).await {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
             Err(EnsureError::NotTrusted) => match self.trust_then_start(id, turn_id, &want).await {
@@ -568,10 +924,33 @@ impl Worker {
                     id,
                     Some(turn_id),
                     "failed",
-                    json!({ "reason": format!("Could not start Claude Code: {reason}"), "error_kind": "agent_exited" }),
+                    json!({ "reason": format!("{START_FAILED}{reason}"), "error_kind": "agent_exited" }),
                     false,
                 )
                 .await;
+                return;
+            }
+            Err(EnsureError::Refused(reason)) => {
+                tracing::warn!(%reason, "Claude Code cannot run without permission prompts here");
+                self.end_turn_of(id, Some(turn_id), "failed", skip_refused(&reason), false)
+                    .await;
+                return;
+            }
+            Err(EnsureError::SignInHeld) => {
+                self.end_held(id, turn_id).await;
+                return;
+            }
+            Err(EnsureError::SignInStopped) => {
+                // Stopped: Claude Code already ended the turn, so no end of
+                // its own comes. Replaced: the new turn reported it.
+                if self.turn_is(id, turn_id) {
+                    self.end_turn_of(id, Some(turn_id), "cancelled", json!({}), false)
+                        .await;
+                }
+                return;
+            }
+            Err(EnsureError::SignInEnded(failure)) => {
+                self.end_sign_in(id, turn_id, failure).await;
                 return;
             }
         };
@@ -582,8 +961,9 @@ impl Worker {
             return;
         }
         if text.trim().is_empty() {
-            self.end_turn(
+            self.end_turn_of(
                 id,
+                Some(&turn_id),
                 "failed",
                 json!({ "reason": "The message was empty when it reached Claude Code." }),
                 false,
@@ -597,8 +977,14 @@ impl Worker {
             && let Some(why) = crate::cli::delegated::typed_refusal(&text)
         {
             tracing::info!(turn = %turn_id, "nothing typed: {why}");
-            self.end_turn(id, "failed", json!({ "reason": why }), false)
-                .await;
+            self.end_turn_of(
+                id,
+                Some(&turn_id),
+                "failed",
+                json!({ "reason": why }),
+                false,
+            )
+            .await;
             return;
         }
         let mut prompt = text.clone();
@@ -642,6 +1028,7 @@ impl Worker {
                     }
                     if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                         turn.untyped = false;
+                        turn.recovering = false;
                     }
                 });
                 // A session resumed as another account asks about it once it
@@ -752,7 +1139,23 @@ impl Worker {
                 None
             }
             Err(EnsureError::Failed(reason)) => {
-                fail(format!("Could not start Claude Code: {reason}")).await;
+                fail(format!("{START_FAILED}{reason}")).await;
+                None
+            }
+            Err(EnsureError::Refused(reason)) => {
+                if self.with(id, |s| s.turn.is_some()) == Some(true) {
+                    self.end_turn(id, "failed", skip_refused(&reason), false)
+                        .await;
+                }
+                None
+            }
+            // Only a run again after a sign-in error asks for a restart on
+            // its sign-in, which this start is not.
+            Err(EnsureError::SignInHeld | EnsureError::SignInStopped) => None,
+            Err(EnsureError::SignInEnded(failure)) => {
+                if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
+                    self.end_sign_in(id, &turn_id, failure).await;
+                }
                 None
             }
         }
@@ -807,6 +1210,40 @@ impl Worker {
         extra: Value,
         keep_cards: bool,
     ) {
+        // Claude Code's own end of the turn that failed on its sign-in,
+        // late (its Stop after its error entry): the turn waits to run again.
+        let waits = self.with(id, |s| {
+            s.turn
+                .as_ref()
+                .is_some_and(|t| t.recovering && expected.is_none_or(|e| e == t.id))
+        });
+        if status == "completed" && waits == Some(true) {
+            tracing::info!(session = %id, "an end of the turn that failed on Claude Code's sign-in came late: the turn waits to run again");
+            return;
+        }
+        // A turn that failed on Claude Code's sign-in runs again where its
+        // account's sign-in lives now, once, instead of ending.
+        let mut status = status;
+        let claimed;
+        let expected = if status != "cancelled" && !keep_cards {
+            match self
+                .run_again_after_sign_in(id, expected, status, &extra)
+                .await
+            {
+                Recovery::NotMine => expected,
+                Recovery::Running | Recovery::Gone => return,
+                // Only that turn ends: one that replaced it meanwhile goes on.
+                Recovery::End { turn_id, cancelled } => {
+                    if cancelled {
+                        status = "cancelled";
+                    }
+                    claimed = turn_id;
+                    Some(claimed.as_str())
+                }
+            }
+        } else {
+            expected
+        };
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
@@ -831,6 +1268,20 @@ impl Worker {
         else {
             return;
         };
+        // A limit names the account the request went out as; Claude Code's
+        // sign-in error says where to sign the account in.
+        let failure = match failure {
+            Some(failure) if status != "cancelled" => {
+                let failure = self.name_limit(id, failure).await;
+                Some(self.turn_failure(id, failure, turn.sign_in_retried).await)
+            }
+            // Any other failed end that quotes Claude Code's own sign-in
+            // words (its start, a dialog it showed) fails the same way.
+            None if status == "failed" && quotes_sign_in(&extra) => {
+                Some(self.sign_in_failure(id, turn.sign_in_retried).await)
+            }
+            _ => None,
+        };
         // A limit, an account without a token, an API error: the turn fails,
         // with the row the Chat draws (its limit card, for a limit). Stopped,
         // it is cancelled all the same.
@@ -848,10 +1299,12 @@ impl Worker {
                 )
                 .await;
                 let reason = failure.reason();
-                (
-                    "failed",
-                    json!({ "reason": reason, "result_error": reason, "failure": failure.report() }),
-                )
+                let mut failed = json!({ "reason": reason, "result_error": reason, "failure": failure.report() });
+                // Claude Code gone (a start that failed) stays so.
+                if let Some(kind) = extra.get("error_kind") {
+                    failed["error_kind"] = kind.clone();
+                }
+                ("failed", failed)
             }
             _ => (status, extra),
         };
@@ -890,19 +1343,343 @@ impl Worker {
                 }
             });
         }
-        let payload = end_report(id, &turn, status, extra);
+        self.send_end(end_report(id, &turn, status, extra)).await;
+    }
+
+    /// Sends a turn's end (`end_report`) to the harness, again until it
+    /// answers.
+    async fn send_end(self: &Arc<Self>, payload: Value) {
+        let (turn, status) = (payload["turn_id"].clone(), payload["status"].clone());
         match self
             .call("harness::turn::report", payload.clone(), 10_000)
             .await
         {
             Ok(answer) => {
-                tracing::info!(turn = %turn.id, %status, stale = answer["stale"] == true, "turn ended")
+                tracing::info!(%turn, %status, stale = answer["stale"] == true, "turn ended")
             }
             Err(error) => {
-                tracing::warn!(%error, turn = %turn.id, "harness::turn::report failed; sending it again");
+                tracing::warn!(%error, %turn, "harness::turn::report failed; sending it again");
                 let me = self.clone();
                 tokio::spawn(async move { me.report_again(payload).await });
             }
+        }
+    }
+
+    /// Ends `turn`, failed on Claude Code's sign-in, which a new turn
+    /// replaced while it waited to run again (`on_turn`): its row and its
+    /// end, the new turn left as it is.
+    async fn end_replaced(self: &Arc<Self>, id: &str, turn: Turn) {
+        let failure = crate::cli::accounts::Failure::Api {
+            message: crate::cli::accounts::replaced_before_running_again(
+                turn.sign_in_label.as_deref(),
+            ),
+        };
+        let model = self
+            .with(id, |s| s.launch.as_ref().and_then(|l| l.model.clone()))
+            .flatten();
+        self.write(
+            "session::append",
+            json!({
+                "session_id": id,
+                "entry_id": format!("cc_e_{}", turn.id),
+                "custom": failure.row(model.as_deref()),
+                "origin": { "turn_id": turn.id },
+            }),
+        )
+        .await;
+        let reason = failure.reason();
+        let extra =
+            json!({ "reason": reason, "result_error": reason, "failure": failure.report() });
+        self.send_end(end_report(id, &turn, "failed", extra)).await;
+    }
+
+    /// Ends the turn `turn_id`, which runs again after a sign-in error, when
+    /// Claude Code is still at work and is neither cut nor typed into
+    /// (`EnsureError::SignInHeld`).
+    async fn end_held(self: &Arc<Self>, id: &str, turn_id: &str) {
+        let label = self
+            .with(id, |s| {
+                s.turn
+                    .as_ref()
+                    .filter(|t| t.id == turn_id)
+                    .and_then(|t| t.sign_in_label.clone())
+            })
+            .flatten()
+            .unwrap_or_else(|| "of this conversation".to_string());
+        let failure = crate::cli::accounts::Failure::Api {
+            message: crate::cli::accounts::restart_held(&label),
+        };
+        self.end_sign_in(id, turn_id, failure).await;
+    }
+
+    /// Ends the turn `turn_id`, which was to run again after a sign-in
+    /// error and does not, failed on `failure`: only that turn. Stopped
+    /// meanwhile (a Stop while its launch decided, or tmux was asked), it
+    /// ends cancelled, as a Stop does: Claude Code already ended it.
+    async fn end_sign_in(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        failure: crate::cli::accounts::Failure,
+    ) {
+        let stopped = self.with(id, |s| match &s.turn {
+            Some(turn) if turn.id == turn_id && turn.stopping => true,
+            Some(turn) if turn.id == turn_id => {
+                s.failure = Some(failure);
+                false
+            }
+            _ => false,
+        });
+        if stopped == Some(true) {
+            tracing::info!(session = %id, turn = %turn_id, "the turn that was to run again after its sign-in error was stopped meanwhile");
+            self.end_turn_of(id, Some(turn_id), "cancelled", json!({}), false)
+                .await;
+            return;
+        }
+        self.end_turn_of(id, Some(turn_id), "failed", json!({}), false)
+            .await;
+    }
+
+    /// A turn that ended on Claude Code's sign-in error and was not stopped
+    /// (an agent's sub-agent too): its error entry (`isApiErrorMessage`), or
+    /// a start of Claude Code that failed with its sign-in phrasing. When
+    /// tmux, asked anew, says its account holds a sign-in where that sign-in
+    /// lives now (`accounts.rs`), Claude Code restarts there and the same
+    /// turn runs again, as `harness::retry` runs a failed one: no new
+    /// message, Claude Code goes on from its transcript (or types the
+    /// message it never got). A sign-in in another folder moves the
+    /// conversation there first, as any move does, and a restart in the
+    /// same folder has Claude Code read the sign-in anew (a token swapped
+    /// under a running process, a revoked one tmux renewed). Once per turn:
+    /// a second sign-in error ends it, and so does one in a slash command's
+    /// turn. When it does not run again, its failure says where to sign the
+    /// account in; stopped meanwhile, it ends cancelled.
+    async fn run_again_after_sign_in(
+        self: &Arc<Self>,
+        id: &str,
+        expected: Option<&str>,
+        status: &str,
+        extra: &Value,
+    ) -> Recovery {
+        use crate::cli::accounts::{Failure, SignInEnd, says_claude_codes_sign_in, sign_in_error};
+        let start_failed = status == "failed"
+            && extra["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with(START_FAILED) && says_claude_codes_sign_in(r));
+        let claimed = self
+            .with(id, |s| {
+                let failed = match &s.failure {
+                    Some(Failure::Api { message }) => sign_in_error(message).is_some(),
+                    None => start_failed,
+                    Some(_) => false,
+                };
+                let turn = s
+                    .turn
+                    .as_mut()
+                    .filter(|t| failed && expected.is_none_or(|e| e == t.id))?;
+                // Being stopped: it ends cancelled, whatever Claude Code said.
+                if turn.stopping {
+                    return Some(Err(turn.id.clone()));
+                }
+                // A slash command's turn is not one `continue` runs again.
+                if turn.slash || turn.sign_in_retried {
+                    return None;
+                }
+                // Claimed before tmux is asked: another end of this turn
+                // meanwhile ends it as it is, and a new turn reports it.
+                turn.sign_in_retried = true;
+                turn.recovering = true;
+                Some(Ok(turn.id.clone()))
+            })
+            .flatten();
+        let turn_id = match claimed {
+            None => return Recovery::NotMine,
+            Some(Err(turn_id)) => {
+                return Recovery::End {
+                    turn_id,
+                    cancelled: true,
+                };
+            }
+            Some(Ok(turn_id)) => turn_id,
+        };
+        let end = self.sign_in_end(id, false).await;
+        // What the end found, written in the same look at the session that
+        // finds the turn still this one and not being stopped: a turn that
+        // replaced it meanwhile (the new turn reported it) is left as it is.
+        // A failure the proxy saw meanwhile (a limit, an account without a
+        // token) won over Claude Code's error: the turn ends on it.
+        let ends = match &end {
+            SignInEnd::RunAgain { .. } => None,
+            other => Some(other.clone().into_failure()),
+        };
+        let commit = self
+            .with(id, |s| {
+                let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) else {
+                    return Commit::Gone;
+                };
+                if turn.stopping {
+                    return Commit::Stopped;
+                }
+                let won = matches!(
+                    s.failure,
+                    Some(Failure::Limit { .. } | Failure::Account { .. })
+                );
+                if won || ends.is_some() {
+                    if !won && let Some(failure) = ends {
+                        s.failure = Some(failure);
+                    }
+                    turn.recovering = false;
+                    return Commit::End;
+                }
+                // What it types next is this turn's own prompt again.
+                turn.prompt_seen = false;
+                turn.idle_since = None;
+                turn.held = false;
+                turn.started_at = now_ms();
+                turn.untyped = s.unsent.is_some();
+                if let SignInEnd::RunAgain { label, .. } = &end {
+                    turn.sign_in_label = Some(label.clone());
+                }
+                let want = turn.want.clone().unwrap_or_else(|| Want {
+                    skip_permissions: s.launch.as_ref().and_then(|l| l.skip_permissions),
+                    ..Want::default()
+                });
+                let entry = turn.entry.clone().filter(|_| s.unsent.is_some());
+                s.failure = None;
+                Commit::Again {
+                    message: s.unsent.clone().unwrap_or_else(retry_message),
+                    entry,
+                    want,
+                }
+            })
+            .unwrap_or(Commit::Gone);
+        let (message, entry, want) = match commit {
+            Commit::Gone => return Recovery::Gone,
+            Commit::Stopped => {
+                tracing::info!(session = %id, turn = %turn_id, "the turn that failed on Claude Code's sign-in was stopped meanwhile");
+                return Recovery::End {
+                    turn_id,
+                    cancelled: true,
+                };
+            }
+            Commit::End => {
+                tracing::info!(session = %id, turn = %turn_id, "the turn failed on Claude Code's sign-in, and does not run again (its account has no sign-in to run on, or another failure won)");
+                return Recovery::End {
+                    turn_id,
+                    cancelled: false,
+                };
+            }
+            Commit::Again {
+                message,
+                entry,
+                want,
+            } => (message, entry, want),
+        };
+        let SignInEnd::RunAgain { label, moved } = end else {
+            unreachable!("only a run again commits a run again");
+        };
+        tracing::info!(
+            session = %id, turn = %turn_id, account = %label, moved,
+            "the turn failed on Claude Code's sign-in and its account is signed in: Claude Code restarts where the sign-in lives now, and the turn runs again"
+        );
+        let again = RunAgain {
+            id: id.to_string(),
+            turn_id,
+            message,
+            entry,
+            want,
+            label,
+        };
+        tokio::spawn(self.clone().run_again(again));
+        Recovery::Running
+    }
+
+    /// Runs the turn `turn_id` again after a sign-in error, on a Claude Code
+    /// that restarts (`EnsureError::SignInHeld`: never typed into the
+    /// process that refused the sign-in). Waits for Claude Code's daemon to
+    /// list the session idle (it just ended the failed turn), for at most
+    /// [`SIGN_IN_IDLE_MS`]; one that only waits on a dialog or a prompt (the
+    /// sign-in's, most likely) restarts all the same. The launch, which
+    /// decides (`Worker::ensure_claude_for`), looks again within what is
+    /// left of that wait. Still at work past it (a turn of its own, a
+    /// sub-agent), it is never cut: the turn fails, to be retried. Stopped
+    /// or replaced meanwhile, it does not run again (the Stop ends it
+    /// cancelled; a new turn reported it). (Boxed: the turn it runs may end
+    /// here again.)
+    fn run_again(self: Arc<Self>, again: RunAgain) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let RunAgain {
+                id,
+                turn_id,
+                message,
+                entry,
+                want,
+                label,
+            } = again;
+            let until = now_ms() + SIGN_IN_IDLE_MS;
+            let idle = match self.restart_way(&id, &turn_id, until).await {
+                Some(idle) if self.turn_runs(&id, &turn_id) => idle,
+                _ => {
+                    // Stopped meanwhile: Claude Code already ended the turn,
+                    // so no end of its own comes. Replaced: reported.
+                    tracing::info!(session = %id, turn = %turn_id, "the turn stopped before it ran again");
+                    if self.turn_is(&id, &turn_id) {
+                        self.end_turn_of(&id, Some(&turn_id), "cancelled", json!({}), false)
+                            .await;
+                    }
+                    return;
+                }
+            };
+            if !idle {
+                tracing::info!(session = %id, turn = %turn_id, "Claude Code is still at work: the turn that failed on its sign-in does not run again on it");
+                self.end_held(&id, &turn_id).await;
+                return;
+            }
+            let restart = SignInRestart {
+                turn_id: turn_id.clone(),
+                label,
+                until,
+            };
+            self.run_turn(&id, &turn_id, &message, entry, want, Some(restart))
+                .await;
+        })
+    }
+
+    /// Whether the turn `turn_id` may run again after a sign-in error: `None`
+    /// when it stopped or was replaced meanwhile; `Some(false)` when Claude
+    /// Code is still at work at `until` (ms), or its daemon could not say by
+    /// then (each listing is bounded by what is left of the wait); else
+    /// `Some(true)`: idle, gone, or only waiting on a dialog or a prompt.
+    async fn restart_way(&self, id: &str, turn_id: &str, until: u64) -> Option<bool> {
+        let Some(bg_id) = self.with(id, |s| s.bg.clone()).flatten() else {
+            return Some(true);
+        };
+        let config = self.claude_config(id);
+        let left = || Duration::from_millis(until.saturating_sub(now_ms()));
+        loop {
+            if !self.turn_runs(id, turn_id) {
+                return None;
+            }
+            if left().is_zero() {
+                return Some(false);
+            }
+            let working = self.running_subagents(id) > 0;
+            match bg::find_strict_within(&config, &bg_id, left()).await {
+                Ok(None) if !working => return Some(true),
+                Ok(Some(row)) if !working && !row.busy() => return Some(true),
+                Ok(Some(row)) if !working && row.only_waits() => {
+                    tracing::info!(session = %id, turn = %turn_id, waiting_for = ?row.waiting_for, status = ?row.status, "Claude Code only waits on a dialog or a prompt after its sign-in error: it restarts");
+                    return Some(true);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(session = %id, turn = %turn_id, %error, "Claude Code's daemon could not say whether the session is idle");
+                }
+            }
+            if left().is_zero() {
+                return Some(false);
+            }
+            tokio::time::sleep(left().min(Duration::from_millis(300))).await;
         }
     }
 
@@ -995,6 +1772,9 @@ impl Worker {
         if !self.needs_wake(id) {
             return;
         }
+        // What woke it may quote Claude Code's sign-in words (a background
+        // task's end): they reach no one (`accounts.rs`).
+        let reason = &*crate::cli::accounts::without_sign_in_words(reason);
         let key = format!("{WAKE_PREFIX}{}", uuid::Uuid::new_v4());
         self.with(id, |s| {
             s.waking = true;
@@ -1329,6 +2109,8 @@ impl Worker {
     /// (Claude Code keeps the transcript); a sub-agent's conversation only
     /// stops getting writes.
     pub async fn forget(self: &Arc<Self>, id: &str) {
+        // For the guard on `claude rm`, before the conversation goes.
+        let transcript = self.transcript_for_rm(id);
         let removed = {
             let mut w = self.world();
             let Some(mut s) = w.sessions.remove(id) else {
@@ -1357,7 +2139,11 @@ impl Worker {
                         }));
                     }
                 }
-                Some((s.bg.clone(), self.config.on(s.config_dir.as_deref())))
+                Some((
+                    s.bg.clone(),
+                    self.config.on(s.config_dir.as_deref()),
+                    s.cwd.clone(),
+                ))
             }
         };
         self.save_state();
@@ -1365,11 +2151,29 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some((bg_id, config)) => {
+            Some((bg_id, config, cwd)) => {
                 self.set_pane(id, None);
                 if let Some(b) = bg_id {
                     let _ = bg::stop(&config, &b).await;
-                    let _ = bg::rm(&config, &b).await;
+                    // Its worktree, if it entered one, stays (`bg::rm_safely`).
+                    let forgot = match &transcript {
+                        Ok(transcript) => {
+                            bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
+                        }
+                        Err(why) => Ok(bg::Forgot::Kept(why.clone())),
+                    };
+                    match forgot {
+                        Ok(bg::Forgot::Kept(why)) => {
+                            tracing::warn!(session = %id, bg = %b, %why, "the deleted conversation's background session is left in the daemon's list (remove it by hand with claude rm)");
+                        }
+                        Ok(bg::Forgot::NotListed) => {
+                            tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
+                        }
+                        Ok(bg::Forgot::Removed) => {}
+                        Err(error) => {
+                            tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
+                        }
+                    }
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }
@@ -1445,19 +2249,71 @@ impl Worker {
     /// a prompt that never reached the transcript; a dialog's Enter would
     /// choose in it (the account question's first option is "Exit Claude
     /// Code"). The account question of a
-    /// session moved to its account's folder is answered (`owner.rs`); any
-    /// other dialog that stays fails the turn, saying what it asks.
-    async fn wait_ready(self: &Arc<Self>, id: &str, pane: &Pane) -> Result<(), EnsureError> {
+    /// session moved to its account's folder is answered (`owner.rs`), and
+    /// so is Claude Code's Bypass Permissions warning when the person asked
+    /// for no prompts (`expect.asked`, `skip.rs`), at most
+    /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
+    /// fails the turn, saying what it asks.
+    async fn wait_ready(
+        self: &Arc<Self>,
+        id: &str,
+        pane: &Pane,
+        expect: crate::cli::skip::Expect,
+    ) -> Result<(), EnsureError> {
         // Meanwhile a dialog that stays gets its terminal card (`permit.rs`).
         let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
+        let mut accepted = 0;
         loop {
             if !pane.alive() {
+                // What Claude Code said as it left: its refusal of the flag
+                // (as root, say) is the turn's reason, when the turn wanted
+                // the flag.
+                let last = crate::cli::skip::last_lines(&pane.screen());
+                if expect.flag && crate::cli::skip::refused_text(&last) {
+                    return Err(crate::cli::skip::refusal_error(
+                        &last,
+                        expect.asked,
+                        &self.config.claude_args,
+                        self.claude_config(id).config_dir_env.as_deref(),
+                    ));
+                }
                 return Err(EnsureError::Failed(
                     "the background session ended before it showed its prompt".into(),
                 ));
             }
             let screen = pane.screen();
+            if expect.asked && crate::cli::skip::bypass_warning(&screen).is_some() {
+                if accepted >= crate::cli::skip::ACCEPTS {
+                    let attach =
+                        attach_command(self.claude_config(id).config_dir_env.as_deref(), &pane.id);
+                    return Err(EnsureError::Refused(format!(
+                        "Claude Code kept showing its Bypass Permissions warning after \"Yes, I accept\" was chosen {accepted} times in its terminal. Accept it there ({attach}), then send the message again."
+                    )));
+                }
+                accepted += 1;
+                tracing::info!(session = %id, accepted, "Claude Code shows its Bypass Permissions warning; accepting it, as the person asked for no permission prompts");
+                if let Err(error) = crate::cli::owner::choose(
+                    pane,
+                    "Yes, I accept",
+                    |o| o.starts_with("Yes, I accept"),
+                    crate::cli::owner::DOWN,
+                    |s| crate::cli::skip::bypass_warning(s).is_some(),
+                )
+                .await
+                {
+                    return Err(EnsureError::Refused(format!(
+                        "Claude Code's Bypass Permissions warning could not be accepted in its terminal ({error})."
+                    )));
+                }
+                let drawn = now_ms() + crate::cli::owner::DRAW_MS;
+                while now_ms() < drawn && crate::cli::skip::bypass_warning(&pane.screen()).is_some()
+                {
+                    sleep_ms(100).await;
+                }
+                until = until.max(now_ms() + READY_TIMEOUT_MS);
+                continue;
+            }
             if pane::account_question(&screen).is_some() {
                 match self.settle_account_question(id, pane).await {
                     Ok(true) => {
@@ -1493,6 +2349,81 @@ impl Worker {
             sleep_ms(300).await;
         }
     }
+}
+
+/// Whether a turn's end quotes Claude Code's own sign-in phrasing in its
+/// reason (`accounts::says_claude_codes_sign_in`).
+fn quotes_sign_in(extra: &Value) -> bool {
+    ["reason", "result_error"].iter().any(|key| {
+        extra[*key]
+            .as_str()
+            .is_some_and(crate::cli::accounts::says_claude_codes_sign_in)
+    })
+}
+
+/// A turn that runs again after a sign-in error (`Worker::run_again`):
+/// what it types (the message Claude Code never got, or `continue`), and
+/// the account whose sign-in it runs on.
+struct RunAgain {
+    id: String,
+    turn_id: String,
+    message: Value,
+    entry: Option<String>,
+    want: Want,
+    label: String,
+}
+
+/// What the end of a turn that failed on Claude Code's sign-in writes,
+/// once tmux answered (`Worker::run_again_after_sign_in`).
+enum Commit {
+    /// A new turn replaced it: nothing written.
+    Gone,
+    /// It is being stopped: it ends cancelled.
+    Stopped,
+    /// It ends on its failure, written.
+    End,
+    /// It runs again: its prompt reset, typing this.
+    Again {
+        message: Value,
+        entry: Option<String>,
+        want: Want,
+    },
+}
+
+/// What the end of a turn found about Claude Code's sign-in
+/// (`Worker::run_again_after_sign_in`).
+enum Recovery {
+    /// No sign-in error the turn runs again for: it ends as it is.
+    NotMine,
+    /// The turn runs again: nothing ends now.
+    Running,
+    /// A new turn replaced it meanwhile, and reported it: nothing ends.
+    Gone,
+    /// The turn `turn_id` ends: failed, with words that say where to sign
+    /// the account in (its failure), or cancelled, stopped meanwhile.
+    End { turn_id: String, cancelled: bool },
+}
+
+/// How long a turn that runs again after a sign-in error waits for Claude
+/// Code's daemon to list the session idle before it restarts it.
+const SIGN_IN_IDLE_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
+
+/// The least one listing of a launch's look at Claude Code may take after a
+/// sign-in error's wait ([`SignInRestart::look_limit`]).
+const SIGN_IN_LOOK_MS: u64 = if cfg!(test) { 500 } else { 3_000 };
+
+/// The notice a turn leaves when the restart it wants (another model,
+/// effort, account folder or skip setting) waits for Claude Code to be idle.
+pub const RESTART_HELD: &str =
+    "Claude Code is still working in the background; the new settings apply when it finishes.";
+
+/// The end of a turn Claude Code cannot run without permission prompts for
+/// (`skip.rs`): failed, with the code the Chat reads.
+fn skip_refused(reason: &str) -> Value {
+    json!({
+        "reason": reason,
+        "failure": { "code": crate::cli::skip::REFUSED_CODE, "retryable": false },
+    })
 }
 
 /// A dialog's text on one line, for a turn's failure.

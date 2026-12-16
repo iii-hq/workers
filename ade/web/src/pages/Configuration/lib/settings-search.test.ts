@@ -227,3 +227,34 @@ describe('the Auto-compact row', () => {
     ).not.toContain('Auto-compact')
   })
 })
+
+// claude-code-skip-permissions §5: Settings › Chat › Skip permission prompts
+// is searchable where the row renders (D8).
+describe('the Skip permission prompts row', () => {
+  const generalWith = (skipPermissions: boolean) =>
+    buildSettingsSearchIndex([
+      {
+        id: 'general',
+        name: 'General',
+        aliases: [],
+        description: 'ADE appearance.',
+        fields: generalSearchFields(true, { skipPermissions }),
+      },
+    ])
+  const labels = (skipPermissions: boolean, query: string) =>
+    searchSettings(generalWith(skipPermissions), query).flatMap((r) =>
+      r.fields.map((hit) => hit.field.label),
+    )
+
+  it('is found by its name and the flag when it renders', () => {
+    expect(labels(true, 'skip permission')).toContain('Skip permission prompts')
+    expect(labels(true, 'dangerously')).toContain('Skip permission prompts')
+    expect(labels(true, 'bypass')).toContain('Skip permission prompts')
+  })
+
+  it('is absent without it', () => {
+    expect(labels(false, 'dangerously')).not.toContain(
+      'Skip permission prompts',
+    )
+  })
+})

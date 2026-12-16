@@ -417,7 +417,16 @@ Nine more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
 (from `selectors`), `content`+`format` (`markdown`/`text`) and `html` — so the
-parse layer above is reachable inline, without a second call.
+parse layer above is reachable inline, without a second call. When the
+`Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
+read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
+In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
+PowerPoint, OpenDocument, EPUB or RTF response into markdown by sending its
+bytes to `document::to-markdown`. That needs the document worker
+(`iii call compose::add worker=document`); without it the call fails and says
+so. A converted document is cut at 64 KiB (less per URL in bulk), and
+`browser::fetch` cannot read the rest. A scanned PDF comes back nearly empty;
+`browser::fetch` cannot OCR it.
 
 Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 
@@ -456,9 +465,25 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 
 `crawl` walks links breadth-first from `start_urls`, extracting per page. It
 stays on the seed domain by default (`www.` folded), strips URL fragments when
-deduping, and stops at `max_pages` (20) or `max_depth` (2). The RPC response carries
-`stats` and only a ≤10-item sample; `crawl: { id, items_function,
-function_id, retained, dropped_events }` says where the rest is:
+deduping, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
+seed and of `allowed_domains` entries are followed too unless
+`include_subdomains: false`; `same_domain: false` follows links to any host.
+`include_paths` and `exclude_paths` are regexes searched in each link's
+percent-encoded path (no query); exclude wins, and start URLs and redirect
+targets are not filtered. `include_paths: ["^/docs(/|$)"]` keeps a crawl under
+`/docs`. It reads each origin's `robots.txt` once (at most 50 origins per
+crawl) and obeys its `User-agent: *` rules: a disallowed URL is not fetched,
+does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
+The read follows redirects, and the last answer applies to the origin the crawl
+asked: 4xx imposes no rules, while 5xx, a failed DNS lookup or no answer skips
+the whole origin, with a `warnings` entry. A URL whose path and query pass
+8 KiB is skipped when its origin has a `Disallow` rule. Only the URL the crawl
+queued is checked: a page that redirects to a disallowed URL is still fetched.
+`Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
+per round, with a `warnings` entry. `ignore_robots: true` turns this off.
+The RPC response carries `stats`
+and only a ≤10-item sample; `crawl: { id, items_function, function_id,
+retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,
@@ -493,7 +518,9 @@ server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
 enabled only for trusted calls. All nine functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
-functions.
+functions. The crawl's `robots.txt` request always uses the checked HTTP
+engine, in compat mode too, and never a proxy. A host the policy refuses gets
+no robots rules, and its pages are fetched as before.
 
 The guarantee differs by tier, and the difference is worth knowing:
 
@@ -519,6 +546,9 @@ surface replaced. Every call is `browser::<leaf>`: the wrapper's
 `scrapling::screenshot` is `browser::screenshot-url` here, while
 `browser::screenshot` is the interactive session screenshot. The
 `stream_name` crawl input is accepted for compatibility but ignored.
+`ignore_robots` and `robots_skipped` are additions: unlike the Python
+wrapper, the crawl obeys `robots.txt` in both modes unless
+`ignore_robots: true`.
 
 `security_mode: safe` is the default. It keeps SSRF checks and resource
 ceilings, refuses network options the safe engine cannot enforce, rejects
@@ -586,6 +616,9 @@ browser:
   screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
   frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
   live_view_quality: 70     # JPEG quality 1-100 of live-view frames
+  live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
+  live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
+  live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
   allowed_schemes: [http, https, file]  # `file` lets a local document be rendered; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
   default_origin_policy:    # omitted fields default to allow
@@ -824,10 +857,106 @@ Every tab opens on `about:blank` before its first page; `browser::history`
 never steps back (or forward) onto it, so Back from a tab's first page
 answers `moved: false` at once.
 
+## Video live view (WebRTC, experimental)
+
+`live_view: webrtc` streams the live view as video instead of JPEG frames.
+Chromium does every expensive step itself: a small extension the worker
+loads into its own Chromium (`live-view/`, loaded over CDP
+`Extensions.loadUnpacked`, nothing installed in a profile of yours) captures
+the tab with `chrome.tabCapture` straight from the compositor, encodes it
+with Chromium's WebRTC stack (H.264 in hardware where the OS has it,
+VideoToolbox on macOS; VP8 otherwise) and sends it peer-to-peer to the
+viewer's `<video>`. Clicks, keys, wheel and hover come back on two data
+channels of the same connection (an ordered one for presses and keys, a
+lossy one for hover) and reach the page as real `Input.*` events through
+`chrome.debugger`, so `:hover`, keydown handlers, drags, ⌘/Ctrl shortcuts,
+copy and paste behave as in a local browser. The worker's iii functions
+only carry the handshake:
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::stream::start` | `{ session_id, viewer_id, scale?, lease_ms?, screen_width?, screen_height? }` | `{ stream_id, sdp, width, height, frame_width, frame_height, input, ice_servers }` (the offer) |
+| `browser::stream::answer` | `{ session_id, viewer_id, sdp }` | `{ ok }` |
+| `browser::stream::renew` | `{ session_id, viewer_id, scale?, lease_ms? }` | `{ alive }` |
+| `browser::stream::stop` | `{ session_id, viewer_id }` | `{ ok }` (idempotent) |
+
+A stream holds a lease like a named screencast viewer (renew inside
+`lease_ms`; a lapsed one is closed by the same reaper), counts as watching
+the tab (it does not sleep), and follows `browser::resize` and the viewer's
+`scale` (up to `frame_density`) without reconnecting. Several viewers of one
+tab share one capture. A dropped connection reconnects on its own and keeps
+the last frame on screen until the new one plays. The console falls back to
+the screencast whenever a stream cannot start: incognito tabs (Chromium
+cannot capture another browser context), attached browsers, the Lightpanda
+and Obscura engines, a browser without WebRTC, or
+`localStorage['iii.browser.live-view'] = 'screencast'` in the console.
+
+On one machine no ICE server is needed. For a viewer on another network,
+list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
+coturn); media never passes through the iii engine either way.
+
+Measured on one M-series Mac (2880x1552 frames at density 2, 1440x776 CSS
+viewport, the same scripted page and workloads for both, p50 / p95 over
+three interleaved rounds):
+
+| | Screencast | WebRTC video |
+|---|---|---|
+| Frames shown, idle page with a running clock (fps) | 6 | 58 |
+| Frames shown while scrolling (fps) | 28 | 58 (60 decoded) |
+| Page to screen, idle (ms) | 104 / 201 | 46 / 47 |
+| Page to screen, scrolling (ms) | 103 / 133 | 51 / 55 |
+| Click to screen (ms) | 353 / 385 | 60 / 112 |
+| Key to screen (ms) | 115 / 193 | 56 / 73 |
+| Bandwidth idle / scrolling (Mbps) | 16 / 80 | 2.4 / 9.4 |
+| CPU while scrolling: worker + engine (% of a core) | 18 | 0 |
+| CPU while scrolling: Chromium / viewer | 135 / 120 | 64 / 76 |
+| Resize until the picture matches (ms) | 334 | 383 (the page reflows live while dragging, below) |
+
+The screencast's clicks wait out the console's double-click window; on the
+video path a click is a real press, delivered within about 10 ms. Three
+things keep the video path close to a local window:
+
+- **No playout buffer.** The host's Chromium runs with
+  `WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/`, so every frame carries
+  a zero playout delay and the viewer shows it the moment it decodes. Without
+  it the viewer's jitter buffer held each frame 30-40 ms. Set
+  `III_BROWSER_FIELD_TRIALS` on the worker to override the trials (empty for
+  none) when measuring.
+- **Wheel and hover at the frame rate.** Chromium acks a synthetic wheel or
+  move about two frames after sending it, so up to three of each are kept in
+  flight; awaiting each one let the page scroll at 29 Hz in double steps.
+- **No lock-in after a long scroll.** Once a region has repainted steadily
+  for about a second (a held scroll), Chromium's tab capture keeps only
+  frames that repaint that region, and for 250 ms after it stops drops every
+  other one, so the click after a scroll showed about 270 ms late. Input in
+  that window is followed by a few frames of an invisible full-viewport
+  DevTools overlay highlight, which the capture keeps (about 90 ms now).
+- **Live resize.** Each change of the encoded size costs a new encoder
+  session, a keyframe and a decoder reset (about 150 ms of frozen picture),
+  so while a pane is dragged the host streams a fixed-size picture instead:
+  every captured frame drawn at the page's own size into the top left of a
+  canvas (at most 2.4 MP), the rest filled with the page's edge colour, and
+  the viewer shows it at one CSS pixel per page pixel, clipping or revealing
+  an edge the way a window does. The page reflows at the frame rate (58 fps,
+  36 ms glass to glass on the bench page); 500 ms after the last step the
+  stream goes back to the sharp, exactly sized track. The capture is opened
+  with a floor of another shape, so Chromium sends frames in the tab's own
+  shape and the host can tell which requested size each one shows.
+- **A ceiling sized to the screen.** A tab capture's maximum size is fixed
+  for its life and Chromium allocates its buffers at that size, so the
+  viewer sends its screen size (`screen_width`, `screen_height`) and the
+  capture is opened for that: a pane can grow to full screen without a new
+  capture, and an 8K ceiling (4x the CPU, a third of the frame rate) is
+  never paid for. Growing past it opens a new capture on the tab's queue.
+
+No frames cross the iii bus, so the worker and the engine do nothing while
+a person watches; Chromium encodes in hardware and stops paying for JPEG
+compression and base64.
+
 ## Element picking
 
 `browser::pick::start` puts the page in DevTools inspect mode (native hover
 highlight); the human's click resolves to tag, attributes, outer HTML, text,
 bounds, and recent console errors, emitted as a call of `browser::on-picked`. The pick,
-hint, screencast, and frame functions are internal: console-UI plumbing, not
+hint, screencast, stream, and frame functions are internal: console-UI plumbing, not
 agent surface, and they stay out of agent tool lists.

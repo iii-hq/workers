@@ -28,6 +28,26 @@ pub struct Launch {
     /// daemon does not know it: it starts there with every flag again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<PathBuf>,
+    /// Whether it was started with `--dangerously-skip-permissions`
+    /// (`skip.rs`), from the turn or from `harness.claude_args`. None: it
+    /// started before the setting, with the flags `harness.claude_args` gave
+    /// it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_permissions: Option<bool>,
+    /// For one started before the setting (`skip_permissions` None):
+    /// whether its transcript said it runs in `bypassPermissions` (the last
+    /// mode it names, `skip::last_permission_mode`) when the worker read it,
+    /// once. None: not read yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_seen: Option<bool>,
+    /// A conversation rule that set a permission mode (accept edits) was
+    /// removed, and the session stopped to drop it. Claude Code would
+    /// resume it in the mode it last ran in (its daemon's saved flags, else
+    /// its transcript), so the next start has the daemon forget it and
+    /// passes the mode the remaining rules give (`rules.rs`
+    /// `restart_mode`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_reset: bool,
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -35,6 +55,9 @@ pub struct Launch {
 pub struct Want {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
+    /// that does not resolve the setting.
+    pub skip_permissions: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +82,20 @@ pub struct Turn {
     /// ([`Steer`]) was on its way: Claude Code runs it next, and this turn
     /// goes on until that ends.
     pub held: bool,
+    /// What the turn wants `claude` to run with, for a turn that types its
+    /// message: a run again after a sign-in error starts it the same way.
+    pub want: Option<Want>,
+    /// The transcript entry of the person's message the turn types, for a
+    /// run again that types it (it never reached Claude Code).
+    pub entry: Option<String>,
+    /// The turn already ran again after a Claude Code sign-in error
+    /// (`accounts.rs`): it does once, and a second one ends it.
+    pub sign_in_retried: bool,
+    /// From the end that found the sign-in error until the turn's message
+    /// is typed again: a new turn that replaces it meanwhile reports it.
+    pub recovering: bool,
+    /// The account whose sign-in the turn runs again on, for its words.
+    pub sign_in_label: Option<String>,
 }
 
 impl Turn {
@@ -74,6 +111,11 @@ impl Turn {
             stopping: false,
             untyped: false,
             held: false,
+            want: None,
+            entry: None,
+            sign_in_retried: false,
+            recovering: false,
+            sign_in_label: None,
         }
     }
 }
@@ -326,6 +368,9 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
+    /// A restart the turns want waits for Claude Code to be idle, and the
+    /// Chat was told so (once, until it happens).
+    pub restart_held_told: bool,
 }
 
 impl Sess {
@@ -389,6 +434,7 @@ impl Sess {
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
+            restart_held_told: false,
             term_card: None,
             term_missed: 0,
             dialog_since: None,

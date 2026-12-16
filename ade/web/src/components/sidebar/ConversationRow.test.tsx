@@ -308,9 +308,11 @@ describe('ConversationRow row actions', () => {
       parent.indexOf('class="iii-ui-tree-item__meta"'),
     )
 
+    expect(parent).not.toContain('data-caret-placeholder')
+
     // A leaf keeps the caret's column empty only when the list has carets.
     expect(row({ caretColumn: true })).toContain(
-      '<span aria-hidden="true" class="iii-ui-tree-item__caret" data-slot=""></span>',
+      '<span aria-hidden="true" class="iii-ui-tree-item__caret" data-caret-placeholder=""></span>',
     )
     expect(row({})).not.toContain('iii-ui-tree-item__caret')
   })

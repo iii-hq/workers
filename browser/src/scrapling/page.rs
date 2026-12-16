@@ -26,6 +26,10 @@ pub struct PageData {
     pub encoding: Option<String>,
     /// Outer HTML of the fetched document.
     pub html: String,
+    /// Undecoded body, kept by the safe HTTP tier only when it starts with a signature `documents::binary_signature` knows (PDF, ZIP, OLE, RTF, gzip).
+    pub raw: Option<Vec<u8>>,
+    /// Markdown from `document::to-markdown`; when set, `serialize_page` uses it as `content`.
+    pub document_markdown: Option<String>,
     pub captured_xhr: Vec<Value>,
 }
 
@@ -155,11 +159,12 @@ pub fn serialize_page(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
         let css_selector = payload.get("css_selector").and_then(Value::as_str);
+        let content = match &page.document_markdown {
+            Some(text) => text.clone(),
+            None => markdown::render(doc, fmt, css_selector, main_content_only)?,
+        };
         out.insert("format".into(), json!(fmt));
-        out.insert(
-            "content".into(),
-            json!(markdown::render(doc, fmt, css_selector, main_content_only)?),
-        );
+        out.insert("content".into(), json!(content));
     }
     if include_html {
         let doc = doc.expect("parsed when HTML is included");
@@ -271,6 +276,8 @@ mod tests {
             cookies: [("sid".to_string(), json!("abc"))].into_iter().collect(),
             encoding: Some("utf-8".into()),
             html: "<html><head></head><body><h1>Hi</h1><a href=\"/x\">go</a></body></html>".into(),
+            raw: None,
+            document_markdown: None,
             captured_xhr: vec![],
         }
     }
@@ -421,6 +428,43 @@ mod tests {
 
             assert!(used <= budget, "budget {budget} used {used} bytes: {out}");
         }
+    }
+
+    #[test]
+    fn document_markdown_is_the_content_for_both_formats_and_obeys_the_budget() {
+        let doc = PageData {
+            html: String::new(),
+            document_markdown: Some("# Report\n\nhello".into()),
+            ..page()
+        };
+        for fmt in ["markdown", "text"] {
+            let payload = json!({"format": fmt, "css_selector": "h1", "main_content_only": true});
+            let out = serialize_page(&doc, &payload, false, Some(SAFE_BODY_BUDGET)).unwrap();
+            assert_eq!(
+                (out["format"].as_str(), out["content"].as_str()),
+                (Some(fmt), Some("# Report\n\nhello"))
+            );
+        }
+        assert!(
+            serialize_page(&doc, &json!({}), false, Some(SAFE_BODY_BUDGET))
+                .unwrap()
+                .get("content")
+                .is_none()
+        );
+        let long = PageData {
+            document_markdown: Some("a".repeat(SAFE_BODY_BUDGET + 1)),
+            ..doc
+        };
+        let out = serialize_page(
+            &long,
+            &json!({"format": "text"}),
+            false,
+            Some(SAFE_BODY_BUDGET),
+        )
+        .unwrap();
+        let content = out["content"].as_str().unwrap();
+        assert!(content.ends_with(TRUNCATION_MARKER));
+        assert_eq!(content.len(), SAFE_BODY_BUDGET);
     }
 
     #[test]

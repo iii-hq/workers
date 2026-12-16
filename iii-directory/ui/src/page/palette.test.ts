@@ -88,7 +88,10 @@ it('opens each section by the word people look for', () => {
     'Open Kits',
     'New agent',
     'New skill',
+    'Install kit',
   ])
+  commands[5].run()
+  expect(open).toHaveBeenLastCalledWith({pageId: 'directory', context: {collection: 'kits', action: 'install'}})
   // Nobody types "directory", but the old name still finds it.
   for (const command of commands.slice(0, 3)) {
     expect(command.keywords).toContain('directory')

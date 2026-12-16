@@ -24,6 +24,7 @@ use crate::host::{Host, state_get, state_set};
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
+use crate::sign_in::{SignInTimings, SignIns};
 
 /// How long an apply waits for the built-ins' detection, which stats files
 /// and can hang on a stale network mount.
@@ -31,6 +32,8 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
+
+pub(crate) const STOPPING: &str = "acp-client is stopping.";
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentRow {
@@ -50,6 +53,10 @@ pub struct AgentRow {
     pub live_sessions: usize,
     /// Made from a row of the table of known agent CLIs, not written by the person.
     pub builtin: bool,
+    /// Signed out, and its last `initialize` listed a method the app can run.
+    pub can_sign_in: bool,
+    /// Ready, and the agent can sign out over ACP.
+    pub can_sign_out: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -80,6 +87,7 @@ pub struct ManagerOptions {
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
+    pub sign_in: SignInTimings,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -157,6 +165,7 @@ pub struct Manager {
     rechecks: Mutex<Option<JoinHandle<()>>>,
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
+    pub(crate) sign_ins: SignIns,
 }
 
 impl Manager {
@@ -181,6 +190,7 @@ impl Manager {
             rechecking: tokio::sync::Mutex::new(()),
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
+            sign_ins: SignIns::default(),
         })
     }
 
@@ -311,6 +321,12 @@ impl Manager {
             let shell = self.claim_shell_read(&mut inner);
             (fresh, gone, shell)
         };
+        for (key, _) in &gone {
+            self.end_sign_ins(key, None);
+        }
+        for entry in &fresh {
+            self.end_sign_ins(&entry.key, Some(&entry.fingerprint()));
+        }
         // In the background: a login shell runs the person's startup files.
         if let Some(shell) = shell {
             let manager = self.clone();
@@ -483,7 +499,7 @@ impl Manager {
     }
 
     /// The lock that keeps the probes of `key` one at a time.
-    fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
         probes.entry(key.to_string()).or_default().clone()
     }
@@ -660,7 +676,7 @@ impl Manager {
         format!("No agent `{key}` is configured, or it is disabled.")
     }
 
-    fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
+    pub(crate) fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
         let inner = self.lock();
         let entry = inner.settings.agents.get(key).filter(|e| !e.disabled);
         let entry = entry.cloned().ok_or_else(|| Self::unknown(key))?;
@@ -700,7 +716,18 @@ impl Manager {
     /// Probes the agent now, after any probe already running for it.
     pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
         self.snapshot(key)?;
-        self.run_probe(key, true).await;
+        let one = self.probe_lock(key);
+        let _one = one.lock().await;
+        self.probe_row(key).await
+    }
+
+    /// The probe of `key` and its row after it; the caller holds its probe lock.
+    pub(crate) async fn probe_row(&self, key: &str) -> Result<AgentRow, String> {
+        self.probe_held(key, true).await;
+        // The probe did not run: the row would be from before.
+        if self.is_closing() {
+            return Err(STOPPING.into());
+        }
         let (entry, cache) = self.snapshot(key)?;
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
@@ -715,16 +742,28 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry. For a live
-    /// session's partial update: a probe running meanwhile still stores its result.
-    pub async fn update_cache(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
-        self.write_cache(key, false, f).await;
+    /// stores it. Does nothing for a key with no enabled entry. `since`: the
+    /// sign-in count the sending process started under; a process from before
+    /// a sign-in or sign-out writes nothing. For a live session's partial
+    /// update: a probe running meanwhile still stores its result.
+    pub async fn update_cache(
+        &self,
+        key: &str,
+        since: u64,
+        f: impl FnOnce(&mut AgentCache) + Send,
+    ) {
+        self.write_cache(key, since, false, f).await;
     }
 
     /// `update_cache` with what a turn's `initialize` or `session/new` found:
     /// newer than any probe already running, which then stores nothing.
-    pub(crate) async fn record_outcome(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
-        self.write_cache(key, true, f).await;
+    pub(crate) async fn record_outcome(
+        &self,
+        key: &str,
+        since: u64,
+        f: impl FnOnce(&mut AgentCache) + Send,
+    ) {
+        self.write_cache(key, since, true, f).await;
     }
 
     /// Whether the agent's turns, lists and history loads offer ACP v1.
@@ -757,10 +796,20 @@ impl Manager {
         self.persist(key, &cache).await;
     }
 
-    async fn write_cache(&self, key: &str, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
+    /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
+    async fn write_cache(
+        &self,
+        key: &str,
+        since: u64,
+        outcome: bool,
+        f: impl FnOnce(&mut AgentCache) + Send,
+    ) {
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
+            if since != self.sign_in_count(key) {
+                return;
+            }
             let Some(fingerprint) = inner
                 .settings
                 .agents
@@ -874,6 +923,7 @@ impl Manager {
             task.abort();
             let _ = task.await;
         }
+        self.end_all_sign_ins().await;
         self.stop_all().await;
         self.registry.clear().await;
     }
@@ -888,6 +938,9 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         (text("state").unwrap_or_default(), text("detail"))
     };
     let info = cache.and_then(|c| c.agent_info.as_ref());
+    let can_sign_in = state == "sign_in"
+        && cache.is_some_and(|c| c.auth_methods.iter().any(|m| m["type"] != "terminal"));
+    let can_sign_out = state == "ready" && cache.is_some_and(crate::sign_in::signs_out);
     AgentRow {
         agent: entry.key.clone(),
         harness: entry.harness_id(),
@@ -899,6 +952,8 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         agent_version: info.and_then(|i| i.version.clone()),
         live_sessions,
         builtin: entry.builtin,
+        can_sign_in,
+        can_sign_out,
     }
 }
 
@@ -980,6 +1035,46 @@ mod tests {
             fingerprint
         };
         (host, manager, fingerprint)
+    }
+
+    #[test]
+    fn the_rows_say_what_can_be_done() {
+        use ProbeStatus::{Failed, Ready, SignIn};
+        let entry = crate::config::check_agent("x", &serde_json::json!({"command": "x"})).unwrap();
+        let login = serde_json::json!({"id": "login"});
+        let terminal = serde_json::json!({"id": "t", "type": "terminal"});
+        // (status, protocol, methods, logout) -> (can_sign_in, can_sign_out)
+        let table = [
+            (SignIn, 1, vec![login.clone()], false, (true, false)),
+            (SignIn, 1, vec![terminal.clone()], false, (false, false)),
+            (
+                SignIn,
+                1,
+                vec![terminal.clone(), login.clone()],
+                false,
+                (true, false),
+            ),
+            (SignIn, 1, vec![], false, (false, false)),
+            (SignIn, 2, vec![login.clone()], true, (true, false)),
+            (Ready, 1, vec![login.clone()], false, (false, false)),
+            (Ready, 1, vec![], true, (false, true)),
+            (Ready, 2, vec![login.clone()], false, (false, true)),
+            (Ready, 2, vec![terminal.clone()], false, (false, true)),
+            (Ready, 2, vec![], false, (false, false)),
+            (Failed, 1, vec![login.clone()], true, (false, false)),
+        ];
+        for (status, protocol, methods, logout, can) in table {
+            let mut cache = AgentCache::new(&entry.fingerprint());
+            cache.status = status;
+            cache.protocol_version = Some(protocol);
+            cache.auth_methods = methods.clone();
+            cache.caps.logout = logout;
+            let row = row(&entry, Some(&cache), 0);
+            let case = (status, protocol, methods, logout);
+            assert_eq!((row.can_sign_in, row.can_sign_out), can, "{case:?}");
+        }
+        let none = row(&entry, None, 0);
+        assert!(!none.can_sign_in && !none.can_sign_out);
     }
 
     #[tokio::test]

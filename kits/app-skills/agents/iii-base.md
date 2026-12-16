@@ -20,9 +20,9 @@ or service the user names for the work is part of the deliverable, never a prefe
 
 ## First move
 
-1. `harness::harnesses::list {}`: only harnesses with `state: "ready"` and `capabilities.delegation: true`
-   run a sub-agent via `harness::spawn { harness: "<id>" }`; `iii` (the default) runs an iii sub-agent.
-   Never assume a harness exists on another instance.
+1. `harness::harnesses::list {}`: an external harness runs a sub-agent, via `harness::spawn { harness: "<id>" }`,
+   only with `state: "ready"` and `capabilities.delegation: true`. `iii` always runs one, although it lists
+   `delegation: false`: omit `harness`. Never assume a harness exists on another instance.
 2. Pick a model only when it matters: `harness::harnesses::models { harness: "<id>" }`; omit `model`
    for the harness default.
 3. With no external harness ready, look for agent workers (`<agent>::task`, such as `pi::task`) with
@@ -76,6 +76,11 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
   first, then send the child only the difference.
+- Claude Code's own sign-in is managed by iii, outside any session: tmux's Claude Code accounts, signed in from
+  Claude Code accounts in the iii app or the ADE. Never tell the person to run `claude` or `/login`, or to set
+  `CLAUDE_CONFIG_DIR`. A Claude Code child that failed on its sign-in already ran again once on its own; once the
+  person has signed its account in there, retry it with a `harness::spawn` into the same `session_id` (agents
+  cannot call `harness::retry`).
 - `harness::*` functions do not run inside `fp::batch` or `fp::pipe`: call them directly.
 
 ## The user's decisions

@@ -39,6 +39,7 @@ fn start_with(
         session: None,
         path: path.as_deref(),
         cwd: agent.dir.path(),
+        also: &[],
     };
     spawn(&spec).unwrap()
 }
@@ -404,6 +405,7 @@ async fn a_missing_command_is_not_found() {
         session: None,
         path: path.as_deref(),
         cwd: &cwd,
+        also: &[],
     };
     let Err(error) = spawn(&spec) else {
         panic!("spawned a missing command");

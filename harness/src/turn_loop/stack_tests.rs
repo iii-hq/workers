@@ -2872,6 +2872,53 @@ async fn redeliver_finished(
     .await
 }
 
+// Prevents: an agent reading Claude Code's own sign-in words ("Please run
+// /login") in harness::status of a turn on the Claude Code provider, while
+// another provider's error stays as it is.
+#[tokio::test]
+async fn the_status_of_a_claude_code_turn_never_carries_its_sign_in_words() {
+    let ((claude_code, other), _, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut statuses = Vec::new();
+            for provider in ["claude-code", "anthropic"] {
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.status = TurnStatus::Failed;
+                record.options.provider = Some(provider.into());
+                record.result_error = Some("Not logged in · Please run /login".into());
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+                let req = crate::functions::status::StatusRequest {
+                    session_id: "s".into(),
+                    verbose: true,
+                };
+                let report = crate::functions::status::handle(&deps, req)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                statuses.push(report.result_error);
+            }
+            (statuses[0].clone(), statuses[1].clone())
+        },
+    )
+    .await;
+    assert_eq!(
+        claude_code.as_deref(),
+        Some(crate::child_report::CLAUDE_CODE_SIGN_IN)
+    );
+    assert_eq!(other.as_deref(), Some("Not logged in · Please run /login"));
+}
+
 /// Whether an engine call is made for a turn other than `t1`: a reseed's.
 fn reseeds(data: &Value) -> bool {
     data["value"]["turn_id"]

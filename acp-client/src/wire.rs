@@ -47,6 +47,8 @@ pub fn initialize_params(wire: Wire) -> Value {
                 // ACP's sub-agents: an agent that knows it shows its own
                 // sub-agents as child sessions; one that does not ignores it.
                 "subagents": {},
+                // The agent may send its notices and compaction updates.
+                "session": {"notices": {}, "compaction": {}},
             },
             "clientInfo": client,
         }),
@@ -57,6 +59,18 @@ pub fn initialize_params(wire: Wire) -> Value {
             "capabilities": {"auth": {"terminal": {}}, "elicitation": {"form": {}}},
         }),
     }
+}
+
+/// `initialize_params` that also say links can be shown. Only a sign-in's
+/// process gets them: a link asked for in a chat cannot be shown there.
+pub fn sign_in_params(wire: Wire) -> Value {
+    let mut params = initialize_params(wire);
+    let caps = match wire {
+        Wire::V1 => "clientCapabilities",
+        Wire::V2 => "capabilities",
+    };
+    params[caps]["elicitation"]["url"] = json!({});
+    params
 }
 
 /// `option_type` is the option's own `type`: v2 names the value's type.
@@ -912,6 +926,7 @@ mod tests {
                     "auth": {"terminal": true},
                     "elicitation": {"form": {}},
                     "subagents": {},
+                    "session": {"notices": {}, "compaction": {}},
                 },
                 "clientInfo": {"name": "iii-acp-client", "version": version},
             })
@@ -924,6 +939,16 @@ mod tests {
                 "capabilities": {"auth": {"terminal": {}}, "elicitation": {"form": {}}},
             })
         );
+    }
+
+    #[test]
+    fn only_the_sign_in_says_it_shows_links() {
+        for (wire, caps) in [(Wire::V1, "clientCapabilities"), (Wire::V2, "capabilities")] {
+            let mut expected = initialize_params(wire);
+            assert_eq!(expected[caps]["elicitation"].get("url"), None);
+            expected[caps]["elicitation"]["url"] = json!({});
+            assert_eq!(sign_in_params(wire), expected);
+        }
     }
 
     #[test]

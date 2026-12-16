@@ -319,7 +319,9 @@ async fn chat_streams_end_to_end_with_no_credential_and_no_authorization_header(
     let engine = engine_or_skip!();
     let stub = stub_upstream(STUB_SSE).await;
     let (router_iii, provider_iii) = boot_stack(&engine.url).await;
-    configure_stub_no_key(&router_iii, &stub.url).await;
+    // The base url, as operators paste it: chat must still reach the endpoint.
+    let base_url = stub.url.trim_end_matches("/chat/completions");
+    configure_stub_no_key(&router_iii, base_url).await;
     refresh_and_wait(&router_iii, &provider_iii, STUB_MODEL_ID).await;
 
     let consumer = register_worker(&engine.url, test_init_options());
