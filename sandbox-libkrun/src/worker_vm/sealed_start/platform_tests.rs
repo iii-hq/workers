@@ -236,6 +236,8 @@ fn folder_lane(scenario: Scenario, tree: &Path, req: &mut WorkerStartSealedReque
         Scenario::TreeRo => {
             mounts.push(folder_mount(tree, "ro", true)?);
             env("TREE_RO", "/data/ro".into());
+            // The verifier changes the host tree during the run.
+            env("LIVE_STEP", "1".into());
         }
         Scenario::TreeRw => {
             mounts.push(folder_mount(tree, "rw", false)?);
