@@ -522,8 +522,9 @@ read 50 MiB, and stops after 120 s, also when a request is still open. In safe
 mode a file over 32 MiB is skipped and `urls` stays within 64 KiB. `stopped` is
 `done`, `limit`, `budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the
 first 4 MiB of each file's text are read for entries; the rest of a larger file
-is ignored. The list is not filtered by robots.txt rules. Pass `urls` to
-`crawl` as `start_urls` to fetch the pages.
+is ignored. The list is not filtered by robots.txt rules. To fetch the pages,
+pass `urls` to `crawl` as `start_urls` and set `max_pages` to their number (the
+default is 20).
 
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
 Safe mode rejects caller proxies and checks every connection against private,
