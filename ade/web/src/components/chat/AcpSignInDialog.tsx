@@ -110,6 +110,12 @@ export function AcpSignInDialog({
       if (live()) setView({ kind: 'error', message: errText(err) })
       return
     }
+    await follow(run, agent)
+  }
+
+  /** Reads the current sign-in until it ends, or a newer run starts. */
+  const follow = async (run: number, agent: string) => {
+    const live = () => run === runRef.current
     while (live()) {
       const current = currentRef.current as AcpSignInState | null
       if (!current || ENDED.has(current.state)) return
@@ -213,9 +219,14 @@ export function AcpSignInDialog({
     if (run !== runRef.current) return
     // Cancel pressed meanwhile replaced it: no new sign-in.
     const restart = cancellingRef.current === cancelling
-    // It may have ended otherwise meanwhile: signed in, or failed.
-    if (ended && (ended.state !== 'cancelled' || !restart)) show(run, ended)
-    else if (restart) void begin(agent)
+    if (restart && (!ended || ended.state === 'cancelled')) {
+      void begin(agent)
+      return
+    }
+    // It may have ended otherwise meanwhile (signed in, or failed), or the
+    // cancel failed after Cancel: read on, so its end is still told.
+    if (ended) show(run, ended)
+    void follow(run, agent)
   }
 
   const copy = (text: string) => {

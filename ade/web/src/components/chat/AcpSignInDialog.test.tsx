@@ -523,6 +523,26 @@ describe('signing in to an ACP agent', () => {
     expect(calls.startAcpSignIn).toHaveBeenCalledTimes(2)
   })
 
+  it('reads on to the end when the cancel for another way fails after Cancel', async () => {
+    let failed: (e: unknown) => void = () => undefined
+    calls.cancelAcpSignIn
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failed = reject
+        }),
+      )
+      .mockReturnValueOnce(new Promise(() => undefined))
+    const { onEnded } = await render(withLink)
+    await act(async () => button('Try another way')?.click())
+    await act(async () => button('Cancel')?.click())
+    await act(async () => failed(new Error('timeout')))
+    expect(calls.startAcpSignIn).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      statuses.at(-1)?.resolve(state({ state: 'done', version: 4 })),
+    )
+    expect(onEnded).toHaveBeenCalledTimes(1)
+  })
+
   it('starts no other way once Cancel was pressed, but goes on after the X', async () => {
     const pending: ((s: AcpSignInState) => void)[] = []
     calls.cancelAcpSignIn.mockImplementation(
