@@ -528,9 +528,7 @@ fn deep_and_big_grants_reserve_without_caps() {
         guest_path: "/big".into(),
         read_only: false,
     }];
-    // Made first, so the umask cannot make it group-writable.
     let out = root.join("out");
-    fixture::directory(&out);
     let start = std::time::Instant::now();
     let (_, writer) = vms
         .claim_build_output("project", "build", &out, out.to_str().unwrap(), &mounts)
@@ -583,4 +581,31 @@ fn adapter_state_limits_are_typed() {
             if m.contains("at most 4096 (STATE_ENTRY_LIMIT, an adapter state limit)")),
         "{error}"
     );
+}
+
+/// Under umask 002, the folders the adapter makes for a build output have
+/// no group or other write, so a build next to a sealed write is not
+/// refused. In its own process: the umask is process-wide.
+#[cfg(target_os = "linux")]
+#[test]
+fn build_output_folders_are_trusted_under_any_umask() {
+    use std::os::unix::fs::MetadataExt;
+    if !forked("build_output_folders_are_trusted_under_any_umask") {
+        return;
+    }
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let file = root.join("f");
+    private(&file);
+    let seal = reserve(&vms, &root, "seal", &file).unwrap();
+    let out = root.join("new/out");
+    let (_, writer) = vms
+        .claim_build_output("project", "build", &out, out.to_str().unwrap(), &[])
+        .unwrap();
+    for dir in [root.join("new"), out] {
+        let mode = std::fs::metadata(&dir).unwrap().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "{}", dir.display());
+    }
+    drop((writer, seal));
 }

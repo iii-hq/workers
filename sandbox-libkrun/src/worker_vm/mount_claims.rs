@@ -361,13 +361,27 @@ impl WorkerVms {
             if pin.mode == GrantMode::ReadOnly {
                 continue;
             }
-            if self.admit(path)? != *path {
+            // Each label by its own admission. A placement is outside the
+            // host roots: its label is the canonical path of a file
+            // directly in the placement the pin came from.
+            let canonical = match &mounts {
+                #[cfg(target_os = "linux")]
+                ReservationPins::Eligible(e) => {
+                    e.placement_dir()
+                        .is_some_and(|dir| path.parent() == Some(dir))
+                        && path.canonicalize().is_ok_and(|c| c == *path)
+                }
+                _ => self.admit(path)? == *path,
+            };
+            if !canonical {
                 return Err(refused("noncanonical writable label"));
             }
             let scope = match &mounts {
                 #[cfg(target_os = "linux")]
                 ReservationPins::Host(_) => Witness::host_leaf(path, pin)?,
-                _ => Witness::pinned(path, pin)?,
+                #[cfg(target_os = "linux")]
+                ReservationPins::Eligible(_) => Witness::placement_leaf(path, pin)?,
+                ReservationPins::Direct(_) => Witness::pinned(path, pin)?,
             };
             if let Some(control) = &control {
                 match &mounts {

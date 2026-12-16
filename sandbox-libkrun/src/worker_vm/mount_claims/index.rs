@@ -31,6 +31,16 @@ pub(super) struct Witness {
     /// generation or build reads it from the ledger.
     #[serde(default, skip_serializing_if = "is_false")]
     host: bool,
+    /// A file directly in a provisioned exact-file placement in /dev/shm,
+    /// outside the host roots: admitted by its placement, not by the roots.
+    #[serde(default, skip_serializing_if = "is_false")]
+    placement: bool,
+}
+
+/// Whether `label` names a file directly in a placement, a folder directly
+/// in /dev/shm (`EligibleFiles::admit`).
+fn in_placement(label: &Path) -> bool {
+    label.parent().and_then(Path::parent) == Some(Path::new("/dev/shm"))
 }
 
 fn is_false(flag: &bool) -> bool {
@@ -193,6 +203,7 @@ impl Witness {
                 label,
                 chain,
                 host: false,
+                placement: false,
             },
             file,
         ))
@@ -226,12 +237,27 @@ impl Witness {
         Ok(w)
     }
 
+    /// A file of a provisioned placement (`ReservationPins::Eligible`).
+    #[cfg(target_os = "linux")]
+    pub(super) fn placement_leaf(path: &Path, pin: &PinnedMount) -> Result<Self, SandboxError> {
+        let mut w = Self::pinned(path, pin)?;
+        w.placement = true;
+        Ok(w)
+    }
+
     pub(super) fn validate(&self, vms: &WorkerVms) -> Result<(), SandboxError> {
-        if vms.admit(&self.label)? != self.label {
+        // Each label by its own admission; `locate` proves the canonical form.
+        let admitted = if self.placement {
+            in_placement(&self.label)
+        } else {
+            vms.admit(&self.label)? == self.label
+        };
+        if !admitted {
             return Err(unknown());
         }
         let (mut now, fd) = Self::locate(&self.label)?;
         now.host = self.host;
+        now.placement = self.placement;
         if &now != self {
             return Err(unknown());
         }
@@ -458,6 +484,7 @@ mod host_tests {
             label: PathBuf::from("/synthetic"),
             chain,
             host,
+            placement: false,
         }
     }
     /// The adapter state: `/` (dev 1) > home > base, all on mount 1.
@@ -616,6 +643,7 @@ mod host_tests {
             label: PathBuf::from("\u{1}".repeat(libc::PATH_MAX as usize - 1)),
             chain: vec![at(u64::MAX, u64::MAX, u64::MAX); LEVELS],
             host: true,
+            placement: true,
         };
         let row = serde_json::to_vec(&w).unwrap().len() + 1;
         assert!(row <= super::super::ledger::WITNESS_ROW, "{row}");
