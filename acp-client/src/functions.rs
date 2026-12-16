@@ -24,6 +24,11 @@ use crate::task::{TaskRequest, TaskResponse};
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
 pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
+pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
+pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
+pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
+pub const SIGN_IN_CANCEL: &str = "acp-client::sign_in::cancel";
+pub const SIGN_OUT: &str = "acp-client::sign_out";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
@@ -32,6 +37,28 @@ pub struct EmptyRequest {}
 pub struct ProbeRequest {
     /// The key of the agent's entry.
     pub agent: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SignInRequest {
+    /// The sign-in's id.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChooseRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// The id of one of the methods its state lists.
+    pub method: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StatusRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// The version of the state the caller holds.
+    pub version: u64,
 }
 
 /// The harness finds these in its registry snapshot's internal ids, so they
@@ -266,4 +293,99 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         )
         .metadata(internal()),
     );
+    register_sign_in(iii, manager);
+}
+
+/// For the person's app: what the agent writes travels under `secret`,
+/// which traces mask, and nobody may observe these calls.
+fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_START,
+        RegisterFunction::new_async(move |request: ProbeRequest| {
+            let m = m.clone();
+            async move { m.sign_in_start(&request.agent).await.map_err(Error::Handler) }
+        })
+        .description(
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, secret?: {url?, message?, code?}}. It ends after 15 minutes.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_CHOOSE,
+        RegisterFunction::new_async(move |request: ChooseRequest| {
+            let m = m.clone();
+            async move {
+                let state = m.sign_in_choose(&request.id, &request.method).await;
+                state.map_err(Error::Handler)
+            }
+        })
+        .description("Pick the method of a sign-in in state choose; answers its state after that.")
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_STATUS,
+        RegisterFunction::new_async(move |request: StatusRequest| {
+            let m = m.clone();
+            async move {
+                let state = m.sign_in_status(&request.id, request.version).await;
+                state.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "A sign-in's state once its version is newer than the one given, or after 25 s.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_CANCEL,
+        RegisterFunction::new_async(move |request: SignInRequest| {
+            let m = m.clone();
+            async move { m.sign_in_cancel(&request.id).await.map_err(Error::Handler) }
+        })
+        .description("End a sign-in and stop its agent; answers its state once it ended.")
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_OUT,
+        RegisterFunction::new_async(move |request: ProbeRequest| {
+            let m = m.clone();
+            async move {
+                let row = m.sign_out(&request.agent).await.map_err(Error::Handler)?;
+                Ok::<AgentRow, Error>(row)
+            }
+        })
+        .description(
+            "Sign the agent out over ACP, then probe it; answers its row as acp-client::agents::list does. Refused while a sign-in to it runs.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every route that has rules refuses agents this prefix.
+    #[test]
+    fn the_sign_in_functions_are_the_persons() {
+        for id in [
+            SIGN_IN_START,
+            SIGN_IN_CHOOSE,
+            SIGN_IN_STATUS,
+            SIGN_IN_CANCEL,
+            SIGN_OUT,
+        ] {
+            assert!(id.starts_with("acp-client::"), "{id}");
+        }
+    }
 }

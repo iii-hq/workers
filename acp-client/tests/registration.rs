@@ -368,7 +368,7 @@ async fn agents_probe_waits_and_answers_the_row() {
     assert_eq!(row.state, "sign_in");
     assert_eq!(
         row.detail.as_deref(),
-        Some("Run `fake login` in the terminal")
+        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
     );
     assert_eq!(describe(&host).await["state"], "sign_in");
     assert!(manager.probe("nobody").await.is_err());
@@ -413,9 +413,11 @@ async fn list_rows_carry_state_detail_agent_name_and_version() {
         rows,
         json!([
             {"agent": "fake", "harness": "acp-fake", "name": "Fake", "command": command, "state": "ready", "detail": null,
-             "agent_name": "Fake Agent", "agent_version": "0.0.1", "live_sessions": 0, "builtin": false},
+             "agent_name": "Fake Agent", "agent_version": "0.0.1", "live_sessions": 0, "builtin": false,
+             "can_sign_in": false, "can_sign_out": false},
             {"agent": "off", "harness": "acp-off", "name": "Off", "command": command, "state": "disabled", "detail": null,
-             "agent_name": null, "agent_version": null, "live_sessions": 0, "builtin": false},
+             "agent_name": null, "agent_version": null, "live_sessions": 0, "builtin": false,
+             "can_sign_in": false, "can_sign_out": false},
         ])
     );
     assert!(list.issues.is_empty());

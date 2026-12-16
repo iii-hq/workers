@@ -189,6 +189,8 @@ struct Turn {
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
     held_notice: Option<NoResume>,
+    /// The agent's sign-in count when the turn's process started.
+    sign_ins: u64,
     /// Why the agent ended the turn early, from its stop reason: written
     /// after the turn's output.
     early_stop: Option<Value>,
@@ -235,6 +237,7 @@ pub(crate) async fn run(
         manager.options.run.stream_batch,
     );
     let mut turn = Turn {
+        sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
         writer,
         pictures: Pictures::new(manager.host().clone(), &req.session_id),
@@ -326,7 +329,10 @@ impl Turn {
         *slot = parked.and_then(|parked| parked.take(conv));
         self.reuse(slot, &cwd).await;
         let live = match slot {
-            Some(kept) => kept,
+            Some(kept) => {
+                self.sign_ins = kept.sign_ins;
+                kept
+            }
             None => match self.start(&cwd, events).await? {
                 Some(started) => slot.insert(started),
                 None => return Ok(StopReason::Aborted),
@@ -383,6 +389,8 @@ impl Turn {
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
                 && !left.process.rpc.is_closed()
+                // A sign-in or sign-out since it started: its agent may hold the old account.
+                && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
         });
         if !fits {
             Live::stop(slot, self.timings().stop_grace).await;
@@ -418,6 +426,7 @@ impl Turn {
         let harness_id = self.entry.harness_id();
         let refused = self.manager.v2_refused(&self.entry.key);
         let mut offer = wire::offer(self.entry.protocol, refused);
+        self.sign_ins = self.manager.sign_in_count(&self.entry.key);
         let (process, inbound, opened) = loop {
             let entry = &self.entry;
             let spec = SpawnSpec {
@@ -430,6 +439,7 @@ impl Turn {
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
                 cwd: Path::new(cwd),
+                also: &[],
             };
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
                 SpawnError::NotFound(_) => Failure::Other(format!(
@@ -491,6 +501,7 @@ impl Turn {
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
+                    sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     note_owed,
                     iii_note,
@@ -538,7 +549,7 @@ impl Turn {
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
         self.manager
-            .record_outcome(&key, |c| {
+            .record_outcome(&key, self.sign_ins, |c| {
                 c.absorb_initialize(&init);
                 // Only an offer of 2 that was taken clears a refusal.
                 if v2 {
@@ -581,7 +592,7 @@ impl Turn {
             }
         };
         self.manager
-            .record_outcome(&key, |c| {
+            .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
                 } else if let Some(commands) = &values.available_commands {
@@ -802,7 +813,7 @@ impl Turn {
             // checked against the agent's updated list.
             if live.values.absorb_config_answer(&answer) {
                 self.manager
-                    .update_cache(&self.entry.key, |c| {
+                    .update_cache(&self.entry.key, self.sign_ins, |c| {
                         c.absorb_config_answer(&answer);
                     })
                     .await;
@@ -1356,7 +1367,7 @@ impl Turn {
             Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
                 live.values.absorb_update(&update);
                 self.manager
-                    .update_cache(&self.entry.key, |c| c.absorb_update(&update))
+                    .update_cache(&self.entry.key, self.sign_ins, |c| c.absorb_update(&update))
                     .await;
             }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {
@@ -1684,7 +1695,7 @@ impl Turn {
                     .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
                 self.manager
-                    .record_outcome(key, move |c| {
+                    .record_outcome(key, self.sign_ins, move |c| {
                         c.status = ProbeStatus::SignIn;
                         c.detail = Some(detail);
                     })

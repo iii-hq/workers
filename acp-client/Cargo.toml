@@ -54,6 +54,9 @@ libc = "0.2"
 [dev-dependencies]
 # `start_paused` for the timing tests.
 tokio = { version = "1", features = ["test-util"] }
+# The SDK's own trace masking, run over the sign-in's answers.
+# Not `=`: the lock holds 0.27.1, which masks more.
+iii-helpers = "0.27.0"
 
 [profile.release]
 lto = "thin"

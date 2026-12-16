@@ -606,7 +606,7 @@ fn crawl_request() -> Value {
         ),
         (
             "include_paths",
-            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when set, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
         ),
         (
             "exclude_paths",
