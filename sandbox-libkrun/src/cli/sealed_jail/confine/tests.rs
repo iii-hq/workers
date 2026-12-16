@@ -39,7 +39,7 @@ fn decide(serves: Serves, arch: u32, nr: c_long, args: [u64; 6]) -> u32 {
     }
 }
 fn call(nr: c_long, args: [u64; 6]) -> u32 {
-    decide(Serves::Folder(0), ARCH, nr, args)
+    decide(Serves::Folders, ARCH, nr, args)
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn only_the_serving_calls_pass() {
         assert_eq!(call(nr, [0; 6]), DENY, "{nr}");
     }
     // A foreign ABI never reaches the list.
-    for serves in [Serves::Folder(0), Serves::Files] {
+    for serves in [Serves::Folders, Serves::Files] {
         assert_eq!(
             decide(serves, 0x4000_0003, SYS_read, [0; 6]),
             SECCOMP_RET_KILL_PROCESS
@@ -164,59 +164,43 @@ fn exact_files_wait_on_held_lanes_and_have_no_endpoint() {
 }
 
 #[test]
-fn socket_options_are_the_endpoint_deadlines_only() {
+fn the_folders_stream_is_plain_frames_on_fd_3_only() {
     let len = size_of::<timeval>() as u64;
-    let opt = |fd: u64, level: c_int, name: c_int, len: u64| {
-        decide(
-            Serves::Folder(7),
-            ARCH,
-            SYS_setsockopt,
-            [fd, level as u64, name as u64, 0, len, 0],
-        )
-    };
-    for name in [SO_RCVTIMEO, SO_SNDTIMEO] {
-        assert_eq!(opt(7, SOL_SOCKET, name, len), ALLOW);
-        assert_eq!(opt(8, SOL_SOCKET, name, len), DENY);
-        assert_eq!(opt(7, SOL_SOCKET, name, len - 1), DENY);
-        assert_eq!(opt(7, IPPROTO_TCP, name, len), DENY);
+    // No socket option at all: `TreeViewFs` has no deadline.
+    for name in [
+        SO_RCVTIMEO,
+        SO_SNDTIMEO,
+        SO_SNDBUF,
+        SO_PASSCRED,
+        SO_ATTACH_FILTER,
+    ] {
+        let opt = [3, SOL_SOCKET as u64, name as u64, 0, len, 0];
+        assert_eq!(call(SYS_setsockopt, opt), DENY, "{name}");
     }
-    for name in [SO_SNDBUF, SO_PASSCRED, SO_ATTACH_FILTER] {
-        assert_eq!(opt(7, SOL_SOCKET, name, len), DENY);
-    }
-    let folder = Serves::Folder(7);
-    assert_eq!(
-        decide(folder, ARCH, SYS_shutdown, [7, 2, 0, 0, 0, 0]),
-        ALLOW
-    );
-    assert_eq!(decide(folder, ARCH, SYS_shutdown, [1, 2, 0, 0, 0, 0]), DENY);
+    assert_eq!(call(SYS_shutdown, [3, 2, 0, 0, 0, 0]), ALLOW);
+    assert_eq!(call(SYS_shutdown, [1, 2, 0, 0, 0, 0]), DENY);
     // Frames to and from the connected peer only: no other fd, flag or address.
-    let send = |args| decide(folder, ARCH, SYS_sendto, args);
     let nosig = MSG_NOSIGNAL as u64;
-    assert_eq!(send([7, 0, 9, nosig, 0, 0]), ALLOW);
-    assert_eq!(send([8, 0, 9, nosig, 0, 0]), DENY);
-    assert_eq!(send([7, 0, 9, 0, 0, 0]), DENY);
-    assert_eq!(send([7, 0, 9, nosig, 1 << 32, 0]), DENY);
-    assert_eq!(send([7, 0, 9, nosig, 0x1000, 16]), DENY);
-    let recv = |args| decide(folder, ARCH, SYS_recvfrom, args);
-    assert_eq!(recv([7, 0, 9, 0, 0, 0]), ALLOW);
-    assert_eq!(recv([3, 0, 9, 0, 0, 0]), DENY);
-    assert_eq!(recv([7, 0, 9, MSG_PEEK as u64, 0, 0]), DENY);
-    assert_eq!(recv([7, 0, 9, 0, 0x1000, 0]), DENY);
-    assert_eq!(recv([7, 0, 9, 0, 0, 1 << 32]), DENY);
-    // The reply copy and std's debug fd check, nothing else of either call.
-    assert_eq!(
-        call(SYS_memfd_create, [0, MFD_CLOEXEC as u64, 0, 0, 0, 0]),
-        ALLOW
-    );
-    assert_eq!(
-        call(
-            SYS_memfd_create,
-            [0, (MFD_CLOEXEC | MFD_ALLOW_SEALING) as u64, 0, 0, 0, 0]
-        ),
-        DENY
-    );
+    assert_eq!(call(SYS_sendto, [3, 0, 9, nosig, 0, 0]), ALLOW);
+    assert_eq!(call(SYS_sendto, [4, 0, 9, nosig, 0, 0]), DENY);
+    assert_eq!(call(SYS_sendto, [1, 0, 9, nosig, 0, 0]), DENY);
+    assert_eq!(call(SYS_sendto, [3, 0, 9, 0, 0, 0]), DENY);
+    assert_eq!(call(SYS_sendto, [3, 0, 9, nosig, 1 << 32, 0]), DENY);
+    assert_eq!(call(SYS_sendto, [3, 0, 9, nosig, 0x1000, 16]), DENY);
+    assert_eq!(call(SYS_recvfrom, [3, 0, 9, 0, 0, 0]), ALLOW);
+    assert_eq!(call(SYS_recvfrom, [0, 0, 9, 0, 0, 0]), DENY);
+    assert_eq!(call(SYS_recvfrom, [3, 0, 9, MSG_PEEK as u64, 0, 0]), DENY);
+    assert_eq!(call(SYS_recvfrom, [3, 0, 9, 0, 0x1000, 0]), DENY);
+    assert_eq!(call(SYS_recvfrom, [3, 0, 9, 0, 0, 1 << 32]), DENY);
+    for nr in [SYS_recvmsg, SYS_sendmsg, SYS_clone, SYS_clone3, SYS_ppoll] {
+        assert_eq!(call(nr, [3, 0, 0, 0, 0, 0]), DENY, "{nr}");
+    }
+    // No reply copy: the vendored server always streams.
+    let memfd = [0, MFD_CLOEXEC as u64, 0, 0, 0, 0];
+    assert_eq!(call(SYS_memfd_create, memfd), DENY);
+    // std's debug fd check, nothing else of fcntl.
     assert_eq!(call(SYS_fcntl, [3, F_GETFD as u64, 0, 0, 0, 0]), ALLOW);
-    for cmd in [F_SETFD, F_DUPFD, F_SETFL, F_GETFL] {
+    for cmd in [F_SETFD, F_DUPFD, F_DUPFD_CLOEXEC, F_SETFL, F_GETFL] {
         assert_eq!(call(SYS_fcntl, [3, cmd as u64, 0, 0, 0, 0]), DENY);
     }
 }
@@ -362,18 +346,22 @@ fn confined_process() {
             ));
             0
         }
-        // The view as `serve_view` runs it: fd 0 the issuer, fd 3 the device.
-        "view" => {
-            // SAFETY: the parent set fd 0 and fd 3 for this process only.
-            let (endpoint, device) = unsafe {
+        // The view as `serve_folders` runs it: fd 3 the folder proxy's
+        // stream (`FOLDERS_STREAM`), fd 4 the device (fd 1 is the report).
+        "folders" => {
+            // SAFETY: the parent set fd 3 and fd 4 for this process only.
+            let (stream, device) = unsafe {
                 (
-                    UnixStream::from(OwnedFd::from_raw_fd(0)),
-                    File::from(OwnedFd::from_raw_fd(3)),
+                    UnixStream::from(OwnedFd::from_raw_fd(3)),
+                    File::from(OwnedFd::from_raw_fd(4)),
                 )
             };
-            let served = super::super::filtered::view(endpoint, &device, |fd| {
-                confine(Serves::Folder(fd)).map(drop)
-            });
+            let served = super::super::filtered::folders(
+                stream,
+                &device,
+                || restrict().map(drop),
+                || filter(Serves::Folders),
+            );
             report(&refusals(served));
             0
         }
@@ -457,7 +445,7 @@ fn refusals(served: io::Result<()>) -> String {
         "clone={pid}/{:?}",
         io::Error::last_os_error().raw_os_error()
     ));
-    // The endpoint is closed by now; its deadlines served every frame.
+    // No deadline on any socket: the stream needs none.
     let timeout = timeval {
         tv_sec: 1,
         tv_usec: 0,
@@ -631,44 +619,35 @@ fn read_in(fh: u64, size: u32) -> Vec<u8> {
     body
 }
 
-struct Note;
-impl iii_filesystem::FlatRead for Note {
-    fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
-        Ok(vec![(3, b"note".to_vec())])
-    }
-    fn lookup(&mut self, name: &[u8]) -> io::Result<(u64, u64)> {
-        match name {
-            b"note" => Ok((3, 5)),
-            _ => Err(io::ErrorKind::NotFound.into()),
-        }
-    }
-    fn size(&mut self, node: u64) -> io::Result<u64> {
-        Ok(if node == 1 { 0 } else { 5 })
-    }
-    fn bytes(&mut self, _: u64, offset: u64, count: u32) -> io::Result<Vec<u8>> {
-        let data = &b"hello"[(offset as usize).min(5)..];
-        Ok(data[..data.len().min(count as usize)].to_vec())
-    }
+/// A read-only folder `0` holding `note` ("hello"), served by the
+/// in-process folder proxy: `(dir, view stream, manager, server)`. Modes a
+/// non-root kernel caller may read under `default_permissions`.
+fn note_proxy() -> (
+    tempfile::TempDir,
+    UnixStream,
+    UnixStream,
+    thread::JoinHandle<io::Result<()>>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.path().join("note"), b"hello").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("note"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let (stream, manager, served) = crate::folder_proxy::test_proxy(&[(dir.path(), true)]);
+    (dir, stream, manager, served)
 }
 
 /// The view in `mode` serves a SOCK_SEQPACKET device; its last line.
 fn serve_seqpacket(mode: &str) -> String {
     let mode = mode.to_owned();
-    let (host, endpoint) = UnixStream::pair().unwrap();
-    let issuer = thread::spawn(move || iii_filesystem::serve_flat_read(host, Note));
-    let mut fds = [0; 2];
-    // SAFETY: socketpair writes two fresh descriptors.
-    assert_eq!(
-        unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds.as_mut_ptr()) },
-        0
-    );
-    // SAFETY: socketpair transferred both descriptors to us.
-    let (kernel, device) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
-    let mut kernel = Kernel {
-        dev: kernel,
-        unique: 0,
-    };
-    let view = thread::spawn(move || child(&mode, Some(endpoint), Some(device)));
+    let (_dir, stream, _manager, served) = note_proxy();
+    let (mut kernel, device) = seqpacket();
+    let view =
+        thread::spawn(move || finish(spawn_with(&mode, None, vec![stream.into(), device.into()])));
 
     let init: Vec<u8> = [7u32, 27, 128 * 1024, 0]
         .iter()
@@ -676,27 +655,30 @@ fn serve_seqpacket(mode: &str) -> String {
         .collect();
     let out = kernel.ok(26, 0, &init); // INIT
     assert_eq!(&out[..8], &[7, 0, 0, 0, 27, 0, 0, 0]);
-    let entry = kernel.ok(1, 1, b"note\0"); // LOOKUP
-    assert_eq!(word(&entry), 3);
-    assert_eq!(kernel.call(1, 1, b"absent\0").0, -ENOENT);
-    kernel.ok(3, 3, &[0; 16]); // GETATTR
-    let fh = word(&kernel.ok(14, 3, &[0; 8])); // OPEN, O_RDONLY
-    assert_eq!(kernel.ok(15, 3, &read_in(fh, 4096)), b"hello"); // READ
-    kernel.ok(18, 3, &[fh.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASE
+    let root = word(&kernel.ok(1, 1, b"0\0")); // LOOKUP folder 0 in TOP
+    assert_eq!(kernel.call(1, 1, b"1\0").0, -ENOENT);
+    assert_eq!(kernel.call(27, 1, &[0; 8]).0, -EACCES); // TOP lists nothing
+    let note = word(&kernel.ok(1, root, b"note\0"));
+    assert_eq!(kernel.call(1, root, b"absent\0").0, -ENOENT);
+    kernel.ok(3, note, &[0; 16]); // GETATTR
+    let fh = word(&kernel.ok(14, note, &[0; 8])); // OPEN, O_RDONLY
+    assert_eq!(kernel.ok(15, note, &read_in(fh, 4096)), b"hello"); // READ
+    kernel.ok(18, note, &[fh.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASE
     let write = (O_WRONLY as u32).to_le_bytes();
     assert_eq!(
-        kernel.call(14, 3, &[&write[..], &[0; 4]].concat()).0,
+        kernel.call(14, note, &[&write[..], &[0; 4]].concat()).0,
         -EROFS
     );
-    let dir = word(&kernel.ok(27, 1, &[0; 8])); // OPENDIR
-    let listing = kernel.ok(28, 1, &read_in(dir, 4096)); // READDIR
+    let dir = word(&kernel.ok(27, root, &[0; 8])); // OPENDIR
+    let listing = kernel.ok(28, root, &read_in(dir, 4096)); // READDIR
     assert!(listing.windows(4).any(|w| w == b"note"));
-    kernel.ok(29, 1, &[dir.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASEDIR
+    kernel.ok(29, root, &[dir.to_le_bytes().as_slice(), &[0; 16]].concat()); // RELEASEDIR
     kernel.ok(17, 1, &[]); // STATFS
     drop(kernel); // The child's next read ends the loop.
 
     let line = view.join().unwrap();
-    issuer.join().unwrap().unwrap();
+    // The view's end closed the stream: the proxy drained.
+    served.join().unwrap().unwrap();
     line.trim_end().to_owned()
 }
 /// The last line of a view that served until the device closed.
@@ -710,7 +692,7 @@ fn refused_all_else() -> String {
 
 #[test]
 fn the_confined_view_serves_and_holds_no_other_authority() {
-    assert_eq!(serve_seqpacket("view"), refused_all_else());
+    assert_eq!(serve_seqpacket("folders"), refused_all_else());
 }
 
 /// Without Landlock the view still serves, and the filter alone refuses
@@ -718,36 +700,43 @@ fn the_confined_view_serves_and_holds_no_other_authority() {
 #[test]
 fn the_view_without_landlock_serves_on_the_filter_alone() {
     assert_eq!(
-        serve_seqpacket(&format!("view:{ENOSYS}")),
+        serve_seqpacket(&format!("folders:{ENOSYS}")),
         refused_all_else()
     );
 }
 
-/// The kernel's own FUSE mount, served by the confined view. Needs /dev/fuse
-/// and fusermount3: run with `--ignored`.
+/// The kernel's own FUSE mount, served by the confined view from the
+/// folder proxy. Needs /dev/fuse and fusermount3: run with `--ignored`.
 #[test]
 #[ignore]
 fn the_confined_view_serves_a_kernel_mount() {
-    let dir = tempfile::tempdir().unwrap();
-    // After `dir`: a failed assertion stops the view and unmounts first.
+    let (_dir, stream, _manager, served) = note_proxy();
+    let mnt_dir = tempfile::tempdir().unwrap();
+    // After `mnt_dir`: a failed assertion stops the view and unmounts first.
     let (mut mounted, device) = crate::cli::test_support::FuseMount::new(
-        dir.path(),
+        mnt_dir.path(),
         "ro,nosuid,nodev,noexec,default_permissions",
     );
-    let (host, endpoint) = UnixStream::pair().unwrap();
-    let issuer = thread::spawn(move || iii_filesystem::serve_flat_read(host, Note));
-    mounted.serve(spawn("view", Some(endpoint), Some(device)));
+    mounted.serve(spawn_with(
+        "folders",
+        None,
+        vec![stream.into(), device.into()],
+    ));
 
-    let mnt = dir.path();
-    let listed: Vec<_> = std::fs::read_dir(mnt)
+    let mnt = mnt_dir.path();
+    // TOP is lookup only.
+    let top = std::fs::read_dir(mnt).err().and_then(|e| e.raw_os_error());
+    assert_eq!(top, Some(EACCES));
+    let listed: Vec<_> = std::fs::read_dir(mnt.join("0"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(listed, ["note"]);
-    let path = mnt.join("note");
+    let path = mnt.join("0/note");
     assert_eq!(std::fs::read(&path).unwrap(), b"hello");
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 5);
-    assert!(std::fs::metadata(mnt.join("absent")).is_err());
+    assert!(std::fs::metadata(mnt.join("0/absent")).is_err());
+    assert!(std::fs::metadata(mnt.join("1")).is_err());
     let write = std::fs::OpenOptions::new().write(true).open(&path);
     assert_eq!(write.err().and_then(|e| e.raw_os_error()), Some(EROFS));
     let mut st = std::mem::MaybeUninit::<statfs>::uninit();
@@ -760,7 +749,7 @@ fn the_confined_view_serves_a_kernel_mount() {
     mounted.unmount();
     // Unmount ends the connection with ENODEV: the only clean end.
     let line = finish(mounted.server());
-    issuer.join().unwrap().unwrap();
+    served.join().unwrap().unwrap();
     let eperm = EPERM;
     assert_eq!(
         line,

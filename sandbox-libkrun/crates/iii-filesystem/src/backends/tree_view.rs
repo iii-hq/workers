@@ -13,7 +13,8 @@
 //! ```
 //!
 //! Many requests are in flight. When the stream ends, every waiting and
-//! later request fails with EIO.
+//! later request fails with EIO. Callers and the reader use the one stream
+//! descriptor (no clone): a confinement can name it.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
@@ -52,7 +53,9 @@ struct Waiting {
 }
 
 struct Shared {
-    writer: Mutex<UnixStream>,
+    stream: UnixStream,
+    /// One frame at a time on the stream.
+    write: Mutex<()>,
     waiting: Mutex<Waiting>,
     next: AtomicU64,
 }
@@ -64,16 +67,12 @@ impl Shared {
         w.closed = true;
         w.replies.clear();
         drop(w);
-        let _ = self
-            .writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .shutdown(Shutdown::Both);
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 
     fn send(&self, id: u64, req: &Request) -> io::Result<()> {
-        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        tree_proto::write_request(&mut *w, id, req).map_err(|_| err(libc::EIO))
+        let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        tree_proto::write_request(&mut &self.stream, id, req).map_err(|_| err(libc::EIO))
     }
 
     fn call(&self, req: &Request) -> io::Result<Reply> {
@@ -101,8 +100,8 @@ impl Shared {
         }
     }
 
-    fn read_replies(&self, mut reader: UnixStream) {
-        while let Ok(Some((id, raw))) = tree_proto::read_reply(&mut reader) {
+    fn read_replies(&self) {
+        while let Ok(Some((id, raw))) = tree_proto::read_reply(&mut &self.stream) {
             let tx = self
                 .waiting
                 .lock()
@@ -130,9 +129,9 @@ pub struct TreeViewFs {
 impl TreeViewFs {
     /// Sends `HELLO` and checks the reply before it returns.
     pub fn new(stream: UnixStream) -> io::Result<Self> {
-        let reader = stream.try_clone()?;
         let shared = Arc::new(Shared {
-            writer: Mutex::new(stream),
+            stream,
+            write: Mutex::new(()),
             waiting: Mutex::default(),
             next: AtomicU64::new(1),
         });
@@ -140,7 +139,7 @@ impl TreeViewFs {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("tree-view".into())
-                .spawn(move || shared.read_replies(reader))?
+                .spawn(move || shared.read_replies())?
         };
         let mut view = TreeViewFs {
             shared,
