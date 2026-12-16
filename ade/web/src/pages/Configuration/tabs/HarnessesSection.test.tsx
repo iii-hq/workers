@@ -244,6 +244,27 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(dialog()?.getAttribute('data-open')).toBe('true')
   })
 
+  it('reads on for each agent when another one is signed in meanwhile', async () => {
+    engine.agents = [
+      AGENTS[0],
+      { ...AGENTS[1], can_sign_in: true, can_sign_out: false },
+    ]
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign in to Codex')?.click())
+    act(() => button(document, 'close')?.click())
+    act(() => labelled('Sign in to OpenCode')?.click())
+    const dialogs = [...document.querySelectorAll('[data-sign-in-dialog]')]
+    expect(
+      dialogs.map((d) => [
+        d.getAttribute('data-sign-in-dialog'),
+        d.getAttribute('data-open'),
+      ]),
+    ).toEqual([
+      ['codex', 'false'],
+      ['opencode', 'true'],
+    ])
+  })
+
   it('keeps the dialog while acp-client restarts', async () => {
     await render({ agentSignIn: true })
     act(() => labelled('Sign in to Codex')?.click())
@@ -383,8 +404,8 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(signOut.disabled).toBe(false)
     expect(signOut.textContent).toBe('Sign out')
 
-    // Signed out elsewhere: a sign-in to another agent leaves the failure,
-    // one to OpenCode takes it away.
+    // Signed out after all: the failure says nothing any more, and a sign-in
+    // to OpenCode takes it away for good.
     engine.agents = [
       AGENTS[0],
       { ...AGENTS[1], can_sign_in: true, can_sign_out: false },
@@ -393,15 +414,18 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
       act(() => labelled(`Sign in to ${name}`)?.click())
       act(() =>
         button(
-          document.querySelector('[data-sign-in-dialog]'),
+          document.querySelector('[data-open="true"]'),
           'signed in',
         )?.click(),
       )
       await flush()
     }
     await signInDone('Codex')
-    expect(row('acp-opencode')?.querySelector('[role="alert"]')).not.toBeNull()
+    expect(labelled('Sign in to OpenCode')).not.toBeNull()
+    expect(row('acp-opencode')?.querySelector('[role="alert"]')).toBeNull()
+    engine.agents = AGENTS
     await signInDone('OpenCode')
+    expect(labelled('Sign out of OpenCode')).not.toBeNull()
     expect(row('acp-opencode')?.querySelector('[role="alert"]')).toBeNull()
   })
 })

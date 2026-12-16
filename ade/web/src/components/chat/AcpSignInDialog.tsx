@@ -46,7 +46,7 @@ export function AcpSignInDialog({
   onSignedIn,
 }: {
   /** The agent to sign in to; a new object starts reading anew. */
-  target: { agent: string; name: string } | null
+  target: { agent: string; name: string }
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The agent is signed in: its row needs reading again. */
@@ -130,7 +130,6 @@ export function AcpSignInDialog({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: one loop per Sign in
   useEffect(() => {
-    if (!target) return
     void begin(target.agent)
     return () => {
       runRef.current++
@@ -140,7 +139,6 @@ export function AcpSignInDialog({
 
   // An answer sent to a sleeping phone or over a dropped connection is lost.
   useEffect(() => {
-    if (!target) return
     let gone = false
     let off = () => {}
     let last: string | null = null
@@ -163,9 +161,8 @@ export function AcpSignInDialog({
       off()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [target])
+  }, [])
 
-  if (!target) return null
   const { agent, name } = target
   const s = view.kind === 'state' ? view.s : null
   const phase =

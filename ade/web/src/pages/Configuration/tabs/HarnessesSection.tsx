@@ -51,12 +51,12 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
   const [agents, setAgents] = useState<AcpAgentRow[]>([])
-  // Kept after the window closes, so the dialog reads on until the sign-in ends.
-  const [signingIn, setSigningIn] = useState<{
-    agent: string
-    name: string
-  } | null>(null)
-  const [signInOpen, setSignInOpen] = useState(false)
+  // By agent, and kept after the window closes: each dialog reads on until
+  // its sign-in ends.
+  const [signIns, setSignIns] = useState<
+    Record<string, { agent: string; name: string }>
+  >({})
+  const [signInShown, setSignInShown] = useState<string | null>(null)
   // Per agent: two sign-outs can run at once.
   const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
   const [signOutErrors, setSignOutErrors] = useState<
@@ -123,7 +123,9 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         />
         {catalog.harnesses.map((entry) => {
           const agent = agentOf(entry.id)
-          const failure = agent ? signOutErrors[agent.agent] : undefined
+          // On a signed-out row a failed sign-out says nothing any more.
+          const failure =
+            agent && !agent.canSignIn ? signOutErrors[agent.agent] : undefined
           // Signed out with a button: the text about a command is hidden.
           const text =
             entry.detail && entry.state !== 'ready' && !agent?.canSignIn
@@ -173,8 +175,9 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     variant="outline"
                     aria-label={`Sign in to ${entry.name}`}
                     onClick={() => {
-                      setSigningIn({ agent: agent.agent, name: entry.name })
-                      setSignInOpen(true)
+                      const target = { agent: agent.agent, name: entry.name }
+                      setSignIns((s) => ({ ...s, [target.agent]: target }))
+                      setSignInShown(target.agent)
                     }}
                   >
                     Sign in
@@ -214,16 +217,18 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
       </SettingsList>
       {dialog}
       {/* Not under the capability: a worker restart must not unmount it. */}
-      <AcpSignInDialog
-        target={signingIn}
-        open={signInOpen}
-        onOpenChange={setSignInOpen}
-        onSignedIn={() => {
-          const agent = signingIn?.agent
-          if (agent) setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
-          reload()
-        }}
-      />
+      {Object.values(signIns).map((target) => (
+        <AcpSignInDialog
+          key={target.agent}
+          target={target}
+          open={signInShown === target.agent}
+          onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
+          onSignedIn={() => {
+            setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
+            reload()
+          }}
+        />
+      ))}
     </SettingsSection>
   )
 }

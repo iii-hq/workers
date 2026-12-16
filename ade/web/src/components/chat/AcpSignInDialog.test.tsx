@@ -100,7 +100,7 @@ async function render(first?: AcpSignInState) {
   if (first) calls.startAcpSignIn.mockResolvedValue(first)
   const onOpenChange = vi.fn()
   const onSignedIn = vi.fn()
-  const show = (t: typeof target | null, open: boolean) =>
+  const show = (t: typeof target, open: boolean) =>
     root?.render(
       <TooltipProvider delay={0}>
         <AcpSignInDialog
