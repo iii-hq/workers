@@ -395,15 +395,28 @@ pub fn adapter_info() -> AdapterInfo {
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
-        crate::worker_vm::sealed_backend_supported(),
+        crate::worker_vm::sealed_backend_unavailable().map_or(Ok(()), Err),
     )
 }
 
+/// `seal_unavailable` in the legacy rootfs mode.
+const SEAL_NEEDS_OVERLAY: &str = "worker.seal needs the overlay rootfs mode";
+
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
 /// so only it advertises `worker.build`, and the mounts that go with one.
-/// `boundaries`: what `sandbox::create` makes on this host now. `sealed`: a
-/// sealed start finds a backend here; it stages in the overlay mode only.
-fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>, sealed: bool) -> AdapterInfo {
+/// `boundaries`: what `sandbox::create` makes on this host now. `backend`: a
+/// sealed start finds a backend here, or why not; it stages in the overlay
+/// mode only.
+fn adapter_info_for(
+    overlay: bool,
+    boundaries: Vec<&'static str>,
+    backend: Result<(), Vec<String>>,
+) -> AdapterInfo {
+    let seal_unavailable = match (overlay, backend) {
+        (false, _) => Some(vec![SEAL_NEEDS_OVERLAY.to_string()]),
+        (true, backend) => backend.err(),
+    };
+    let seal = seal_unavailable.is_none();
     let mut features = vec![
         FEATURE_SCOPED_AUTH,
         FEATURE_LEASE,
@@ -412,7 +425,6 @@ fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>, sealed: bool) 
     ];
     // A destroy without prune keeps the data for a start with build to boot on,
     // which only the overlay mode does.
-    let seal = overlay && sealed;
     if overlay {
         features.extend([FEATURE_BUILD, FEATURE_BINARY, FEATURE_PRUNE, FEATURE_MOUNTS]);
         if seal {
@@ -427,6 +439,7 @@ fn adapter_info_for(overlay: bool, boundaries: Vec<&'static str>, sealed: bool) 
         // With `worker.seal` only: what one sealed start can grant.
         seal_limits: (seal && !boundaries.is_empty()).then_some(crate::sealed::caps::LIMITS),
         boundaries: Some(boundaries.into_iter().map(String::from).collect()),
+        seal_unavailable,
     }
 }
 
@@ -893,6 +906,15 @@ mod registration_tests {
         }
     }
 
+    /// A sealed backend found, or none with one reason.
+    fn backend(found: bool) -> Result<(), Vec<String>> {
+        if found {
+            Ok(())
+        } else {
+            Err(vec!["vm: missing KVM device".into()])
+        }
+    }
+
     #[test]
     fn adapter_info_names_the_package_and_the_contract() {
         let i = adapter_info();
@@ -918,7 +940,7 @@ mod registration_tests {
         assert_eq!((i.contract.major, i.contract.minor), (1, 8));
         // What `iii sandbox run` and `iii sandbox build` refuse an adapter without.
         assert_eq!(
-            adapter_info_for(true, vec![], false).features,
+            adapter_info_for(true, vec![], backend(false)).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",
@@ -937,7 +959,7 @@ mod registration_tests {
     #[test]
     fn worker_seal_is_advertised_only_with_a_sealed_backend() {
         let seal = |overlay, sealed| {
-            adapter_info_for(overlay, vec![], sealed)
+            adapter_info_for(overlay, vec![], backend(sealed))
                 .features
                 .iter()
                 .any(|f| f == FEATURE_WORKER_SEAL)
@@ -947,7 +969,7 @@ mod registration_tests {
         assert!(!seal(false, true));
         assert!(!seal(false, false));
         assert_eq!(
-            adapter_info_for(true, vec![], true)
+            adapter_info_for(true, vec![], backend(true))
                 .features
                 .last()
                 .unwrap(),
@@ -960,7 +982,8 @@ mod registration_tests {
     #[test]
     fn adapter_info_lists_the_boundaries_the_host_makes() {
         let wire = |b: Vec<&'static str>| {
-            serde_json::to_value(adapter_info_for(true, b, false)).unwrap()["boundaries"].clone()
+            serde_json::to_value(adapter_info_for(true, b, backend(false))).unwrap()["boundaries"]
+                .clone()
         };
         assert_eq!(wire(vec!["vm", "jail"]), serde_json::json!(["vm", "jail"]));
         assert_eq!(wire(vec![]), serde_json::json!([]));
@@ -971,7 +994,7 @@ mod registration_tests {
     #[test]
     fn adapter_info_states_the_seal_limits_with_worker_seal() {
         let limits = |overlay, b: Vec<&'static str>, sealed| {
-            serde_json::to_value(adapter_info_for(overlay, b, sealed)).unwrap()["seal_limits"]
+            serde_json::to_value(adapter_info_for(overlay, b, backend(sealed))).unwrap()["seal_limits"]
                 .clone()
         };
         let all = serde_json::json!({"files": null, "folders": null, "mixed": true, "writable_folders": true});
@@ -982,6 +1005,28 @@ mod registration_tests {
         assert_eq!(limits(true, vec![], true), serde_json::Value::Null);
     }
 
+    /// `seal_unavailable` is sent exactly when `worker.seal` is not: the
+    /// legacy mode's one reason, else the backends' reasons as they are.
+    #[test]
+    fn adapter_info_says_why_worker_seal_is_missing() {
+        let why = |overlay, backend| {
+            let info = adapter_info_for(overlay, vec!["vm"], backend);
+            let seal = info.features.iter().any(|f| f == FEATURE_WORKER_SEAL);
+            assert_eq!(seal, info.seal_unavailable.is_none());
+            serde_json::to_value(info).unwrap()["seal_unavailable"].clone()
+        };
+        assert_eq!(why(true, Ok(())), serde_json::Value::Null);
+        let reasons = vec![
+            "vm: missing KVM device".to_string(),
+            "jail: needs the delegated cgroup (see cgroup)".to_string(),
+            "cgroup: delegation is not on cgroup v2".to_string(),
+        ];
+        assert_eq!(why(true, Err(reasons.clone())), serde_json::json!(reasons));
+        let legacy = serde_json::json!(["worker.seal needs the overlay rootfs mode"]);
+        assert_eq!(why(false, Ok(())), legacy);
+        assert_eq!(why(false, Err(reasons)), legacy);
+    }
+
     /// Only the overlay mode boots a build, a binary package's included, and
     /// only a start with build boots on the data a destroy kept: the legacy
     /// mode advertises neither `worker.build`, `worker.binary` nor `worker.prune`,
@@ -989,7 +1034,7 @@ mod registration_tests {
     #[test]
     fn the_legacy_mode_does_not_advertise_worker_build() {
         assert_eq!(
-            adapter_info_for(false, vec![], true).features,
+            adapter_info_for(false, vec![], backend(true)).features,
             [
                 "worker.scoped_auth",
                 "worker.lease",

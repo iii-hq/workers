@@ -53,8 +53,10 @@ fn prerequisites() -> io::Result<()> {
     }))
 }
 
-pub(crate) fn supported() -> bool {
-    prerequisites().is_ok()
+/// The first prerequisite that fails, or `None` when the VM can run here.
+/// On Linux the last one is `cgroup::delegated()`, with its own text.
+pub(crate) fn unavailable() -> Option<String> {
+    prerequisites().err().map(|e| e.to_string())
 }
 
 pub(crate) async fn install(
