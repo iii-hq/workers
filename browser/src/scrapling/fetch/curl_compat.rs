@@ -608,6 +608,8 @@ fn one_attempt(
         cookies: response_cookies(&transfer.headers),
         encoding,
         html,
+        raw: None,
+        document_markdown: None,
         captured_xhr: vec![],
     })
 }

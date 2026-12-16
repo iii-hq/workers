@@ -19,6 +19,7 @@ mod browserforge;
 pub mod cdp;
 pub mod crawl;
 pub mod crawl_feed;
+pub mod documents;
 pub mod dom;
 pub mod egress_gate;
 pub mod fetch;

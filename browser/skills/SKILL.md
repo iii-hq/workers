@@ -167,7 +167,9 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
 
 - `browser::fetch` — plain HTTP, no browser. The default choice: fastest,
   cheapest. Safe mode uses bounded native HTTP; certified compat mode uses the
-  frozen curl-impersonate wire behavior.
+  frozen curl-impersonate wire behavior. With `format`, a PDF, Office, EPUB or
+  RTF URL comes back as markdown through `document::to-markdown` (needs the
+  document worker; cut at 64 KiB).
 - `browser::dynamic-fetch` — real Chromium over CDP, for pages that
   need JavaScript. Supports `wait_selector` (+ `wait_selector_state`),
   `network_idle`, and a plain `wait`.
