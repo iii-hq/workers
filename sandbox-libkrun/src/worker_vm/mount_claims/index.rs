@@ -10,7 +10,7 @@ use super::*;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 
-const DEPTH: usize = 64;
+pub(super) const DEPTH: usize = 64;
 pub(super) const NODE_LIMIT: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -34,6 +34,63 @@ pub(super) struct Witness {
 
 fn is_false(flag: &bool) -> bool {
     !flag
+}
+
+/// A summary of held scopes. `may_conflict` is false only when `exclude`
+/// passes for every held scope, so most candidates need no scan of all of
+/// them: a 5000-file run is O(n * depth), not O(n^2). Matches by
+/// (device, inode) cover the exact identity matches.
+#[derive(Default)]
+pub(super) struct Held {
+    /// (dev, ino) of each held leaf.
+    leaves: std::collections::HashSet<(u64, u64)>,
+    /// (dev, ino) of each part of each held chain.
+    parts: std::collections::HashSet<(u64, u64)>,
+    /// (dev, mount) of each leaf that is not a host leaf.
+    plain: std::collections::HashSet<(u64, u64)>,
+    /// The mounts of each device: of all held leaves, and of host leaves.
+    mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    host_mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+    /// A held scope with no chain: every compare scans.
+    empty: bool,
+}
+
+impl Held {
+    pub(super) fn insert(&mut self, w: &Witness) {
+        let Some(a) = w.chain.last() else {
+            self.empty = true;
+            return;
+        };
+        self.leaves.insert((a.dev, a.ino));
+        self.parts.extend(w.chain.iter().map(|x| (x.dev, x.ino)));
+        if !w.host {
+            self.plain.insert((a.dev, a.mount));
+        }
+        self.mounts.entry(a.dev).or_default().insert(a.mount);
+        if w.host {
+            self.host_mounts.entry(a.dev).or_default().insert(a.mount);
+        }
+    }
+
+    /// False only if `held.exclude(c, missing)` is `Ok` for every held scope.
+    pub(super) fn may_conflict(&self, c: &Witness, missing: bool) -> bool {
+        let Some(b) = c.chain.last() else {
+            return true;
+        };
+        let other_mount = |m: &std::collections::HashMap<u64, std::collections::HashSet<u64>>| {
+            m.get(&b.dev)
+                .is_some_and(|s| s.iter().any(|&x| x != b.mount))
+        };
+        self.empty
+            // A held scope at or above the candidate.
+            || c.chain.iter().any(|x| self.leaves.contains(&(x.dev, x.ino)))
+            // The candidate at or above a held scope.
+            || (!missing && self.parts.contains(&(b.dev, b.ino)))
+            // Two plain scopes on different devices or mounts.
+            || (!c.host && self.plain.iter().any(|&k| k != (b.dev, b.mount)))
+            // A host pair on the same device and another mount.
+            || other_mount(if c.host { &self.mounts } else { &self.host_mounts })
+    }
 }
 
 fn unknown() -> SandboxError {
@@ -467,6 +524,78 @@ mod host_tests {
         let host = leaf(vec![at(1, 2, 1), at(1, 31, 1)]);
         let back: Witness = serde_json::from_str(&serde_json::to_string(&host).unwrap()).unwrap();
         assert_eq!(back, host);
+    }
+
+    /// Every pair of a small universe: when the index clears a candidate,
+    /// `exclude` passes for the held scope. Each index clause only grows
+    /// with the held set, so pairs prove it for any set.
+    #[test]
+    fn the_held_index_never_clears_a_refused_pair() {
+        let ids: Vec<Id> = (1..=2)
+            .flat_map(|dev| (1..=3).flat_map(move |ino| (1..=2).map(move |m| at(dev, ino, m))))
+            .collect();
+        let mut chains: Vec<Vec<Id>> = ids.iter().map(|&a| vec![a]).collect();
+        for &a in &ids {
+            for &b in &ids {
+                chains.push(vec![a, b]);
+            }
+        }
+        let witnesses: Vec<Witness> = chains
+            .iter()
+            .flat_map(|c| [witness(c.clone(), false), witness(c.clone(), true)])
+            .collect();
+        let mut cleared = 0;
+        for h in &witnesses {
+            let mut index = Held::default();
+            index.insert(h);
+            for c in &witnesses {
+                for missing in [false, true] {
+                    if !index.may_conflict(c, missing) {
+                        cleared += 1;
+                        assert!(h.exclude(c, missing).is_ok(), "{h:?} {c:?} {missing}");
+                    }
+                }
+            }
+        }
+        assert!(cleared > 0);
+    }
+
+    /// 5000 synthetic leaves in one folder: each is cleared by the index, so
+    /// the batch is linear; the same leaf again is refused by the scan.
+    #[test]
+    fn five_thousand_leaves_compare_in_linear_time() {
+        let file = |i: u64| {
+            leaf(vec![
+                at(1, 2, 1),
+                at(1, 10, 1),
+                at(1, 30, 1),
+                at(1, 1000 + i, 1),
+            ])
+        };
+        let start = std::time::Instant::now();
+        let mut batch = super::super::Exclusions::new();
+        for i in 0..5000 {
+            let w = file(i);
+            assert!(!batch.index.may_conflict(&w, false));
+            batch.compare(&w, false).unwrap();
+            batch.hold(w);
+        }
+        assert!(overlap(batch.compare(&file(17), false).unwrap_err()));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    /// The largest witness fits the ledger's row: a `PATH_MAX` label of
+    /// 6-byte escapes and `DEPTH` maximal identities.
+    #[test]
+    fn the_largest_witness_fits_one_ledger_row() {
+        let w = Witness {
+            label: PathBuf::from("\u{1}".repeat(libc::PATH_MAX as usize - 1)),
+            chain: vec![at(u64::MAX, u64::MAX, u64::MAX); DEPTH],
+            host: true,
+        };
+        let row = serde_json::to_vec(&w).unwrap().len() + 1;
+        assert!(row <= super::super::ledger::WITNESS_ROW, "{row}");
     }
 
     #[test]
