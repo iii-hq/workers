@@ -109,6 +109,8 @@ pub(crate) fn run(control: UnixStream, stream: UnixStream) -> io::Result<()> {
 }
 
 #[cfg(test)]
+mod kernel_tests; // D
+#[cfg(test)]
 mod tests;
 /// The in-process proxy of the tests: `(view stream, manager, server)`.
 #[cfg(test)]

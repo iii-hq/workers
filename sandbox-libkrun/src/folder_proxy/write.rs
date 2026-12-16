@@ -74,6 +74,15 @@ fn access(flags: u32) -> i32 {
     (flags & (libc::O_ACCMODE | libc::O_APPEND) as u32) as i32
 }
 
+/// A folder root, its own or another folder's (roots may overlap), cannot
+/// be removed, moved or replaced.
+fn not_root(t: &Tree, st: &Stat) -> Result<(), Errno> {
+    if t.is_root(st.id) {
+        return Err(errno::ROOT);
+    }
+    Ok(())
+}
+
 /// A name to act on (unlink, rmdir, rename source): `.iii` is hidden.
 fn source(name: &[u8]) -> Result<(), Errno> {
     super::tree::check_name(name).map_err(|_| errno::HIDDEN)
@@ -113,6 +122,8 @@ pub(super) fn create(
     let (folder, dir) = t.walk_parent(parent, name)?;
     writable(folder)?;
     let (writes, truncate) = open_mode(flags)?;
+    // The same rule as OPEN: O_TRUNC counts as a write for the checks.
+    let checked = writes || flags & libc::O_TRUNC as u32 != 0;
     let mode = mode & 0o777;
     let made = sys::open(
         dir.as_fd(),
@@ -124,20 +135,22 @@ pub(super) fn create(
         Ok(fd) => {
             let file = File::from(fd);
             // Exactly the asked mode: the proxy's umask plays no part.
-            file.set_permissions(Permissions::from_mode(mode))
-                .map_err(io)?;
+            if let Err(e) = file.set_permissions(Permissions::from_mode(mode)) {
+                if let Ok(st) = stat(&file) {
+                    undo_new(&dir, name, &st, 0);
+                }
+                return Err(io(e));
+            }
             (file, true)
         }
         Err(libc::EEXIST) if flags & libc::O_EXCL as u32 == 0 => {
-            let file = existing(t, &dir, name, access(flags))?;
-            if writes || truncate {
-                unshared(&stat(&file)?)?;
-            }
+            let file = existing(t, &dir, name, access(flags), checked)?;
             if truncate {
                 file.set_len(0).map_err(io)?;
             }
             (file, false)
         }
+        Err(libc::EEXIST) => return Err(taken(t, &dir, name)),
         Err(e) => return Err(e),
     };
     let st = stat(&file)?;
@@ -158,9 +171,24 @@ pub(super) fn create(
     }
 }
 
+/// EEXIST for a new name: a hidden object there is `errno::RESERVED`.
+fn taken(t: &Tree, dir: &OwnedFd, name: &[u8]) -> Errno {
+    match t.admit(dir, name) {
+        Err(errno::HIDDEN) => errno::RESERVED,
+        _ => libc::EEXIST,
+    }
+}
+
 /// An existing name for CREATE, as C's OPEN: LOOKUP's admission with
-/// `O_PATH`, then an open by name and the same identity again.
-fn existing(t: &Tree, dir: &OwnedFd, name: &[u8], access: i32) -> Result<File, Errno> {
+/// `O_PATH`, then an open by name and the same identity again. For a
+/// write (`checked`), a shared file is refused before the host open.
+fn existing(
+    t: &Tree,
+    dir: &OwnedFd,
+    name: &[u8],
+    access: i32,
+    checked: bool,
+) -> Result<File, Errno> {
     let probe = match t.admit(dir, name) {
         Ok(Some(probe)) => probe,
         Ok(None) => return Err(libc::ENOENT),
@@ -171,10 +199,16 @@ fn existing(t: &Tree, dir: &OwnedFd, name: &[u8], access: i32) -> Result<File, E
     if want.is_dir() {
         return Err(libc::EISDIR);
     }
+    if checked {
+        unshared(&want)?;
+    }
     let file = File::from(sys::open(dir.as_fd(), name, access | BY_NAME, 0)?);
     let got = stat(&file)?;
     if got.id != want.id || !got.is_file() {
         return Err(errno::STALE);
+    }
+    if checked {
+        unshared(&got)?;
     }
     blocking(&file)?;
     Ok(file)
@@ -215,10 +249,24 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     let mode = mode & 0o1777;
     let c = cname(name)?;
     // SAFETY: a live directory fd and a C string.
-    check(unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), mode) })?;
+    if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), mode) } != 0 {
+        return Err(match sys::errno() {
+            libc::EEXIST => taken(t, &dir, name),
+            e => e,
+        });
+    }
     let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let fd = sys::open(dir.as_fd(), name, flags, 0)?;
-    let st = stat(&fd)?;
+    let made = sys::open(dir.as_fd(), name, flags, 0).and_then(|fd| Ok((stat(&fd)?, fd)));
+    let (st, fd) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            // Not named again (EMFILE, a host race): the new directory goes
+            // if it is still empty, before its mode could be set.
+            // SAFETY: a live directory fd and a C string.
+            unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), libc::AT_REMOVEDIR) };
+            return Err(e);
+        }
+    };
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
     chmod(fd.as_fd(), mode).inspect_err(|_| undo())?;
     let attr = t.remember(parent, name, &fd).inspect_err(|_| undo())?;
@@ -335,10 +383,20 @@ fn chmod(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
 }
 
 /// The magic link names `object` itself, the identity the walk checked.
+/// `fchmodat`, not `chmod(2)`: the proxy's seccomp filter has only the
+/// former, and glibc's `chmod` is syscall `chmod` on x86_64.
 fn chmod_proc(object: BorrowedFd<'_>, mode: u32) -> Result<(), Errno> {
     let path = cname(format!("/proc/self/fd/{}", object.as_raw_fd()).as_bytes())?;
-    // SAFETY: a C string.
-    check(unsafe { libc::chmod(path.as_ptr(), mode as libc::mode_t) })
+    // SAFETY: a C string; fchmodat takes no flags here.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_fchmodat,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            mode as libc::mode_t,
+        )
+    };
+    if r == 0 { Ok(()) } else { Err(sys::errno()) }
 }
 
 /// utimes on the walked object (`utimensat(AT_EMPTY_PATH)`).
@@ -369,7 +427,8 @@ fn utimes(object: BorrowedFd<'_>, valid: u32, atime: Time, mtime: Time) -> Resul
 }
 
 /// Both ends in one writable folder (else `errno::CROSS_FOLDER`); a hidden
-/// source is `errno::HIDDEN`, a hidden or `.iii` target `errno::RESERVED`.
+/// source is `errno::HIDDEN`, a hidden or `.iii` target `errno::RESERVED`,
+/// a folder root at either end `errno::ROOT`.
 /// `flags`: `RENAME_NOREPLACE` or `RENAME_EXCHANGE` only.
 pub(super) fn rename(
     t: &Tree,
@@ -392,11 +451,13 @@ pub(super) fn rename(
         return Err(errno::CROSS_FOLDER);
     }
     writable(from)?;
-    t.admit(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
+    let source = t.admit(&old_dir, old.1)?.ok_or(libc::ENOENT)?;
+    not_root(t, &stat(&source)?)?;
     let exchange = flags & RENAME_EXCHANGE != 0;
     match t.admit(&new_dir, new.1) {
         Ok(None) if exchange => return Err(libc::ENOENT),
-        Ok(_) => (),
+        Ok(None) => (),
+        Ok(Some(target)) => not_root(t, &stat(&target)?)?,
         Err(errno::HIDDEN) => return Err(errno::RESERVED),
         Err(e) => return Err(e),
     }
@@ -432,8 +493,9 @@ fn remove(t: &Tree, parent: u64, name: &[u8], dir: bool) -> Result<Reply, Errno>
     source(name)?;
     let (folder, at) = t.walk_parent(parent, name)?;
     writable(folder)?;
-    let object = t.admit(&at, name)?.ok_or(libc::ENOENT)?;
-    let how = match (stat(&object)?.is_dir(), dir) {
+    let object = stat(&t.admit(&at, name)?.ok_or(libc::ENOENT)?)?;
+    not_root(t, &object)?;
+    let how = match (object.is_dir(), dir) {
         (true, true) => libc::AT_REMOVEDIR,
         (false, false) => 0,
         (true, false) => return Err(libc::EISDIR),
