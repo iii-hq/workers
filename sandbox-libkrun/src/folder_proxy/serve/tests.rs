@@ -245,7 +245,7 @@ fn a_frame_cut_by_the_views_end_is_a_close() {
 fn a_duplicate_id_in_flight_is_a_fault() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
-    let (mut view, _m, served) = proxy(&[(d.path(), true)]);
+    let (mut view, _m, served) = blocking(&[(d.path(), true)]);
     hello(&mut view);
     let big = node(call(
         &mut view,
@@ -315,12 +315,13 @@ fn a_reply_that_cannot_be_written_is_a_fault_only_when_the_view_is_there() {
 }
 
 /// Any end of reading is a revoke: the requests still queued when the view
-/// closes never run.
+/// ends its write side never run, though it reads every reply (no reply
+/// write fails).
 #[test]
 fn requests_queued_when_the_view_closes_never_run() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
-    let (mut view, _manager, served) = proxy(&[(d.path(), false)]);
+    let (mut view, _manager, served) = blocking(&[(d.path(), false)]);
     assert_eq!(hello(&mut view), 1);
     let big = node(call(
         &mut view,
@@ -355,7 +356,14 @@ fn requests_queued_when_the_view_closes_never_run() {
         tree_proto::write_request(&mut view, 10_000 + i, &mkdir).unwrap();
     }
     thread::sleep(std::time::Duration::from_millis(200));
-    drop(view);
+    view.shutdown(std::net::Shutdown::Write).unwrap();
+    // The reader meets the end while every worker waits on a reply.
+    thread::sleep(std::time::Duration::from_millis(100));
+    let mut replies = 0;
+    while let Ok(Some(_)) = tree_proto::read_reply(&mut view) {
+        replies += 1;
+    }
+    assert_eq!(replies, WORKERS, "only the started READs answer");
     assert_eq!(ended(served), End::Closed);
     let made = std::fs::read_dir(d.path()).unwrap().count() - 1;
     assert_eq!(made, 0, "queued requests ran after the stream closed");
@@ -412,7 +420,7 @@ fn an_abort_while_requests_are_in_progress_is_a_fault() {
 fn a_fault_with_a_blocked_reply_ends_after_the_drain_bound() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
-    let (mut view, _m, served) = proxy(&[(d.path(), true)]);
+    let (mut view, _m, served) = blocking(&[(d.path(), true)]);
     hello(&mut view);
     let big = node(call(
         &mut view,
@@ -485,7 +493,7 @@ fn operations_of_the_writable_part_never_end_the_proxy() {
 fn requests_queued_or_buffered_at_a_revoke_never_run() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
-    let (mut view, mut manager, served) = proxy(&[(d.path(), false)]);
+    let (mut view, mut manager, served) = blocking(&[(d.path(), false)]);
     assert_eq!(hello(&mut view), 1);
     let root = 2;
     let big = node(call(
@@ -553,7 +561,7 @@ fn requests_queued_or_buffered_at_a_revoke_never_run() {
 fn a_reply_write_blocked_at_the_revoke_ends_after_the_drain_bound() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("big"), vec![1u8; tree_proto::MAX_DATA]).unwrap();
-    let (mut view, mut manager, served) = proxy(&[(d.path(), true)]);
+    let (mut view, mut manager, served) = blocking(&[(d.path(), true)]);
     assert_eq!(hello(&mut view), 1);
     let big = node(call(
         &mut view,

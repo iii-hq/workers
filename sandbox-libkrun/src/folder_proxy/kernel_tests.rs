@@ -139,23 +139,8 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
         .open(top.join("suid"))
         .unwrap();
     assert_eq!(fs::metadata(rw.join("suid")).unwrap().mode() & 0o7000, 0);
-    // A set-ID chmod is EPERM and the host mode stays (rev 3.5). The view
-    // reports owner 0: as a non-root user the kernel refuses every chmod
-    // here first; as root the proxy answers, and a plain chmod works.
-    // `kernel_set_id_bits_are_kept_or_cleared_never_added` reaches the
-    // proxy as the reported owner.
-    let host_mode = || fs::metadata(rw.join("suid")).unwrap().mode() & 0o7777;
-    let before = host_mode();
-    for set_id in [0o4755, 0o2755] {
-        let chmod = fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(set_id));
-        assert_eq!(errno(chmod), Some(libc::EPERM));
-        assert_eq!(host_mode(), before);
-    }
-    // SAFETY: a plain query of this process's ids.
-    if unsafe { libc::geteuid() } == 0 {
-        fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(host_mode(), 0o700);
-    }
+    // The set-ID rule through the kernel needs the reported owner:
+    // `kernel_set_id_bits_are_kept_or_cleared_never_added`.
 
     // Rename, mkdir, unlink, rmdir.
     fs::create_dir(top.join("d")).unwrap();
