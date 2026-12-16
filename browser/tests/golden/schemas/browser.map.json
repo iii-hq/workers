@@ -44,7 +44,7 @@
       },
       "stopped": {
         "type": "string",
-        "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (50 MiB read) or max_time (120 s)"
+        "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (no new file after 50 MiB read) or max_time (no new request after 120 s)"
       }
     }
   }

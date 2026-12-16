@@ -337,11 +337,17 @@ fn inflate_gzip(raw: &[u8], cap: usize) -> Option<Vec<u8>> {
 fn parse_sitemap(text: &str) -> Option<Sitemap> {
     let cut;
     let text = if text.len() > MAX_PARSE_BYTES {
-        // Back to the last `<`, so no entry is read in part. Even with recovery the parser fails
+        // Back to the last `<`, or to the comment the cut falls in, so no entry is read in part
+        // and no comment stays open. Even with recovery the parser fails
         // at end of input inside an open element, but takes any end tag for the open one:
         // 64 of them close every element `max_depth` allows, and the rest are ignored.
         let head = &text[..text.floor_char_boundary(MAX_PARSE_BYTES)];
-        cut = format!("{}{}", &head[..head.rfind('<')?], "</x>".repeat(64));
+        let closed = head.rfind("-->").map_or(0, |at| at + 3);
+        let end = match head[closed..].find("<!--") {
+            Some(at) => closed + at,
+            None => head.rfind('<')?,
+        };
+        cut = format!("{}{}", &head[..end], "</x>".repeat(64));
         &cut
     } else {
         text
@@ -1044,6 +1050,20 @@ mod tests {
             Some(1024)
         );
         assert_eq!(inflate_gzip(&gz(&[b' '; 1025]), 1024), None);
+    }
+
+    #[test]
+    fn a_cut_inside_a_comment_keeps_the_entries_before_it() {
+        let entry = |name: &str| format!("<url><loc>https://e.com/{name}</loc></url>");
+        let hidden = entry("hidden").repeat(MAX_PARSE_BYTES / 20);
+        let text = format!(
+            "<urlset>{}<!-- closed -->{}<!-- <!-- {hidden} -->{}</urlset>",
+            entry("a"),
+            entry("b"),
+            entry("late"),
+        );
+        let locs = ["https://e.com/a", "https://e.com/b"].map(String::from);
+        assert_eq!(parse_sitemap(&text), Some(Sitemap::Urls(locs.to_vec())));
     }
 
     #[test]

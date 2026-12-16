@@ -204,7 +204,8 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   whole origin. Pass `ignore_robots: true` only when the user asks for it.
 - `browser::map` — a site's URLs without fetching each page: the start
   page's links, then robots.txt `Sitemap:` lines and `/sitemap.xml` (index
-  files followed, `.xml.gz` read), start site only. One `url`, plus
+  files followed; `.xml.gz` read, in compat mode only when sent with
+  `Content-Encoding: gzip`), start site only. One `url`, plus
   `search?`, `limit?` (1000, max 5000) and `include_subdomains?` (true).
   Returns `{urls, sitemaps, stopped}`; pass `urls` to `browser::crawl` as
   `start_urls`.

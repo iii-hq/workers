@@ -517,11 +517,12 @@ include_subdomains?}` (`limit` 1000, at most 5000; subdomains on by default),
 output `{urls, sitemaps, stopped}`. Only URLs on the start site are listed or
 requested; redirects of robots.txt and sitemap files are followed only on the
 start site. A `.xml.gz` sent without `Content-Encoding` is read in safe mode
-only. A call reads at most 20 sitemap files and 50 MiB and stops after 120 s,
-and in safe mode `urls` stays within 64 KiB; `stopped` is `done`, `limit`,
-`budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the first 4 MiB of
-each file's text are read for entries; the rest of a larger file is ignored.
-The list is not filtered by robots.txt rules. Pass `urls` to `crawl` as
+only. A call reads at most 20 sitemap files. It starts no new file once it has
+read 50 MiB and no new request after 120 s; what has started still finishes (a
+request has a 15 s timeout). In safe mode `urls` stays within 64 KiB; `stopped`
+is `done`, `limit`, `budget`, `max_sitemaps`, `max_bytes` or `max_time`.
+Only the first 4 MiB of each file's text are read for entries; the rest of a
+larger file is ignored. The list is not filtered by robots.txt rules. Pass `urls` to `crawl` as
 `start_urls` to fetch the pages.
 
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
