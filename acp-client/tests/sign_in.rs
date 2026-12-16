@@ -981,6 +981,38 @@ async fn the_time_limit_ends_a_terminal() {
     eventually("the command stopped", || async { !agent_running(&s.agent) }).await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_command_prints_as_it_is_stopped_is_kept() {
+    let command = "trap 'echo stopped by TERM; exit 1' TERM; echo up; sleep 30 & wait";
+    for cancel in [false, true] {
+        let whole = if cancel { 30 } else { 1 };
+        let sign_in = SignInTimings {
+            whole: Duration::from_secs(whole),
+            ..timings()
+        };
+        let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, sign_in).await;
+        let terminal = terminal(&s).await;
+        printed(&s, &terminal.id, |t| t.contains("up")).await;
+        let end = if cancel {
+            s.manager.sign_in_cancel(&terminal.id).await.unwrap()
+        } else {
+            until(&s, terminal, ended).await
+        };
+        let answer = s
+            .manager
+            .sign_in_status(&end.id, end.version, Some(0))
+            .await
+            .unwrap();
+        let output = answer.secret.unwrap().output.unwrap();
+        let output = String::from_utf8(STANDARD.decode(output).unwrap()).unwrap();
+        assert!(
+            output.contains("stopped by TERM"),
+            "cancel {cancel}: {output}"
+        );
+    }
+}
+
 /// The fake agent's `login` method beside the terminal, in the sign-in only.
 #[cfg(unix)]
 async fn two_ways() -> OnAccount {

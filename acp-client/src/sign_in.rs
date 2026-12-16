@@ -25,7 +25,6 @@ use crate::permission::single_line;
 use crate::probe::{self, Failure};
 use crate::process::{self, AgentProcess, DISPLAY_ENV, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcError};
-use crate::terminal::KEPT;
 use crate::terminal::Screen;
 #[cfg(unix)]
 use crate::terminal::Terminal;
@@ -156,10 +155,8 @@ const ROWS: u16 = 24;
 const MAX_COLS: u16 = 500;
 #[cfg(unix)]
 const MAX_ROWS: u16 = 300;
-/// Each answer with output is a recorded call.
 #[cfg(unix)]
 const PUBLISH_EVERY: Duration = Duration::from_millis(50);
-/// After its exit: a process the command left may hold the terminal.
 #[cfg(unix)]
 const DRAIN: Duration = Duration::from_secs(1);
 #[cfg(unix)]
@@ -194,8 +191,9 @@ struct Pty {
 #[derive(Default)]
 struct Held {
     agent: Option<AgentProcess>,
+    /// With the task that moves what it prints to the screen.
     #[cfg(unix)]
-    terminal: Option<Terminal>,
+    terminal: Option<(Terminal, tokio::task::JoinHandle<()>)>,
     /// The working folder of both.
     tmp: Option<TempDir>,
     /// The login may have gone out, or the command run, and its answer is not in.
@@ -534,8 +532,9 @@ async fn run(
         manager.sign_ins.raise(&entry.key);
     }
     #[cfg(unix)]
-    if let Some(terminal) = held.terminal.take() {
+    if let Some((terminal, mut printer)) = held.terminal.take() {
         terminal.stop(grace).await;
+        drain(&mut printer).await;
     }
     if let Some(agent) = held.agent.take() {
         agent.stop(grace).await;
@@ -776,17 +775,24 @@ async fn by_command(
     };
     let (terminal, mut output) = Terminal::open(&spec, COLS, ROWS)?;
     held.unanswered = true;
-    let terminal = held.terminal.insert(terminal);
     to(tx, Phase::Terminal, |s| {
         (s.cols, s.rows) = (Some(COLS), Some(ROWS));
         s.other_ways = other_ways;
     });
-    let mut printed = Vec::new();
-    let mut tick = tokio::time::interval(PUBLISH_EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // A task of its own: what is printed as an end from outside stops the command still shows.
+    let screen = pty.screen.clone();
+    let printer = tokio::spawn(async move {
+        let mut chunks = Vec::new();
+        while output.recv_many(&mut chunks, 16).await > 0 {
+            screen.send_modify(|s| chunks.drain(..).for_each(|c| s.push(&c)));
+            // Each answer with output is a recorded call.
+            tokio::time::sleep(PUBLISH_EVERY).await;
+        }
+    });
+    let (terminal, _) = held.terminal.insert((terminal, printer));
     let repaint = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(repaint);
-    let (mut open, mut repainting) = (true, false);
+    let mut repainting = false;
     let size = || {
         let state = tx.borrow();
         (state.cols.unwrap_or(COLS), state.rows.unwrap_or(ROWS))
@@ -794,17 +800,6 @@ async fn by_command(
     let code = loop {
         tokio::select! {
             code = terminal.wait() => break code,
-            chunk = output.recv(), if open => match chunk {
-                Some(chunk) => {
-                    printed.extend(chunk);
-                    // A command that prints without end must not grow the buffers by a whole tick.
-                    if printed.len() >= KEPT {
-                        publish(&pty.screen, &mut printed);
-                    }
-                }
-                None => open = false,
-            },
-            _ = tick.tick(), if !printed.is_empty() => publish(&pty.screen, &mut printed),
             Some((data, asked)) = pty.typed.recv() => {
                 if let Some((cols, rows)) = asked {
                     let asked = (cols.clamp(2, MAX_COLS), rows.clamp(2, MAX_ROWS));
@@ -834,17 +829,9 @@ async fn by_command(
         }
     };
     // `wait` killed what was left of its group: the rest of its output is on its way.
-    let rest = async {
-        while let Some(chunk) = output.recv().await {
-            printed.extend(chunk);
-            // A process that left the group can keep printing here too.
-            if printed.len() >= KEPT {
-                publish(&pty.screen, &mut printed);
-            }
-        }
-    };
-    let _ = timeout(DRAIN, rest).await;
-    publish(&pty.screen, &mut printed);
+    if let Some((_, printer)) = &mut held.terminal {
+        drain(printer).await;
+    }
     held.terminal = None;
     match code {
         Some(0) => Ok(()),
@@ -853,12 +840,12 @@ async fn by_command(
     }
 }
 
-/// Moves what was printed since the last time to the screen.
+/// Waits until all a stopped command printed is on the screen, at most
+/// `DRAIN`: a process the command left may hold the terminal.
 #[cfg(unix)]
-fn publish(screen: &watch::Sender<Screen>, printed: &mut Vec<u8>) {
-    if !printed.is_empty() {
-        screen.send_modify(|s| s.push(printed));
-        printed.clear();
+async fn drain(printer: &mut tokio::task::JoinHandle<()>) {
+    if timeout(DRAIN, &mut *printer).await.is_err() {
+        printer.abort();
     }
 }
 
