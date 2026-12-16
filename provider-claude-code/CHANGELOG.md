@@ -215,6 +215,29 @@
   and `/login`: they point to Claude Code accounts in the iii app or the
   ADE, which need the tmux worker. An account named "Claude Code" (tmux's
   first one) is named by its id in these words.
+  The restart is decided where it happens, under the launch's lock: it is
+  bound to the turn that asked for it, so a Stop or a new message that comes
+  after the turn's end chose to restart, but before the restart, stops and
+  starts nothing; "only waits on a dialog" is read from the daemon's listing
+  taken then, so a Claude Code back at work after its dialog (or one the
+  daemon cannot list) is never cut; for a conversation on the global
+  account, tmux is asked again which account that is, so a switch while the
+  turn waited restarts it on the new global account, and its notice, written
+  once Claude Code restarted, names that one (signed out, the turn fails
+  saying so). The 10-second wait for an idle Claude Code bounds each `claude
+  agents` by what is left of it (one could take 20 seconds). A message sent
+  into the turn while tmux is asked waits in the harness's queue, never
+  typed into the Claude Code that refused the sign-in. A usage limit or an
+  account failure the proxy saw while tmux was asked ends the turn on it,
+  checked in the same look at the conversation that writes the outcome. A
+  pinned account tmux no longer lists fails as any gone account
+  (`harness.unknown_account`, "Choose another account"), not as one to sign
+  in. A conversation in a `harness.config_dir` of its own is not restarted
+  on `~/.claude`'s sign-in, which it does not read: it fails saying which
+  folder's sign-in was refused. The reply of a Claude Code `Agent`
+  sub-agent that did not fail keeps its text: only lines of Claude Code's
+  own sign-in errors are left out, with a line that claims nothing failed,
+  and one that only mentions "/login" (a page) stays.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next

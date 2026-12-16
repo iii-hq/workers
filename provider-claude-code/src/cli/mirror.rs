@@ -357,12 +357,15 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            // A sub-agent of Claude Code's that met its sign-in error, failed
-            // or not: each text of its result in Claude Code's own sign-in
-            // phrasing reaches no one (`accounts.rs`), the others stay.
+            // A sub-agent of Claude Code's that met its sign-in error: a
+            // failed one's texts in Claude Code's own sign-in phrasing say
+            // its sign-in was refused; one that did not fail keeps its
+            // reply, but for each line that is Claude Code's own sign-in
+            // error, left out (a line about a "/login" page stays). Claude
+            // Code's words reach no one (`accounts.rs`).
             let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
                 let mut raw = b["content"].clone();
-                without_sign_in_texts(&mut raw);
+                without_sign_in_texts(&mut raw, b["is_error"] == true);
                 map_result_content(&raw)
             } else {
                 map_result_content(&b["content"])
@@ -693,9 +696,12 @@ impl Worker {
 /// The tools that run Claude Code's own sub-agents, as the Chat names them.
 const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
 
-/// Every text block of a result's `content` that carries Claude Code's own
-/// sign-in phrasing, in words that say where its sign-ins are managed.
-fn without_sign_in_texts(content: &mut Value) {
+/// A sub-agent's result `content` without Claude Code's own sign-in words:
+/// for one that `failed`, each text block in its sign-in phrasing replaced
+/// by words that say the sign-in was refused and where sign-ins are
+/// managed; else only each line that is one of its sign-in errors, by a
+/// line that says it was left out.
+fn without_sign_in_texts(content: &mut Value, failed: bool) {
     let blocks: Box<dyn Iterator<Item = &mut Value>> = match content {
         Value::Array(blocks) => Box::new(blocks.iter_mut()),
         other => Box::new(std::iter::once(other)),
@@ -709,8 +715,14 @@ fn without_sign_in_texts(content: &mut Value) {
             },
             _ => continue,
         };
-        if crate::cli::accounts::says_claude_codes_sign_in(text) {
-            *text = crate::cli::accounts::SIGN_IN_REFUSED.to_string();
+        if failed {
+            if crate::cli::accounts::says_claude_codes_sign_in(text) {
+                *text = crate::cli::accounts::SIGN_IN_REFUSED.to_string();
+            }
+        } else if let std::borrow::Cow::Owned(kept) =
+            crate::cli::accounts::without_sign_in_lines(text)
+        {
+            *text = kept;
         }
     }
 }

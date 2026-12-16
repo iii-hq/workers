@@ -37,8 +37,10 @@
 //! folder) and the same turn runs again, once
 //! (`Worker::run_again_after_sign_in`). Otherwise, or on a second one, the
 //! turn fails, retryable, with words that say where to sign the account in;
-//! notices, command output and a Claude Code sub-agent's result carry
-//! [`SIGN_IN_REFUSED`] in place of its words.
+//! notices, command output and a Claude Code sub-agent's failed result carry
+//! [`SIGN_IN_REFUSED`] in place of its words, and the reply of one that did
+//! not fail has only Claude Code's own sign-in error lines left out
+//! ([`SIGN_IN_LINE_LEFT_OUT`]).
 //!
 //! The proxy also reads every answer: a 429 the subscription backend
 //! rejected (the account's usage limit, [`crate::limits`]) ends the turn as
@@ -306,14 +308,71 @@ const CLAUDE_CODES_PHRASING: [&str; 5] = [
 
 /// Whether `text` carries Claude Code's own sign-in phrasing
 /// (`CLAUDE_CODES_PHRASING`): what is rewritten in notices, a command's
-/// output, a wake, a start that failed or a sub-agent's result. A turn's
-/// error entry from Claude Code (`isApiErrorMessage`) is read by
-/// [`sign_in_error`] instead.
+/// output, a wake, a start that failed or a sub-agent's failed result. A
+/// turn's error entry from Claude Code (`isApiErrorMessage`) is read by
+/// [`sign_in_error`] instead, and a sub-agent's result that did not fail
+/// by [`is_claude_codes_sign_in_line`].
 pub fn says_claude_codes_sign_in(text: &str) -> bool {
     let text = text.to_lowercase();
     CLAUDE_CODES_PHRASING
         .iter()
         .any(|words| text.contains(words))
+}
+
+/// Claude Code's sign-in errors as it writes them, lowercase: an error and
+/// its "·" hint ("Not logged in · Please run /login").
+const CLAUDE_CODES_ERROR_LINES: [&str; 6] = [
+    "· please run /login",
+    "not logged in ·",
+    "invalid api key ·",
+    "oauth token revoked ·",
+    "oauth token has been revoked ·",
+    "login expired ·",
+];
+
+/// Whether `line` is one of Claude Code's own sign-in error lines: an error
+/// with its "·" hint, a 401 API error about the sign-in ("API Error: 401
+/// … authentication_error", "… Invalid bearer token", "… OAuth token …"),
+/// or a sub-agent that ended on one ("error type authentication_failed").
+/// What a text that did not fail (a sub-agent's reply) has removed: a line
+/// that only mentions "/login" (a route, a page) is not one.
+pub fn is_claude_codes_sign_in_line(line: &str) -> bool {
+    let line = line.to_lowercase();
+    CLAUDE_CODES_ERROR_LINES
+        .iter()
+        .any(|words| line.contains(words))
+        || (line.contains("api error: 401")
+            && [
+                "authentication_error",
+                "invalid bearer token",
+                "oauth token",
+            ]
+            .iter()
+            .any(|words| line.contains(words)))
+        || line.contains("error type authentication_failed")
+}
+
+/// What stands in for a line of Claude Code's own sign-in error in a text
+/// that did not fail (a sub-agent's reply that quotes one): it says
+/// nothing failed.
+pub const SIGN_IN_LINE_LEFT_OUT: &str = "(A Claude Code sign-in message is left out here: Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE.)";
+
+/// `text` with each line that is Claude Code's own sign-in error
+/// ([`is_claude_codes_sign_in_line`]) replaced by [`SIGN_IN_LINE_LEFT_OUT`],
+/// every other line as it was.
+pub fn without_sign_in_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.lines().any(is_claude_codes_sign_in_line) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.lines()
+            .map(|line| match is_claude_codes_sign_in_line(line) {
+                true => SIGN_IN_LINE_LEFT_OUT,
+                false => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// A turn's end when the account `label` is signed out everywhere.
@@ -334,6 +393,17 @@ pub fn global_signed_out(label: Option<&str>) -> String {
             "No Claude Code account is signed in as the global one. Sign one in from {SIGN_IN_PLACE}, then retry this conversation."
         ),
     }
+}
+
+/// A turn's end when Claude Code refused the sign-in in `dir`, the folder
+/// `harness.config_dir` names, where the conversations on the global
+/// account run: tmux's accounts do not hold that folder's sign-in, so none
+/// of them can be checked or restarted on for it.
+pub fn own_folder_refused(dir: &Path) -> String {
+    format!(
+        "Claude Code refused the sign-in in {}, the Claude Code folder the worker's harness.config_dir names, where this conversation runs. Claude Code accounts in the iii app or the ADE do not manage that folder's sign-in: put a valid sign-in there, or remove harness.config_dir so the conversation runs on the global account's sign-in, then retry this conversation.",
+        dir.display()
+    )
 }
 
 /// A turn's end when the accounts could not be asked about (`why`).
@@ -415,6 +485,28 @@ pub(crate) enum SignInEnd {
     RunAgain { label: String, moved: bool },
     /// It cannot: the turn fails with these words.
     Fail(String),
+    /// tmux no longer lists the conversation's account: the turn fails as
+    /// one on any account that is gone (`harness.unknown_account`), which
+    /// says to choose another; there is nothing to sign in.
+    NoSuchAccount(String),
+}
+
+impl SignInEnd {
+    /// The failure a turn that does not run again ends with: these words
+    /// (one that would run again was not, being stopped).
+    pub(crate) fn into_failure(self) -> Failure {
+        match self {
+            SignInEnd::RunAgain { label, .. } => Failure::Api {
+                message: refused_signed_in(&label),
+            },
+            SignInEnd::Fail(message) => Failure::Api { message },
+            SignInEnd::NoSuchAccount(account) => Failure::Account {
+                message: AccountError::UnknownAccount(account.clone()).message(),
+                account,
+                unknown: true,
+            },
+        }
+    }
 }
 
 /// Why the accounts could not be asked about, in words without a token.
@@ -433,50 +525,87 @@ impl Worker {
     /// folder), or the slot for a conversation on the global account. Signed
     /// in there, the turn runs again, unless it `retried` already; signed
     /// out, unknown, or tmux away, it fails with words that say where to
-    /// sign it in.
+    /// sign it in, or to choose another account. A conversation that would
+    /// run again in the folder `harness.config_dir` names (the global
+    /// account's conversations do), which tmux's sign-ins are not, fails
+    /// saying so: a restart there would read the same sign-in.
     pub(crate) async fn sign_in_end(&self, id: &str, retried: bool) -> SignInEnd {
         let (account, ran_in) = self
             .with(id, |s| (s.account.clone(), s.config_dir.clone()))
             .unwrap_or_default();
         let pinned = account.filter(SessAccount::pinned).map(|a| a.id);
-        let asked =
-            tokio::time::timeout(SIGNED_IN_CHECK, self.accounts.sign_in(pinned.as_deref())).await;
-        let place = match asked {
-            Err(_) => {
-                return SignInEnd::Fail(accounts_unchecked(&format!(
-                    "tmux did not answer within {} s",
-                    SIGNED_IN_CHECK.as_secs()
-                )));
-            }
-            Ok(Err(AccountError::UnknownAccount(id))) => return SignInEnd::Fail(signed_out(&id)),
-            Ok(Err(AccountError::NotSignedIn(_))) => {
-                return SignInEnd::Fail(match &pinned {
-                    Some(id) => signed_out(id),
-                    None => global_signed_out(None),
-                });
-            }
-            Ok(Err(error)) => return SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))),
-            Ok(Ok(place)) => place,
+        // The worker's own folder, when it is not the slot tmux keeps.
+        let own = (!self.own_folder_is_slot()).then(|| self.config.config_dir.clone());
+        if pinned.is_none()
+            && let Some(dir) = &own
+        {
+            return SignInEnd::Fail(own_folder_refused(dir));
+        }
+        let place = match self.sign_in_now(pinned.as_deref()).await {
+            Ok(place) => place,
+            Err(end) => return end,
         };
-        if !place.signed_in {
-            return SignInEnd::Fail(if place.global {
-                global_signed_out(Some(&place.label))
-            } else {
-                signed_out(&place.label)
-            });
-        }
-        if retried {
-            return SignInEnd::Fail(refused_again(&place.label));
-        }
         // The folder the start picks for it (`Worker::account_folder`).
         let wanted = match &place.home {
             AccountHome::Global => None,
             AccountHome::Folder(dir) => (!crate::cli::folder::is_slot(dir)).then(|| dir.clone()),
         };
+        if wanted.is_none()
+            && let Some(dir) = &own
+        {
+            return SignInEnd::Fail(own_folder_refused(dir));
+        }
+        if retried {
+            return SignInEnd::Fail(refused_again(&place.label));
+        }
         SignInEnd::RunAgain {
             label: place.label,
             moved: ran_in != wanted,
         }
+    }
+
+    /// Where `pinned`'s sign-in lives now (`None`: the global account's),
+    /// asked of tmux anew for at most [`SIGNED_IN_CHECK`], when it holds
+    /// one; else how a turn that needs it ends.
+    pub(crate) async fn sign_in_now(
+        &self,
+        pinned: Option<&str>,
+    ) -> Result<crate::accounts::SignInPlace, SignInEnd> {
+        let asked = tokio::time::timeout(SIGNED_IN_CHECK, self.accounts.sign_in(pinned)).await;
+        let place = match asked {
+            Err(_) => {
+                return Err(SignInEnd::Fail(accounts_unchecked(&format!(
+                    "tmux did not answer within {} s",
+                    SIGNED_IN_CHECK.as_secs()
+                ))));
+            }
+            Ok(Err(AccountError::UnknownAccount(id))) => return Err(SignInEnd::NoSuchAccount(id)),
+            Ok(Err(AccountError::NotSignedIn(_))) => {
+                return Err(SignInEnd::Fail(match pinned {
+                    Some(id) => signed_out(id),
+                    None => global_signed_out(None),
+                }));
+            }
+            Ok(Err(error)) => {
+                return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
+            }
+            Ok(Ok(place)) => place,
+        };
+        if !place.signed_in {
+            return Err(SignInEnd::Fail(if place.global {
+                global_signed_out(Some(&place.label))
+            } else {
+                signed_out(&place.label)
+            }));
+        }
+        Ok(place)
+    }
+
+    /// Whether the worker's own folder, where the conversations on the
+    /// global account run, is the slot (`~/.claude`) tmux keeps on the
+    /// global account: not when `harness.config_dir` names another one.
+    pub(crate) fn own_folder_is_slot(&self) -> bool {
+        self.config.config_dir_env.is_none() || crate::cli::folder::is_slot(&self.config.config_dir)
     }
 
     /// The failure a turn of the conversation `id` ends on: `failure`, with
@@ -491,18 +620,13 @@ impl Worker {
         if sign_in_error(message).is_none() {
             return failure;
         }
-        Failure::Api {
-            message: self.sign_in_words(id, retried).await,
-        }
+        self.sign_in_failure(id, retried).await
     }
 
-    /// The words a turn of the conversation `id` that failed on Claude
+    /// The failure a turn of the conversation `id` that failed on Claude
     /// Code's sign-in ends with.
-    pub(crate) async fn sign_in_words(&self, id: &str, retried: bool) -> String {
-        match self.sign_in_end(id, retried).await {
-            SignInEnd::Fail(words) => words,
-            SignInEnd::RunAgain { label, .. } => refused_signed_in(&label),
-        }
+    pub(crate) async fn sign_in_failure(&self, id: &str, retried: bool) -> Failure {
+        self.sign_in_end(id, retried).await.into_failure()
     }
 }
 
@@ -865,6 +989,9 @@ mod tests {
             replaced_before_running_again(None),
             accounts_unchecked(crate::accounts::NO_TMUX),
             SIGN_IN_REFUSED.to_string(),
+            SIGN_IN_LINE_LEFT_OUT.to_string(),
+            own_folder_refused(Path::new("/srv/claude")),
+            AccountError::UnknownAccount("work".into()).message(),
             AccountError::NotSignedIn("work".into()).message(),
             AccountError::NotSignedIn(crate::accounts::GLOBAL.into()).message(),
             AccountError::TokenExpired("work".into()).message(),
@@ -908,6 +1035,48 @@ mod tests {
         }
     }
 
+    // Prevents: a reply that did not fail (a sub-agent's) losing a line that
+    // only mentions "/login" (a route, a page to sign in to), or keeping a
+    // line of Claude Code's own sign-in error, or saying a sign-in was
+    // refused when nothing failed.
+    #[test]
+    fn only_claude_codes_own_error_lines_leave_a_reply() {
+        for line in [
+            NOT_LOGGED_IN,
+            "Invalid API key · Please run /login",
+            "OAuth token revoked · Please run /login",
+            "Login expired · Please run /login",
+            "The log said: Not logged in · run claude to sign in",
+            "API Error: 401 OAuth token has been revoked",
+            "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid bearer token\"}}",
+            "Failed to authenticate. API Error: 401 Invalid bearer token",
+            "Agent terminated early due to an API error (error type authentication_failed)",
+        ] {
+            assert!(is_claude_codes_sign_in_line(line), "{line}");
+            assert_eq!(without_sign_in_lines(line), SIGN_IN_LINE_LEFT_OUT, "{line}");
+        }
+        for line in [
+            "Run /login to access the test site.",
+            "Please run /login on the staging site first.",
+            "Users who are not logged in now go to /login.",
+            "The handler returns authentication_error for a bad key.",
+            "API Error: 401 from the weather service",
+            "Invalid API key for the weather service",
+            SIGN_IN_LINE_LEFT_OUT,
+            SIGN_IN_REFUSED,
+        ] {
+            assert!(!is_claude_codes_sign_in_line(line), "{line}");
+            assert_eq!(without_sign_in_lines(line), line, "{line}");
+        }
+        assert_eq!(
+            without_sign_in_lines(
+                "Run /login to see it.\nInvalid API key · Please run /login\nDone."
+            ),
+            format!("Run /login to see it.\n{SIGN_IN_LINE_LEFT_OUT}\nDone.")
+        );
+        assert!(!SIGN_IN_LINE_LEFT_OUT.to_lowercase().contains("refused"));
+    }
+
     /// tmux's accounts for the sign-in checks: Personal and Work, each with
     /// its folder under `root/accounts`; `global` names the global one
     /// (`None`: none signed in as it), and `signed_in` lists who holds a
@@ -918,15 +1087,31 @@ mod tests {
         Arc::new(std::sync::Mutex::new(Some((global, signed_in.to_vec()))))
     }
 
+    /// What a test does once, while tmux answers its next listing (after
+    /// the answer is read): a switch of the global account, a limit the
+    /// proxy sees, a new turn.
+    type During = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
     /// A worker on `root` whose tmux answers `listing`, and whose `claude`
     /// is `root/claude`. Its tmux calls are counted in the engine returned.
     fn sign_in_worker(root: &Path, listing: Listing) -> (Arc<Worker>, FakeEngine) {
+        sign_in_worker_with(root, listing, None, During::default())
+    }
+
+    /// [`sign_in_worker`], its own folder `own` (`harness.config_dir`) when
+    /// named, running `during` while tmux answers once it is set.
+    fn sign_in_worker_with(
+        root: &Path,
+        listing: Listing,
+        own: Option<PathBuf>,
+        during: During,
+    ) -> (Arc<Worker>, FakeEngine) {
         let accounts = root.join("accounts");
         let engine = FakeEngine::new(move |function_id, _| {
             let Some((global, signed_in)) = listing.lock().unwrap().clone() else {
                 return Err(tmux_error("failed"));
             };
-            match function_id {
+            let answer = match function_id {
                 crate::accounts::ACCOUNTS_LIST_FN => {
                     let rows: Vec<Value> = [("personal", "Personal"), ("work", "Work")]
                         .iter()
@@ -937,11 +1122,20 @@ mod tests {
                     Ok(json!({ "global": global, "accounts": rows }))
                 }
                 other => panic!("unexpected call {other}: a sign-in check never asks for a token"),
+            };
+            let hook = during.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
             }
+            answer
         });
-        let config = crate::cli::worker::tests_support::worker(root)
+        let mut config = crate::cli::worker::tests_support::worker(root)
             .config
             .clone();
+        if let Some(own) = own {
+            config.config_dir = own.clone();
+            config.config_dir_env = Some(own);
+        }
         let w = Worker::with_accounts(
             iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
             config,
@@ -1079,12 +1273,12 @@ mod tests {
                 SignInEnd::Fail(global_signed_out(None)),
             ),
             (
-                "pinned to an account tmux no longer lists",
+                "pinned to an account tmux no longer lists: choose another",
                 listing_of(Some("work"), &["work"]),
                 ("gone", "session"),
                 folder("gone"),
                 false,
-                SignInEnd::Fail(signed_out("gone")),
+                SignInEnd::NoSuchAccount("gone".into()),
             ),
             (
                 "refused again after it ran again",
@@ -1100,9 +1294,7 @@ mod tests {
             running(&w, account, ran_in);
             let got = w.sign_in_end("c1", retried).await;
             assert_eq!(got, want, "{why}");
-            if let SignInEnd::Fail(words) = &got {
-                points_outside(words);
-            }
+            points_outside(&got.into_failure().reason());
             assert_eq!(
                 engine.called_ids(),
                 [crate::accounts::ACCOUNTS_LIST_FN],
@@ -1127,22 +1319,25 @@ mod tests {
     // Prevents: a turn that failed on Claude Code's sign-in reported to the
     // harness (and to an agent waiting on its sub-agent) while its account
     // is signed in: it runs again instead, the person seeing one notice.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_in_error_runs_the_turn_again_instead_of_ending_it() {
         for delegated in [false, true] {
             let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            fake_claude(&root);
+            std::fs::create_dir_all(root.join("work")).unwrap();
             // Personal became global while the conversation pinned to it ran
             // on its folder: the sign-in is in the slot now.
-            let (w, _) = sign_in_worker(
-                root.path(),
-                listing_of(Some("personal"), &["personal", "work"]),
-            );
+            let (w, _) = sign_in_worker(&root, listing_of(Some("personal"), &["personal", "work"]));
+            // The stream proxy runs: a pinned account's turn may start.
+            w.stream_on.store(true, std::sync::atomic::Ordering::SeqCst);
             running(
                 &w,
                 ("personal", "project"),
-                Some(root.path().join("accounts/personal")),
+                Some(root.join("accounts/personal")),
             );
             w.with("c1", |s| {
+                s.cwd = root.join("work").to_string_lossy().into_owned();
                 s.delegated = delegated;
                 s.launch = Some(crate::cli::sess::Launch {
                     version: crate::cli::sess::LAUNCH_VERSION,
@@ -1173,11 +1368,12 @@ mod tests {
             assert!(turn.sign_in_retried && turn.recovering);
             assert!(!turn.prompt_seen && !turn.untyped);
             assert_eq!(turn.sign_in_label.as_deref(), Some("Personal"));
-            // Said once Claude Code restarts (no Claude Code ran here).
+            // Said once Claude Code restarted, in the slot.
             eventually("the notice", || {
                 crate::cli::worker::tests_support::notices(&w) == [running_again("Personal", true)]
             })
             .await;
+            assert_eq!(read(&root.join("out/starts")).lines().count(), 1);
             assert!(!sends_into_a_session(&everything_written(&w)));
         }
     }
@@ -1367,12 +1563,14 @@ mod tests {
         .await;
         // Sub-agents of Claude Code's that met the sign-in error, failed or
         // not, in any of their texts; a tool's own error that only names a
-        // route, and a sub-agent's reply about users who are not logged in.
+        // route, and replies of sub-agents that did not fail about a login
+        // page, which say "run /login" in words of their own.
         w.with("c1", |s| {
             s.calls.insert("call_a".into(), "claude-code::Agent".into());
             s.calls.insert("call_b".into(), "claude-code::Bash".into());
             s.calls.insert("call_c".into(), "claude-code::Task".into());
             s.calls.insert("call_d".into(), "claude-code::Agent".into());
+            s.calls.insert("call_e".into(), "claude-code::Agent".into());
         });
         w.on_tool_results(
             "c1",
@@ -1386,12 +1584,15 @@ mod tests {
                               { "type": "text", "text": "Login expired · Please run /login" }] },
                 { "type": "tool_result", "tool_use_id": "call_d",
                   "content": [{ "type": "text", "text": "Users who are not logged in now go to /login." }] },
+                { "type": "tool_result", "tool_use_id": "call_e",
+                  "content": [{ "type": "text", "text": "Run /login to access the test site.\nThe log said: Invalid API key · Please run /login\nDone." }] },
             ]),
         )
         .await;
         let written = everything_written(&w);
         assert!(!written.contains("Please run /login"), "{written}");
         assert!(!written.contains("Not logged in ·"), "{written}");
+        assert!(!written.contains("Invalid API key ·"), "{written}");
         assert_eq!(
             crate::cli::worker::tests_support::notices(&w),
             [
@@ -1410,8 +1611,11 @@ mod tests {
             [
                 json!([{ "type": "text", "text": SIGN_IN_REFUSED }]),
                 json!([{ "type": "text", "text": "curl: GET /login returned 500" }]),
-                json!([{ "type": "text", "text": format!("Checked the page.\n{SIGN_IN_REFUSED}") }]),
+                // Not failed: its line of Claude Code's error is left out,
+                // and nothing says a sign-in was refused.
+                json!([{ "type": "text", "text": format!("Checked the page.\n{SIGN_IN_LINE_LEFT_OUT}") }]),
                 json!([{ "type": "text", "text": "Users who are not logged in now go to /login." }]),
+                json!([{ "type": "text", "text": format!("Run /login to access the test site.\n{SIGN_IN_LINE_LEFT_OUT}\nDone.") }]),
             ]
         );
     }
@@ -1419,7 +1623,10 @@ mod tests {
     /// A `claude` for the real launch path: `--bg` starts one background
     /// session (each start kept in `out/starts`), `agents` lists it idle,
     /// and `attach` shows the prompt and adds every byte typed into it to
-    /// `out/typed`.
+    /// `out/typed`. Under `out`: `status` and `waiting` are what `agents`
+    /// lists; `then_<file>` becomes `<file>` once a listing is printed;
+    /// `hold` holds the next listing (it writes `held`) until `go` exists;
+    /// `slow` makes every listing take 30 seconds.
     fn fake_claude(root: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
@@ -1438,9 +1645,18 @@ case "$1" in
     fi
     echo 'backgrounded · fake1234' ;;
   agents)
+    [ -e "$OUT/slow" ] && exec sleep 30
+    if [ -e "$OUT/hold" ]; then
+      rm -f "$OUT/hold"; : > "$OUT/held"
+      while [ ! -e "$OUT/go" ]; do sleep 0.05; done
+    fi
     status=$(cat "$OUT/status" 2>/dev/null || echo idle)
     waiting=$(cat "$OUT/waiting" 2>/dev/null || true)
-    echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]" ;;
+    echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]"
+    for next in hold status waiting; do
+      [ -e "$OUT/then_$next" ] && mv "$OUT/then_$next" "$OUT/$next"
+    done
+    exit 0 ;;
   attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
 esac
 "#,
@@ -1584,13 +1800,26 @@ esac
 
     impl Live {
         fn new() -> Self {
+            Self::with(
+                listing_of(Some("work"), &["personal", "work"]),
+                During::default(),
+            )
+        }
+
+        /// [`Live::new`] with tmux answering `listing`, and `during` run
+        /// while it answers, once set.
+        fn with(listing: Listing, during: During) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             std::fs::create_dir_all(root.join("work")).unwrap();
             fake_claude(&root);
-            let (w, _) = sign_in_worker(&root, listing_of(Some("work"), &["personal", "work"]));
+            let (w, _) = sign_in_worker_with(&root, listing, None, during);
             record_calls(&w);
             Self { _dir: dir, root, w }
+        }
+
+        fn exists(&self, file: &str) -> bool {
+            self.root.join("out").join(file).exists()
         }
 
         /// The harness's turn `turn_id` of conversation `session`.
@@ -1723,12 +1952,8 @@ esac
         assert_eq!(live.reports().len(), 1);
         assert_eq!(live.starts(), 1);
         assert!(!live.typed().contains(RETRY_PROMPT));
-        let (turn, restart) = live
-            .w
-            .with("c1", |s| (s.turn_id(), s.sign_in_restart))
-            .unwrap();
+        let turn = live.w.with("c1", |s| s.turn_id()).unwrap();
         assert_eq!(turn.as_deref(), Some("t2"));
-        assert_eq!(restart, None);
         let notices = crate::cli::worker::tests_support::notices(&live.w);
         assert!(
             !notices.contains(&running_again("Work", false)),
@@ -1755,7 +1980,6 @@ esac
         assert_eq!(failed["failure"]["retryable"], true);
         assert_eq!(live.starts(), 1, "never cut");
         assert_eq!(live.typed(), pasted("Fix the login page."));
-        assert_eq!(live.w.with("c1", |s| s.sign_in_restart).unwrap(), None);
         let notices = crate::cli::worker::tests_support::notices(&live.w);
         assert!(
             !notices.contains(&running_again("Work", false)),
@@ -1809,6 +2033,313 @@ esac
         );
         assert_eq!(live.starts(), 1);
         assert!(!live.typed().contains(RETRY_PROMPT));
+    }
+
+    // Prevents: the wait for an idle Claude Code after a sign-in error
+    // lasting as long as one `claude agents` may (20 s) instead of its own
+    // 10 (1 in tests): a daemon that does not answer in time holds the
+    // restart, and the turn fails, to be retried.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_daemon_that_does_not_answer_in_time_holds_the_restart() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("slow", "");
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert!(
+            ended.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            ended.elapsed()
+        );
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let failed = live.report("t1");
+        assert_eq!(failed["reason"], restart_held("Work"));
+        assert_eq!(failed["failure"]["retryable"], true);
+        assert_eq!(live.starts(), 1, "never restarted");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+    }
+
+    // Prevents: a Stop that comes after the turn's end decided to restart
+    // Claude Code, but before the restart, ignored: Claude Code stopped and
+    // started again for a turn no one waits on. The launch checks the turn
+    // that asked for the restart right before it changes anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_just_before_claude_code_restarts_restarts_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // The wait reads the session idle; the launch's own look at it is
+        // held until the Stop.
+        live.set("then_hold", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the launch looks at Claude Code", || live.exists("held")).await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        live.set("go", "");
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(live.starts(), 1, "nothing restarted");
+        assert!(!live.typed().contains(RETRY_PROMPT));
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            !notices.contains(&running_again("Work", false)),
+            "{notices:?}"
+        );
+    }
+
+    // Prevents: a Claude Code that went back to work after its sign-in's
+    // dialog (answered in its terminal) cut by the restart, on the strength
+    // of the dialog its daemon listed while the turn's end waited: the
+    // launch's own look decides, and one at work is never stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_at_work_again_after_its_dialog_is_not_restarted() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // Listed waiting on the dialog once, then at work.
+        live.set("waiting", "login");
+        live.set("then_status", "busy");
+        live.set("then_waiting", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let failed = live.report("t1");
+        assert_eq!(failed["reason"], restart_held("Work"));
+        assert_eq!(failed["failure"]["retryable"], true);
+        assert_eq!(live.starts(), 1, "never cut");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+    }
+
+    // Prevents: a conversation on the global account restarted on the
+    // account a switch made global after its turn's end asked tmux, under
+    // a notice naming the old one, or on one with no sign-in: the launch
+    // asks again, names the account it restarts on, and when that one has
+    // no sign-in restarts nothing and fails saying where to sign it in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_before_the_restart_is_what_the_restart_runs_on() {
+        for (signed_in, restarts) in [(vec!["personal", "work"], true), (vec!["work"], false)] {
+            let listing = listing_of(Some("work"), &["personal", "work"]);
+            let during = During::default();
+            let live = Live::with(listing.clone(), during.clone());
+            live.refused("Fix the login page.").await;
+            // Personal made global once the turn's end asked.
+            *during.lock().unwrap() = Some(Box::new(move || {
+                *listing.lock().unwrap() = Some((Some("personal"), signed_in));
+            }));
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            let notices = || crate::cli::worker::tests_support::notices(&live.w);
+            if restarts {
+                eventually("the turn runs again", || {
+                    live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+                })
+                .await;
+                assert_eq!(live.starts(), 2);
+                assert!(
+                    notices().contains(&running_again("Personal", false)),
+                    "{:?}",
+                    notices()
+                );
+                live.w.end_turn("c1", "completed", json!({}), false).await;
+                assert_eq!(
+                    live.reports(),
+                    [("t1".to_string(), "completed".to_string())]
+                );
+            } else {
+                eventually("the turn fails", || !live.reports().is_empty()).await;
+                assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+                let failed = live.report("t1");
+                assert_eq!(failed["reason"], global_signed_out(Some("Personal")));
+                assert_eq!(failed["failure"]["retryable"], true);
+                assert_eq!(live.starts(), 1, "nothing restarted");
+                assert!(!live.typed().contains(RETRY_PROMPT));
+            }
+            assert!(
+                !notices().contains(&running_again("Work", false)),
+                "{:?}",
+                notices()
+            );
+            assert!(!sends_into_a_session(&everything_written(&live.w)));
+        }
+    }
+
+    // Prevents: a conversation pinned to an account tmux no longer lists
+    // told to sign that account in, when there is none: it fails as a turn
+    // on any account that is gone does, saying to choose another.
+    #[tokio::test]
+    async fn a_sign_in_error_on_an_account_tmux_no_longer_lists_says_to_choose_another() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, _) = sign_in_worker(root.path(), listing_of(Some("work"), &["work"]));
+        running(
+            &w,
+            ("gone", "session"),
+            Some(root.path().join("accounts/gone")),
+        );
+        record_calls(&w);
+        w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let report = calls(&w)
+            .into_iter()
+            .find(|(f, _)| f == "harness::turn::report")
+            .map(|(_, p)| p)
+            .expect("the turn ended");
+        assert_eq!(report["status"], "failed");
+        assert_eq!(
+            report["reason"],
+            AccountError::UnknownAccount("gone".into()).message()
+        );
+        assert_eq!(
+            report["failure"],
+            json!({ "code": UNKNOWN_ACCOUNT_CODE, "retryable": false, "details": { "account": "gone" } })
+        );
+        assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+        assert!(!sends_into_a_session(&everything_written(&w)));
+        assert!(w.with("c1", |s| s.turn.is_none()).unwrap());
+    }
+
+    // Prevents: a conversation that runs in the folder harness.config_dir
+    // names restarted there because tmux says the slot (`~/.claude`) is
+    // signed in: the restart reads that folder's refused sign-in again. It
+    // fails saying which sign-in it runs on; a pinned account that is not
+    // the global one still runs again on its own folder.
+    #[tokio::test]
+    async fn a_sign_in_error_in_the_folder_harness_config_dir_names_is_not_run_again_on_the_slots()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("srv-claude");
+        let custom = |global: &'static str| {
+            sign_in_worker_with(
+                root.path(),
+                listing_of(Some(global), &["personal", "work"]),
+                Some(own.clone()),
+                During::default(),
+            )
+        };
+        // The global account's conversation, and one pinned to the account
+        // that is global now: both run in the worker's own folder.
+        for account in [("work", "global"), ("personal", "project")] {
+            let (w, _) = custom(account.0);
+            running(&w, account, None);
+            assert_eq!(
+                w.sign_in_end("c1", false).await,
+                SignInEnd::Fail(own_folder_refused(&own)),
+                "{account:?}"
+            );
+            record_calls(&w);
+            w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+            w.end_turn("c1", "completed", json!({}), false).await;
+            let report = calls(&w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::turn::report")
+                .map(|(_, p)| p)
+                .expect("the turn ended");
+            assert_eq!(report["status"], "failed");
+            assert_eq!(report["reason"], own_folder_refused(&own));
+            assert_eq!(report["failure"]["retryable"], true);
+            assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+            assert!(!sends_into_a_session(&everything_written(&w)));
+        }
+        let (w, _) = custom("work");
+        running(
+            &w,
+            ("personal", "project"),
+            Some(root.path().join("accounts/personal")),
+        );
+        assert_eq!(
+            w.sign_in_end("c1", false).await,
+            SignInEnd::RunAgain {
+                label: "Personal".into(),
+                moved: false
+            }
+        );
+    }
+
+    // Prevents: a limit the proxy saw while tmux was asked about the
+    // sign-in (it replaced Claude Code's error) cleared, and the turn run
+    // again for the sign-in: the turn ends on the limit.
+    #[tokio::test]
+    async fn a_limit_seen_while_tmux_is_asked_ends_the_turn_on_it() {
+        let root = tempfile::tempdir().unwrap();
+        let during = During::default();
+        let (w, _) = sign_in_worker_with(
+            root.path(),
+            listing_of(Some("work"), &["personal", "work"]),
+            None,
+            during.clone(),
+        );
+        running(&w, ("work", "global"), None);
+        record_calls(&w);
+        w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        let me = Arc::downgrade(&w);
+        *during.lock().unwrap() = Some(Box::new(move || {
+            // As the proxy records it (`AccountSigner::fail`).
+            let limit = Failure::Limit {
+                account: Some("work".into()),
+                folder: None,
+                window: Some("five_hour"),
+                resets_at_ms: None,
+            };
+            me.upgrade().unwrap().with("c1", |s| {
+                if s.failure.as_ref().is_none_or(|old| old.yields_to(&limit)) {
+                    s.failure = Some(limit);
+                }
+            });
+        }));
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let report = calls(&w)
+            .into_iter()
+            .find(|(f, _)| f == "harness::turn::report")
+            .map(|(_, p)| p)
+            .expect("the turn ended on the limit");
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["failure"]["code"], USAGE_LIMIT_CODE);
+        assert_eq!(report["failure"]["details"]["account"], "work");
+        assert!(w.with("c1", |s| s.turn.is_none()).unwrap());
+        assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+    }
+
+    // Prevents: what the end of a refused turn found written on a turn that
+    // replaced it while tmux was asked (its prompt state reset, its failure
+    // set or cleared): checked and written under one look at the session.
+    #[tokio::test]
+    async fn a_turn_that_replaced_the_refused_one_meanwhile_is_left_as_it_is() {
+        for signed_in in [vec!["personal", "work"], vec!["personal"]] {
+            let root = tempfile::tempdir().unwrap();
+            let during = During::default();
+            let (w, _) = sign_in_worker_with(
+                root.path(),
+                Arc::new(std::sync::Mutex::new(Some((Some("work"), signed_in)))),
+                None,
+                during.clone(),
+            );
+            running(&w, ("work", "global"), None);
+            record_calls(&w);
+            w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+            let me = Arc::downgrade(&w);
+            *during.lock().unwrap() = Some(Box::new(move || {
+                me.upgrade().unwrap().with("c1", |s| {
+                    let mut turn = crate::cli::sess::Turn::new("t2", crate::cli::util::now_ms());
+                    turn.prompt_seen = true;
+                    s.turn = Some(turn);
+                    s.failure = None;
+                });
+            }));
+            w.end_turn("c1", "completed", json!({}), false).await;
+            let (turn, failure) = w
+                .with("c1", |s| (s.turn.clone().unwrap(), s.failure.clone()))
+                .unwrap();
+            assert_eq!(turn.id, "t2");
+            assert!(turn.prompt_seen && !turn.recovering && !turn.sign_in_retried);
+            assert_eq!(turn.sign_in_label, None);
+            assert_eq!(failure, None);
+            assert!(crate::cli::worker::tests_support::turn_reports(&w).is_empty());
+            assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+        }
     }
 
     /// A worker on `root` whose tmux lists `personal` (global) and `team`,

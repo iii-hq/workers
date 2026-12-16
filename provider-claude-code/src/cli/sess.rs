@@ -371,19 +371,6 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
-    /// A turn failed on Claude Code's sign-in and runs again (`accounts.rs`):
-    /// the next start restarts Claude Code even where it runs as the turn
-    /// wants, so it reads the sign-in anew. Taken by that start, whatever
-    /// it does (a restart deferred or given up asks for none later).
-    pub sign_in_restart: Option<SignInRestart>,
-}
-
-/// The restart a turn that runs again after a sign-in error asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignInRestart {
-    /// What keeps Claude Code busy is only a dialog or a prompt it waits
-    /// on, in the turn that failed on the sign-in: the restart goes ahead.
-    pub force: bool,
 }
 
 impl Sess {
@@ -448,7 +435,6 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             restart_held_told: false,
-            sign_in_restart: None,
             term_card: None,
             term_missed: 0,
             dialog_since: None,
