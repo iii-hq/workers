@@ -696,6 +696,69 @@ fn a_placement_file_reserves_by_its_own_label() {
     );
 }
 
+/// R7 code 97, the lane "Mixed folders and files": the seal holds the
+/// placement file `b` (/dev/shm), and the worker's build directory is in its
+/// workspace under the roots, on another device. One regular file on another
+/// device is disjoint (the host rule), in both orders: a placement run next
+/// to a live build writer and a recorded build directory, then the run's own
+/// build admission and another VM's build output next to the live run.
+#[test]
+fn a_placement_run_and_builds_in_the_roots_coexist() {
+    use crate::worker_vm::mount_claims::{ReservationPins, fixture};
+    let p = placed();
+    let workspace = p.roots.join("sealed-canary");
+    fixture::directory(workspace.join(".iii"));
+    fixture::directory(workspace.join("build"));
+    fixture::directory(p.roots.join("recorded"));
+    // A build first: a directory recorded by a scoped token, and a writer.
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(
+            &scoped,
+            "builder",
+            &p.roots.join("recorded"),
+            "build_dir",
+            None,
+            None,
+        )
+        .unwrap();
+    let out = p.roots.join("out");
+    let (_, writer) = p
+        .vms
+        .claim_build_output("project", "writer", &out, out.to_str().unwrap(), &[])
+        .unwrap();
+    let set = placement_files(&p);
+    let seal = p
+        .vms
+        .reserve_sealed_generation(
+            "project",
+            "mixed",
+            ReservationPins::Eligible(&set),
+            &[p.placement.join("b")],
+            None,
+        )
+        .unwrap();
+    drop(writer);
+    // The run's own build admission (the lane), and another VM's build.
+    p.vms
+        .claim_build_dir_for(
+            "project",
+            "mixed",
+            &workspace.join("build"),
+            "build_dir",
+            None,
+            Some(seal.marker()),
+        )
+        .unwrap();
+    let other = p.roots.join("other");
+    drop(
+        p.vms
+            .claim_build_output("project", "other", &other, other.to_str().unwrap(), &[])
+            .unwrap(),
+    );
+    drop(seal);
+}
+
 /// A forked child keeps the manager's fds only until its exec. The
 /// placement, its lock and every pinned grant are close-on-exec: the
 /// placement file and its owner's copy, a host file, a folder, and the
