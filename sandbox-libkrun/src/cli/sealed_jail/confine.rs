@@ -1,11 +1,15 @@
-//! `__jail-view` confinement, applied after the issuer admits the view and
-//! before the first kernel request. Worker requests reach the vendored FUSE
-//! decoder in this host process, so it keeps only what serving needs: read
-//! and write its FUSE device, bounded frames on the issuer endpoint, memory.
+//! `__jail-view` confinement, applied before the first kernel request.
+//! Worker requests reach the vendored FUSE decoder in this host process, so
+//! it keeps only what serving needs: read and write its FUSE device, frames
+//! on the folder proxy's stream (fd 3) or the exact-file lanes, memory.
 //!
 //! ```text
-//! connect (issuer admits) -> Landlock: no rule -> seccomp: allow-list -> serve
+//! folders: Landlock: no rule -> TreeViewFs (HELLO, reader thread) -> seccomp -> serve
+//! files:   owner admits -> Landlock: no rule -> seccomp -> serve
 //! ```
+//!
+//! The folders view starts its reader thread between the two layers: the
+//! thread inherits the Landlock domain, and the filter (TSYNC) covers it.
 //!
 //! The filter refuses every path-based call, so no path access holds even
 //! without Landlock. Landlock, the second layer, refuses reading, writing,
@@ -91,8 +95,10 @@ const WAIT: &[c_long] = &[SYS_ppoll];
 /// What a confined view serves, so which calls beyond its devices it makes.
 #[derive(Clone, Copy)]
 pub(super) enum Serves {
-    /// The folder view: bounded frames on its issuer endpoint.
-    Folder(RawFd),
+    /// Every folder: TreeFs frames on the proxy's stream at
+    /// `filtered::FOLDERS_STREAM` (fd 3), from the caller and the reader
+    /// thread. No deadline: the proxy's drain or death ends the stream.
+    Folders,
     /// Exact files: reads and writes on the two mediated lanes, and waits.
     Files,
 }
@@ -108,7 +114,7 @@ fn policy(serves: Serves) -> Vec<Ins> {
         p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
     }
     let fd = match serves {
-        Serves::Folder(endpoint) => Some(endpoint as u32),
+        Serves::Folders => Some(super::filtered::FOLDERS_STREAM as u32),
         Serves::Files => {
             for &n in WAIT {
                 p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
@@ -125,21 +131,8 @@ fn policy(serves: Serves) -> Vec<Ins> {
         }
         p.push(ret(ALLOW));
     };
-    // The issuer frame deadlines (`Frame::read`, `Frame::write`), on the
-    // endpoint only, and its shutdown after a lost frame.
-    for opt in fd.map_or(&[][..], |_| &[SO_RCVTIMEO, SO_SNDTIMEO]) {
-        let fd = fd.unwrap_or_default();
-        block(
-            SYS_setsockopt,
-            &[
-                (arg(0), fd),
-                (arg(1), SOL_SOCKET as u32),
-                (arg(2), *opt as u32),
-                (arg(4), size_of::<timeval>() as u32),
-            ],
-        );
-    }
     if let Some(fd) = fd {
+        // `TreeViewFs` ends a lost stream for its every request.
         block(SYS_shutdown, &[(arg(0), fd)]);
         // `UnixStream::read`: recv(fd, buf, len, 0) from the peer only.
         block(
@@ -164,9 +157,6 @@ fn policy(serves: Serves) -> Vec<Ins> {
                 (arg(5), 0),
             ],
         );
-        // `LiveViewFs::read` copies a bounded reply into an anonymous file for
-        // the server's writer. No huge pages, seals or other flags.
-        block(SYS_memfd_create, &[(arg(1), MFD_CLOEXEC)]);
     }
     // std's debug check that a dropped descriptor is still open.
     block(SYS_fcntl, &[(arg(1), F_GETFD as u32)]);
@@ -354,13 +344,24 @@ fn seccomp(serves: Serves) -> io::Result<()> {
 /// Confine this process for serving. The Landlock ABI is returned (`None`:
 /// the kernel has no Landlock).
 pub(super) fn confine(serves: Serves) -> io::Result<Option<u32>> {
+    let abi = restrict()?;
+    filter(serves)?;
+    Ok(abi)
+}
+
+/// The first layer: no new privileges and the Landlock domain, for this
+/// thread and the threads it starts later.
+pub(super) fn restrict() -> io::Result<Option<u32>> {
     // SAFETY: plain prctl; required before an unprivileged filter or domain.
     if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let abi = landlock()?;
-    seccomp(serves)?;
-    Ok(abi)
+    landlock()
+}
+
+/// The second layer: the allow-list on every thread. After `restrict`.
+pub(super) fn filter(serves: Serves) -> io::Result<()> {
+    seccomp(serves)
 }
 
 #[cfg(test)]

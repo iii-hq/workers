@@ -1,19 +1,19 @@
-//! Serve only the devices created by our matching private launcher: the
-//! folder view over the connected data lane from FRV1, or exact files (each
-//! read-only or read-write) over the mediated lanes, through the VM's own
-//! client and export.
+//! Serve only the devices created by our matching private launcher: every
+//! folder over the folder proxy's one TreeFs stream (FRV3), or exact files
+//! (each read-only or read-write) over the mediated lanes, through the VM's
+//! own clients and exports.
 //! The helper is outside the guest PID namespace. It is this binary
 //! (`__jail-view`) with the VM's backends and the vendored virtio-fs server
 //! behind `iii_filesystem::fuse_dev`.
 use super::{
-    confine::{Serves, confine, probe},
+    confine::{Serves, confine, filter, probe, restrict},
     drain::Failure,
     frame,
     owner::Stop,
     unsupported,
 };
 use crate::{cli::jail_boot, sealed::exact_file, sealed::handoff::exact};
-use iii_filesystem::{DynFileSystem, LiveViewFs, fuse_dev};
+use iii_filesystem::{DynFileSystem, TreeViewFs, fuse_dev};
 use std::{
     ffi::OsString,
     fs::File,
@@ -37,6 +37,10 @@ pub(crate) const VIEW_MODE: &str = "__jail-view";
 const FILES: &str = "files";
 /// The files device's descriptor in the files helper.
 const FILES_DEVICE: RawFd = 3;
+/// `__jail-view folders`: every folder, from the folder proxy's stream.
+const FOLDERS: &str = "folders";
+/// The folder proxy's stream in the folders helper (fd 1 is the device).
+pub(super) const FOLDERS_STREAM: RawFd = 3;
 
 fn fuse_device(file: &File) -> io::Result<()> {
     let m = file.metadata()?;
@@ -44,28 +48,6 @@ fn fuse_device(file: &File) -> io::Result<()> {
         return Err(unsupported("launcher did not supply a FUSE device"));
     }
     Ok(())
-}
-
-/// `__jail-view`: fd 0 is the issuer's connected read lane, fd 1 the FUSE
-/// device that launcher A mounted. Exit 0 only when the kernel ends the
-/// connection (ENODEV): `Helper::finish` reads that as the view's end.
-pub(crate) fn serve_view(endpoint: OwnedFd, device: OwnedFd) -> i32 {
-    // SAFETY: credential getters without arguments.
-    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
-    if uid != euid || uid == 0 {
-        return 2;
-    }
-    let device = File::from(device);
-    let endpoint = File::from(endpoint);
-    let served = fuse_device(&device).and_then(|()| {
-        if !endpoint.metadata()?.file_type().is_socket() {
-            return Err(unsupported("view endpoint is not a socket"));
-        }
-        view(UnixStream::from(OwnedFd::from(endpoint)), &device, |fd| {
-            confine(Serves::Folder(fd)).map(drop)
-        })
-    });
-    if served.is_ok() { 0 } else { 1 }
 }
 
 fn files_args(args: &[OsString]) -> Option<([u8; 32], usize)> {
@@ -148,17 +130,19 @@ pub(super) fn files(
     fuse_dev::serve(device, export)
 }
 
-/// The VM's admission and backend, served from a host FUSE device. The
-/// issuer admits the view first; `confine` (`confine::confine` in the
-/// process) runs before the first kernel request.
-pub(super) fn view(
-    endpoint: UnixStream,
+/// The VM's folders backend, served from a host FUSE device: `restrict`
+/// (no new privileges, Landlock) runs before the view starts its reader
+/// thread, `filter` (the allow-list on every thread) after the proxy
+/// answered HELLO and before the first kernel request.
+pub(super) fn folders(
+    stream: UnixStream,
     device: &impl fuse_dev::Device,
-    confine: impl FnOnce(RawFd) -> io::Result<()>,
+    restrict: impl FnOnce() -> io::Result<()>,
+    filter: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let fd = endpoint.as_raw_fd();
-    let fs = Arc::new(LiveViewFs::connect(endpoint)?);
-    confine(fd)?;
+    restrict()?;
+    let fs = Arc::new(TreeViewFs::new(stream)?);
+    filter()?;
     fuse_dev::serve(device, fs)
 }
 
@@ -169,13 +153,30 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
     }
 }
 /// R8: `__jail-view folders`: fd 1 = the folders device, fd 3 = the folder
-/// proxy's TreeFs stream. Returns the command and its watch clones.
-#[allow(dead_code)] // TODO(C)
+/// proxy's TreeFs stream, fd 0 and fd 2 /dev/null; nothing else above
+/// stdio. Returns the command and its watch: a clone of the stream, so a
+/// proxy that ends stops the run.
 pub(super) fn folders_command(
-    _device: File,
-    _stream: UnixStream,
+    device: File,
+    stream: UnixStream,
 ) -> io::Result<(Command, Vec<UnixStream>)> {
-    todo!("C: the folders helper command")
+    folders_command_at("/proc/self/exe", device, stream)
+}
+fn folders_command_at(
+    exe: &str,
+    device: File,
+    stream: UnixStream,
+) -> io::Result<(Command, Vec<UnixStream>)> {
+    let watch = stream.try_clone()?;
+    let mut cmd = Command::new(exe);
+    cmd.args([VIEW_MODE, FOLDERS])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(device)))
+        .stderr(Stdio::null());
+    at_fd_3(&mut cmd, OwnedFd::from(stream));
+    Ok((cmd, vec![watch]))
 }
 /// F5: `__jail-view files <gen> <count>`: fd 0 control (the owner's first
 /// frame there states every mode), fd 1 bytes, fd 3 = the one files device;
@@ -206,14 +207,22 @@ fn files_command_at(
         .stdin(Stdio::from(OwnedFd::from(control)))
         .stdout(Stdio::from(OwnedFd::from(data)))
         .stderr(Stdio::null());
+    at_fd_3(&mut cmd, OwnedFd::from(device));
+    Ok((cmd, vec![watch]))
+}
+/// The helper's pre-exec: no new privileges, killed with its parent, and
+/// `fd` at 3 (`FILES_DEVICE`, `FOLDERS_STREAM`) with nothing above it.
+fn at_fd_3(cmd: &mut Command, fd: OwnedFd) {
+    const AT: RawFd = 3;
+    const _: () = assert!(FILES_DEVICE == AT && FOLDERS_STREAM == AT);
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: async-signal-safe calls only, between fork and exec. The hook
-    // owns `device`: the command holds it until it is dropped after spawn,
-    // and the helper is then its only holder.
+    // owns `fd`: the command holds it until it is dropped after spawn, and
+    // the helper is then its only holder.
     unsafe {
         cmd.pre_exec(move || {
-            let raw = device.as_raw_fd();
-            // Checks first: once the device moves to 3, it can have taken
+            let raw = fd.as_raw_fd();
+            // Checks first: once `fd` moves to 3, it can have taken
             // the number of std's exec error pipe.
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
                 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
@@ -225,12 +234,12 @@ fn files_command_at(
             }
             // A copy above 3 first, so dup2 always makes a new, inheritable
             // fd 3 (the original can be 3, and is close-on-exec).
-            let high = libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, FILES_DEVICE + 1);
+            let high = libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, AT + 1);
             if high < 0
-                || libc::dup2(high, FILES_DEVICE) < 0
+                || libc::dup2(high, AT) < 0
                 || libc::syscall(
                     libc::SYS_close_range,
-                    (FILES_DEVICE + 1) as u32,
+                    (AT + 1) as u32,
                     u32::MAX,
                     libc::CLOSE_RANGE_CLOEXEC,
                 ) < 0
@@ -240,12 +249,32 @@ fn files_command_at(
             Ok(())
         });
     }
-    Ok((cmd, vec![watch]))
 }
-/// F5: the folders helper's entry (`lib.rs`). fd 0 is unused.
-#[allow(dead_code)] // TODO(C)
-pub(crate) fn serve_folders(_zero: OwnedFd, _device: OwnedFd, _args: &[OsString]) -> i32 {
-    todo!("C: serve the folders device")
+/// R8: the folders helper's entry (`lib.rs`): `__jail-view folders`, fd 1
+/// the device, fd 3 the stream; fd 0 is unused. Exit 0 only when the kernel
+/// ends the connection (ENODEV): `Helper::finish` reads that as its end.
+pub(crate) fn serve_folders(_zero: OwnedFd, device: OwnedFd, args: &[OsString]) -> i32 {
+    // SAFETY: credential getters without arguments.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if uid != euid || uid == 0 || args != [FOLDERS] {
+        return 2;
+    }
+    let device = File::from(device);
+    if fuse_device(&device).is_err() {
+        return 1;
+    }
+    // SAFETY: the launcher placed the stream at fd 3 for this mode only.
+    let stream = File::from(unsafe { OwnedFd::from_raw_fd(FOLDERS_STREAM) });
+    let served = match stream.metadata() {
+        Ok(m) if m.file_type().is_socket() => folders(
+            UnixStream::from(OwnedFd::from(stream)),
+            &device,
+            || restrict().map(drop),
+            || filter(Serves::Folders),
+        ),
+        _ => Err(unsupported("folders stream is not a socket")),
+    };
+    if served.is_ok() { 0 } else { 1 }
 }
 /// Cancels the run when the helper exits or any watched lane hangs up.
 fn monitor(child: &Child, peers: Vec<UnixStream>, stop: Stop) -> io::Result<JoinHandle<()>> {
@@ -420,22 +449,6 @@ mod tests {
             self.0.as_raw_fd()
         }
     }
-    struct Root(u64);
-    impl iii_filesystem::FlatRead for Root {
-        fn list(&mut self) -> io::Result<Vec<(u64, Vec<u8>)>> {
-            Ok(Vec::new())
-        }
-        fn lookup(&mut self, _: &[u8]) -> io::Result<(u64, u64)> {
-            Err(io::ErrorKind::NotFound.into())
-        }
-        fn size(&mut self, node: u64) -> io::Result<u64> {
-            assert_eq!(node, 1);
-            Ok(self.0)
-        }
-        fn bytes(&mut self, _: u64, _: u64, _: u32) -> io::Result<Vec<u8>> {
-            Err(io::ErrorKind::NotFound.into())
-        }
-    }
     #[test]
     fn the_files_view_takes_a_generation_and_a_count() {
         let generation = "0a".repeat(32);
@@ -564,36 +577,111 @@ mod tests {
         assert_eq!(placed, [lanes[0], lanes[1], expected]);
         assert!(status.contains("NoNewPrivs:\t1"), "{status}");
     }
-    /// The kernel protocol itself is tested in `iii_filesystem::fuse_dev`.
+    /// The kernel protocol itself is tested in `iii_filesystem::fuse_dev`;
+    /// the view in `folder_proxy::view_tests`.
     #[test]
-    fn view_admits_like_the_vm_and_ends_cleanly_only_on_enodev() {
-        use iii_filesystem::serve_flat_read;
+    fn folders_start_on_a_live_proxy_and_end_cleanly_only_on_enodev() {
+        use std::cell::Cell;
+        let d = tempfile::tempdir().unwrap();
+        let (stream, _manager, served) = crate::folder_proxy::test_proxy(&[(d.path(), true)]);
+        let order = Cell::new(Vec::new());
+        let step = |name| {
+            let mut v = order.take();
+            v.push(name);
+            order.set(v);
+            Ok(())
+        };
+        folders(stream, &Unmounted, || step("restrict"), || step("filter")).unwrap();
+        assert_eq!(order.take(), ["restrict", "filter"]);
+        // The view's end closes the stream: the proxy drains.
+        served.join().unwrap().unwrap();
+        // No proxy (a closed or a silent peer, or stale bytes): no filter.
+        let (closed, peer) = UnixStream::pair().unwrap();
+        drop(peer);
+        let (mut stale, peer) = UnixStream::pair().unwrap();
         use std::io::Write;
-        let (host, peer) = UnixStream::pair().unwrap();
-        let issuer = thread::spawn(move || serve_flat_read(host, Root(0)));
-        view(peer, &Unmounted, |_| Ok(())).unwrap();
-        issuer.join().unwrap().unwrap();
-        // A root with content, a closed service or a queued stale reply is refused.
-        let (host, peer) = UnixStream::pair().unwrap();
-        let issuer = thread::spawn(move || serve_flat_read(host, Root(1)));
-        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
-        issuer.join().unwrap().unwrap();
-        let (host, peer) = UnixStream::pair().unwrap();
-        drop(host);
-        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
-        let (mut host, peer) = UnixStream::pair().unwrap();
-        host.write_all(b"stale").unwrap();
-        assert!(view(peer, &Unmounted, |_| Ok(())).is_err());
+        stale.write_all(b"stale bytes, not a reply").unwrap();
+        stale.shutdown(std::net::Shutdown::Write).unwrap();
+        for stream in [closed, peer] {
+            let started = folders(
+                stream,
+                &Unmounted,
+                || Ok(()),
+                || panic!("filtered without a proxy"),
+            );
+            assert!(started.is_err());
+        }
     }
     #[test]
-    fn view_mode_refuses_a_device_that_is_not_fuse() {
-        let (endpoint, _issuer) = UnixStream::pair().unwrap();
-        let (device, _other) = UnixStream::pair().unwrap();
+    fn folders_mode_refuses_other_arguments_and_a_device_that_is_not_fuse() {
         // SAFETY: credential getters without arguments.
         let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
-        // Credentials are refused first (2); the device check follows (1).
-        let expected = if uid != euid || uid == 0 { 2 } else { 1 };
-        assert_eq!(serve_view(endpoint.into(), device.into()), expected);
+        // Credentials and arguments are refused first (2), then the device
+        // (1), both before fd 3 is taken.
+        let device_code = if uid != euid || uid == 0 { 2 } else { 1 };
+        let serve = |args: &[&str]| {
+            let (zero, _) = UnixStream::pair().unwrap();
+            let not_fuse = tempfile::tempfile().unwrap();
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            serve_folders(zero.into(), not_fuse.into(), &args)
+        };
+        for args in [&[][..], &[FOLDERS, "2"], &[FILES], &["folders "]] {
+            assert_eq!(serve(args), 2, "{args:?}");
+        }
+        assert_eq!(serve(&[FOLDERS]), device_code);
+    }
+    /// The helper command: the device at fd 1, the stream at fd 3, fd 0 and
+    /// fd 2 /dev/null, nothing else above stdio, no new privileges; the
+    /// watch is a clone of the stream. A script that execs `sleep` stands in
+    /// for the helper.
+    #[test]
+    fn the_folders_command_places_the_stream_at_fd_3() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("helper");
+        std::fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (stream, _proxy) = UnixStream::pair().unwrap();
+        let identity = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let of = |fd: RawFd| identity(std::fs::metadata(format!("/proc/self/fd/{fd}")).unwrap());
+        let lane = of(stream.as_raw_fd());
+        let device = tempfile::tempfile().unwrap();
+        let expected = identity(device.metadata().unwrap());
+        let null = identity(std::fs::metadata("/dev/null").unwrap());
+        let (mut cmd, watches) = folders_command_at(exe.to_str().unwrap(), device, stream).unwrap();
+        let [watch] = &watches[..] else {
+            panic!("one watch")
+        };
+        assert_eq!(of(watch.as_raw_fd()), lane);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, [VIEW_MODE, FOLDERS]);
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let proc = std::path::Path::new("/proc").join(child.id().to_string());
+        let mut seen = None;
+        for _ in 0..500 {
+            let state = std::fs::read_to_string(proc.join("stat")).unwrap_or_default();
+            let comm = std::fs::read_to_string(proc.join("comm")).unwrap_or_default();
+            if comm.trim() == "sleep" && state.contains(") S ") {
+                let mut open: Vec<u32> = std::fs::read_dir(proc.join("fd"))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
+                    .collect();
+                open.sort_unstable();
+                let at =
+                    |fd: u32| identity(std::fs::metadata(proc.join(format!("fd/{fd}"))).unwrap());
+                let status = std::fs::read_to_string(proc.join("status")).unwrap();
+                seen = Some((open, [at(0), at(1), at(2), at(3)], status));
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        child.wait().unwrap();
+        let (open, placed, status) = seen.expect("the helper ran");
+        assert_eq!(open, [0, 1, 2, 3]);
+        assert_eq!(placed, [null, expected, null, lane]);
+        assert!(status.contains("NoNewPrivs:\t1"), "{status}");
     }
     #[test]
     fn clean_helper_exit_without_exact_unmount_message_is_not_a_drain() {

@@ -32,11 +32,12 @@ pub fn drop_inherited_capabilities() {
     sealed::inherited::drop_inherited();
 }
 
-/// The hidden FUSE server exec of this binary: the jail's read view
-/// (`__jail-view`). fd 0 is the data connection and fd 1 the FUSE device.
-/// With arguments, `__jail-view` serves exact files instead: fd 0 and fd 1
-/// are the mediated lanes and the devices follow (`serve_files`). `None`
-/// for any other exec.
+/// The hidden FUSE server exec of this binary: the jail's views
+/// (`__jail-view`). `__jail-view folders` serves every folder: fd 1 the
+/// device, fd 3 the folder proxy's stream (`serve_folders`).
+/// `__jail-view files ...` serves exact files: fd 0 and fd 1 are the
+/// mediated lanes, fd 3 the device (`serve_files`). `None` for any other
+/// exec.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn try_fuse_server_early() -> Option<i32> {
@@ -55,8 +56,8 @@ pub fn try_fuse_server_early() -> Option<i32> {
         (cli::sealed_jail::VIEW_MODE, false) if rest.first().is_some_and(|w| w == "folders") => {
             cli::sealed_jail::serve_folders(zero, one, &rest)
         }
-        // TODO(C): remove with the one-folder view.
-        (cli::sealed_jail::VIEW_MODE, true) => cli::sealed_jail::serve_view(zero, one),
+        // No one-folder view any more: every folder is `folders`.
+        (cli::sealed_jail::VIEW_MODE, true) => 2,
         _ => cli::sealed_jail::serve_files(zero, one, &rest),
     })
 }
