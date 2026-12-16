@@ -725,6 +725,7 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                forgotten: false,
             });
         });
         let want = crate::cli::sess::Want {
@@ -786,6 +787,7 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                forgotten: false,
             })
         });
         let want = crate::cli::sess::Want {

@@ -48,6 +48,14 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
+    /// A daemon forgot the background session (`claude rm`: before a
+    /// start with other permission flags, or a move) and nothing started
+    /// since (that start stopped, or held): what this records is no longer
+    /// saved anywhere, so the next start passes every flag again, whatever
+    /// the turn asks. Resumed with none, Claude Code would run it without
+    /// the worker's settings or the recorded permission flags.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forgotten: bool,
 }
 
 /// What a Chat turn wants `claude` to run with.

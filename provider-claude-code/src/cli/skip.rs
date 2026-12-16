@@ -497,6 +497,7 @@ mod tests {
             skip_permissions: skip,
             skip_seen: None,
             mode_reset: false,
+            forgotten: false,
         }
     }
 
@@ -979,7 +980,12 @@ case "$1" in
   stop)
     if [ -e "$OUT/stop-fails" ]; then echo 'error: the background service did not answer'; exit 1; fi
     touch "$OUT/stopped"; echo "stopped $2" ;;
-  rm) touch "$OUT/removed"; rm -rf "$JOBS/$2"; echo "removed $2" ;;
+  rm)
+    if [ -e "$OUT/hold_rm" ]; then
+      rm -f "$OUT/hold_rm"; touch "$OUT/removing"
+      while [ ! -e "$OUT/go_rm" ]; do sleep 0.05; done
+    fi
+    touch "$OUT/removed"; rm -rf "$JOBS/$2"; echo "removed $2" ;;
   attach)
     stty raw -echo 2>/dev/null
     if [ -e "$OUT/die" ]; then
@@ -1198,6 +1204,72 @@ esac
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(lines(&starts).len(), 2, "{:?}", lines(&starts));
         assert!(!file(&typed).contains("typed there"));
+        w.stop();
+    }
+
+    // Prevents: a session its daemon forgot (`claude rm`, for a start with
+    // other permission flags) resumed with no flag at all by a later turn
+    // that asks what the old start recorded, once the start that was to
+    // follow the forgetting did not happen (the turn stopped meanwhile):
+    // Claude Code would run it without the worker's settings and the
+    // recorded flag while the worker says it runs with them. The next
+    // start passes every flag again (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_forgotten_for_a_start_that_never_came_starts_with_every_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+
+        // Off: stopped, then forgotten by the daemon; the Stop comes while
+        // it forgets, and nothing starts.
+        std::fs::write(out.join("hold_rm"), "").unwrap();
+        w.on_turn(turn("t2", &cwd, "second", Some(false))).await;
+        eventually("the daemon forgets it", || out.join("removing").exists()).await;
+        w.on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+            .await;
+        std::fs::write(out.join("go_rm"), "").unwrap();
+        eventually("the turn ends", || {
+            crate::cli::worker::tests_support::turn_reports(&w)
+                .iter()
+                .any(|(t, _)| t == "t2")
+        })
+        .await;
+        assert_eq!(lines(&starts).len(), 1, "{:?}", lines(&starts));
+        assert!(!file(&typed).contains("second"));
+
+        // On again, as its first start recorded: every flag, not a resume
+        // with none.
+        w.on_turn(turn("t3", &cwd, "third", Some(true))).await;
+        eventually("the third message", || file(&typed).contains("third")).await;
+        assert_eq!(
+            lines(&starts),
+            [
+                format!("--bg --settings {settings} --dangerously-skip-permissions"),
+                format!(
+                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
+                ),
+            ]
+        );
+        assert_eq!(
+            w.with("c1", |s| s
+                .launch
+                .as_ref()
+                .map(|l| (l.skip_permissions, l.forgotten))),
+            Some(Some((Some(true), false)))
+        );
         w.stop();
     }
 

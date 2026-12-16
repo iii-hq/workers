@@ -415,6 +415,13 @@ harness) changes nothing.
   flags under the same Claude session id (a daemon that still knew it would
   start a copy under another id). A turn that only follows what already
   runs (a card's answer, a prompt typed in the terminal) starts nothing.
+  Once a daemon forgot the session (for such a restart, or a move to
+  another account's folder), the conversation's record says so
+  (`launch.forgotten`) until Claude Code starts again: when that start does
+  not happen (a Stop, a restart on its sign-in that held), the next one
+  passes every flag, even for a turn that asks what the old start
+  recorded, since no daemon keeps those options any more (resumed with no
+  flag, Claude Code would run without the worker's settings).
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
   turn (`claude agents` lists it `busy`), waits on the person (a permission,
@@ -716,10 +723,12 @@ choice of the person's (a permission dialog, or any other dialog, holds it
 even listed idle, and so does one whose footer a hint such as "ctrl+d
 again to cancel" took, its options numbered or not (the account question's
 "❯ Go Back" is no prompt: only a prompt whose box closes under it, right
-under it or under more lines of a draft (several lines, or one a narrow
-pane wraps) when the box's frame is right over it, Claude Code's mode and
-status lines below, is), or Claude Code at work (work that began after
-the listing): its running spinner over the prompt's box, tips under it
+under it or under more lines of a draft (several lines, numbered or not,
+or one a narrow pane wraps) when the box's frame is right over it, Claude
+Code's mode and status lines below, is), or Claude Code at work (work that
+began after the listing): its running spinner over the prompt's box, its
+glyph at the line's start (a code block's "* item…" in a reply is
+indented under it, and no spinner), tips under it
 ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)"; a
 finished turn's "✻ Sautéed for 0s" is none), or "esc to interrupt" in
 the footer under the box, which a narrow pane may cut (a line of the
@@ -750,9 +759,11 @@ once it finishes."); one its daemon did not answer about in time (with
 nothing seen at work before), or did not list, fails saying that ("…Claude Code's background service did not
 say in time what this conversation's session is doing (it did not answer,
 or did not list the session)…: retry this conversation."), and one that
-could not be stopped says so (its daemon asked whether it ended only
-within what is left of the 10 seconds, not for minutes under the launch's
-lock); one listed idle whose terminal never showed
+could not be stopped says so (`claude stop` given only what is left of
+the 10 seconds, not its 30 seconds under the launch's lock: given up then,
+the session may still stop, or not; and its daemon asked whether it ended
+only within what is left of them, not for minutes); one listed idle whose
+terminal never showed
 in time what it does (nothing drawn, or no client attached) says that
 ("…its terminal did not show in time what this conversation's session is
 doing…: retry this conversation."). A Stop meanwhile, even one that comes
@@ -771,8 +782,13 @@ starts nothing. The session is left as those steps left it: running when
 the Stop came before Claude Code was stopped, or when its `claude stop`
 failed; stopped once that stop went through, and the next turn starts
 Claude Code again as any. The turn is checked again before anything of
-the session changes, right before the conversation moves and right
-before Claude Code starts. A
+the session changes, right before the conversation moves (last, after
+tmux said where the account's sign-in is) and right before Claude Code
+starts. Where a pinned account runs is asked of tmux only then, under
+the launch's lock and within the 10 seconds, never with tmux's ordinary
+15-second question before it; a daemon's answer read after the 10
+seconds, while the restart waits for Claude Code to be idle, decides
+nothing (the last one in time stands). A
 restart with no session to stop that gets to Claude Code's start only
 after the 10 seconds (another launch of the conversation, or tmux, held
 it) starts nothing ("…it could not start again within the wait that
@@ -828,9 +844,10 @@ runs: that turn starts Claude Code with its own. An agent's sub-agent's
 trust card, answered on the card while the turn that asked runs on,
 starts Claude Code for that turn.
 The worker's words for a turn that does not run again (it held, or its
-account has no sign-in) stay as written, with their reason and what to
-do, whatever the account's name quotes: an account named "Invalid API
-Key Lab" does not make them a sign-in error to be worded again.
+account has no sign-in, found at the turn's end or at the restart) stay
+as written, with their reason and what to do, whatever the account's
+name quotes: an account named "Invalid API Key Lab" does not make them a
+sign-in error to be worded again.
 Once per turn: a second sign-in error, or an account with no sign-in there,
 fails the turn (`llm.generation_failed`, retryable) saying where to sign
 the account in: "The Claude Code account Work is signed out. Sign it in

@@ -705,9 +705,11 @@ impl Worker {
     /// never one that may still run or has a worktree of its own (`ran_in`:
     /// the folder its row named while it ran), nor one anything about is
     /// unknown. Answers whether the daemon no longer knows it (forgotten,
-    /// or never listed there).
+    /// or never listed there): then the conversation's launch record is
+    /// marked forgotten in the same look ([`crate::cli::sess::Launch::forgotten`]),
+    /// so whatever stops its next start, the one after passes every flag.
     pub async fn forget_bg(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         config: &Config,
         bg: &str,
@@ -727,7 +729,7 @@ impl Worker {
                 _ => Ok(bg::Forgot::Kept(why)),
             },
         };
-        match forgot {
+        let gone = match forgot {
             Ok(bg::Forgot::Removed) => true,
             Ok(bg::Forgot::NotListed) => {
                 // Never known there (a new folder), or forgotten already.
@@ -742,7 +744,20 @@ impl Worker {
                 tracing::warn!(%error, bg, "forgetting the background session failed");
                 false
             }
+        };
+        if gone {
+            let marked = self.with(id, |s| {
+                if s.bg.as_deref() == Some(bg)
+                    && let Some(launch) = s.launch.as_mut()
+                {
+                    launch.forgotten = true;
+                }
+            });
+            if marked.is_some() {
+                self.save_state();
+            }
         }
+        gone
     }
 
     /// Waits until the daemon of `config`'s folder no longer runs the
@@ -1418,6 +1433,7 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                forgotten: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.

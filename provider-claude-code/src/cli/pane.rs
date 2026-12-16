@@ -393,9 +393,11 @@ pub fn other_choice(screen: &str) -> bool {
 /// neither. None while nothing is drawn (a client attached anew): it
 /// cannot say.
 pub fn quiet_for_restart(screen: &str) -> Option<bool> {
-    // Claude Code's spinner while it works: its glyph first, what it does
-    // ending in "…", then its clock and counters, if any. A finished turn's
-    // line has no "…" ("✻ Sautéed for 0s · done 6:41 PM").
+    // Claude Code's spinner while it works: its glyph first, at the line's
+    // start (what Claude Code wrote is indented under its `●`, a code
+    // block's "* item…" included), what it does ending in "…", then its
+    // clock and counters, if any. A finished turn's line has no "…"
+    // ("✻ Sautéed for 0s · done 6:41 PM").
     static SPINNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…(?:\s*\(.*)?$").unwrap()
     });
@@ -413,21 +415,23 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     if screen.trim().is_empty() {
         return None;
     }
-    let lines: Vec<&str> = screen
+    // As drawn (its indent kept), and trimmed.
+    let drawn: Vec<&str> = screen
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
         .collect();
+    let lines: Vec<&str> = drawn.iter().map(|l| l.trim()).collect();
     let last_prompt = lines.iter().rposition(|l| l.starts_with('❯'));
     // Its running spinner over the prompt's box, up to the person's message
     // (tips under it, wrapped in a narrow pane), or "esc to interrupt" in
     // the footer under the box.
     let working = last_prompt.is_some_and(|p| {
-        let spinner = lines[..p]
+        let spinner = drawn[..p]
             .iter()
             .rev()
-            .filter(|l| !DIALOG_FRAME.is_match(l))
-            .take_while(|l| !l.starts_with('❯'))
+            .filter(|l| !DIALOG_FRAME.is_match(l.trim()))
+            .take_while(|l| !l.trim().starts_with('❯'))
             .take(12)
             .any(|l| SPINNER.is_match(l));
         let below = &lines[p + 1..];
@@ -451,6 +455,19 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     };
     let below = &lines[prompt + 1..];
     let numbered = |l: &str| NUMBERED.is_match(l);
+    // The prompt's box closes right under its `❯`, or under more lines of
+    // a draft (several lines, or one a narrow pane wraps) when its frame is
+    // right over the `❯`; with no frame, only its mode and shortcuts lines
+    // follow it. A draft's lines are no dialog's, numbered or not: what
+    // follows is read from the box's bottom frame on.
+    let framed = prompt > 0 && DIALOG_FRAME.is_match(lines[prompt - 1]);
+    let bottom = below.iter().position(|l| DIALOG_FRAME.is_match(l));
+    let (boxed, after) = match bottom {
+        Some(0) => (true, below),
+        Some(end) if framed => (true, &below[end..]),
+        Some(_) => (false, below),
+        None => (below.iter().all(|l| IDLE_FOOTER.is_match(l)), below),
+    };
     // The options around it, up to the dialog's frame or rule.
     let options = usize::from(numbered(lines[prompt]))
         + lines[..prompt]
@@ -459,23 +476,13 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
             .take_while(|l| !DIALOG_FRAME.is_match(l) && !DIALOG_RULE.is_match(l))
             .filter(|l| numbered(l))
             .count()
-        + below.iter().filter(|l| numbered(l)).count();
+        + after.iter().filter(|l| numbered(l)).count();
     if numbered(lines[prompt]) && options > 1 {
         return Some(false);
     }
-    // The prompt's box closes right under its `❯`, or under more lines of
-    // a draft (several lines, or one a narrow pane wraps) when its frame is
-    // right over the `❯`; with no frame, only its mode and shortcuts lines
-    // follow it.
-    let framed = prompt > 0 && DIALOG_FRAME.is_match(lines[prompt - 1]);
-    let boxed = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
-        Some(0) => true,
-        Some(_) => framed,
-        None => below.iter().all(|l| IDLE_FOOTER.is_match(l)),
-    };
     let body = !boxed
-        || below.iter().any(|l| ASK.is_match(l) || numbered(l))
-        || below.iter().filter(|l| DIALOG_FRAME.is_match(l)).count() > 1;
+        || after.iter().any(|l| ASK.is_match(l) || numbered(l))
+        || after.iter().filter(|l| DIALOG_FRAME.is_match(l)).count() > 1;
     Some(!body)
 }
 
@@ -809,6 +816,11 @@ pub(crate) mod tests {
     /// Code drew over the box included).
     const DRAFT_WRAPPED: &str = "∷ Please run /login · API Error:\n  401 Invalid bearer token\n          ctrl+y to paste deleted text\n{frame}\n❯ First line of the draftRead the\n  notes in the docs folder and tell me\n  what they say\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
 
+    /// Claude Code 2.1.348's idle prompt under a reply with a list (drawn
+    /// with "-") and a code block whose line starts with "* " and ends in
+    /// "…", indented under the reply, captured live.
+    const REPLY_WITH_CODE: &str = "❯ Plan it\n● Here is the plan:\n  - Read the notes first…\n  - Then fix the login page…\n  - A dash item…\n  * inside code…\n✻ Sautéed for 0s · done 7:25 PM\n                                                                                                    ◐ medium · /effort\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents";
+
     /// Claude Code 2.1.348's refusal of the sign-in after a thought and a
     /// tool call (a Read), captured live: the thought is drawn with no
     /// spinner glyph.
@@ -979,11 +991,29 @@ pub(crate) mod tests {
         assert_ne!(draft, REFUSED_401);
         assert_eq!(quiet_for_restart(&drawn(&draft)), Some(true));
         // A draft of two lines, or one a narrow pane wraps, in the prompt's
-        // box (2.1.348, captured live): still its prompt. So is its prompt
-        // under a refusal that followed a thought and a tool call.
-        for draft in [DRAFT_TWO_LINES, DRAFT_WRAPPED, REFUSED_AFTER_THINKING] {
+        // box (2.1.348, captured live), numbered or not: still its prompt.
+        // So is its prompt under a refusal that followed a thought and a
+        // tool call, and under a reply whose code block holds "* item…"
+        // (captured live).
+        let numbered = "● ok\n{frame}\n❯ 1. Fix the login page\n  2. Run the tests\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        // A wrapped draft whose row reads as an option (PR #2313 review).
+        let wrapped_numbered =
+            DRAFT_WRAPPED.replace("  notes in the docs folder and tell me", "  2. Add a test");
+        assert_ne!(wrapped_numbered, DRAFT_WRAPPED);
+        for draft in [
+            DRAFT_TWO_LINES,
+            DRAFT_WRAPPED,
+            REFUSED_AFTER_THINKING,
+            numbered,
+            &wrapped_numbered,
+            REPLY_WITH_CODE,
+        ] {
             assert_eq!(quiet_for_restart(&drawn(draft)), Some(true), "{draft}");
         }
+        // The same numbered lines with a title between the frame and the
+        // `❯`: a dialog's options.
+        let options = numbered.replace("{frame}\n❯", "{frame}\n Pick one\n❯");
+        assert_eq!(quiet_for_restart(&drawn(&options)), Some(false));
         // Its spinner with more after the clock, as older versions draw it.
         assert_eq!(
             quiet_for_restart(&drawn(
@@ -1011,7 +1041,14 @@ pub(crate) mod tests {
         ] {
             assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
         }
-        assert!(WORKING.contains("esc to interrupt") && !WORKING.contains("…\u{20}(esc"));
+        // Its spinner out of sight, the real screen's footer still says so.
+        let footer_only: String = WORKING
+            .lines()
+            .filter(|l| !l.starts_with("✻ Harmonizing"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(footer_only, WORKING);
+        assert_eq!(quiet_for_restart(&drawn(&footer_only)), Some(false));
         // At work over its prompt (work began after its daemon listed it
         // idle), after a refusal or not.
         for screen in [

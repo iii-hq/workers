@@ -163,6 +163,17 @@
   makes the listing unreadable, which held every restart and every
   `claude rm`.
 
+- **A session its daemon forgot starts with every flag.** A restart that
+  changes the permission flags (or moves the conversation) has the daemon
+  forget the session before the start; when that start did not happen (a
+  Stop, or a restart on its sign-in that held right before it), the
+  conversation still recorded the old start's options as if a daemon kept
+  them, and a later turn asking for those options resumed Claude Code with
+  no flag at all: without the worker's settings, and without the recorded
+  permission flags. The record is now marked when a daemon forgets the
+  session (`launch.forgotten` in `sessions.json`, absent in older files),
+  and the next start passes every flag (PR #2313 review).
+
 - **No Claude Code conversation asks for `/login`: the worker recovers from a
   sign-in error by itself.** The sign-ins are tmux's Claude Code accounts,
   signed in from the iii app or the ADE, but Claude Code's own sign-in errors
@@ -254,10 +265,11 @@
   such as "ctrl+d again to cancel" took, its options numbered or not, as
   the account question's "❯ Go Back": a prompt is one whose box closes
   under it, right under it or under more lines of a draft, several lines
-  or one a narrow pane wraps, when the box's frame is right over it,
-  Claude Code's mode and status lines below; or Claude Code at work, as
-  work began after the listing: its running spinner over the prompt's
-  box, tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
+  (numbered or not) or one a narrow pane wraps, when the box's frame is
+  right over it, Claude Code's mode and status lines below; or Claude Code
+  at work, as work began after the listing: its running spinner over the
+  prompt's box, its glyph at the line's start (a code block's "* item…"
+  in a reply is indented, and no spinner), tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
   ↓ 110.0k tokens)", read from Claude Code 2.1.348 and the tmux worker's
   screen, where "esc to interrupt" is only in the footer), or "esc to
   interrupt" in the footer under the box, which a narrow pane may cut;
@@ -281,7 +293,9 @@
   turn held because the daemon did not answer in time (with nothing seen
   at work before), or did not list the session, says that rather than that
   Claude Code is at work, and so does
-  one whose session could not be stopped. tmux not answering the restart's
+  one whose session could not be stopped, `claude stop` given only what is
+  left of the wait (not its 30 seconds under the launch's lock; given up
+  then, the session may still stop, or not). tmux not answering the restart's
   question in time is asked once more, within the wait: a launch that
   gets to the restart after it does not ask, and one whose question gets
   no answer by then is not asked again; both hold as late. A Stop while
@@ -301,8 +315,13 @@
   its `claude stop` failed; stopped once that stop went through, and the
   next turn starts Claude Code again as any. The turn is checked again
   before anything of the session changes, right before the conversation
-  moves (after the old folder's daemon said the session ended) and right
-  before Claude Code starts. A restart with no session to stop that
+  moves (after the old folder's daemon said the session ended and tmux
+  said where the account's sign-in is, last) and right before Claude Code
+  starts. A pinned account's folder is asked of tmux only under the
+  launch's lock, within the wait (the ordinary 15-second question before
+  it held a restart that long past it), and a daemon's answer read after
+  the wait, while the restart waits for Claude Code to be idle, decides
+  nothing (the last one in time stands). A restart with no session to stop that
   gets to Claude Code's start only after its wait (another launch of the
   conversation, or tmux, held it) starts nothing ("…it could not start
   again within the wait that follows the error…: retry this
@@ -331,10 +350,10 @@
   Code reads the folder's sign-in, is not seen, as at any turn's start
   (the stream proxy still decides each Messages API request's sign-in by
   the conversation's account). The worker's words for a turn that does
-  not run again (it held, or its account has no sign-in) stay as written,
-  whatever the account's name quotes: an account named "Invalid API Key
-  Lab" no longer turns a held restart's words into "…refused the sign-in
-  again after it restarted…". A `harness.config_dir` that names a pinned account's
+  not run again (it held, or its account has no sign-in, found at the
+  turn's end or at the restart) stay as written, whatever the account's
+  name quotes: an account named "Invalid API Key Lab" no longer turns
+  those words into "…refused the sign-in again after it restarted…". A `harness.config_dir` that names a pinned account's
   folder (by its path, or the same folder on disk) is never restarted in
   either.
   A usage limit or an account failure the proxy saw while the restart asked
