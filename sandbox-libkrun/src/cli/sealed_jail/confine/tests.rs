@@ -949,8 +949,9 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     assert_eq!(files[1].metadata().unwrap().mode() & 0o7777, 0o755);
     // A cached (writeback) write is refused: every write is the caller's.
     assert_eq!(b.call(16, 2, &write_in(fh, 0, 1, b"x")).0, -EOPNOTSUPP);
-    // No append or truncate open (the kernel never sends O_TRUNC here: no
-    // atomic_o_trunc, so a truncate is a SETATTR).
+    // No append or truncate open. This INIT offers no ATOMIC_O_TRUNC; a real
+    // kernel negotiates it with this server and sends O_TRUNC in OPEN, which
+    // the owner refuses here. Without it, a truncate is a SETATTR (below).
     for flags in [O_RDWR | O_APPEND, O_WRONLY | O_APPEND, O_RDWR | O_TRUNC] {
         assert_eq!(b.call(14, 2, &open(flags)).0, -EOPNOTSUPP, "{flags:#x}");
     }

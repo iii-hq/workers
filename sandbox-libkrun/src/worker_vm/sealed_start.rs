@@ -55,8 +55,9 @@ fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
     }
 }
 /// Exact file grants the jail takes: regular files, read-only or read-write
-/// (Linux). Directory grants other than the provisioned read folder stay
-/// VM only (S305).
+/// (Linux). The file-grant check already refuses every directory grant
+/// other than the provisioned read folder (S305, on every boundary); this
+/// gate is the second check.
 fn jail_mediates(mounts: &[crate::wire::SealMount]) -> bool {
     cfg!(target_os = "linux")
         && mounts
@@ -337,8 +338,9 @@ impl WorkerVms {
             None
         };
         // The VM mediates every exact host file; the jail mediates regular
-        // files, read-only or read-write, through the same lane. Refuse the
-        // rest there, never fall back.
+        // files, read-only or read-write, through the same lane. Defense in
+        // depth: the file-grant check above already refused the rest. Never
+        // fall back.
         if !files.is_empty()
             && selected != Some(SealBoundary::Vm)
             && !(selected == Some(SealBoundary::Jail) && jail_mediates(files))

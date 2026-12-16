@@ -416,8 +416,8 @@ async fn exact_files_on_a_jail_are_mediated_in_either_mode() {
     }
 }
 
-/// The jail's gate: any set of regular files, in either mode (Linux only);
-/// a directory in the set keeps it VM only.
+/// The jail's gate: any set of regular files, in either mode (Linux only),
+/// and never a directory (the file-grant check refuses those first).
 #[test]
 fn the_jail_mediates_regular_files_in_either_mode_only() {
     let grant = |kind, read_only| SealMount {

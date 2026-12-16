@@ -73,11 +73,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   export caches nothing (direct IO, zero entry and attribute timeouts). A
   read-write file has the VM's semantics: positional reads and writes only
   (no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change, or
-  shared writable `mmap`); a write clears the host file's set-ID bits and
-  can grow the file. **`fsync` is not durable on the host, on either
-  boundary:** it succeeds, and the owner never syncs the host file. A
-  directory grant other than the provisioned read folder stays VM only
-  (`S305`). The same confinement applies, with a wait on the held lanes in
+  shared writable `mmap`); a write clears set-user-ID on the host file, and
+  set-group-ID when it is group-executable, and can grow the file.
+  **`fsync` is not durable on the host, on either boundary:** it succeeds,
+  and the host-side mediator never syncs the host file. The same
+  confinement applies, with a wait on the held lanes in
   place of the issuer socket. A stop revokes the files only after the
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.

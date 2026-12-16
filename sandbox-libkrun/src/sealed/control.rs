@@ -29,9 +29,9 @@ mod tests;
 const FRAME_LIMIT: usize = 32 * 1024;
 const HISTORY: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(30);
-/// Exact grants the selected boundary does not mediate: on the jail, a raw
-/// file grant or a directory other than the provisioned read folder, or any
-/// exact grant off Linux.
+/// Exact grants the selected boundary does not mediate. Only defensive
+/// checks give it: the jail backend's refusal of a raw file grant, and the
+/// manager's second check of the jail gate (`jail_mediates`).
 pub(crate) const EXACT_FILES_NEED_VM: &str = "exact files require VM";
 
 /// Last trusted operation attempted, never a claim of readiness. The names are

@@ -55,7 +55,9 @@ impl View {
             .iter()
             .enumerate()
             .filter(|(_, ro)| !**ro)
-            .fold(0, |w, (i, _)| w | 1 << i);
+            .fold(0u64, |w, (i, _)| {
+                w | 1u64.checked_shl(i as u32).unwrap_or(0)
+            });
         Self::Files {
             count: read_only.len(),
             writable,
@@ -64,7 +66,11 @@ impl View {
     /// The mode of stage `i`: the folder view and every unset bit are read-only.
     fn read_only(self, i: usize) -> bool {
         match self {
-            Self::Files { writable, .. } => writable >> i & 1 == 0,
+            // Never a masked shift: a slot past 64 is read-only.
+            Self::Files { writable, .. } => u32::try_from(i)
+                .ok()
+                .and_then(|i| writable.checked_shr(i))
+                .is_none_or(|w| w & 1 == 0),
             _ => true,
         }
     }
@@ -401,6 +407,9 @@ mod tests {
         );
         let view = parse("exact-files-v2:rw,ro").unwrap();
         assert!(!view.read_only(0) && view.read_only(1));
+        // A slot outside the 64 bits is read-only, never a wrapped one.
+        let all = View::files(&[false; 64]);
+        assert!(!all.read_only(63) && all.read_only(64) && all.read_only(usize::MAX));
         let many = vec!["ro"; 65].join(",");
         // A pinned host file descriptor is no longer a grant.
         for tail in [

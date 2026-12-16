@@ -481,20 +481,28 @@ mod tests {
     fn a_files_view_with_a_wrong_mode_does_not_start() {
         use crate::sealed::exact_file::Owner;
         const G: [u8; 32] = [9; 32];
-        for (modes, devices) in [
-            (vec![GrantMode::ReadWrite], 1),
-            (vec![GrantMode::ReadOnly], 2),
-            (vec![GrantMode::ReadOnly; 2], 1),
+        use GrantMode::{ReadOnly, ReadWrite};
+        // (owner's mode, view's modes, devices, the owner refuses with EACCES)
+        for (granted, modes, devices, owner_refused) in [
+            (ReadOnly, vec![ReadWrite], 1, true),
+            (ReadWrite, vec![ReadOnly], 1, true),
+            (ReadOnly, vec![ReadOnly], 2, false),
+            (ReadOnly, vec![ReadOnly; 2], 1, false),
         ] {
             let file = tempfile::tempfile().unwrap();
-            let (owner, lanes) = Owner::new(G, vec![(file, GrantMode::ReadOnly)]).unwrap();
+            let (owner, lanes) = Owner::new(G, vec![(file, granted)]).unwrap();
             let devices = (0..devices)
                 .map(|_| Ended(tempfile::tempfile().unwrap()))
                 .collect();
             let started = files(lanes, G, devices, modes.clone(), || {
                 panic!("confined with {modes:?}")
             });
-            assert!(started.is_err(), "{modes:?}");
+            let error = started.expect_err("a wrong mode started");
+            assert_eq!(
+                error.raw_os_error() == Some(libc::EACCES),
+                owner_refused,
+                "{granted:?} {modes:?}: {error}"
+            );
             drop(owner);
         }
     }

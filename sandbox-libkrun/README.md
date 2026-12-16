@@ -62,12 +62,13 @@ start still needs a trusted boot path that binds the policy and denial journal
 to the worker instance before any worker code runs, enforces file and directory
 mounts, and applies the required Linux VMM hardening.
 
-A sealed worker takes exact host files read-only or read-write, on a VM or
-a jail, through one mediator with the same semantics on both. A read-write
-file allows positional reads and writes only: no truncate, `O_TRUNC`,
-`O_APPEND`, `fallocate`, mode or time change, or shared writable `mmap`.
-**`fsync` is not durable on the host, on either boundary:** it succeeds, but
-the owner never syncs the host file.
+The sealed path takes exact host files, read-only or read-write (read-write
+needs project authority; a scoped caller gets read-only only), in a VM or,
+on Linux, a jail. One host-side mediator serves them, with the same
+semantics on both. A read-write file allows positional reads and writes
+only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change,
+or shared writable `mmap`. **`fsync` is not durable on the host, on either
+boundary:** it succeeds, but the mediator never syncs the host file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
