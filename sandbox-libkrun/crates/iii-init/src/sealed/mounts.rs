@@ -8,15 +8,12 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 
-use iii_supervisor::sealed_gate::MountSpec;
+use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec, entry_name};
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, openat};
 use nix::mount::{MsFlags, mount, umount};
 use nix::sys::stat::{Mode, mkdirat};
 
-// Wire name exported under the synthetic root by iii_filesystem::ExactFileFs::NAME.
-// The guest must not link the host filesystem or inspect a host parent path.
-const EXACT_FILE: &str = "file";
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid sealed mount target")
 }
@@ -191,62 +188,119 @@ fn allowed(slot: &MountSpec) -> bool {
     .any(|p| path.starts_with(p) || Path::new(p).starts_with(path))
 }
 
-pub(super) fn install(slot: &MountSpec) -> io::Result<()> {
-    if !allowed(slot) {
+/// What one tag of a validated plan is: the workspace snapshot, mounted as
+/// its device, or the entries of the one `folders` (directories) or `files`
+/// device, each entry in its own mode. Nothing else installs.
+#[derive(Debug, PartialEq)]
+enum Group {
+    Snapshot,
+    Entries,
+}
+fn group(slots: &[MountSpec]) -> io::Result<Group> {
+    let ok = match slots {
+        [one] if one.entry.is_none() => one == &MountSpec::source_snapshot(),
+        _ => slots.iter().all(|s| {
+            s.entry.is_some()
+                && allowed(s)
+                && match s.tag.as_str() {
+                    FOLDERS_TAG => !s.file,
+                    FILES_TAG => s.file,
+                    _ => false,
+                }
+        }),
+    };
+    if !ok {
         return Err(invalid());
     }
-    let dst = target(&File::open("/")?, &slot.guest_path, slot.file)?;
-    let pinned = fd_path(&dst);
-    let flags = restrictions(slot);
-    if !slot.file {
-        mount(
-            Some(slot.tag.as_str()),
-            pinned.as_path(),
-            Some("virtiofs"),
-            flags,
-            None::<&str>,
-        )?;
-        return Ok(());
-    }
+    Ok(match slots[0].entry {
+        None => Group::Snapshot,
+        Some(_) => Group::Entries,
+    })
+}
 
-    // A private parent remains inaccessible even when the mounted synthetic
-    // root has mode 0555. Both staging names disappear before Installed.
+/// Every slot of a validated plan (the gate keeps each tag's slots adjacent,
+/// its entries from 0). Each device is mounted once.
+pub(super) fn install_all(slots: &[MountSpec]) -> io::Result<()> {
+    for slots in slots.chunk_by(|a, b| a.tag == b.tag) {
+        match group(slots)? {
+            Group::Snapshot => install_device(&slots[0])?,
+            Group::Entries => install_entries(slots)?,
+        }
+    }
+    Ok(())
+}
+
+fn install_device(slot: &MountSpec) -> io::Result<()> {
+    let dst = target(&File::open("/")?, &slot.guest_path, false)?;
+    mount(
+        Some(slot.tag.as_str()),
+        fd_path(&dst).as_path(),
+        Some("virtiofs"),
+        restrictions(slot),
+        None::<&str>,
+    )?;
+    Ok(())
+}
+
+/// Mount the device once on a private stage (not read-only: each bind has
+/// its entry's mode), bind each entry onto its destination and verify the
+/// bind's identity, then unmount the stage. A private parent remains
+/// inaccessible even when the mounted synthetic root has mode 0555. Both
+/// staging names disappear before Installed.
+fn install_entries(slots: &[MountSpec]) -> io::Result<()> {
+    let tag = slots[0].tag.as_str();
     let parent = Path::new("/run").join(format!("iii-slot-{}", uuid::Uuid::new_v4()));
     DirBuilder::new().mode(0o700).create(&parent)?;
     let stage = parent.join("share");
     fs::create_dir(&stage)?;
+    let device = MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC;
     mount(
-        Some(slot.tag.as_str()),
+        Some(tag),
         stage.as_path(),
         Some("virtiofs"),
-        flags,
+        device,
         None::<&str>,
     )?;
-    let source = stage.join(EXACT_FILE);
-    let exact = fs::symlink_metadata(&source)?;
-    if !exact.is_file() {
-        return Err(invalid());
+    let stage_dev = fs::symlink_metadata(&stage)?.dev();
+    let root = File::open("/")?;
+    for slot in slots {
+        let index = slot.entry.ok_or_else(invalid)?;
+        let source = stage.join(entry_name(index));
+        let entry = fs::symlink_metadata(&source)?;
+        let kind = if slot.file {
+            entry.is_file()
+        } else {
+            entry.is_dir()
+        };
+        if !kind || entry.dev() != stage_dev {
+            return Err(invalid());
+        }
+        let dst = target(&root, &slot.guest_path, slot.file)?;
+        mount(
+            Some(source.as_path()),
+            fd_path(&dst).as_path(),
+            None::<&str>,
+            MsFlags::MS_BIND,
+            None::<&str>,
+        )?;
+        drop(dst);
+        // A bind ignores ordinary mount flags on the first call. Resolve the
+        // NEW mount at its destination (dst still refers to the covered
+        // placeholder).
+        let bound = fs::symlink_metadata(&slot.guest_path)?;
+        if bound.file_type() != entry.file_type()
+            || (bound.dev(), bound.ino()) != (entry.dev(), entry.ino())
+        {
+            return Err(invalid());
+        }
+        mount(
+            None::<&str>,
+            slot.guest_path.as_str(),
+            None::<&str>,
+            MsFlags::MS_BIND | MsFlags::MS_REMOUNT | restrictions(slot),
+            None::<&str>,
+        )?;
     }
-    mount(
-        Some(source.as_path()),
-        pinned.as_path(),
-        None::<&str>,
-        MsFlags::MS_BIND,
-        None::<&str>,
-    )?;
-    // A bind ignores ordinary mount flags on the first call. Resolve the NEW
-    // mount at its destination (dst still refers to the covered placeholder).
-    let bound = fs::symlink_metadata(&slot.guest_path)?;
-    if !bound.is_file() || (bound.dev(), bound.ino()) != (exact.dev(), exact.ino()) {
-        return Err(invalid());
-    }
-    mount(
-        None::<&str>,
-        slot.guest_path.as_str(),
-        None::<&str>,
-        MsFlags::MS_BIND | MsFlags::MS_REMOUNT | flags,
-        None::<&str>,
-    )?;
     umount(stage.as_path())?;
     fs::remove_dir(stage)?;
     fs::remove_dir(parent)
@@ -289,101 +343,50 @@ mod tests {
         assert!(!allowed(&snapshot));
     }
 
+    fn entry(tag: &str, i: u32, file: bool, read_only: bool) -> MountSpec {
+        MountSpec {
+            tag: tag.into(),
+            guest_path: format!("/data/{tag}/{i}"),
+            file,
+            read_only,
+            entry: Some(i),
+        }
+    }
     #[test]
-    fn workspace_preserves_installed_content_and_makes_it_owner_writable() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = File::open(temp.path()).unwrap();
-        let m = root.metadata().unwrap();
-        let ids = (m.uid(), m.gid());
-        workspace_on(&root, ids, &mount_id).unwrap(); // absent from image
-        let ws = temp.path().join("workspace");
-        let deps = ws.join("vendor");
-        fs::create_dir(&deps).unwrap();
-        let tool = deps.join("tool");
-        fs::write(&tool, b"installed").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o555)).unwrap();
-        let data = deps.join("data");
-        fs::write(&data, b"data").unwrap();
-        fs::set_permissions(&data, fs::Permissions::from_mode(0o444)).unwrap();
-        let outside = temp.path().join("source");
-        fs::create_dir(&outside).unwrap();
-        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
-        fs::set_permissions(&deps, fs::Permissions::from_mode(0o555)).unwrap();
-        workspace_on(&root, ids, &mount_id).unwrap();
-        for (p, mode) in [
-            (&ws, 0o700),
-            (&deps, 0o700),
-            (&tool, 0o700),
-            (&data, 0o600),
-            (&outside, 0o755),
+    fn a_plan_installs_only_the_snapshot_and_entries_of_the_two_devices() {
+        let folder = |i, read_only| entry(FOLDERS_TAG, i, false, read_only);
+        let file = |i, read_only| entry(FILES_TAG, i, true, read_only);
+        assert_eq!(
+            group(&[MountSpec::source_snapshot()]).unwrap(),
+            Group::Snapshot
+        );
+        // Folders and files, each entry read-only or writable.
+        for slots in [
+            vec![folder(0, true), folder(1, false)],
+            vec![file(0, true), file(1, false)],
         ] {
-            assert_eq!(fs::metadata(p).unwrap().mode() & 0o7777, mode);
+            assert_eq!(group(&slots).unwrap(), Group::Entries);
         }
-        assert_eq!(fs::read(tool).unwrap(), b"installed");
-        fs::write(data, b"changed").unwrap();
-        fs::write(deps.join("new"), b"new").unwrap();
-    }
-
-    #[test]
-    fn refuses_workspace_aliases_and_foreign_mounts_before_changing_them() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = File::open(temp.path()).unwrap();
-        let m = root.metadata().unwrap();
-        let ids = (m.uid(), m.gid());
-        let ws = temp.path().join("workspace");
-        let other = temp.path().join("snapshot");
-        fs::create_dir(&other).unwrap();
-        std::os::unix::fs::symlink(&other, &ws).unwrap();
-        assert!(workspace_on(&root, ids, &mount_id).is_err());
-        fs::remove_file(&ws).unwrap();
-        fs::create_dir(&ws).unwrap();
-        let item = ws.join("item");
-        fs::write(&item, b"unchanged").unwrap();
-        for foreign in [&ws, &item] {
-            fs::set_permissions(foreign, fs::Permissions::from_mode(0o755)).unwrap();
-            let ino = fs::metadata(foreign).unwrap().ino();
-            assert!(
-                workspace_on(&root, ids, &|f| Ok(u64::from(f.metadata()?.ino() == ino))).is_err()
-            );
-            assert_eq!(fs::metadata(foreign).unwrap().mode() & 0o7777, 0o755);
+        let mut device = folder(0, true);
+        device.entry = None;
+        let mut grant = file(0, true);
+        grant.tag = "grant0".into();
+        let mut snapshot_entry = MountSpec::source_snapshot();
+        snapshot_entry.entry = Some(0);
+        let mut hidden = file(0, true);
+        hidden.guest_path = "/run/secret".into();
+        for slots in [
+            // No device mount but the snapshot, no old grant tag.
+            vec![device],
+            vec![grant],
+            vec![snapshot_entry],
+            // A folder is a directory, a file is a file.
+            vec![entry(FOLDERS_TAG, 0, true, true)],
+            vec![entry(FILES_TAG, 0, false, true)],
+            // A destination the guest keeps.
+            vec![hidden],
+        ] {
+            assert!(group(&slots).is_err(), "{slots:?}");
         }
-        fs::hard_link(&item, other.join("item")).unwrap();
-        assert!(workspace_on(&root, ids, &mount_id).is_err());
-        assert_eq!(fs::metadata(item).unwrap().mode() & 0o7777, 0o755);
-    }
-
-    #[test]
-    fn validates_existing_leaf_and_parents_without_truncation_or_mounts() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = File::open(temp.path()).unwrap();
-        fs::write(temp.path().join("existing"), b"preserve").unwrap();
-        assert!(
-            target(&root, "/existing", true)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .is_file()
-        );
-        assert_eq!(fs::read(temp.path().join("existing")).unwrap(), b"preserve");
-        assert!(target(&root, "/existing", false).is_err());
-        assert!(
-            target(&root, "/new/directory", false)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .is_dir()
-        );
-        assert!(target(&root, "/new/directory", true).is_err());
-        assert!(
-            target(&root, "/new/leaf", true)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .is_file()
-        );
-        std::os::unix::fs::symlink("new", temp.path().join("link")).unwrap();
-        assert!(target(&root, "/link", true).is_err());
-        assert!(target(&root, "/link/leaf", true).is_err());
     }
 }

@@ -63,7 +63,11 @@ const IOCTLS: &[u32] = &[
     0xaea3,
     0xaea2, // clocks, VAPIC, TSC
 ];
-fn policy(pid: u32, filtered: Option<RawFd>) -> Vec<Ins> {
+/// The largest view count whose jumps fit (`SO_SNDTIMEO` skips `k + 1`).
+const MAX_VIEWS: usize = u8::MAX as usize - 1;
+/// `views`: the view streams (the folder proxy's one stream), each with its
+/// own deadlines. A jump offset is one byte, so at most `MAX_VIEWS`.
+fn policy(pid: u32, views: &[RawFd]) -> io::Result<Vec<Ins>> {
     let mut p = vec![
         load(4),
         eq(ARCH, 1, 0),
@@ -198,7 +202,7 @@ fn policy(pid: u32, filtered: Option<RawFd>) -> Vec<Ins> {
         (
             SYS_memfd_create,
             24,
-            if filtered.is_some() {
+            if !views.is_empty() {
                 &[MFD_CLOEXEC][..]
             } else {
                 &[][..]
@@ -214,8 +218,8 @@ fn policy(pid: u32, filtered: Option<RawFd>) -> Vec<Ins> {
         }
         p.push(ret(DENY));
     }
-    // Preserve SO_SNDBUF for the packet backend. Only the inherited view
-    // needs per-frame deadlines; never allow creating or connecting sockets.
+    // Preserve SO_SNDBUF for the packet backend. Only the inherited views
+    // need per-frame deadlines; never allow creating or connecting sockets.
     p.extend([
         eq(SYS_setsockopt as u32, 1, 0),
         ret(DENY),
@@ -226,22 +230,32 @@ fn policy(pid: u32, filtered: Option<RawFd>) -> Vec<Ins> {
         eq(SO_SNDBUF as u32, 0, 1),
         ret(ALLOW),
     ]);
-    if let Some(fd) = filtered {
+    if !views.is_empty() {
+        let k = u8::try_from(views.len())
+            .ok()
+            .filter(|&k| usize::from(k) <= MAX_VIEWS)
+            .ok_or_else(|| super::unsupported("too many sealed folder views"))?;
         p.extend([
             eq(SO_RCVTIMEO as u32, 1, 0),
-            eq(SO_SNDTIMEO as u32, 0, 5),
+            eq(SO_SNDTIMEO as u32, 0, k + 1),
             load(16),
-            eq(fd as u32, 0, 3),
+        ]);
+        // A match skips the other views and the denial, to the length check.
+        for (i, &fd) in views.iter().enumerate() {
+            p.push(eq(fd as u32, k - i as u8, 0));
+        }
+        p.extend([
+            ret(DENY),
             load(48),
             eq(size_of::<timeval>() as u32, 0, 1),
             ret(ALLOW),
         ]);
     }
     p.push(ret(DENY));
-    p
+    Ok(p)
 }
-pub(super) fn install(filtered: Option<RawFd>) -> io::Result<()> {
-    let mut code = policy(std::process::id(), filtered);
+pub(super) fn install(views: &[RawFd]) -> io::Result<()> {
+    let mut code = policy(std::process::id(), views)?;
     let prog = sock_fprog {
         len: code.len().try_into().map_err(io::Error::other)?,
         filter: code.as_mut_ptr(),
@@ -268,10 +282,10 @@ mod tests {
     // Interpret only the four classic BPF instructions emitted above. No test
     // changes a thread's privileges, namespace, resource limits or filter.
     fn decide(arch: u32, n: i64, args: [u32; 3]) -> u32 {
-        decide_profile(None, arch, n, args, 0)
+        decide_profile(&[], arch, n, args, 0)
     }
-    fn decide_profile(view: Option<RawFd>, arch: u32, n: i64, args: [u32; 3], len: u32) -> u32 {
-        let p = policy(42, view);
+    fn decide_profile(views: &[RawFd], arch: u32, n: i64, args: [u32; 3], len: u32) -> u32 {
+        let p = policy(42, views).unwrap();
         let mut pc = 0;
         let mut a = 0;
         loop {
@@ -326,7 +340,8 @@ mod tests {
     }
     #[test]
     fn filtered_io_uses_only_endpoint_deadlines_and_cloexec_buffers() {
-        let view = Some(12);
+        let view: &[RawFd] = &[12];
+        let none: &[RawFd] = &[];
         let timeout = |view, fd, opt, len| {
             decide_profile(
                 view,
@@ -341,12 +356,12 @@ mod tests {
             assert_eq!(timeout(view, 12, opt, len), ALLOW);
             assert_eq!(timeout(view, 11, opt, len), DENY);
             assert_eq!(timeout(view, 12, opt, 0), DENY);
-            assert_eq!(timeout(None, 12, opt, len), DENY);
+            assert_eq!(timeout(none, 12, opt, len), DENY);
         }
         let buf = |view, flags| decide_profile(view, ARCH, SYS_memfd_create, [0, flags, 0], 0);
         assert_eq!(buf(view, MFD_CLOEXEC), ALLOW);
         assert_eq!(buf(view, MFD_CLOEXEC | MFD_HUGETLB), DENY);
-        assert_eq!(buf(None, MFD_CLOEXEC), DENY);
+        assert_eq!(buf(none, MFD_CLOEXEC), DENY);
         for nr in [
             SYS_socket,
             SYS_connect,
@@ -357,6 +372,36 @@ mod tests {
         ] {
             assert_eq!(decide_profile(view, ARCH, nr, [0; 3], 0), DENY);
         }
+    }
+    /// Every folder's endpoint, and only those, gets its deadlines.
+    #[test]
+    fn each_folder_view_and_only_those_take_deadlines() {
+        let len = size_of::<timeval>() as u32;
+        for k in [1, 2, 5, MAX_VIEWS] {
+            let views: Vec<RawFd> = (0..k as RawFd).map(|i| 40 + 2 * i).collect();
+            let timeout = |fd, opt, len| {
+                decide_profile(
+                    &views,
+                    ARCH,
+                    SYS_setsockopt,
+                    [fd, SOL_SOCKET as u32, opt],
+                    len,
+                )
+            };
+            for opt in [SO_RCVTIMEO as u32, SO_SNDTIMEO as u32] {
+                for &fd in &views {
+                    assert_eq!(timeout(fd as u32, opt, len), ALLOW, "{k} views, fd {fd}");
+                    assert_eq!(timeout(fd as u32, opt, len - 1), DENY);
+                    assert_eq!(timeout(fd as u32 + 1, opt, len), DENY);
+                }
+                assert_eq!(timeout(39, opt, len), DENY);
+            }
+            // Other options keep their own rule: only SO_SNDBUF, on any socket.
+            assert_eq!(timeout(views[0] as u32, SO_RCVBUF as u32, len), DENY);
+            assert_eq!(timeout(7, SO_SNDBUF as u32, 0), ALLOW);
+        }
+        let too_many: Vec<RawFd> = (0..=MAX_VIEWS as RawFd).map(|i| 40 + i).collect();
+        assert!(policy(42, &too_many).is_err());
     }
     #[test]
     fn exact_native_requests_only() {

@@ -5,9 +5,9 @@
 //! limit: a run the host cannot serve is refused with a typed error (for
 //! example `exact_file::reserve_descriptors`).
 use crate::wire::SealLimits;
-// TODO(A, B, C): remove every use of these two; they are not caps any more.
+// TODO(C): FRV2's last user goes with it; this is not a cap any more.
 #[allow(unused_imports)]
-pub(crate) use iii_supervisor::sealed_gate::{MAX_EXACT_FILES, MAX_FOLDERS};
+pub(crate) use iii_supervisor::sealed_gate::MAX_FOLDERS;
 
 /// `adapter::info.seal_limits`, exactly
 /// `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`.

@@ -43,9 +43,6 @@ const fn eq(k: u32, jt: u8, jf: u8) -> Ins {
 const fn set(k: u32, jt: u8, jf: u8) -> Ins {
     ins(0x45, jt, jf, k) // BPF_JMP | BPF_JSET | BPF_K
 }
-const fn ge(k: u32, jt: u8, jf: u8) -> Ins {
-    ins(0x35, jt, jf, k) // BPF_JMP | BPF_JGE | BPF_K
-}
 const fn and(k: u32) -> Ins {
     ins(0x54, 0, 0, k) // BPF_ALU | BPF_AND | BPF_K
 }
@@ -94,9 +91,8 @@ const WAIT: &[c_long] = &[SYS_ppoll];
 /// What a confined view serves, so which calls beyond its devices it makes.
 #[derive(Clone, Copy)]
 pub(super) enum Serves {
-    /// The folders view: bounded frames on its issuer endpoints, the fds
-    /// `first..first + count`, one per folder.
-    Folders { first: RawFd, count: usize },
+    /// The folder view: bounded frames on its issuer endpoint.
+    Folder(RawFd),
     /// Exact files: reads and writes on the two mediated lanes, and waits.
     Files,
 }
@@ -111,11 +107,8 @@ fn policy(serves: Serves) -> Vec<Ins> {
     for &n in PLAIN {
         p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
     }
-    let endpoints = match serves {
-        Serves::Folders { first, count } => {
-            let first = first as u32;
-            Some((first, first.saturating_add(count as u32)))
-        }
+    let fd = match serves {
+        Serves::Folder(endpoint) => Some(endpoint as u32),
         Serves::Files => {
             for &n in WAIT {
                 p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
@@ -123,9 +116,6 @@ fn policy(serves: Serves) -> Vec<Ins> {
             None
         }
     };
-    if let Some(fds) = endpoints {
-        endpoint_calls(&mut p, fds);
-    }
     // Each block reloads the number; a mismatch inside one falls to the next.
     let mut block = |nr: c_long, checks: &[(u32, u32)]| {
         let n = checks.len() as u8;
@@ -135,7 +125,45 @@ fn policy(serves: Serves) -> Vec<Ins> {
         }
         p.push(ret(ALLOW));
     };
-    if endpoints.is_some() {
+    // The issuer frame deadlines (`Frame::read`, `Frame::write`), on the
+    // endpoint only, and its shutdown after a lost frame.
+    for opt in fd.map_or(&[][..], |_| &[SO_RCVTIMEO, SO_SNDTIMEO]) {
+        let fd = fd.unwrap_or_default();
+        block(
+            SYS_setsockopt,
+            &[
+                (arg(0), fd),
+                (arg(1), SOL_SOCKET as u32),
+                (arg(2), *opt as u32),
+                (arg(4), size_of::<timeval>() as u32),
+            ],
+        );
+    }
+    if let Some(fd) = fd {
+        block(SYS_shutdown, &[(arg(0), fd)]);
+        // `UnixStream::read`: recv(fd, buf, len, 0) from the peer only.
+        block(
+            SYS_recvfrom,
+            &[
+                (arg(0), fd),
+                (arg(3), 0),
+                (arg(4), 0),
+                (arg(4) + 4, 0),
+                (arg(5), 0),
+                (arg(5) + 4, 0),
+            ],
+        );
+        // `UnixStream::write`: send(fd, buf, len, MSG_NOSIGNAL) to the peer only.
+        block(
+            SYS_sendto,
+            &[
+                (arg(0), fd),
+                (arg(3), MSG_NOSIGNAL as u32),
+                (arg(4), 0),
+                (arg(4) + 4, 0),
+                (arg(5), 0),
+            ],
+        );
         // `LiveViewFs::read` copies a bounded reply into an anonymous file for
         // the server's writer. No huge pages, seals or other flags.
         block(SYS_memfd_create, &[(arg(1), MFD_CLOEXEC)]);
@@ -167,62 +195,6 @@ fn policy(serves: Serves) -> Vec<Ins> {
     }
     p.push(ret(DENY));
     p
-}
-
-/// The calls of the folders view on its endpoints, the fds `lo..hi` only:
-/// the issuer frame deadlines (`Frame::read`, `Frame::write`), the frames
-/// themselves, and the shutdown after a lost frame.
-fn endpoint_calls(p: &mut Vec<Ins>, (lo, hi): (u32, u32)) {
-    // One call: `nr`, its fd argument in `lo..hi`, then `checks` equal. A
-    // mismatch anywhere falls to the next block.
-    let mut block = |nr: c_long, checks: &[(u32, u32)]| {
-        // 2 (nr) + 3 (range) + 2 per check, then the return at `len`. A
-        // jump from index `i` past the return is `len - i`.
-        let len = 5 + 2 * checks.len() as u8;
-        p.extend([
-            load(0),
-            eq(nr as u32, 0, len - 1),
-            load(arg(0)),
-            ge(lo, 0, len - 3),
-            ge(hi, len - 4, 0),
-        ]);
-        for (i, &(offset, value)) in checks.iter().enumerate() {
-            p.extend([load(offset), eq(value, 0, len - 6 - 2 * i as u8)]);
-        }
-        p.push(ret(ALLOW));
-    };
-    for opt in [SO_RCVTIMEO, SO_SNDTIMEO] {
-        block(
-            SYS_setsockopt,
-            &[
-                (arg(1), SOL_SOCKET as u32),
-                (arg(2), opt as u32),
-                (arg(4), size_of::<timeval>() as u32),
-            ],
-        );
-    }
-    block(SYS_shutdown, &[]);
-    // `UnixStream::read`: recv(fd, buf, len, 0) from the peer only.
-    block(
-        SYS_recvfrom,
-        &[
-            (arg(3), 0),
-            (arg(4), 0),
-            (arg(4) + 4, 0),
-            (arg(5), 0),
-            (arg(5) + 4, 0),
-        ],
-    );
-    // `UnixStream::write`: send(fd, buf, len, MSG_NOSIGNAL) to the peer only.
-    block(
-        SYS_sendto,
-        &[
-            (arg(3), MSG_NOSIGNAL as u32),
-            (arg(4), 0),
-            (arg(4) + 4, 0),
-            (arg(5), 0),
-        ],
-    );
 }
 
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;

@@ -6,6 +6,7 @@ use super::{
     frame, step, unsupported,
 };
 use crate::jail::sys;
+use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, entry_name};
 use nix::{
     fcntl::{OFlag, OpenHow, ResolveFlag, openat2},
     sys::{
@@ -118,26 +119,43 @@ pub(super) fn verify_root(f: &File, read_only: bool) -> io::Result<()> {
     Ok(())
 }
 struct Slot {
+    name: &'static str,
     under: File,
     root: File,
     path: PathBuf,
-    read_only: bool,
 }
-/// A's private FUSE stages: one read-only folder view, or one directory per
-/// exact file, read-only or read-write as its slot (its one entry, `file`,
-/// is the grant).
+/// The stages of a `View`: directory and FUSE source. No stage is
+/// read-only: each bind has its own entry's mode.
+fn plan(view: &View) -> Vec<(&'static str, &'static str)> {
+    let mut stages = Vec::new();
+    if view.folders > 0 {
+        stages.push((FOLDERS_TAG, "iii-folders"));
+    }
+    if view.files > 0 {
+        stages.push((FILES_TAG, "iii-files"));
+    }
+    stages
+}
+/// The roots of A's stages, reopened in PID 1's mount namespace.
+#[derive(Default)]
+pub(super) struct Roots {
+    pub folders: Option<File>,
+    pub files: Option<File>,
+}
+/// A's private FUSE stages, `<scratch>/jail-grant-stage/{folders,files}`:
+/// one read-only folders stage whose entries are the folders, and one files
+/// stage whose entries are the exact files, each in its slot's mode.
 pub(super) struct Stage {
     scratch: File,
     slots: Vec<Slot>,
     dir: PathBuf,
 }
 impl Stage {
-    pub fn create(scratch: RawFd, ctl: RawFd, view: View) -> io::Result<Self> {
-        let (name, source, count) = match view {
-            View::Filtered => ("jail-read-stage", "iii-filtered", 1),
-            View::Files { count, .. } => ("jail-file-stage", "iii-exact", count),
-            View::None => return Err(unsupported("no private view to stage")),
-        };
+    pub fn create(scratch: RawFd, ctl: RawFd, view: &View) -> io::Result<Self> {
+        let stages = plan(view);
+        if stages.is_empty() {
+            return Err(unsupported("no private view to stage"));
+        }
         mount(
             "none",
             Path::new("/"),
@@ -146,7 +164,7 @@ impl Stage {
             None,
         )?;
         let scratch = at("stage scratch", local_dir(scratch))?;
-        let dir = Path::new(&descriptor(scratch.as_raw_fd())).join(name);
+        let dir = Path::new(&descriptor(scratch.as_raw_fd())).join("jail-grant-stage");
         at("stage directory", fs::create_dir(&dir))?;
         // This directory's contents are visible only inside A's mount namespace.
         mount(
@@ -156,14 +174,16 @@ impl Stage {
             FLAGS & !libc::MS_RDONLY,
             Some("size=64k,mode=0700"),
         )?;
-        let mut mounted = Vec::with_capacity(count);
-        for i in 0..count {
-            let path = dir.join(match view {
-                View::Filtered => "root".to_owned(),
-                _ => i.to_string(),
-            });
-            at(format_args!("stage {i} directory"), fs::create_dir(&path))?;
-            let under = at(format_args!("stage {i} underlay"), pin(&path))?;
+        // Every device first, folders then files: a root's attributes wait
+        // for its server, which starts with every device in hand.
+        let mut mounted = Vec::with_capacity(stages.len());
+        for (name, source) in stages {
+            let path = dir.join(name);
+            at(
+                format_args!("{name} stage directory"),
+                fs::create_dir(&path),
+            )?;
+            let under = at(format_args!("{name} stage underlay"), pin(&path))?;
             let device = at(
                 "open /dev/fuse",
                 OpenOptions::new()
@@ -180,39 +200,32 @@ impl Stage {
                 "fd={},rootmode=40555,user_id=0,group_id=0,default_permissions",
                 device.as_raw_fd()
             );
-            let read_only = view.read_only(i);
-            mount(source, &path, Some("fuse"), flags(read_only), Some(&opts)).map_err(|e| {
+            mount(source, &path, Some("fuse"), flags(false), Some(&opts)).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!("private user namespace FUSE mount: {e}"),
                 )
             })?;
             at(
-                format_args!("send stage {i} device"),
+                format_args!("send {name} stage device"),
                 sys::send_fd(ctl, frame::DEVICE, device.as_raw_fd()),
             )?;
             drop(device); // helper loss must disconnect kernel requests
-            mounted.push((path, under, read_only));
+            mounted.push((name, path, under));
         }
-        // Only now: a root's attributes wait for the server, which starts
-        // with every device in hand.
         let slots = mounted
             .into_iter()
-            .enumerate()
-            .map(|(i, (path, under, read_only))| {
-                let root = at(format_args!("stage {i} root open"), pin(&path))?;
-                at(
-                    format_args!("stage {i} root"),
-                    verify_root(&root, read_only),
-                )?;
-                if at(format_args!("stage {i} mount"), mnt(&root))? == mnt(&under)? {
-                    return Err(unsupported("no distinct filtered mount"));
+            .map(|(name, path, under)| {
+                let root = at(format_args!("{name} stage root open"), pin(&path))?;
+                at(format_args!("{name} stage root"), verify_root(&root, false))?;
+                if at(format_args!("{name} stage mount"), mnt(&root))? == mnt(&under)? {
+                    return Err(unsupported("no distinct stage mount"));
                 }
                 Ok(Slot {
+                    name,
                     under,
                     root,
                     path,
-                    read_only,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -242,32 +255,35 @@ impl Stage {
         }
         Ok(())
     }
-    /// The stage roots, reopened in PID 1's own mount namespace, in order.
-    pub fn enter_guest(&self, args: &super::Args) -> io::Result<Vec<File>> {
+    /// The stage roots, reopened in PID 1's own mount namespace.
+    pub fn enter_guest(&self, args: &super::Args) -> io::Result<Roots> {
         // A retains its staging namespace for the non-lazy unmount.
         step(sys::check(
             unsafe { libc::unshare(libc::CLONE_NEWNS) },
             "private guest mount namespace",
         ))?;
         Self::prepare_dirs(args)?;
-        self.slots
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let root = at(
-                    format_args!("guest stage {i}"),
-                    local_dir(s.root.as_raw_fd()),
-                )?;
-                at(
-                    format_args!("guest stage {i} root"),
-                    verify_root(&root, s.read_only),
-                )?;
-                if mnt(&root)? == mnt(&s.root)? {
-                    return Err(unsupported("filtered mount was not cloned privately"));
-                }
-                Ok(root)
-            })
-            .collect()
+        let mut roots = Roots::default();
+        for s in &self.slots {
+            let name = s.name;
+            let root = at(
+                format_args!("guest {name} stage"),
+                local_dir(s.root.as_raw_fd()),
+            )?;
+            at(
+                format_args!("guest {name} stage root"),
+                verify_root(&root, false),
+            )?;
+            if mnt(&root)? == mnt(&s.root)? {
+                return Err(unsupported("stage mount was not cloned privately"));
+            }
+            if name == FOLDERS_TAG {
+                roots.folders = Some(root);
+            } else {
+                roots.files = Some(root);
+            }
+        }
+        Ok(roots)
     }
     /// Every stage, non-lazily, in order: the first failure is the result.
     pub fn remove(self) -> io::Result<()> {
@@ -281,15 +297,13 @@ impl Stage {
         } in slots
         {
             if mnt(&pin(&path)?)? != mnt(&root)? {
-                return Err(unsupported("refuse to unmount a substituted filtered view"));
+                return Err(unsupported("refuse to unmount a substituted stage"));
             }
             drop(root);
             unmount(&path)?;
             let now = pin(&path)?;
             if mnt(&now)? != mnt(&under)? || identity(&now)? != identity(&under)? {
-                return Err(unsupported(
-                    "filtered stage did not uncover its pinned underlay",
-                ));
+                return Err(unsupported("stage did not uncover its pinned underlay"));
             }
         }
         unmount(&dir)?;
@@ -298,27 +312,37 @@ impl Stage {
         Ok(())
     }
 }
-/// The one entry of an exact-file stage: a regular file on that very FUSE
-/// mount, opened without following a link.
-pub(super) fn leaf(root: &File) -> io::Result<File> {
-    let leaf: File = at(
-        "exact file lookup",
+/// Entry `index` of a stage: a regular file (files) or a directory
+/// (folders) on that very FUSE mount, opened path-only without following a
+/// link.
+pub(super) fn entry(root: &File, index: u32, file: bool) -> io::Result<File> {
+    let kind = if file {
+        OFlag::empty()
+    } else {
+        OFlag::O_DIRECTORY
+    };
+    let entry: File = at(
+        format_args!("stage entry {index} lookup"),
         openat2(
             root,
-            "file",
+            entry_name(index).as_str(),
             OpenHow::new()
-                .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+                .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | kind)
                 .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(io::Error::from),
     )?
     .into();
-    if !at("exact file attributes", leaf.metadata())?.is_file() || mnt(&leaf)? != mnt(root)? {
+    let m = at(
+        format_args!("stage entry {index} attributes"),
+        entry.metadata(),
+    )?;
+    if (if file { !m.is_file() } else { !m.is_dir() }) || mnt(&entry)? != mnt(root)? {
         return Err(unsupported(
-            "exact file stage does not serve one regular file",
+            "stage entry is not its slot's kind on the stage",
         ));
     }
-    Ok(leaf)
+    Ok(entry)
 }
 /// As the VM guest: the target shows the leaf's inode on a new, restricted
 /// FUSE mount of the slot's mode.
@@ -333,11 +357,13 @@ pub(super) fn verify_leaf_bind(leaf: &File, dst: &Path, read_only: bool) -> io::
     }
     Ok(())
 }
-pub(super) fn verify_bind(source: &File, dst: &Path) -> io::Result<()> {
+/// A folder: the target shows the entry's directory on a new FUSE mount
+/// with every restriction of its mode.
+pub(super) fn verify_bind(source: &File, dst: &Path, read_only: bool) -> io::Result<()> {
     let actual = pin(dst)?;
-    verify_root(&actual, true)?;
+    verify_root(&actual, read_only)?;
     if identity(source)? != identity(&actual)? || mnt(source)? == mnt(&actual)? {
-        return Err(unsupported("wrong filtered bind identity"));
+        return Err(unsupported("wrong folder bind identity"));
     }
     Ok(())
 }
@@ -351,7 +377,7 @@ mod tests {
         let lower = File::open(d.path()).unwrap();
         let args = format!("0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3000 3001 3002 {} {} -", lower.as_raw_fd(), scratch.as_raw_fd()).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let args = super::super::Args::parse(&args).unwrap();
-        assert_eq!(args.view, View::None);
+        assert!(args.view.is_empty());
         Stage::prepare_dirs(&args).unwrap();
         for pin in [&scratch, &lower] {
             assert_ne!(
@@ -417,6 +443,17 @@ mod tests {
         assert_eq!(identity(&original).unwrap(), identity(&local).unwrap());
         assert!(verify_root(&local, true).is_err());
         assert!(verify_root(&local, false).is_err());
+    }
+    #[test]
+    fn one_writable_stage_per_kind_folders_first() {
+        let view = |folders, files| View { folders, files };
+        assert!(plan(&view(0, 0)).is_empty());
+        assert_eq!(plan(&view(300, 0)), [(FOLDERS_TAG, "iii-folders")]);
+        assert_eq!(
+            plan(&view(2, 2)),
+            [(FOLDERS_TAG, "iii-folders"), (FILES_TAG, "iii-files")]
+        );
+        assert_eq!(plan(&view(0, 50_000)), [(FILES_TAG, "iii-files")]);
     }
     #[test]
     fn a_stage_or_bind_has_exactly_its_slots_mode() {

@@ -4,7 +4,7 @@
 //! Bootstrap metadata only. All file contents use the separate SDK byte lane.
 //! A digest correlates the ordered slots to a run; authority is the live host
 //! owner and the two private endpoints, never knowledge of this digest.
-use super::{MAX_MOUNTS, invalid, packet};
+use super::{invalid, packet};
 use crate::{
     folder_host::service::check_view_socket,
     sealed::boot_plan::ExactSlot,
@@ -28,7 +28,8 @@ pub(crate) struct View {
 }
 
 pub(crate) fn generation(run: &SealRun, slots: &[ExactSlot]) -> io::Result<[u8; 32]> {
-    if !(1..=MAX_MOUNTS).contains(&slots.len())
+    // No count cap: the digest covers every slot.
+    if slots.is_empty()
         || slots.iter().any(|s| {
             s.guest_path.contains('\0')
                 || s.guest_path == "/mnt"
@@ -169,6 +170,30 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+    #[test]
+    fn one_handoff_carries_50k_exact_files() -> io::Result<()> {
+        let many = |n: usize| -> Vec<ExactSlot> {
+            (0..n)
+                .map(|i| ExactSlot {
+                    guest_path: format!("/data/f{i}"),
+                    read_only: i % 64 != 0,
+                })
+                .collect()
+        };
+        let (host, ctrl) = UnixStream::pair()?;
+        let (source, data) = UnixStream::pair()?;
+        let (p, c) = UnixDatagram::pair()?;
+        send(&p, &run(1), &many(50_000), &(ctrl, data))?;
+        let view = receive(&c, &run(1), many(50_000))?;
+        assert_eq!(view.slots.len(), 50_000);
+        drop((host, source));
+        assert!(generation(&run(1), &many(0)).is_err());
+        // Each slot counts: one mode more or less is another generation.
+        let mut other = many(50_000);
+        other[49_999].read_only = !other[49_999].read_only;
+        assert_ne!(generation(&run(1), &other)?, view.generation);
         Ok(())
     }
     #[test]

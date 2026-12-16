@@ -24,12 +24,12 @@ pub(crate) struct BootPlan {
     pub(crate) network: Vec<SealDestination>,
     pub(crate) workload: Workload,
     pub(crate) hidden_dirs: Vec<(u64, u64)>,
-    /// Read-only live folders, in order. The handoff carries one run-bound
-    /// read socket per folder (`FRV2`), never a host directory.
+    /// Host folders, read-only or writable, in order. The handoff (`FRV3`)
+    /// carries the folder proxy's one run-bound stream, never a directory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) folders: Vec<FolderSlot>,
     /// Exact files, read-only or read-write, in order. The handoff (`EFM1`,
-    /// after `FRV2`) carries two connected sockets, never a host file.
+    /// after `FRV3`) carries two connected sockets, never a host file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mediated_files: Vec<ExactSlot>,
 }

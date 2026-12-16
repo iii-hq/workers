@@ -35,11 +35,28 @@ enum Phase {
 // teardown stages back through its existing stop error, never backend messages.
 pub(super) type Completion = Option<Result<(), &'static str>>;
 
+/// The loss signal of one folder lease, as the process watches it.
+#[cfg(target_os = "linux")]
+trait Liveness: Send + Sync {
+    fn live(&self) -> bool;
+    fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+#[cfg(target_os = "linux")]
+impl Liveness for folder::Health {
+    fn live(&self) -> bool {
+        folder::Health::live(self)
+    }
+    fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(folder::Health::lost(self))
+    }
+}
+
 pub(crate) struct Process {
     #[cfg(target_os = "linux")]
     start_hint: std::sync::atomic::AtomicU8,
+    /// Every folder lease of the run, in plan order.
     #[cfg(target_os = "linux")]
-    provider: std::sync::OnceLock<std::sync::Weak<folder::Health>>,
+    folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
     #[cfg(target_os = "linux")]
     exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
     #[cfg(target_os = "linux")]
@@ -125,7 +142,7 @@ impl Process {
                 ended_at: Default::default(),
                 phase: Mutex::new(Phase::Starting),
                 #[cfg(target_os = "linux")]
-                provider: Default::default(),
+                folders: Default::default(),
                 external_stop: watch::channel(false).0,
                 stop,
                 finished,
@@ -143,20 +160,23 @@ impl Process {
 
     /// Every folder of the run: live while all are live; lost at the first loss.
     #[cfg(target_os = "linux")]
-    #[allow(dead_code)] // TODO(B): replaces `watch_folder`.
     pub(super) fn watch_folders(
         &self,
-        _healths: &[Arc<folder::Health>],
+        healths: &[Arc<folder::Health>],
     ) -> Result<(), SandboxError> {
-        todo!("B: watch every folder")
+        let healths: Vec<Arc<dyn Liveness>> = healths
+            .iter()
+            .map(|h| h.clone() as Arc<dyn Liveness>)
+            .collect();
+        self.watch_live(&healths)
     }
     #[cfg(target_os = "linux")]
-    pub(super) fn watch_folder(&self, health: &Arc<folder::Health>) -> Result<(), SandboxError> {
-        if !health.live() {
+    fn watch_live(&self, healths: &[Arc<dyn Liveness>]) -> Result<(), SandboxError> {
+        if healths.is_empty() || !healths.iter().all(|h| h.live()) {
             return Err(closed());
         }
-        self.provider
-            .set(Arc::downgrade(health))
+        self.folders
+            .set(healths.iter().map(Arc::downgrade).collect())
             .map_err(|_| closed())
     }
     pub(super) fn interrupted_start(&self) -> SandboxError {
@@ -193,32 +213,46 @@ impl Process {
             .map_err(|_| closed())?;
         self.check_start()
     }
+    /// The exact owner has not failed and every folder lease is live.
     pub(super) fn provider_live(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if let Some(s) = self.exact_failure.get() {
-            return !*s.borrow();
+        if self.exact_failure.get().is_some_and(|s| *s.borrow()) {
+            return false;
         }
         #[cfg(target_os = "linux")]
-        if let Some(p) = self.provider.get() {
-            return p.upgrade().is_some_and(|p| p.live());
+        if let Some(folders) = self.folders.get() {
+            return folders
+                .iter()
+                .all(|f| f.upgrade().is_some_and(|f| f.live()));
         }
         true
     }
+    /// The first loss of any provider: the exact owner or one folder lease.
     async fn provider_lost(&self) {
         #[cfg(target_os = "linux")]
-        if let Some(s) = self.exact_failure.get() {
-            if s.clone().wait_for(|failed| *failed).await.is_ok() {
-                return;
-            }
-            std::future::pending::<()>().await;
+        {
+            let exact = async {
+                match self.exact_failure.get() {
+                    Some(s) if s.clone().wait_for(|failed| *failed).await.is_ok() => (),
+                    _ => std::future::pending().await,
+                }
+            };
+            let folders = async {
+                let Some(folders) = self.folders.get() else {
+                    return std::future::pending().await;
+                };
+                let Some(live) = folders
+                    .iter()
+                    .map(std::sync::Weak::upgrade)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return; // A dropped lease is a lost one.
+                };
+                futures::future::select_all(live.iter().map(|f| f.lost())).await;
+            };
+            tokio::select! { () = exact => (), () = folders => () }
         }
-        #[cfg(target_os = "linux")]
-        if let Some(p) = self.provider.get() {
-            if let Some(p) = p.upgrade() {
-                p.lost().await;
-            }
-            return;
-        }
+        #[cfg(not(target_os = "linux"))]
         std::future::pending().await
     }
     #[cfg(target_os = "linux")]
@@ -351,10 +385,11 @@ pub(super) fn supervise_child(
         };
         let provider_failed = !process.provider_live();
         process.teardown();
-        // The manager has already closed admission. For a healthy filtered jail,
+        // The manager has already closed admission. For a healthy mediated jail,
         // signal the boot owner first: its Guard cancels PID 1 and its independent
-        // blocking waiter needs a served mount until the launcher proves removal.
-        // Provider loss and non-jail backends retain immediate revocation.
+        // blocking waiter needs every served stage until the launcher proves their
+        // removal. Then the owner, then each folder in index order (`drain`).
+        // Provider loss, escalation and the VM end every grant at once.
         #[cfg(target_os = "linux")]
         let ordered = jail_drain.is_some() && !provider_failed;
         #[cfg(not(target_os = "linux"))]
@@ -368,13 +403,7 @@ pub(super) fn supervise_child(
             ordered,
             || {
                 #[cfg(target_os = "linux")]
-                if let Some(exact) = &grants.exact {
-                    let _ = exact.revoke();
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(folder) = &grants.folder {
-                    let _ = folder.invalidate();
-                }
+                grants.invalidate();
             },
         )
         .await;
@@ -451,6 +480,8 @@ pub(super) fn supervise_child(
     (stdin, teardown)
 }
 
+/// `ordered`: `invalidate` runs only on escalation, after the kill; the
+/// caller's drain then ends each grant in order. Otherwise it runs at once.
 async fn reap_boot(
     child: &mut tokio::process::Child,
     lifeline: Lifeline,
@@ -476,7 +507,9 @@ async fn reap_boot(
             }
         },
     };
-    if let Some(invalidate) = deferred {
+    if result.1
+        && let Some(invalidate) = deferred
+    {
         invalidate();
     }
     result
@@ -486,6 +519,160 @@ async fn reap_boot(
 mod tests {
     use super::*;
     use std::{net::Shutdown, os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
+
+    /// A folder lease that the test ends.
+    struct Lease(watch::Sender<bool>);
+    impl Lease {
+        fn set(k: usize) -> (Vec<Arc<Self>>, Vec<Arc<dyn Liveness>>) {
+            let leases: Vec<_> = (0..k)
+                .map(|_| Arc::new(Self(watch::channel(false).0)))
+                .collect();
+            let live = leases.iter().map(|l| l.clone() as _).collect();
+            (leases, live)
+        }
+        fn lose(&self) {
+            self.0.send_replace(true);
+        }
+    }
+    impl Liveness for Lease {
+        fn live(&self) -> bool {
+            !*self.0.borrow()
+        }
+        fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let mut lost = self.0.subscribe();
+            Box::pin(async move {
+                let _ = lost.wait_for(|lost| *lost).await;
+            })
+        }
+    }
+    const SHORT: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn the_first_loss_of_any_of_k_folders_is_the_runs_provider_loss() {
+        for k in [1, 3, 40] {
+            for lost in [0, k / 2, k - 1] {
+                let (process, _waiter) = Process::new();
+                let (leases, live) = Lease::set(k);
+                process.watch_live(&live).unwrap();
+                assert!(process.provider_live() && process.check_start().is_ok());
+                assert!(
+                    tokio::time::timeout(SHORT, process.provider_lost())
+                        .await
+                        .is_err()
+                );
+                leases[lost].lose();
+                assert!(!process.provider_live());
+                tokio::time::timeout(LIMIT, process.provider_lost())
+                    .await
+                    .unwrap();
+                assert!(process.check_start().is_err());
+                // One loss is enough; the others stay live.
+                assert_eq!(leases.iter().filter(|l| l.live()).count(), k - 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_lease_is_lost_and_registration_needs_every_lease_live_once() {
+        let (process, _waiter) = Process::new();
+        let (_, mut live) = Lease::set(3);
+        process.watch_live(&live).unwrap();
+        // The process holds no lease: dropping one is its loss.
+        live.remove(1);
+        assert!(!process.provider_live());
+        tokio::time::timeout(LIMIT, process.provider_lost())
+            .await
+            .unwrap();
+        assert!(process.watch_live(&live).is_err(), "registered twice");
+        let (process, _waiter) = Process::new();
+        assert!(process.watch_live(&[]).is_err());
+        let (leases, live) = Lease::set(2);
+        leases[1].lose();
+        assert!(process.watch_live(&live).is_err());
+    }
+
+    #[tokio::test]
+    async fn exact_files_and_folders_are_live_only_together() {
+        for owner_fails in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, false).unwrap();
+            let (leases, live) = Lease::set(2);
+            process.watch_live(&live).unwrap();
+            assert!(process.provider_live());
+            if owner_fails {
+                drop(channels);
+            } else {
+                leases[1].lose();
+            }
+            tokio::time::timeout(LIMIT, process.provider_lost())
+                .await
+                .unwrap();
+            assert!(!process.provider_live());
+            let _ = owner.revoke();
+            tokio::task::spawn_blocking(move || owner.drain())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    /// One rule on the jail: the boot owner ends first (its witness, every
+    /// stage removed), then the exact owner, then the folder proxy. A VM stop
+    /// (unordered) and an escalation end every grant at once, then drain.
+    #[tokio::test]
+    async fn grants_end_after_the_reap_in_order_or_at_once() {
+        use super::super::{LoggedGrant, drain_in_order, invalidate_all};
+        // (ordered, the boot owner ignores the stop)
+        for (ordered, stuck) in [(true, false), (false, false), (true, true)] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut owner = LoggedGrant::new("owner", true, &log);
+            let mut proxy = LoggedGrant::new("proxy", true, &log);
+            let script = if stuck {
+                "import time; time.sleep(60)"
+            } else {
+                "import os, sys; assert os.read(int(os.environ[sys.argv[1]]), 1) == b''"
+            };
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            cmd.env_clear().args([
+                "-I",
+                "-B",
+                "-c",
+                script,
+                crate::daemon_exit::LIFELINE_FD_ENV,
+            ]);
+            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+            let mut child = cmd.spawn().unwrap();
+            drop(cmd);
+            let (_, escalated) = reap_boot(
+                &mut child,
+                life,
+                None,
+                Duration::from_millis(300),
+                ordered,
+                || invalidate_all(&mut owner, &mut proxy),
+            )
+            .await;
+            assert_eq!(escalated, stuck);
+            log.lock().unwrap().push("reaped".into());
+            assert!(drain_in_order(&mut owner, &mut proxy).await);
+            let at_once = ["end owner", "end proxy"];
+            let reaped = ["reaped"];
+            let in_order = ["drain owner", "drain proxy"];
+            let expected: Vec<&str> = if ordered && !stuck {
+                [&reaped[..], &in_order].concat()
+            } else {
+                [&at_once[..], &reaped, &in_order].concat()
+            };
+            assert_eq!(
+                *log.lock().unwrap(),
+                expected,
+                "ordered {ordered}, stuck {stuck}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn manager_control_exact_owner_failure_invalidates_generation() {
@@ -674,7 +861,7 @@ except BrokenPipeError: sys.exit(1)
             .await;
             assert!(!forced);
             assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
-            // Either way the generation ends revoked.
+            // Either way the generation ends revoked (ordered: by the drain).
             assert!(owner.revoke().is_ok());
         }
     }
