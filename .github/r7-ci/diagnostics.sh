@@ -42,6 +42,9 @@ r7_failure_label() {
 # literal, then the allow-listed exception classes. test_r7_stage_diagnostics
 # keeps this list equal to the verifier.
 r7_accept_checks=(
+  a-process-has-its-root-in-a-host-folder-after-stop a-process-holds-a-host-file-open-after-stop
+  a-process-maps-a-host-file-after-stop a-process-of-the-unit-could-not-be-inspected
+  a-process-works-in-a-host-folder-after-stop
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
   host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
@@ -82,9 +85,9 @@ r7_accept_steps=(
   rw-create rw-mkdir rw-write rw-fsync rw-truncate rw-rename-file rw-rename-dir rw-unlink rw-rmdir
   rw-setid rw-symlink rw-link rw-mkfifo rw-reserved rw-shared-write rw-shared-read
   move-open move-step1 move-wait move-write move-gone rw-tree big-read big-write big-fsync
-  folders-tree folder-rw folder-ro cross-rename contract-b write-b
+  folders-tree folder-rw folder-ro cross-rename contract-b write-b live-read live-wait live-reread live-new
   held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
-  unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree
+  unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree live-update drain
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on

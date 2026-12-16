@@ -252,13 +252,13 @@ class Flow(unittest.TestCase):
     def test_exact_original_object_and_stop(self):
         self.flow('exact-files')
         self.assertEqual(self.steps, ['held-inode-bytes', 'unchanged-replacement', 'unchanged-a', 'unchanged-sibling',
-                                      'unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop'])
+                                      'unchanged-guard', 'deny-listener', 'leaf-alive', 'drain', 'unchanged-after-stop'])
 
     def test_exact_rw_on_the_jail_keeps_the_granted_mode_and_stops(self):
         self.flow('exact-rw')
         self.assertEqual(self.steps, ['held-inode-bytes', 'unchanged-mode-b', 'unchanged-replacement', 'unchanged-a',
                                       'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
-                                      'unchanged-after-stop'])
+                                      'drain', 'unchanged-after-stop'])
 
     def test_a_changed_mode_of_the_granted_file_is_not_evidence(self):
         for tamper, key, phase in [('mode', 'unchanged-mode-b', 74), ('mode-after-stop', 'unchanged-after-stop', 76)]:
@@ -304,7 +304,7 @@ class Flow(unittest.TestCase):
         self.flow('exact-ro')
         self.assertEqual(self.steps, ['unchanged-held-b', 'unchanged-replacement', 'unchanged-a',
                                       'unchanged-sibling', 'unchanged-guard', 'deny-listener', 'leaf-alive',
-                                      'unchanged-after-stop'])
+                                      'drain', 'unchanged-after-stop'])
 
     def test_a_read_only_b_read_by_name_or_from_a_copy_is_not_evidence(self):
         for tamper, message in [('first-b', 'peer did not observe original RO file'),
@@ -409,7 +409,7 @@ MANY_CODES = [b'17', b'18', b'04', b'19', b'20', b'21']
 # many-folders, folder-rw and folder-ro are once per folder.
 LANE_CHECKS = {
     'tree-ro': ['ro-tree', 'ro-hidden', 'ro-create', 'ro-mkdir', 'ro-unlink', 'ro-rename', 'ro-chmod', 'ro-truncate',
-                'ro-open-write'],
+                'ro-open-write', 'live-read', 'live-wait', 'live-reread', 'live-new'],
     'tree-rw': ['rw-create', 'rw-mkdir', 'rw-write', 'rw-fsync', 'rw-truncate', 'rw-rename-file', 'rw-rename-dir',
                 'rw-unlink', 'rw-rmdir', 'rw-setid', 'rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved',
                 'rw-shared-write', 'rw-shared-read', 'move-open', 'move-step1', 'move-wait', 'move-write', 'move-gone',
@@ -543,10 +543,26 @@ class Guest:
         if t == 'extra-key':
             self.line(check='ro-hidden', ok=True, errno=2)
             self.drain()
-        for name in LANE_CHECKS['tree-ro'][1 + (t == 'order'):-1]:
+        for name in LANE_CHECKS['tree-ro'][1 + (t == 'order'):-4]:
             self.ok(name)
-        self.at('ro-open-write')
-        last = json.dumps({'check': 'ro-open-write', 'ok': True}, separators=(',', ':')).encode() + b'\n'
+        if t == 'ro-early':
+            (ro / 'a/x').write_bytes(b'x' * 64)
+        self.digest('live-read', ro / 'live.txt')
+        self.at('live-wait')
+        end = time.monotonic() + 10
+        while not (ro / 'live.done').exists():
+            assert time.monotonic() < end, 'no live.done'
+            time.sleep(0.01)
+        self.done('live-wait')
+        if t == 'stale-read':  # A copy taken at start.
+            self.at('live-reread')
+            self.line(check='live-reread', sha256=sha(w.LIVE[0]))
+        else:
+            self.digest('live-reread', ro / 'live.txt')
+        self.at('live-new')
+        assert 'live-new.txt' in os.listdir(ro)
+        last = json.dumps({'check': 'live-new', 'sha256': sha((ro / 'live-new.txt').read_bytes())},
+                          separators=(',', ':')).encode() + b'\n'
         # One write: the verifier reads both lines in one chunk.
         self.send(last + (last if t == 'extra-line' else b''))
 
@@ -826,9 +842,9 @@ class Lanes(unittest.TestCase):
                 raise failures[0]
 
     def test_each_lane_runs_on_both_boundaries(self):
-        tail = ['unchanged-guard', 'deny-listener', 'leaf-alive', 'unchanged-after-stop']
+        tail = ['unchanged-guard', 'deny-listener', 'leaf-alive', 'drain', 'unchanged-after-stop']
         expected = {
-            'tree-ro': tail + ['host-tree'],
+            'tree-ro': ['live-update'] + tail + ['host-tree'],
             'tree-rw': ['move-out'] + tail + ['host-tree', 'move-out'],
             'big-file': tail + ['host-tree'],
             'many-files': ['held-inode-bytes', 'unchanged-granted', 'unchanged-replacement', 'unchanged-sibling'] + tail,
@@ -855,9 +871,12 @@ class Lanes(unittest.TestCase):
                 with self.subTest(scenario=scenario, machine=machine, check=name):
                     with self.assertRaisesRegex(obs.Check, '^peer reported a failed step$'):
                         self.flow(scenario, machine, fail=name)
-                    # The verifier moves the folder at the peer's step1.
-                    moved = scenario == 'tree-rw' and checks.index(name) > checks.index('move-step1')
-                    self.assertEqual(self.steps, ['move-out', name] if moved else [name])
+                    # The verifier moves the folder at the peer's step1, and
+                    # rewrites tree-ro's live.txt at its live-read.
+                    host = {'tree-rw': ('move-step1', 'move-out'), 'tree-ro': ('live-read', 'live-update')}
+                    after, key = host.get(scenario, (None, None))
+                    late = after is not None and checks.index(name) > checks.index(after)
+                    self.assertEqual(self.steps, [key, name] if late else [name])
                     self.assertEqual(self.phases[-1], 74)
         # A wrong env fails before the first result line, as a frame.
         for scenario in ('tree-ro', 'mixed'):
@@ -878,7 +897,7 @@ class Lanes(unittest.TestCase):
                                        ('not-json', 'invalid peer result', []),
                                        ('count', 'invalid peer result', []),
                                        ('extra-key', 'unexpected peer result', ['ro-hidden']),
-                                       ('extra-line', 'unexpected peer result', []),
+                                       ('extra-line', 'unexpected peer result', ['live-update']),
                                        ('order', 'unexpected peer result', ['ro-hidden'])]:
             with self.subTest(tamper=tamper):
                 with self.assertRaisesRegex(obs.Check, f'^{message}$'):
@@ -892,6 +911,8 @@ class Lanes(unittest.TestCase):
             ('tree-ro', 'aarch64', 'stale', 'peer view differs from the host tree', 'ro-tree', 74),
             ('tree-ro', 'x86_64', 'ro-change', 'host tree changed', 'host-tree', 76),
             ('tree-ro', 'aarch64', 'outside-extra', 'outside tree changed', 'host-tree', 76),
+            ('tree-ro', 'x86_64', 'stale-read', 'peer did not read the granted bytes', 'live-reread', 74),
+            ('tree-ro', 'aarch64', 'ro-early', 'host tree changed', 'live-update', 74),
             ('tree-rw', 'x86_64', 'no-step1', 'peer step not on the host', 'move-out', 74),
             ('tree-rw', 'aarch64', 'two-writes', 'more than one write after the move', 'move-out', 76),
             ('tree-rw', 'x86_64', 'outside-extra', 'outside tree changed', 'move-out', 76),
@@ -928,6 +949,90 @@ class Lanes(unittest.TestCase):
                 self.assertEqual(self.steps[-1] if self.steps else None, step)
                 self.assertEqual(self.phases[-1], phase)
 
+    def test_the_stopped_run_lets_go_of_the_host_files(self):
+        # Real processes of this user, listed in a stand-in cgroup tree.
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(os.path.realpath(tmp))
+            tree, cg = base / 'tree', base / 'cg'
+            (tree / 'a').mkdir(parents=True)
+            (tree / 'a/file').write_bytes(b'x' * 4096)
+            (tree / 'gone').write_bytes(b'x')
+            (cg / 'owner').mkdir(parents=True)
+            stack.enter_context(patch.object(w, 'DRAIN', 0.5))
+
+            def run(argv, **kwargs):
+                proc = subprocess.Popen(argv, **kwargs)
+                stack.callback(proc.wait)
+                stack.callback(proc.kill)
+                return proc
+
+            def listed(*pids):
+                (cg / 'owner/cgroup.procs').write_text(''.join(f'{p}\n' for p in (os.getpid(), *pids)))
+
+            def check(message):
+                until = time.monotonic() + 10
+                if message is None:
+                    w.drained(cg, [str(tree)], until)
+                else:
+                    with self.assertRaisesRegex(obs.Check, f'^{message}$'):
+                        w.drained(cg, [str(tree)], until)
+            # Python's mmap keeps a copy of the descriptor: map with libc, then close it.
+            mapper = ('import ctypes, os, sys, time\n'
+                      'libc = ctypes.CDLL(None, use_errno=True)\n'
+                      'libc.mmap.restype = ctypes.c_void_p\n'
+                      'libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,'
+                      ' ctypes.c_long]\n'
+                      'fd = os.open(sys.argv[1], os.O_RDONLY)\n'
+                      'assert libc.mmap(None, 4096, 1, 2, fd, 0) not in (None, ctypes.c_void_p(-1).value)\n'
+                      'os.close(fd); print(flush=True); time.sleep(30)\n')
+            root = os.open(tree, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, root)
+            with (tree / 'gone').open('rb') as deleted:
+                os.unlink(tree / 'gone')
+                cases = [
+                    ('cwd', lambda: run(['sleep', '30'], cwd=tree / 'a'),
+                     'a process works in a host folder after stop'),
+                    ('fd', lambda: run(['sleep', '30'], stdin=(tree / 'a/file').open('rb')),
+                     'a process holds a host file open after stop'),
+                    ('deleted file', lambda: run(['sleep', '30'], stdin=deleted),
+                     'a process holds a host file open after stop'),
+                    ('map', lambda: run([sys.executable, '-c', mapper, str(tree / 'a/file')], stdout=subprocess.PIPE),
+                     'a process maps a host file after stop'),
+                    # The exact project's descriptor itself is the harness's by contract.
+                    ('the root itself', lambda: run(['sleep', '30'], pass_fds=(root,)), None),
+                    ('exits in time', lambda: run(['sleep', '0.2'], cwd=tree / 'a'), None),
+                    ('elsewhere', lambda: run(['sleep', '30'], cwd=base), None),
+                ]
+                for label, start, message in cases:
+                    with self.subTest(label=label):
+                        proc = start()
+                        if label == 'map':
+                            proc.stdout.readline()  # Mapped and closed.
+                        listed(proc.pid)
+                        check(message)
+                        proc.kill()
+                        proc.wait()
+            # A listed process that /proc does not show fails closed.
+            listed(2 ** 22 + 1)
+            check('a process of the unit could not be inspected')
+            # The verifier itself is never a hold.
+            with (tree / 'a/file').open('rb'):
+                os.chdir(tree / 'a')
+                try:
+                    listed()
+                    check(None)
+                finally:
+                    os.chdir('/')
+        # After the leaf, before the host checks, with every root of the lane.
+        source = (INFRA / 'witness.py').read_text()
+        self.assertIn("""        leaf.confirm_removed(until)
+        # The other processes (folder proxy, exact owner) let go of the files
+        # before the host checks.
+        step('drain')
+        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []), until)
+        # Nothing the run left behind may change the host files after stop.
+        step('unchanged-after-stop')""", source)
+
     def test_the_placement_is_only_the_stage(self):
         for label, change in [('names', lambda m: {**m, 'names': ['notes-' + 'c' * 32]}),
                               ('name', lambda m: {**m, 'name': 'notes-' + 'c' * 32}),
@@ -958,6 +1063,7 @@ class Lanes(unittest.TestCase):
         hidden = re.findall(r'"/data/ro/([^"]+)"', listed[:listed.index('};')])
         self.assertEqual(hidden, ['link-out', 'a/link-file', 'a/.iii', 'a/.iii/secret', 'a/b/.IIi', 'mnt',
                                   'mnt/inner.txt'])
+        self.assertEqual(w.LIVE, (b'v1', b'v2'))
         with self.host('tree-ro', 'x86_64') as h:
             before = h.trees.before['ro']
             seen = w.view(before)
@@ -974,6 +1080,8 @@ class Lanes(unittest.TestCase):
             self.assertEqual(before['out-hard'][1], h.trees.before['outside']['target'][1])
             self.assertEqual(os.stat(h.tree / 'ro/out-hard').st_ino, os.stat(h.outside / 'target').st_ino)
             self.assertIn('a/b/c/deep.txt', seen)
+            self.assertEqual(seen['live.txt'], ('file', sha(b'v1')))
+            self.assertNotIn('live.done', before)
             self.assertEqual(sum(1 for rel in seen if rel.startswith('d') and seen[rel][0] == 'file'), 100)
             self.assertEqual(h.trees.env, {'R7_TREE': str(h.tree), 'R7_OUTSIDE': str(h.outside)})
 
@@ -1146,7 +1254,7 @@ class PeerFrame(unittest.TestCase):
         pairs = re.findall(r'X\(([A-Z0-9_]+), "([a-z0-9-]+)"\)', self.body('#define STEPS(X)', '#define STEP_ID'))
         self.assertEqual([name for _, name in pairs], list(w.PEER_STEPS.values()))
         self.assertEqual(list(w.PEER_STEPS), [f'{i:02d}'.encode() for i in range(1, len(pairs) + 1)])
-        self.assertEqual(len(pairs), 63)
+        self.assertEqual(len(pairs), 67)
         for ident, name in pairs:
             self.assertEqual(ident.lower().replace('_', '-'), name)
         self.assertEqual(w.PEER_NAMES, frozenset(name for _, name in pairs))
@@ -1196,8 +1304,8 @@ class PeerFrame(unittest.TestCase):
         self.assertLess(main.index('peer = sock; step = SELECT_LANE;'), main.index('switch (lane) {'))
         self.assertIn('unsigned lane = (ro ? 1u : 0) | (rw ? 2u : 0) | (move ? 4u : 0) | (big ? 8u : 0) | '
                       '(big_sha ? 16u : 0)\n        | (big_mib ? 32u : 0) | (files ? 64u : 0) | (many_files ? 128u : 0)'
-                      ' | (many_dirs ? 256u : 0);', main)
-        for line in ['case 1: need(!strcmp(ro, "/data/ro")); tree_ro(sock); break;',
+                      ' | (many_dirs ? 256u : 0)\n        | (live ? 512u : 0);', main)
+        for line in ['case 1 | 512: need(!strcmp(ro, "/data/ro") && !strcmp(live, "1")); tree_ro(sock); break;',
                      'case 2 | 4: need(!strcmp(rw, "/data/rw") && !strcmp(move, "1")); tree_rw(sock); break;',
                      'case 8 | 16 | 32:\n        need(!strcmp(big, "/data/big/big.bin") && is_digest(big_sha) && '
                      'count_is(big_mib, BIG_MIB));\n        big_file(sock, big_sha); break;',
@@ -1268,7 +1376,12 @@ class PeerFrame(unittest.TestCase):
             'step = MOVE_OPEN; int fd = open("/data/rw/moving/f", O_WRONLY | O_CLOEXEC); need(fd >= 0);',
             'need(chdir("/data/rw/moving") == 0); pass();',
             'step = MOVE_STEP1; int s = open("step1", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);',
-            'if (stat("/data/rw/step1.done", &st) == 0) { seen = 1; continue; }',
+            'step = MOVE_WAIT; wait_for("/data/rw/step1.done"); pass();',
+            'step = LIVE_READ; digest_line("/data/ro/live.txt");\n'
+            '    step = LIVE_WAIT; wait_for("/data/ro/live.done"); pass();\n'
+            '    step = LIVE_REREAD; digest_line("/data/ro/live.txt");',
+            'if (!strcmp(e->d_name, "live-new.txt")) listed_new = 1;',
+            'need(closedir(d) == 0 && listed_new); digest_line("/data/ro/live-new.txt");',
             'step = MOVE_WRITE; pattern_block("moved"); pattern_chunk(0);',
             'ssize_t n = pwrite(fd, block, MIB, 0); need(n == -1 && (errno == ESTALE || errno == EIO)); pass();',
             'step = MOVE_GONE; fails(stat("/data/rw/moving", &st), ENOENT);',
@@ -1288,9 +1401,11 @@ class PeerFrame(unittest.TestCase):
         ]:
             with self.subTest(line=line[:60]):
                 self.assertIn(line, self.source)
-        # The wait for step1.done fits inside the verifier's deadline.
-        self.assertIn('for (int i = 0; i < 3000 && !seen; i++) {', self.source)
-        self.assertIn('struct timespec nap = {0, 20 * 1000 * 1000};', self.source)
+        # The waits for step1.done and live.done fit inside the verifier's deadline.
+        wait = self.body('static void wait_for(', '/* tree-ro:')
+        for line in ['for (int i = 0; i < 3000; i++) {', 'if (stat(path, &st) == 0) return;', 'need(errno == ENOENT);',
+                     'struct timespec nap = {0, 20 * 1000 * 1000}; nanosleep(&nap, NULL);', 'need(0);']:
+            self.assertIn(line, wait)
 
     def test_the_many_files_peer_checks_each_file(self):
         body = self.body('static void many(', '/* SHA-256')

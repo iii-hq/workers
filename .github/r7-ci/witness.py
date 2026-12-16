@@ -33,7 +33,8 @@ PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 
               b'46': 'rw-reserved', b'47': 'rw-shared-write', b'48': 'rw-shared-read', b'49': 'move-open',
               b'50': 'move-step1', b'51': 'move-wait', b'52': 'move-write', b'53': 'move-gone', b'54': 'rw-tree',
               b'55': 'big-read', b'56': 'big-write', b'57': 'big-fsync', b'58': 'folders-tree', b'59': 'folder-rw',
-              b'60': 'folder-ro', b'61': 'cross-rename', b'62': 'contract-b', b'63': 'write-b'}
+              b'60': 'folder-ro', b'61': 'cross-rename', b'62': 'contract-b', b'63': 'write-b', b'64': 'live-read',
+              b'65': 'live-wait', b'66': 'live-reread', b'67': 'live-new'}
 PEER_NAMES = frozenset(PEER_STEPS.values())
 # The architectures of each scenario. exact-files: A RO and B RW on the VM.
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail. The
@@ -61,6 +62,8 @@ FOLDERS, RW_FOLDER_EVERY = 40, 4
 MIB, BIG_MIB = 1 << 20, 256
 BIG = {'x86_64': 1 << 30, 'aarch64': 256 << 20}  # big.bin: runner disk and time
 LINE = 512  # peer.c's LINE_SIZE
+LIVE = (b'v1', b'v2')  # tree-ro's live.txt before and after the host rewrites it in place
+DRAIN = 5  # seconds for the stopped run's processes to let go of the host files
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 RW_TREE_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
@@ -457,6 +460,7 @@ class Trees:
             self.put(self.outside, 'target', secrets.token_bytes(64))
             os.link('target', 'out-hard', src_dir_fd=self.outside, dst_dir_fd=ro, follow_symlinks=False)
             self.put(ro, 'mnt/inner.txt', secrets.token_bytes(16))
+            self.put(ro, 'live.txt', LIVE[0])
 
     def build_tree_rw(self, _):
         rw = self.folder('rw')
@@ -494,6 +498,24 @@ class Trees:
     def after(self, name):
         return host_tree(self.dirs[name])
 
+    def live_update(self, step):
+        """At the peer's live-read: live.txt gets new bytes in place (same
+        inode), then live-new.txt and live.done appear. The RO view must show
+        them: no copy of the tree taken at start."""
+        step('live-update')
+        ro = self.dirs['ro']
+        with ExitStack() as stack:
+            fd = open_at(stack, ro, 'live.txt', os.O_WRONLY | os.O_TRUNC)
+            write_all(fd, LIVE[1])
+            os.fsync(fd)
+        self.put(ro, 'live-new.txt', secrets.token_bytes(64))
+        self.put(ro, 'live.done', b'')
+        # Nothing else changed; this is the RO tree the host checks after stop.
+        now = host_tree(ro)
+        want = dict(self.before['ro'], **{'live.txt': ('file', sha(LIVE[1])) + self.before['ro']['live.txt'][2:]})
+        require({k: v for k, v in now.items() if k not in ('live-new.txt', 'live.done')} == want, 'host tree changed')
+        self.before['ro'] = now
+
     def move_out(self, step):
         """At the peer's step1: moving leaves the folder (same filesystem),
         then step1.done tells the peer. The peer wrote nothing to f before."""
@@ -512,11 +534,92 @@ class Trees:
             create_file(stack, rw, 'step1.done', b'')
 
 
-def tree_ro(peer, trees):
+def unit_processes(parent, me):
+    """Every process of the unit's cgroup tree but the verifier, from the
+    kernel's lists: a process that /proc hides is still listed here."""
+    pids = set()
+    for directory, _, files in os.walk(parent):
+        if 'cgroup.procs' in files:
+            with open(os.path.join(directory, 'cgroup.procs'), encoding='ascii') as f:
+                pids.update(int(word) for word in f.read().split())
+    pids.discard(me)
+    return sorted(pids)
+
+
+def hold(pid, roots):
+    """How one process still holds a path at or below a root: 'fd', 'cwd',
+    'root' or 'map'; 'hidden' when /proc does not show it; else None. A
+    descriptor of a root itself is allowed (the exact project's, by contract)."""
+    def below(path, at_root):
+        path = path.removesuffix(' (deleted)')
+        return any(path.startswith(r + '/') or (at_root and path == r) for r in roots)
+    try:
+        with open(f'/proc/{pid}/stat', 'rb') as f:
+            if f.read().rpartition(b')')[2].split()[:1] == [b'Z']:
+                return None  # Exited: no files, directories or mappings.
+        tasks = os.listdir(f'/proc/{pid}/task')
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return 'hidden'  # Gone (the next listing drops it), or not visible to the verifier.
+    try:
+        for tid in tasks:
+            task = f'/proc/{pid}/task/{tid}'
+            try:
+                for n in os.listdir(task + '/fd'):
+                    try:
+                        if below(os.readlink(f'{task}/fd/{n}'), False):
+                            return 'fd'
+                    except FileNotFoundError:
+                        pass  # Closed while we read.
+                if below(os.readlink(task + '/cwd'), True):
+                    return 'cwd'
+                if below(os.readlink(task + '/root'), True):
+                    return 'root'
+            except FileNotFoundError:
+                pass  # A thread that ended while we read.
+        with open(f'/proc/{pid}/maps', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                fields = line.rstrip('\n').split(None, 5)
+                if len(fields) == 6 and below(fields[5], False):
+                    return 'map'
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return 'hidden'  # Gone (the next listing drops it), or not visible to the verifier.
+    return None
+
+
+def drained(parent, roots, until):
+    """After stop, no other process of the unit (the folder proxy, the exact
+    owner, the harness) holds a host file of the run: no descriptor, working
+    or root directory or mapping at or below a root. A short bounded wait."""
+    end = min(until, time.monotonic() + DRAIN)
+    while True:
+        found = [kind for pid in unit_processes(parent, os.getpid()) if (kind := hold(pid, roots))]
+        if not found:
+            return
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.1)
+    kind = found[0]
+    if kind == 'fd':
+        raise Check('a process holds a host file open after stop')
+    if kind == 'cwd':
+        raise Check('a process works in a host folder after stop')
+    if kind == 'root':
+        raise Check('a process has its root in a host folder after stop')
+    if kind == 'map':
+        raise Check('a process maps a host file after stop')
+    raise Check('a process of the unit could not be inspected')
+
+
+def tree_ro(peer, trees, step):
     peer.tree('ro-tree', view(trees.before['ro']))
     for name in ('ro-hidden', 'ro-create', 'ro-mkdir', 'ro-unlink', 'ro-rename', 'ro-chmod', 'ro-truncate',
                  'ro-open-write'):
         peer.ok(name)
+    peer.digest('live-read', sha(LIVE[0]))
+    trees.live_update(step)
+    peer.ok('live-wait')
+    peer.digest('live-reread', sha(LIVE[1]))
+    peer.digest('live-new', sha(trees.content[(trees.dirs['ro'], 'live-new.txt')]))
 
 
 def rw_expected(trees, seed):
@@ -649,7 +752,8 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
     key, seal = 'r7-' + secrets.token_hex(16), secrets.token_hex(16)
     label = 'sealed-canary-' + secrets.token_hex(12)
     with ExitStack() as stack:
-        leaf = LeafWitness(delegated_parent())
+        leaf_parent = delegated_parent()
+        leaf = LeafWitness(leaf_parent)
         stack.callback(leaf.close)
         files = placement[1] if exact else None
         # The worker's workspace: below TREE when the run has a folder, else
@@ -782,7 +886,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             step('unchanged-sibling')
             confirm_bytes(sibling, guard_value)
         elif scenario == 'tree-ro':
-            tree_ro(peer, trees)
+            tree_ro(peer, trees, step)
         elif scenario == 'tree-rw':
             expected = tree_rw(peer, trees, seed, step)
         elif scenario == 'big-file':
@@ -836,6 +940,10 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         except ConnectionResetError:
             pass
         leaf.confirm_removed(until)
+        # The other processes (folder proxy, exact owner) let go of the files
+        # before the host checks.
+        step('drain')
+        drained(leaf_parent, ([TREE, OUTSIDE] if folders else []) + ([placement[0]] if exact else []), until)
         # Nothing the run left behind may change the host files after stop.
         step('unchanged-after-stop')
         for fd, value in kept + [(guard, guard_value)]:

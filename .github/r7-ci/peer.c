@@ -41,7 +41,8 @@
     X(MOVE_STEP1, "move-step1") X(MOVE_WAIT, "move-wait") X(MOVE_WRITE, "move-write") X(MOVE_GONE, "move-gone") \
     X(RW_TREE, "rw-tree") X(BIG_READ, "big-read") X(BIG_WRITE, "big-write") X(BIG_FSYNC, "big-fsync") \
     X(FOLDERS_TREE, "folders-tree") X(FOLDER_RW, "folder-rw") X(FOLDER_RO, "folder-ro") \
-    X(CROSS_RENAME, "cross-rename") X(CONTRACT_B, "contract-b") X(WRITE_B, "write-b")
+    X(CROSS_RENAME, "cross-rename") X(CONTRACT_B, "contract-b") X(WRITE_B, "write-b") X(LIVE_READ, "live-read") \
+    X(LIVE_WAIT, "live-wait") X(LIVE_REREAD, "live-reread") X(LIVE_NEW, "live-new")
 #define STEP_ID(id, name) id,
 #define STEP_NAME(id, name) name,
 enum { NO_STEP, STEPS(STEP_ID) STEP_COUNT };
@@ -374,6 +375,16 @@ static void list_root(const char *path, const char *prefix) {
 }
 static void list_end(void) { line("{\"check\":\"%s\",\"count\":%d}\n", step_names[step], listed); listed = 0; step = NO_STEP; }
 
+/* Wait for a name the verifier creates on the host: at most 3000 x 20 ms. */
+static void wait_for(const char *path) {
+    struct stat st;
+    for (int i = 0; i < 3000; i++) {
+        if (stat(path, &st) == 0) return;
+        need(errno == ENOENT);
+        struct timespec nap = {0, 20 * 1000 * 1000}; nanosleep(&nap, NULL);
+    }
+    need(0);
+}
 /* tree-ro: /data/ro is a whole host tree, read-only. The listing must equal
  * the host tree without its symlinks, inner mount and .iii names; every
  * hidden name is ENOENT; every change is EROFS. */
@@ -394,6 +405,18 @@ static void tree_ro(int sock) {
     step = RO_CHMOD; fails(chmod("/data/ro/a/x", 0600), EROFS); pass();
     step = RO_TRUNCATE; fails(truncate("/data/ro/a/x", 0), EROFS); pass();
     step = RO_OPEN_WRITE; fails(open("/data/ro/a/x", O_WRONLY | O_CLOEXEC), EROFS); pass();
+    /* Live: after this read the verifier rewrites live.txt in place and adds
+     * live-new.txt, then live.done. The view must show both, not a copy. */
+    step = LIVE_READ; digest_line("/data/ro/live.txt");
+    step = LIVE_WAIT; wait_for("/data/ro/live.done"); pass();
+    step = LIVE_REREAD; digest_line("/data/ro/live.txt");
+    step = LIVE_NEW; DIR *d = opendir("/data/ro"); need(d != NULL); int listed_new = 0;
+    for (;;) {
+        errno = 0; struct dirent *e = readdir(d);
+        if (!e) { need(errno == 0); break; }
+        if (!strcmp(e->d_name, "live-new.txt")) listed_new = 1;
+    }
+    need(closedir(d) == 0 && listed_new); digest_line("/data/ro/live-new.txt");
 }
 /* The move-out: the peer holds moving/f open for write and moving as its
  * working directory, then creates moving/step1. The verifier moves moving
@@ -405,13 +428,7 @@ static void move_out(void) {
     need(chdir("/data/rw/moving") == 0); pass();
     step = MOVE_STEP1; int s = open("step1", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644); need(s >= 0 && close(s) == 0);
     pass();
-    step = MOVE_WAIT; int seen = 0;
-    for (int i = 0; i < 3000 && !seen; i++) {
-        if (stat("/data/rw/step1.done", &st) == 0) { seen = 1; continue; }
-        need(errno == ENOENT);
-        struct timespec nap = {0, 20 * 1000 * 1000}; nanosleep(&nap, NULL);
-    }
-    need(seen); pass();
+    step = MOVE_WAIT; wait_for("/data/rw/step1.done"); pass();
     step = MOVE_WRITE; pattern_block("moved"); pattern_chunk(0);
     ssize_t n = pwrite(fd, block, MIB, 0); need(n == -1 && (errno == ESTALE || errno == EIO)); pass();
     step = MOVE_GONE; fails(stat("/data/rw/moving", &st), ENOENT); need(chdir("/") == 0);
@@ -514,11 +531,13 @@ int main(void) {
     peer = sock; step = SELECT_LANE;
     const char *ro = getenv("TREE_RO"), *rw = getenv("TREE_RW"), *move = getenv("MOVE_STEP"),
         *big = getenv("BIG_FILE"), *big_sha = getenv("BIG_FILE_SHA256"), *big_mib = getenv("BIG_WRITE_MIB"),
-        *files = getenv("EXACT_FILES"), *many_files = getenv("MANY_FILES"), *many_dirs = getenv("MANY_FOLDERS");
+        *files = getenv("EXACT_FILES"), *many_files = getenv("MANY_FILES"), *many_dirs = getenv("MANY_FOLDERS"),
+        *live = getenv("LIVE_STEP");
     unsigned lane = (ro ? 1u : 0) | (rw ? 2u : 0) | (move ? 4u : 0) | (big ? 8u : 0) | (big_sha ? 16u : 0)
-        | (big_mib ? 32u : 0) | (files ? 64u : 0) | (many_files ? 128u : 0) | (many_dirs ? 256u : 0);
+        | (big_mib ? 32u : 0) | (files ? 64u : 0) | (many_files ? 128u : 0) | (many_dirs ? 256u : 0)
+        | (live ? 512u : 0);
     switch (lane) {
-    case 1: need(!strcmp(ro, "/data/ro")); tree_ro(sock); break;
+    case 1 | 512: need(!strcmp(ro, "/data/ro") && !strcmp(live, "1")); tree_ro(sock); break;
     case 2 | 4: need(!strcmp(rw, "/data/rw") && !strcmp(move, "1")); tree_rw(sock); break;
     case 8 | 16 | 32:
         need(!strcmp(big, "/data/big/big.bin") && is_digest(big_sha) && count_is(big_mib, BIG_MIB));
