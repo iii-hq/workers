@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::turn::{TurnFailure, TurnStatus};
+use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StatusRequest {
@@ -374,8 +374,10 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         children,
         queued,
         result: record.result.clone(),
-        result_error: record.result_error.clone(),
-        stop_reason: record.stop_reason.clone(),
+        // A turn on the Claude Code provider: its sign-in errors in words
+        // that say where Claude Code's sign-ins are managed (`child_report`).
+        result_error: claude_code_text(&record, record.result_error.as_deref()),
+        stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
         expects_wake,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
@@ -383,6 +385,19 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         context,
         todo,
     }))
+}
+
+/// `text` of `record` as `harness::status` hands it out: on the Claude Code
+/// provider, without Claude Code's own sign-in words.
+fn claude_code_text(record: &TurnRecord, text: Option<&str>) -> Option<String> {
+    let text = text?;
+    Some(match record.options.provider.as_deref() {
+        Some(crate::child_report::CLAUDE_CODE) => crate::child_report::without_claude_code_sign_in(
+            text,
+            record.status == TurnStatus::Failed,
+        ),
+        _ => text.to_string(),
+    })
 }
 
 #[cfg(test)]
