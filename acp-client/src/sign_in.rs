@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::builtin::iii_cli_env;
@@ -143,8 +143,11 @@ const NOT_ACP: &str = "The agent wrote output that is not ACP.";
 const STOPPED: &str = "acp-client stopped.";
 const NO_TERMINAL: &str = "This sign-in has no terminal open.";
 const TOO_MUCH: &str = "That is too much to send at once.";
+const UNREAD: &str = "The command has not read what was typed before.";
 /// The most one `input` carries, in bytes.
 const MAX_INPUT_BYTES: usize = 65_536;
+/// The most typed bytes that wait for the command to read them.
+const MAX_WAITING: usize = 1024 * 1024;
 
 /// The terminal's size until the app says.
 #[cfg(unix)]
@@ -165,8 +168,13 @@ const REPAINT_AFTER: Duration = Duration::from_millis(50);
 /// How a sign-in ends from outside its work.
 type End = (Phase, Option<&'static str>);
 
-/// What was typed, and the terminal's size.
-type Input = (Option<String>, Option<(u16, u16)>);
+/// One `input`.
+struct Input {
+    /// What was typed, with its part of `MAX_WAITING`.
+    typed: Option<(String, OwnedSemaphorePermit)>,
+    /// Columns and rows.
+    size: Option<(u16, u16)>,
+}
 
 struct Record {
     agent: String,
@@ -176,6 +184,8 @@ struct Record {
     screen: watch::Receiver<Screen>,
     end: mpsc::UnboundedSender<End>,
     input: mpsc::UnboundedSender<Input>,
+    /// What typed bytes may still wait, of `MAX_WAITING`.
+    waiting: Arc<Semaphore>,
     /// Taken by the first valid `choose`.
     choice: Option<oneshot::Sender<String>>,
 }
@@ -333,7 +343,6 @@ impl Manager {
         });
         let (screen_tx, screen) = watch::channel(Screen::default());
         let (end, ends) = mpsc::unbounded_channel();
-        // shortcut: typed input waits here without a limit while the command does not read, bound it (answer TOO_MUCH past a byte count) if a sign-in is ever fed more than a person pastes.
         let (input, typed) = mpsc::unbounded_channel();
         let (choice, chosen) = oneshot::channel();
         let first = rx.borrow().clone();
@@ -346,6 +355,7 @@ impl Manager {
                 screen,
                 end,
                 input,
+                waiting: Arc::new(Semaphore::new(MAX_WAITING)),
                 choice: Some(choice),
             },
         );
@@ -437,8 +447,18 @@ impl Manager {
         if data.as_ref().is_some_and(|d| d.len() > MAX_INPUT_BYTES) {
             return Err(TOO_MUCH.into());
         }
+        let typed = match data.filter(|d| !d.is_empty()) {
+            Some(data) => {
+                let waiting = record.waiting.clone();
+                // At most MAX_INPUT_BYTES, which fits.
+                let permit = waiting.try_acquire_many_owned(data.len() as u32);
+                Some((data, permit.map_err(|_| UNREAD)?))
+            }
+            None => None,
+        };
+        let input = Input { typed, size };
         // Closed once the command stopped.
-        record.input.send((data, size)).map_err(|_| NO_TERMINAL)?;
+        record.input.send(input).map_err(|_| NO_TERMINAL)?;
         Ok(state)
     }
 
@@ -803,7 +823,7 @@ async fn by_command(
     let code = loop {
         tokio::select! {
             code = terminal.wait() => break code,
-            Some((data, asked)) = pty.typed.recv() => {
+            Some(Input { typed, size: asked }) = pty.typed.recv() => {
                 if let Some((cols, rows)) = asked {
                     let asked = (cols.clamp(2, MAX_COLS), rows.clamp(2, MAX_ROWS));
                     if asked == size() {
@@ -820,8 +840,8 @@ async fn by_command(
                         });
                     }
                 }
-                if let Some(data) = data.filter(|d| !d.is_empty()) {
-                    terminal.write(data);
+                if let Some((data, permit)) = typed {
+                    terminal.write(data, permit);
                 }
             }
             () = &mut repaint, if repainting => {
@@ -1297,6 +1317,7 @@ mod tests {
                 screen: watch::channel(Screen::default()).1,
                 end,
                 input: mpsc::unbounded_channel().0,
+                waiting: Arc::new(Semaphore::new(MAX_WAITING)),
                 choice: None,
             };
             sign_ins.records().insert(id.into(), record);

@@ -49,7 +49,7 @@ mod pty {
     use std::time::Duration;
 
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-    use tokio::sync::mpsc;
+    use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
     use crate::process::{SpawnSpec, env_of};
 
@@ -60,7 +60,8 @@ mod pty {
     pub struct Terminal {
         child: Box<dyn Child + Send + Sync>,
         master: Box<dyn MasterPty + Send>,
-        input: std::sync::mpsc::Sender<String>,
+        /// With the part of the sign-in's budget it holds until it is written.
+        input: std::sync::mpsc::Sender<(String, OwnedSemaphorePermit)>,
         /// The command leads a session and a group of its own, under this id.
         pid: libc::pid_t,
         /// Its exit code once it was reaped; `None` inside when a signal ended it.
@@ -123,12 +124,12 @@ mod pty {
                     }
                 })
                 .map_err(|_| DID_NOT_START.to_string())?;
-            let (input, typed) = std::sync::mpsc::channel::<String>();
+            let (input, typed) = std::sync::mpsc::channel::<(String, OwnedSemaphorePermit)>();
             std::thread::Builder::new()
                 .name("acp-sign-in-input".into())
                 .spawn(move || {
                     // A thread: a write blocks while the program does not read.
-                    for data in typed {
+                    for (data, _permit) in typed {
                         let wrote = writer.write_all(data.as_bytes());
                         if wrote.and_then(|()| writer.flush()).is_err() {
                             break;
@@ -158,8 +159,8 @@ mod pty {
             Ok((terminal, output))
         }
 
-        pub fn write(&self, data: String) {
-            let _ = self.input.send(data);
+        pub fn write(&self, data: String, permit: OwnedSemaphorePermit) {
+            let _ = self.input.send((data, permit));
         }
 
         pub fn resize(&self, cols: u16, rows: u16) {

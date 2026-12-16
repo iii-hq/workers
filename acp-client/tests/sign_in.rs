@@ -1036,6 +1036,33 @@ async fn what_a_command_prints_as_it_is_stopped_is_kept() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn input_a_command_does_not_read_waits_up_to_a_bound() {
+    // Raw and quiet: what is typed fills the kernel's buffer and stays there.
+    let command = "stty raw -echo; echo up; sleep 30";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("up")).await;
+    let chunk = "x".repeat(64 * 1024);
+    let mut taken = 0;
+    let refused = loop {
+        assert!(taken < 64, "4 MiB were taken");
+        match s.manager.sign_in_input(id, Some(chunk.clone()), None).await {
+            Ok(_) => taken += 1,
+            Err(refused) => break refused,
+        }
+    };
+    // 1 MiB always waits; the kernel holds some more.
+    assert!(taken >= 16, "{taken}");
+    assert_eq!(refused, "The command has not read what was typed before.");
+    let at = Instant::now();
+    let cancelled = s.manager.sign_in_cancel(id).await.unwrap();
+    assert_eq!(cancelled.state, Phase::Cancelled);
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+}
+
 /// The fake agent's `login` method beside the terminal, in the sign-in only.
 #[cfg(unix)]
 async fn two_ways() -> OnAccount {
