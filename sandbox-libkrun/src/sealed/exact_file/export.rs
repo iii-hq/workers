@@ -367,11 +367,13 @@ mod tests {
         fs.release(ctx, LEAF, 2, h, false, false, None)?;
         owner.revoke()?;
         owner.drain()?;
+        // The owner's hello states read-only: a read-write claim never
+        // becomes a client.
         let (owner, ends) = Owner::new(g, vec![(file, GrantMode::ReadOnly)])?;
-        assert!(
-            Client::new(g, ends, vec![GrantMode::ReadWrite])?
-                .export_set()
-                .is_err()
+        let claimed = Client::new(g, ends, vec![GrantMode::ReadWrite]);
+        assert_eq!(
+            claimed.err().and_then(|e| e.raw_os_error()),
+            Some(libc::EACCES)
         );
         owner.revoke()?;
         owner.drain()
@@ -393,8 +395,9 @@ mod tests {
     /// own mode, and reads its own file.
     #[test]
     fn one_export_serves_every_slot_by_its_decimal_name() -> io::Result<()> {
-        use iii_supervisor::sealed_gate::{MAX_EXACT_FILES, entry_name};
-        crate::sealed::exact_file::reserve_descriptors(MAX_EXACT_FILES)?;
+        use iii_supervisor::sealed_gate::entry_name;
+        const MANY: usize = 1024;
+        crate::sealed::exact_file::reserve_descriptors(MANY)?;
         let mode = |i: usize| {
             if i.is_multiple_of(64) {
                 GrantMode::ReadWrite
@@ -402,7 +405,7 @@ mod tests {
                 GrantMode::ReadOnly
             }
         };
-        let files = (0..MAX_EXACT_FILES)
+        let files = (0..MANY)
             .map(|i| {
                 let file = tempfile::tempfile()?;
                 file.write_all_at(format!("file {i}").as_bytes(), 0)?;
@@ -411,11 +414,11 @@ mod tests {
             .collect::<io::Result<Vec<_>>>()?;
         let g = [3; 32];
         let (owner, ends) = Owner::new(g, files)?;
-        let fs = Client::new(g, ends, (0..MAX_EXACT_FILES).map(mode).collect())?.export_set()?;
+        let fs = Client::new(g, ends, (0..MANY).map(mode).collect())?.export_set()?;
         let root = fs.getattr(ctx(), ROOT, None)?.0;
         assert_eq!(root.st_mode, libc::S_IFDIR | 0o555);
         assert_eq!(code(fs.opendir(ctx(), ROOT, 0)), Some(libc::EOPNOTSUPP));
-        for i in 0..MAX_EXACT_FILES {
+        for i in 0..MANY {
             let name = std::ffi::CString::new(entry_name(i as u32)).unwrap();
             let entry = fs.lookup(ctx(), ROOT, &name)?;
             let ino = i as u64 + 2;
@@ -495,7 +498,8 @@ mod tests {
                 .map(|&m| Ok((tempfile::tempfile()?, m)))
                 .collect::<io::Result<Vec<_>>>()?;
             let (owner, ends) = Owner::new(g, files)?;
-            assert!(Client::new(g, ends, claimed.clone())?.export_set().is_err());
+            let served = Client::new(g, ends, claimed.clone()).and_then(|c| c.export_set());
+            assert!(served.is_err(), "{granted:?} {claimed:?}");
             owner.revoke()?;
             owner.drain()?;
         }

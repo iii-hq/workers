@@ -4,7 +4,6 @@
 //! Client for the mediated byte lane, NOT a DynFileSystem implementation. The
 //! pinned VMM's positional-file callbacks cannot be treated as sequential I/O.
 use iii_filesystem::GrantMode;
-use iii_supervisor::sealed_gate::MAX_EXACT_FILES;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -27,6 +26,29 @@ struct Wire {
     seq: u64,
 }
 impl Wire {
+    /// The owner's hello (`host::HELLO`): every slot's mode. Another
+    /// generation is a protocol error; another slot count is no grant of
+    /// this view (EACCES).
+    fn hello(&mut self, generation: &[u8; 32], count: usize) -> io::Result<Vec<GrantMode>> {
+        let mut head = [0; 44];
+        self.control.read_exact(&mut head)?;
+        if head[..4] != super::host::HELLO[..] || head[4..36] != generation[..] {
+            return Err(invalid());
+        }
+        if u64::from_le_bytes(head[36..].try_into().unwrap()) != count as u64 {
+            return Err(errno(libc::EACCES));
+        }
+        let mut access = vec![0; count];
+        self.control.read_exact(&mut access)?;
+        access
+            .into_iter()
+            .map(|a| match a {
+                0 => Ok(GrantMode::ReadOnly),
+                2 => Ok(GrantMode::ReadWrite),
+                _ => Err(invalid()),
+            })
+            .collect()
+    }
     fn reply(&mut self, generation: &[u8; 32]) -> io::Result<io::Result<u64>> {
         let mut frame = [0; 56];
         self.control.read_exact(&mut frame)?;
@@ -141,24 +163,49 @@ pub(crate) struct Client {
     modes: Vec<GrantMode>,
 }
 impl Client {
+    /// `modes` from the trusted manifest: the owner's hello must state
+    /// exactly these (EACCES otherwise).
     pub(crate) fn new(
         generation: [u8; 32],
-        (control, data): (UnixStream, UnixStream),
+        lanes: (UnixStream, UnixStream),
         modes: Vec<GrantMode>,
     ) -> io::Result<Arc<Self>> {
-        if modes.len() > MAX_EXACT_FILES {
-            return Err(errno(libc::E2BIG));
+        let (wire, granted) = Self::open(generation, lanes, modes.len())?;
+        if granted != modes {
+            return Err(errno(libc::EACCES));
         }
-        Ok(Arc::new(Self {
+        Ok(Self::with(generation, wire, modes))
+    }
+    /// `count` slots, each in the mode the owner's hello states: the jail's
+    /// files helper, which gets no mode list in argv.
+    pub(crate) fn from_owner(
+        generation: [u8; 32],
+        lanes: (UnixStream, UnixStream),
+        count: usize,
+    ) -> io::Result<Arc<Self>> {
+        let (wire, modes) = Self::open(generation, lanes, count)?;
+        Ok(Self::with(generation, wire, modes))
+    }
+    fn open(
+        generation: [u8; 32],
+        (control, data): (UnixStream, UnixStream),
+        count: usize,
+    ) -> io::Result<(Wire, Vec<GrantMode>)> {
+        // Ownership conversions only: File uses POSIX read/write on the validated lanes.
+        let mut wire = Wire {
+            control: File::from(OwnedFd::from(control)),
+            data: File::from(OwnedFd::from(data)),
+            seq: 0,
+        };
+        let modes = wire.hello(&generation, count)?;
+        Ok((wire, modes))
+    }
+    fn with(generation: [u8; 32], wire: Wire, modes: Vec<GrantMode>) -> Arc<Self> {
+        Arc::new(Self {
             generation,
             modes,
-            // Ownership conversions only: File uses POSIX read/write on the validated lanes.
-            wire: Mutex::new(Some(Wire {
-                control: File::from(OwnedFd::from(control)),
-                data: File::from(OwnedFd::from(data)),
-                seq: 0,
-            })),
-        }))
+            wire: Mutex::new(Some(wire)),
+        })
     }
     /// The number of slots, from the trusted manifest.
     pub(super) fn len(&self) -> usize {

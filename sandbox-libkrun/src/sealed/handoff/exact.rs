@@ -10,7 +10,6 @@ use crate::{
     sealed::boot_plan::ExactSlot,
     wire::{SealRun, WorkerMount, validate_mounts},
 };
-use iii_supervisor::sealed_gate::MAX_EXACT_FILES;
 use sha2::{Digest, Sha256};
 use std::{
     io,
@@ -29,7 +28,8 @@ pub(crate) struct View {
 }
 
 pub(crate) fn generation(run: &SealRun, slots: &[ExactSlot]) -> io::Result<[u8; 32]> {
-    if !(1..=MAX_EXACT_FILES).contains(&slots.len())
+    // No count cap: the digest covers every slot.
+    if slots.is_empty()
         || slots.iter().any(|s| {
             s.guest_path.contains('\0')
                 || s.guest_path == "/mnt"
@@ -173,7 +173,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn one_handoff_carries_one_to_1024_exact_files() -> io::Result<()> {
+    fn one_handoff_carries_50k_exact_files() -> io::Result<()> {
         let many = |n: usize| -> Vec<ExactSlot> {
             (0..n)
                 .map(|i| ExactSlot {
@@ -185,13 +185,15 @@ mod tests {
         let (host, ctrl) = UnixStream::pair()?;
         let (source, data) = UnixStream::pair()?;
         let (p, c) = UnixDatagram::pair()?;
-        send(&p, &run(1), &many(MAX_EXACT_FILES), &(ctrl, data))?;
-        let view = receive(&c, &run(1), many(MAX_EXACT_FILES))?;
-        assert_eq!(view.slots.len(), 1024);
+        send(&p, &run(1), &many(50_000), &(ctrl, data))?;
+        let view = receive(&c, &run(1), many(50_000))?;
+        assert_eq!(view.slots.len(), 50_000);
         drop((host, source));
-        for n in [0, MAX_EXACT_FILES + 1] {
-            assert!(generation(&run(1), &many(n)).is_err(), "{n}");
-        }
+        assert!(generation(&run(1), &many(0)).is_err());
+        // Each slot counts: one mode more or less is another generation.
+        let mut other = many(50_000);
+        other[49_999].read_only = !other[49_999].read_only;
+        assert_ne!(generation(&run(1), &other)?, view.generation);
         Ok(())
     }
     #[test]
