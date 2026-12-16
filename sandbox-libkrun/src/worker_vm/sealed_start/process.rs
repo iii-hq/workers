@@ -58,7 +58,9 @@ impl Liveness for proxy::Lease {
 pub(crate) struct Process {
     #[cfg(target_os = "linux")]
     start_hint: std::sync::atomic::AtomicU8,
-    /// Every folder lease of the run, in plan order.
+    /// Every folder lease of the run, in plan order. Weak: a lease and its
+    /// end proof live with the proxy's owner and do not outlive its drain;
+    /// a dropped lease reads as lost.
     #[cfg(target_os = "linux")]
     folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
     #[cfg(target_os = "linux")]
