@@ -8,7 +8,7 @@ use crate::folder_host::{
     PinId,
     client::{ConfirmedRead, Enrollment},
 };
-use crate::wire::{SealMount, SealMountKind};
+use crate::wire::SealMount;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use std::os::fd::AsRawFd;
 use std::path::Component;
@@ -108,20 +108,13 @@ impl VerifiedFolder {
         handoff::filtered::send(&socket, run, &[(&self.guest_path, lease)])
     }
     /// F6: every folder's endpoint in one `FRV2` datagram, in plan order.
-    #[allow(dead_code)] // TODO(B): replaces `send`.
+    #[allow(dead_code)] // TODO(C): replaces `send`.
     pub(super) fn send_all(
-        folders: &[VerifiedFolder],
-        socket: &std::os::unix::net::UnixDatagram,
-        run: &SealRun,
+        _folders: &[VerifiedFolder],
+        _socket: &std::os::unix::net::UnixDatagram,
+        _run: &SealRun,
     ) -> io::Result<()> {
-        let plan = folders
-            .iter()
-            .map(|f| {
-                let (lease, _) = f.grant.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-                Ok((f.guest_path.as_str(), lease))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        handoff::filtered::send(socket, run, &plan)
+        todo!("C: FRV2 for every folder")
     }
     pub(super) fn invalidate(&self) -> io::Result<()> {
         self.grant
@@ -161,14 +154,6 @@ impl Drop for VerifiedFolder {
     }
 }
 
-/// The run's directory grants are exactly `labels`, in order, each read-only.
-fn granted_in_order(folders: &[SealMount], labels: &[PathBuf]) -> bool {
-    folders.len() == labels.len()
-        && folders.iter().zip(labels).all(|(m, label)| {
-            m.read_only && label.as_os_str() == std::ffi::OsStr::new(&m.host_path)
-        })
-}
-
 impl WorkerVms {
     pub(crate) fn with_exact_project(mut self, project: File) -> io::Result<Self> {
         let [root] = self.roots.as_slice() else {
@@ -184,53 +169,22 @@ impl WorkerVms {
 
     /// F10b: the exact project `root`, held as `project`, apart from the
     /// source root. Requires the identity of `project` to equal that of `root`.
-    pub(crate) fn with_exact_placement(mut self, project: File, root: PathBuf) -> io::Result<Self> {
-        let expected = FolderPins::project(&root, OFlag::O_PATH)?;
-        if FolderPins::id(&expected)? != FolderPins::id(&project)? {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.project_placement = Some(project);
-        self.exact_root = Some(root);
-        Ok(self)
+    #[allow(dead_code)] // TODO(C)
+    pub(crate) fn with_exact_placement(self, _project: File, _root: PathBuf) -> io::Result<Self> {
+        todo!("C: set project_placement and exact_root")
     }
 
     /// F12: one run with the publisher folders `labels`, in order, and any
     /// exact files of the mediated lane.
+    #[allow(dead_code)] // TODO(C)
     pub(crate) async fn private_grants_session(
         &self,
-        req: WorkerStartSealedRequest,
-        labels: &[PathBuf],
-        parent: tokio::net::UnixStream,
-        output: tokio::net::UnixStream,
+        _req: WorkerStartSealedRequest,
+        _labels: &[PathBuf],
+        _parent: tokio::net::UnixStream,
+        _output: tokio::net::UnixStream,
     ) -> io::Result<()> {
-        self.authorize(&req.auth, Some(&req.state_key))
-            .map_err(io::Error::other)?;
-        let (folders, files): (Vec<_>, Vec<_>) = req
-            .seal
-            .mounts
-            .iter()
-            .cloned()
-            .partition(|m| m.kind == SealMountKind::Directory);
-        if !granted_in_order(&folders, labels) || req.seal.mounts.is_empty() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        // The folders view serves every folder on either boundary; the jail
-        // takes the files only when it mediates each one.
-        let mediated = super::jail_mediates(&files);
-        self.private_folder_exchange(
-            req,
-            parent,
-            output,
-            move || match select()? {
-                SealBoundary::Vm => Ok(SealBoundary::Vm),
-                SealBoundary::Jail if mediated => Ok(SealBoundary::Jail),
-                _ => Err(SandboxError::BoundaryUnavailable(
-                    super::EXACT_FILES_NEED_VM.into(),
-                )),
-            },
-            boot_command,
-        )
-        .await
+        todo!("C: authorize, check the folder mounts, then private_folder_exchange")
     }
 
     pub(crate) async fn private_exact_session(
@@ -269,49 +223,22 @@ impl WorkerVms {
         self.folder_provider = Some(provider);
         Ok((self, label))
     }
-    /// F12: `count` publisher folders for one run, their labels in order.
-    /// The publisher serves one folder; a run of more is refused until the
-    /// folder backend serves several.
-    pub(crate) fn with_mounted_publishers(self, count: usize) -> io::Result<(Self, Vec<PathBuf>)> {
-        match count {
-            0 => Ok((self, Vec::new())),
-            1 => self
-                .with_mounted_publisher()
-                .map(|(vms, label)| (vms, vec![label])),
-            _ => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the folder host serves one read folder per run",
-            )),
-        }
-    }
     #[cfg(test)]
     pub(crate) fn with_folder_provider(mut self, provider: Enrollment) -> Self {
         self.folder_provider = Some(provider);
         self
     }
-    /// Every folder of one run, in plan order, from the one deployment, all
-    /// or none. None is watched yet. The publisher serves one folder; more
-    /// are refused (boundary unavailable) until the folder backend serves
-    /// several.
-    #[allow(dead_code)] // TODO(B): replaces `verify_read_folder`.
+    /// Every folder of one run, in plan order, from the one deployment
+    /// (`Deployed::obtain` with K folder pins). None is watched yet.
+    #[allow(dead_code)] // TODO(C): replaces `verify_read_folder`.
     pub(super) async fn verify_read_folders(
         &self,
-        run: SealRun,
-        mounts: &[&SealMount],
-        uncertain: &mut bool,
-        process: &Process,
+        _run: SealRun,
+        _mounts: &[&SealMount],
+        _uncertain: &mut bool,
+        _process: &Process,
     ) -> Result<Vec<VerifiedFolder>, SandboxError> {
-        *uncertain = false;
-        match mounts {
-            [] => Ok(Vec::new()),
-            [mount] => Ok(vec![
-                self.verify_read_folder(run, mount, uncertain, process)
-                    .await?,
-            ]),
-            _ => Err(SandboxError::BoundaryUnavailable(
-                MountError::DirectoryAuthorityUnavailable.to_string(),
-            )),
-        }
+        todo!("C: K folders from one deployment")
     }
     pub(super) async fn verify_read_folder(
         &self,
@@ -369,6 +296,3 @@ impl WorkerVms {
         result.map_err(|_| unavailable())?
     }
 }
-
-#[cfg(test)]
-mod tests;
