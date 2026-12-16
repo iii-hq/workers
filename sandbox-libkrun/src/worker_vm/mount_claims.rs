@@ -38,7 +38,21 @@ impl ReservationPins<'_> {
     }
 }
 pub(super) const STATE_ENTRY_LIMIT: usize = 4096;
-const SCOPE_LIMIT: usize = 64;
+
+/// The hard `RLIMIT_NOFILE`, the most writable scopes one record may hold
+/// (R7 rev 3: no count cap; the host is the limit). A sealed scope is a
+/// pinned mount and holds a descriptor. 0 when the limit cannot be read.
+fn scope_limit() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } {
+        0 => usize::try_from(limit.rlim_max).unwrap_or(usize::MAX),
+        _ => 0,
+    }
+}
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
@@ -48,15 +62,23 @@ fn state_io(e: io::Error) -> SandboxError {
 
 pub(super) struct Exclusions {
     held: Vec<Witness>,
+    index: index::Held,
     remaining: Cell<usize>,
 }
 
 impl Exclusions {
+    /// The audit budget: `NODE_LIMIT` for directory trees, plus one node per
+    /// leaf scope, at most `scope_limit()` of them.
     fn new() -> Self {
         Self {
             held: vec![],
-            remaining: Cell::new(index::NODE_LIMIT),
+            index: index::Held::default(),
+            remaining: Cell::new(index::NODE_LIMIT.saturating_add(scope_limit())),
         }
+    }
+    fn hold(&mut self, w: Witness) {
+        self.index.insert(&w);
+        self.held.push(w);
     }
     fn audit(&self, vms: &WorkerVms, w: &Witness) -> Result<(), SandboxError> {
         let mut n = self.remaining.get();
@@ -64,7 +86,12 @@ impl Exclusions {
         self.remaining.set(n);
         Ok(())
     }
+    /// The index proves most candidates clear in O(depth); only a possible
+    /// conflict scans every held scope, for the exact first refusal.
     fn compare(&self, w: &Witness, missing: bool) -> Result<(), SandboxError> {
+        if !self.index.may_conflict(w, missing) {
+            return Ok(());
+        }
         for held in &self.held {
             held.exclude(w, missing)?;
         }
@@ -200,7 +227,7 @@ impl WorkerVms {
             }
             for w in record.scopes()? {
                 seals.audit(self, &w)?;
-                seals.held.push(w);
+                seals.hold(w);
             }
         }
         Ok(seals)
@@ -242,7 +269,7 @@ impl WorkerVms {
         let scopes = (|| {
             let mut scopes = vec![];
             for path in std::iter::once(dir.as_path()).chain(writes()) {
-                if scopes.len() == SCOPE_LIMIT {
+                if scopes.len() == scope_limit() {
                     return Err(refused("too many writable scopes"));
                 }
                 scopes.push(Witness::directory(path)?);
@@ -300,7 +327,7 @@ impl WorkerVms {
         if writes {
             self.authorize(auth, None)?;
         }
-        if mounts.mounts().len() != labels.len() || labels.len() > SCOPE_LIMIT {
+        if mounts.mounts().len() != labels.len() || labels.len() > scope_limit() {
             return Err(refused("missing or excessive sealed mount evidence"));
         }
         let vm = vm_id(state_key);
@@ -354,7 +381,7 @@ impl WorkerVms {
             batch.compare(&scope, false)?;
             batch.audit(self, &scope)?;
             pins.push(pin.as_fd().try_clone_to_owned().map_err(state_io)?);
-            batch.held.push(scope);
+            batch.hold(scope);
         }
         for record in records.into_iter().chain(ledger::writers(&self.base)?) {
             if record.vm == vm {

@@ -126,7 +126,7 @@ impl EligibleFiles {
         {
             return Err(bad);
         }
-        let pins = grants.pin(root, &states)?;
+        let pins = grants.pin_private(root, &states)?;
         for pin in pins.mounts() {
             let m = pin.file.metadata().map_err(|_| bad)?;
             if m.uid() != uid || m.mode() & 0o7777 != 0o600 || view(&pin.file)? != view(receipt)? {

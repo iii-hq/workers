@@ -56,10 +56,9 @@ async fn refused(
 /// No caps (R1, R2): K folders, read-only, writable or both, with N exact
 /// files, on the VM and the jail. Each run passes folder admission (rev
 /// 3.3: before selection) and selects its boundary once. Rev 3.4: the host
-/// folder rules admit the files; the first refusal is in the write
-/// reservation, before any proxy or process: its evidence limit (64 grants)
-/// for 1500 files, else its control (this fixture's adapter state is not a
-/// trusted directory).
+/// folder rules admit the files; the first refusal is the write
+/// reservation's control (this fixture's adapter state is not a trusted
+/// directory), before any proxy or process. No grant count is refused.
 #[tokio::test]
 async fn mixed_admission_matrix() {
     let f = Fixture::new();
@@ -67,14 +66,9 @@ async fn mixed_admission_matrix() {
         std::fs::create_dir_all(f.root.join(format!("notes/{i}"))).unwrap();
     }
     let vms = f.manager();
-    let placement = |n| {
+    let placement = |_| {
         SandboxError::BuildDirRefused(
-            if n > 64 {
-                "missing or excessive sealed mount evidence"
-            } else {
-                "cannot prove a controlled, alias-free directory topology"
-            }
-            .into(),
+            "cannot prove a controlled, alias-free directory topology".into(),
         )
         .to_string()
     };
