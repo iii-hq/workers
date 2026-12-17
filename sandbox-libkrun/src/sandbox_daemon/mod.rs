@@ -761,6 +761,9 @@ pub(crate) fn log_handler_result<T>(
 }
 
 #[cfg(test)]
+mod caller_stamp_tests;
+
+#[cfg(test)]
 mod registration_tests {
     use super::*;
     use crate::wire::CONTRACT_MAJOR;

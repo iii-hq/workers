@@ -98,6 +98,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **Sealed starts through Compose.** The engine adds `_caller_worker_id` to
+  the input of every call a worker makes, and the strict sealed requests
+  refused it, so every `worker::start-sealed` and `worker::seal-events` call
+  from Compose failed with S001 (`unknown field`). Every handler now drops
+  that one top-level field before it decodes; any other unknown field is
+  still S001.
 - **A writable mount must not hold `.iii` or the adapter's state.** Only a
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a
