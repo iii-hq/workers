@@ -87,7 +87,7 @@ r7_accept_steps=(
   rw-create rw-mkdir rw-write rw-fsync rw-truncate rw-rename-file rw-rename-dir rw-unlink rw-rmdir
   rw-setid rw-symlink rw-link rw-mkfifo rw-reserved rw-shared-write rw-shared-read
   move-open move-step1 move-wait move-write move-gone rw-tree big-read big-write big-fsync
-  folders-tree folder-rw folder-ro cross-rename contract-b write-b live-read live-wait live-reread live-new
+  folders-tree folder-rw folder-ro cross-rename contract-b write-b live-read live-wait live-reread live-new groups
   held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
   unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree live-update drain
   build-leaf

@@ -36,7 +36,7 @@ PEER_STEPS = {b'01': 'read-a', b'02': 'read-b', b'03': 'refuse-write-a', b'04': 
               b'50': 'move-step1', b'51': 'move-wait', b'52': 'move-write', b'53': 'move-gone', b'54': 'rw-tree',
               b'55': 'big-read', b'56': 'big-write', b'57': 'big-fsync', b'58': 'folders-tree', b'59': 'folder-rw',
               b'60': 'folder-ro', b'61': 'cross-rename', b'62': 'contract-b', b'63': 'write-b', b'64': 'live-read',
-              b'65': 'live-wait', b'66': 'live-reread', b'67': 'live-new'}
+              b'65': 'live-wait', b'66': 'live-reread', b'67': 'live-new', b'68': 'groups'}
 PEER_NAMES = frozenset(PEER_STEPS.values())
 # The architectures of each scenario. exact-files: A RO and B RW on the VM.
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail. The

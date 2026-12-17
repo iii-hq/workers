@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,7 +43,7 @@
     X(RW_TREE, "rw-tree") X(BIG_READ, "big-read") X(BIG_WRITE, "big-write") X(BIG_FSYNC, "big-fsync") \
     X(FOLDERS_TREE, "folders-tree") X(FOLDER_RW, "folder-rw") X(FOLDER_RO, "folder-ro") \
     X(CROSS_RENAME, "cross-rename") X(CONTRACT_B, "contract-b") X(WRITE_B, "write-b") X(LIVE_READ, "live-read") \
-    X(LIVE_WAIT, "live-wait") X(LIVE_REREAD, "live-reread") X(LIVE_NEW, "live-new")
+    X(LIVE_WAIT, "live-wait") X(LIVE_REREAD, "live-reread") X(LIVE_NEW, "live-new") X(GROUPS, "groups")
 #define STEP_ID(id, name) id,
 #define STEP_NAME(id, name) name,
 enum { NO_STEP, STEPS(STEP_ID) STEP_COUNT };
@@ -523,6 +524,20 @@ static void mixed(int sock, int jail) {
     pattern_block("b"); pattern_chunk(0); need(pwrite(fd, block, 64, 0) == 64 && close(fd) == 0); pass();
     step = RW_TREE; list_root("/data/rw", ""); list_end();
 }
+/* On the jail (every arch but x86_64, as witness.py) the workload holds no
+ * group, or only the jail's gid 0: a host group kept past the launcher shows
+ * as itself or as the overflow gid 65534. The VM's guest groups are its own. */
+static int groups_ok(const char *machine, int n, const gid_t *list) {
+    if (!strcmp(machine, "x86_64")) return 1;
+    if (n < 0) return 0;
+    for (int i = 0; i < n; i++) if (list[i] != 0) return 0;
+    return 1;
+}
+static void jail_groups(void) {
+    struct utsname u; need(uname(&u) == 0);
+    gid_t list[64]; int n = getgroups(64, list);
+    need(groups_ok(u.machine, n, list));
+}
 /* A count from the harness's env: exactly the lane's constant, in decimal. */
 static int count_is(const char *s, int want) {
     char text[16]; int n = snprintf(text, sizeof(text), "%d", want);
@@ -534,9 +549,11 @@ int main(void) {
     need(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&io_limit,sizeof(io_limit))==0);
     unsigned char challenge[16]; getbytes(sock,challenge,sizeof(challenge)); need(dial("DENY_PORT")==-1);
     putbytes(sock,challenge,sizeof(challenge));
+    /* Before any lane: the jail's groups. */
+    peer = sock; step = GROUPS; jail_groups();
     /* The harness names the lane with its env; each value is fixed. A wrong
      * env sends a frame. */
-    peer = sock; step = SELECT_LANE;
+    step = SELECT_LANE;
     const char *ro = getenv("TREE_RO"), *rw = getenv("TREE_RW"), *move = getenv("MOVE_STEP"),
         *big = getenv("BIG_FILE"), *big_sha = getenv("BIG_FILE_SHA256"), *big_mib = getenv("BIG_WRITE_MIB"),
         *files = getenv("EXACT_FILES"), *many_files = getenv("MANY_FILES"), *many_dirs = getenv("MANY_FOLDERS"),
