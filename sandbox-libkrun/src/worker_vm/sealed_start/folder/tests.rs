@@ -1319,9 +1319,14 @@ fn a_build_into_a_live_folder_is_refused_next_to_a_seal() {
     drop(claim("b", &p.roots.join("out2"), &[mount(&inside)]).unwrap());
 }
 
-/// What `f` logs with `tracing`, as text.
+/// What `f` logs with `tracing`, as text. A second dispatcher stays
+/// registered: with one only, `tracing` computes a new callsite's interest
+/// against the default of the thread that hits it first, and another
+/// test's thread, with no subscriber, would cache `never` for it.
 fn logged(f: impl FnOnce()) -> String {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
+    static OTHER: OnceLock<tracing::Dispatch> = OnceLock::new();
+    OTHER.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     #[derive(Clone, Default)]
     struct Sink(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
@@ -1341,6 +1346,21 @@ fn logged(f: impl FnOnce()) -> String {
         .finish();
     tracing::subscriber::with_default(subscriber, f);
     String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+}
+
+/// `logged` sees an event whose callsite another thread, with no
+/// subscriber, hit first while `logged` ran (the cause of a flake of
+/// `a_live_overlap_logs_the_live_vm_on_the_host`).
+#[test]
+fn logged_sees_a_callsite_another_thread_hit_first() {
+    fn hit() {
+        tracing::warn!("logged probe");
+    }
+    let log = logged(|| {
+        std::thread::spawn(hit).join().unwrap();
+        hit();
+    });
+    assert_eq!(log.matches("logged probe").count(), 1, "{log}");
 }
 
 /// Rev 3.6: the refusal names no path; the host log has the live run's VM
