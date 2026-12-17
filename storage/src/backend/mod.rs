@@ -436,6 +436,15 @@ pub struct DeleteOutcome {
     pub result: Result<bool, BackendError>,
 }
 
+/// A copy's source was replaced while it was being copied: nothing was
+/// written; the caller may retry.
+pub fn source_changed() -> BackendError {
+    BackendError::Provider {
+        inner_code: Some("PreconditionFailed".into()),
+        message: "the source object changed during the copy; retry".into(),
+    }
+}
+
 /// The largest write a relay upload takes at once (`storage::uploadChunk`'s
 /// chunk).
 pub const RELAY_WRITE_MAX: u64 = 8 * 1024 * 1024;
@@ -681,6 +690,8 @@ pub mod mock {
         pub list: Option<Result<ListResp, BackendError>>,
         pub presign: Option<Result<PresignResp, BackendError>>,
         pub presign_post: Option<Result<PresignPostResp, BackendError>>,
+        /// A whole-call failure of `delete_many` (S3's DeleteObjects).
+        pub delete_many: Option<BackendError>,
     }
 
     #[async_trait]
@@ -735,6 +746,27 @@ pub mod mock {
                 .head
                 .clone()
                 .unwrap_or(Err(BackendError::NotFound))
+        }
+
+        async fn delete_many(&self, keys: &[String]) -> Result<Vec<DeleteOutcome>, BackendError> {
+            if let Some(error) = self.responses.lock().unwrap().delete_many.clone() {
+                return Err(error);
+            }
+            let mut outcomes = Vec::new();
+            for key in keys {
+                let result = self
+                    .delete(DeleteReq {
+                        key: key.clone(),
+                        version_id: None,
+                    })
+                    .await
+                    .map(|done| done.deleted);
+                outcomes.push(DeleteOutcome {
+                    key: key.clone(),
+                    result,
+                });
+            }
+            Ok(outcomes)
         }
 
         async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {

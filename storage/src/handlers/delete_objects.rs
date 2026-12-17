@@ -65,15 +65,29 @@ pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObj
             }
         }
     }
+    // Keys a whole-request failure left unanswered: the call still answers
+    // for each key, with what failed.
+    let mut unanswered: Option<(String, String)> = None;
     if !valid.is_empty() {
-        let outcomes = backend.delete_many(&valid).await.map_err(|error| {
-            err_to_str(backend_error_to_storage(
-                error,
-                backend.provider(),
-                &req.bucket,
-                "",
-            ))
-        })?;
+        let outcomes = match backend.delete_many(&valid).await {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                let (code, message) = error_parts(backend_error_to_storage(
+                    error,
+                    backend.provider(),
+                    &req.bucket,
+                    "",
+                ));
+                unanswered = Some((
+                    code,
+                    format!(
+                        "{message} (the request for these keys failed as a whole; list the \
+                         prefix to see which are gone)"
+                    ),
+                ));
+                Vec::new()
+            }
+        };
         for outcome in outcomes {
             let result = match outcome.result {
                 Ok(_) | Err(BackendError::NotFound) => Ok(()),
@@ -93,6 +107,11 @@ pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObj
         match results.remove(&key) {
             Some(Ok(())) => deleted.push(key),
             Some(Err(error)) => errors.push(entry(key, error)),
+            None if let Some((code, message)) = &unanswered => errors.push(DeleteObjectsError {
+                key,
+                code: code.clone(),
+                message: message.clone(),
+            }),
             None => errors.push(entry(
                 key,
                 StorageError::ProviderError {
@@ -184,5 +203,33 @@ mod tests {
             .await
             .unwrap();
         assert!(empty.deleted.is_empty() && empty.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_still_answers_for_every_key() {
+        let (state, mock) = state();
+        mock.responses.lock().unwrap().delete_many =
+            Some(BackendError::AuthFailed("denied".into()));
+        let resp = handle(
+            &state,
+            req(json!({"bucket": "files", "keys": ["a", "../bad", "b"]})),
+        )
+        .await
+        .unwrap();
+        assert!(resp.deleted.is_empty());
+        let codes: Vec<(&str, &str)> = resp
+            .errors
+            .iter()
+            .map(|error| (error.key.as_str(), error.code.as_str()))
+            .collect();
+        assert_eq!(
+            codes,
+            vec![
+                ("a", "PROVIDER_AUTH_FAILED"),
+                ("../bad", "INVALID_KEY"),
+                ("b", "PROVIDER_AUTH_FAILED")
+            ]
+        );
+        assert!(resp.errors[0].message.contains("as a whole"));
     }
 }

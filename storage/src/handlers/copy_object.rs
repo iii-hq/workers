@@ -129,15 +129,21 @@ pub(crate) async fn copy_through_worker(
         .map_err(|error| (error, source.provider()))?;
     let metadata = match &copy.metadata {
         Some(metadata) => metadata.clone(),
-        None => source
-            .head(HeadReq {
-                key: copy.source_key.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| (error, source.provider()))?
-            .metadata
-            .unwrap_or_default(),
+        None => {
+            let head = source
+                .head(HeadReq {
+                    key: copy.source_key.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| (error, source.provider()))?;
+            // The metadata must be the bytes' own: a source replaced
+            // between the two reads is not copied half old, half new.
+            if head.etag != read.etag {
+                return Err((crate::backend::source_changed(), source.provider()));
+            }
+            head.metadata.unwrap_or_default()
+        }
     };
     let written = target
         .put(BackendPutReq {

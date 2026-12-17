@@ -914,7 +914,7 @@ impl Backend for S3Backend {
         }
         let resp = match copy.send().await {
             Ok(resp) => resp,
-            Err(error) if precondition_failed(&error) => return Err(source_changed()),
+            Err(error) if precondition_failed(&error) => return Err(super::source_changed()),
             Err(error) => return Err(map_s3_error(error)),
         };
         let etag = resp
@@ -959,7 +959,7 @@ impl Backend for S3Backend {
             }
             let resp = match copy.send().await {
                 Ok(resp) => resp,
-                Err(error) if precondition_failed(&error) => return Err(source_changed()),
+                Err(error) if precondition_failed(&error) => return Err(super::source_changed()),
                 Err(error) => return Err(map_s3_error(error)),
             };
             (
@@ -1476,7 +1476,7 @@ impl S3Backend {
                 }
                 let copied = part.send().await.map_err(|error| {
                     if precondition_failed(&error) {
-                        source_changed()
+                        super::source_changed()
                     } else {
                         map_s3_error(error)
                     }
@@ -1659,12 +1659,6 @@ fn copy_ranges(size: u64, part: u64) -> Vec<(u64, u64)> {
 
 /// A copy refused because its source is no longer the version it was
 /// pinned to.
-fn source_changed() -> BackendError {
-    BackendError::Provider {
-        inner_code: Some("PreconditionFailed".into()),
-        message: "the source object changed during the copy; retry".into(),
-    }
-}
 
 fn same_key() -> BackendError {
     BackendError::Provider {

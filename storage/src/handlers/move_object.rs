@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_source_replaced_during_the_move_is_kept() {
+    async fn a_source_replaced_during_the_copy_moves_nothing() {
         let (state, mock) = state();
         {
             let mut responses = mock.responses.lock().unwrap();
@@ -293,16 +293,43 @@ mod tests {
                 size: 3,
                 offset: 0,
             }));
+            // Its metadata read finds another object already.
             responses.head = Some(Ok(head("\"v2\"")));
         }
-        let moved = handle(
+        let error = handle(
             &state,
             req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
         )
         .await
-        .unwrap();
-        assert!(!moved.source_deleted);
-        assert_eq!(moved.source_error.as_ref().unwrap().code, "SOURCE_CHANGED");
+        .unwrap_err();
+        assert!(error.contains("changed during the copy"), "{error}");
+        assert!(
+            !mock
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| matches!(call, MockCall::Put(_) | MockCall::Delete(_)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_replaced_after_the_copy_is_kept() {
+        let (_state, mock) = state();
+        mock.responses.lock().unwrap().head = Some(Ok(head("\"v2\"")));
+        let source = remove_if_unchanged(mock.as_ref(), "a.txt", "\"v1\"").await;
+        assert!(!source.deleted);
+        let answered = answer(
+            &req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
+            mock.as_ref(),
+            "\"e\"".into(),
+            3,
+            None,
+            false,
+            source,
+        );
+        assert!(!answered.source_deleted);
+        assert_eq!(answered.source_error.unwrap().code, "SOURCE_CHANGED");
         assert!(
             !mock
                 .calls
