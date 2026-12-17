@@ -171,8 +171,11 @@ pub async fn state_delete(host: &dyn Host, scope: &str, key: &str) -> Result<(),
 
 /// Reserves the chats' options for this worker: the record decides a chat's
 /// mode and whether it asks, so nobody with the public `state::*` functions
-/// may write it. Claiming again is a no-op.
+/// may write it. Claiming again is a no-op. One at a time: the state worker
+/// answers a second claim before the accessors of the first exist.
 pub async fn claim_private_scope(host: &dyn Host) -> Result<(), String> {
+    static CLAIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = CLAIMING.lock().await;
     let payload = json!({"functions_prefix": "acp-client", "scopes": [crate::options::SCOPE]});
     host.call("state::claim-namespace", payload, STATE_TIMEOUT_MS)
         .await
@@ -205,14 +208,15 @@ pub async fn private_get(host: &dyn Host, scope: &str, key: &str) -> Result<Opti
 }
 
 /// `state_set` in the claimed scope, which only has a compare-and-set. This
-/// worker is the only writer, so what is stored is always replaced.
+/// worker is the only writer, so what is stored is always replaced. On disk
+/// when this answers: a pick lost in a crash could stop a chat from asking.
 pub async fn private_set(
     host: &dyn Host,
     scope: &str,
     key: &str,
     value: Value,
 ) -> Result<(), String> {
-    let mut payload = json!({"scope": scope, "key": key, "value": value});
+    let mut payload = json!({"scope": scope, "key": key, "value": value, "durable": true});
     for _ in 0..3 {
         let answer = private(host, "compare-and-set", payload.clone()).await?;
         if answer["swapped"] == true {

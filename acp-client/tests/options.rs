@@ -227,6 +227,22 @@ async fn the_record_is_out_of_reach_of_the_public_state_functions() {
     set(&s, "s2", "mode", json!("auto")).await.unwrap();
     let public = |(id, p): &(String, Value)| id.starts_with("state::") && p["scope"] == SCOPE;
     assert_eq!(s.host.calls().iter().filter(|call| public(call)).count(), 1);
+    // An answered pick is on disk.
+    let calls = s.host.calls();
+    let mut writes = calls.iter().filter(|(id, _)| id == STATE_SET);
+    assert!(writes.all(|(_, p)| p["durable"] == true));
+}
+
+#[tokio::test]
+async fn two_reads_at_once_after_a_lost_claim_both_answer() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    s.host.forget_claims();
+    s.host
+        .delay_state("state::claim-namespace", "", Duration::from_millis(200), 1);
+    let read = |id: &str| s.host.invoke(GET, json!({"session_id": id}));
+    let (one, two) = tokio::join!(read("s1"), read("s2"));
+    one.unwrap();
+    two.unwrap();
 }
 
 #[tokio::test]

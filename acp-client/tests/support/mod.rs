@@ -43,8 +43,10 @@ struct State {
     calls: Vec<(String, Value)>,
     /// Each call's `timeout_ms`, beside `calls`.
     timeouts: Vec<(String, u64)>,
-    /// The scopes `state::claim-namespace` reserved.
+    /// The scopes `state::claim-namespace` reserved, with their accessors.
     claimed: Vec<String>,
+    /// A claim came in; its accessors exist once it is stored.
+    claiming: bool,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
 }
@@ -222,7 +224,9 @@ impl FakeHost {
 
     /// What a restart of the state worker with a volatile store does.
     pub fn forget_claims(&self) {
-        self.state().claimed.clear();
+        let mut s = self.state();
+        s.claimed.clear();
+        s.claiming = false;
     }
 
     /// Every injected failure and delay ends.
@@ -283,6 +287,13 @@ impl Host for FakeHost {
                 return Ok(json!({}));
             }
             return answer;
+        }
+        if function_id == "state::claim-namespace"
+            && std::mem::replace(&mut self.state().claiming, true)
+        {
+            // As the state worker: owned already, also while the first claim
+            // is still being stored.
+            return Ok(json!({"claimed": false}));
         }
         let fault = {
             let mut s = self.state();
