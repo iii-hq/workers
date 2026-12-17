@@ -109,13 +109,14 @@ impl Held {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
     /// Tests only: on this thread no file system is on the allow list.
     pub(in crate::worker_vm) static FOREIGN_FS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
 
+#[cfg(target_os = "linux")]
 fn foreign_filesystem() -> bool {
     #[cfg(test)]
     return FOREIGN_FS.get();
@@ -168,11 +169,22 @@ impl FolderRoot {
         Err(unknown())
     }
 
+    /// The chain of the directory at `path`, opened with no read access
+    /// (never a blocking FIFO open); `None` if it cannot be read.
+    #[cfg(target_os = "linux")]
+    pub(in crate::worker_vm) fn at(path: &Path) -> Option<Self> {
+        use nix::fcntl::{OFlag, open};
+        let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let dir = open(path, flags, nix::sys::stat::Mode::empty()).ok()?;
+        Self::of(&File::from(dir)).ok()
+    }
+
     /// A chain as `of` makes it; a stored one is refused otherwise.
     pub(super) fn valid(&self) -> bool {
         (1..=LEVELS).contains(&self.chain.len())
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn chain(&self) -> &[Id] {
         &self.chain
     }
@@ -188,20 +200,75 @@ impl FolderRoot {
         let leaf = chain.last();
         leaf.is_some_and(|l| self.chain.iter().any(|x| same(x, l)))
     }
+
+    /// The Rev 3.4 host rule for a candidate that takes the proof: the end of
+    /// `chain` on this root's device through another mount (a bind view)
+    /// cannot be proved apart. `unknown` then.
+    pub(super) fn host_rule(&self, chain: &[Id]) -> Result<(), SandboxError> {
+        match (self.chain.last(), chain.last()) {
+            (Some(r), Some(c)) if r.dev == c.dev && r.mount != c.mount => Err(unknown()),
+            _ => Ok(()),
+        }
+    }
 }
 
-/// The (device, inode) of each root of a set: `holds` in O(depth).
-pub(super) struct RootSet(std::collections::HashSet<(u64, u64)>);
+/// Rev 3.6: how many entries of `chain`, from `/`, are above the deepest
+/// `.iii` name of `named` and `rest`. A root among them holds the candidate
+/// only through Compose state, which the folder proxy hides and never
+/// creates, renames or links at any depth: no overlap. `named` names `chain`
+/// one part per entry and `rest` (a part not made yet) is plain names, or
+/// this is 0.
+pub(super) fn hidden_depth(chain: &[Id], named: &Path, rest: &Path) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let parts: Vec<_> = named.components().chain(rest.components()).collect();
+    let aligned = named.components().count() == chain.len()
+        && parts.first() == Some(&Component::RootDir)
+        && parts[1..].iter().all(|c| matches!(c, Component::Normal(_)));
+    let hidden = |c: &Component| {
+        matches!(c, Component::Normal(n)
+            if crate::cli::source_watcher::is_compose_state(n.as_bytes()))
+    };
+    match parts.iter().rposition(hidden) {
+        Some(deepest) if aligned => deepest.min(chain.len()),
+        _ => 0,
+    }
+}
+
+/// The (device, inode) and the (device, mount) of each root of a set:
+/// `holds` in O(depth), `host_rule` in O(1).
+pub(super) struct RootSet {
+    roots: std::collections::HashSet<(u64, u64)>,
+    mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+}
 
 impl RootSet {
     pub(super) fn of<'a>(roots: impl IntoIterator<Item = &'a FolderRoot>) -> Self {
-        let roots = roots.into_iter().filter_map(|r| r.chain.last());
-        Self(roots.map(|r| (r.dev, r.ino)).collect())
+        let mut set = Self {
+            roots: Default::default(),
+            mounts: Default::default(),
+        };
+        for r in roots.into_iter().filter_map(|r| r.chain.last()) {
+            set.roots.insert((r.dev, r.ino));
+            set.mounts.entry(r.dev).or_default().insert(r.mount);
+        }
+        set
     }
 
     /// The object at the end of `chain` is one of the roots or below one.
     pub(super) fn holds(&self, chain: &[Id]) -> bool {
-        chain.iter().any(|x| self.0.contains(&(x.dev, x.ino)))
+        chain.iter().any(|x| self.roots.contains(&(x.dev, x.ino)))
+    }
+
+    /// `FolderRoot::host_rule` against every root.
+    pub(super) fn host_rule(&self, chain: &[Id]) -> Result<(), SandboxError> {
+        let Some(c) = chain.last() else {
+            return Ok(());
+        };
+        match self.mounts.get(&c.dev) {
+            Some(m) if m.iter().any(|&x| x != c.mount) => Err(unknown()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -267,7 +334,10 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
         || (m.mode() & 0o022 != 0 && !(ancestor && m.is_dir() && m.mode() & 0o1000 != 0))
         || (!m.is_dir() && !(m.is_file() && m.nlink() == 1))
     {
-        return Err(unknown());
+        return Err(refused(
+            "a writable scope or a folder above it is owned by another user, \
+             is writable by group or others, or is a link or special file",
+        ));
     }
     Ok(())
 }
@@ -275,6 +345,16 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
 impl Witness {
     pub(super) fn chain(&self) -> &[Id] {
         &self.chain
+    }
+
+    pub(super) fn label(&self) -> &Path {
+        &self.label
+    }
+
+    /// Rev 3.6: the part of the chain a live writable folder can hold: below
+    /// the deepest `.iii` name of the label (`hidden_depth`).
+    pub(super) fn visible(&self) -> &[Id] {
+        &self.chain[hidden_depth(&self.chain, &self.label, Path::new(""))..]
     }
 
     /// One regular file, a host or a placement leaf: compared by `host_rule`.
@@ -356,7 +436,10 @@ impl Witness {
         let admitted = if self.placement {
             in_placement(&self.label)
         } else {
-            vms.admit(&self.label)? == self.label
+            // Another run's label: its admission error would name its path.
+            vms.admit(&self.label).map_err(|_| {
+                refused("a recorded writable scope is no longer under the host roots")
+            })? == self.label
         };
         if !admitted {
             return Err(unknown());
@@ -693,6 +776,27 @@ mod host_tests {
         assert!(overlap(above.exclude(&b, false).unwrap_err()));
         let alias = witness(vec![at(1, 2, 1), at(3, 8, 7), at(3, 10, 7)], false);
         assert!(unknown_topology(b.exclude(&alias, false).unwrap_err()));
+    }
+
+    /// Rev 3.6: a candidate that takes the proof is compared with each live
+    /// writable folder root by the host rule: on the root's device through
+    /// another mount (a bind view of a part of it) is unknown; the same
+    /// mount or another device is decided by containment alone.
+    #[test]
+    fn a_proved_candidate_takes_the_host_rule_against_live_roots() {
+        let root = FolderRoot {
+            chain: vec![at(1, 2, 1), at(1, 10, 1), at(1, 20, 1)],
+        };
+        let set = RootSet::of([&root]);
+        let bind = [at(1, 2, 1), at(1, 30, 5), at(1, 21, 5)];
+        let apart = [at(1, 2, 1), at(1, 10, 1), at(1, 22, 1)];
+        let other = [at(1, 2, 1), at(4, 2, 4), at(4, 9, 4)];
+        assert!(unknown_topology(root.host_rule(&bind).unwrap_err()));
+        assert!(unknown_topology(set.host_rule(&bind).unwrap_err()));
+        for ok in [&apart[..], &other[..], &[]] {
+            root.host_rule(ok).unwrap();
+            set.host_rule(ok).unwrap();
+        }
     }
 
     #[test]

@@ -112,10 +112,12 @@ process starts.
   cannot create links, device files, FIFOs or `.iii` names. A new file
   never gets set-user-ID or set-group-ID bits; a new folder keeps only the
   set-group-ID bit it inherits from a set-group-ID parent. Objects show the
-  host's set-ID bits. A chmod of a file whose mode has a set-ID bit is EPERM;
-  clearing works. A chmod of a folder that adds a set-ID bit is EPERM; in
-  the VM a folder chmod may keep or clear an existing bit, in the jail a
-  folder chmod that keeps one is EPERM too (guest filter). A writable folder
+  host's set-ID bits. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM; clearing works. A chmod of a
+  folder that adds a set-ID bit is EPERM. In the jail the guest filter also
+  refuses every chmod whose mode has a set-ID bit: `chmod 02644` on a file
+  works in the VM and is EPERM in the jail, and a folder chmod that keeps a
+  bit is EPERM there too. A writable folder
   grant lets the worker change the mode and times of every object in it,
   its root included, within these set-ID rules; owner changes are refused.
   A file with more than one hard link reads, but an open for write or an
@@ -132,14 +134,27 @@ process starts.
 - **Between live runs and builds.** The first one wins. A run is refused when
   a writable exact file of it is in a live run's writable folder, or a
   writable folder of it holds a live run's writable exact file, or is in, at
-  or above a live build's writable directory or a recorded build directory. A build is refused when it
-  writes in, at or above a live run's writable folder. The error is S501
+  or above a live build's writable directory or another VM's recorded build
+  directory. A build is refused when it writes in, at or above a live run's
+  writable folder, and so is a `worker::start` whose `build_dir` is in, at
+  or above one. A run's own build may write in its own writable folders.
+  The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
-  no path of the other run. Only a containment proved by identity chains
+  no path of the other run. The host log has the VM id of the live run or
+  build. Only a containment proved by identity chains
   refuses: a footprint that cannot be proved is no overlap, and no folder
   run adds a proof (audit or file system list) to a build. Writable folders
   of two runs may overlap, and a read-only exact file may be in another
-  run's writable folder.
+  run's writable folder. Compose build state under `.iii` is never visible
+  to a writable folder grant and does not count as an overlap: a path in a
+  folder through a `.iii` name (any case, also with trailing dots or
+  spaces) is no overlap. A writable exact file, or a build next to a live
+  exact-file seal, takes the proof: it is also refused on the device of a
+  live writable folder through another mount (a bind view), as the Rev 3.4
+  host rule does. The ledger holds each live writable folder by the
+  identity chain from `/` to it: writable folder grants need Linux 5.8 or
+  newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
+  is refused with S501.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
@@ -282,8 +297,13 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
 - **Nested user namespaces.** A command in a jail can make a new user
-  namespace (there is no seccomp filter), which opens more of the kernel to it.
-  A jail build's seccomp filter refuses new namespaces.
+  namespace, which opens more of the kernel to it. A jail build's seccomp
+  filter refuses new namespaces.
+- **One small filter.** The plain jail (`iii-jail run`) has one small seccomp
+  filter: an ioctl that injects terminal input (TIOCSTI) or controls the
+  console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
+  other syscall is allowed. Its PID 1 starts a new session, so the adapter's
+  terminal is never the jail's controlling tty.
 - **Any local user can run the installed copies.** The profiles grant user
   namespaces to the two files, not to the adapter's user: `iii-jail run`, and
   `iii-sealed-vmm` for the program that its caller gives it, work for every
@@ -579,6 +599,8 @@ builds in a VM.
 - A writable mount in a jail build is S305 (`BoundaryUnavailable`). The build
   log names the boundary: `iii: build jail on <ref>` or `iii: build VM on
   <ref>`.
+- 32-bit binaries cannot run in a jail build. Its seccomp filter also
+  refuses the TIOCSTI and TIOCLINUX ioctls (EPERM).
 
 ## Known limits
 
@@ -618,6 +640,12 @@ Sealed folder grants:
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.
   Both paths are granted, so nothing outside the grants is reachable.
+- Between live runs and builds, a folder run is compared by proved
+  containment only: a bind mount of part of a live writable folder, granted
+  as another folder, is not seen as an overlap.
+- The recorded chains are from admission. After the host renames an
+  ancestor of a live writable folder, the check can miss a build above the
+  root, or refuse one at the old place.
 - When a host process moves an object out of a granted folder, each request
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an

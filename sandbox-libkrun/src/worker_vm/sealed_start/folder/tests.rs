@@ -296,8 +296,8 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
             .unwrap_err();
         assert!(
             matches!(&error, SandboxError::BoundaryUnavailable(m)
-                if m.starts_with("folder grant 2 ")
-                    && m.contains("must not contain another grant (the exact files)")),
+                if *m == format!("folder /in/{p}: a writable folder must not contain \
+                    another grant (the exact files)")),
             "{error}"
         );
         assert!(!error.to_string().contains(h.root.to_str().unwrap()));
@@ -837,7 +837,7 @@ fn run<'a>(
     folders: &[&Path],
 ) -> Result<crate::worker_vm::mount_claims::SealedWriteReservation<'a>, SandboxError> {
     use crate::sealed::mounts::{PinnedMountSet, ProjectMountRoot};
-    use crate::worker_vm::mount_claims::{FolderRoot, ReservationPins};
+    use crate::worker_vm::mount_claims::{ReservationPins, writable_root};
     let folders: Vec<_> = folders
         .iter()
         .enumerate()
@@ -849,7 +849,7 @@ fn run<'a>(
         let (admitted, _) = p.vms.admit_folders(&folders.iter().collect::<Vec<_>>())?;
         admitted
             .iter()
-            .map(|f| FolderRoot::of(&f.pin))
+            .map(|f| writable_root(&f.pin))
             .collect::<Result<Vec<_>, _>>()?
     };
     if files.is_empty() {
@@ -1035,4 +1035,325 @@ fn a_folder_run_is_refused_around_a_recorded_build_dir() {
     live_overlap(run(&p, "a", &[], &[&p.roots.join("notes")]), &p.host);
     live_overlap(run(&p, "a", &[], &[&recorded.join("sub")]), &p.host);
     drop(run(&p, "a", &[], &[&p.roots.join("apart")]).unwrap());
+}
+
+/// Rev 3.6: a run's own build directory may be in its own writable folder,
+/// at the start's build admission (`launch_owned`) and at a later start,
+/// when the directory is recorded for its VM. Another VM's is refused, at
+/// its `worker::start` too.
+#[test]
+fn a_run_builds_in_its_own_writable_folder() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    p.vms
+        .claim_build_dir_for("project", "a", &built, "build_dir", None, Some(a.marker()))
+        .unwrap();
+    // Another VM's `worker::start` build_dir in, at or above it.
+    let other = crate::wire::scoped_auth_token("project", "c");
+    for dir in [&built, &notes, &p.roots] {
+        live_overlap(
+            p.vms
+                .claim_build_dir_for(&other, "c", dir, "build_dir", None, None),
+            &p.host,
+        );
+    }
+    drop(a);
+    let scoped = crate::wire::scoped_auth_token("project", "a");
+    p.vms
+        .claim_build_dir_for(&scoped, "a", &built, "build_dir", None, None)
+        .unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+    live_overlap(run(&p, "b", &[], &[&notes]), &p.host);
+}
+
+/// Review probe: a run's own build_dir under its own writable folder.
+#[test]
+fn probe_own_build_dir_under_own_folder() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let r = p
+        .vms
+        .claim_build_dir_for("project", "a", &built, "build_dir", None, Some(a.marker()));
+    drop(a);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// `f` returns before a FIFO at `fifo` gets a writer: it never opens the
+/// FIFO for read. A helper gives it a writer after 2 s, so a blocked open
+/// fails the test instead of hanging it.
+fn without_fifo_open<T>(fifo: &Path, f: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = fifo.to_path_buf();
+    let helper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for _ in 0..20 {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+            if writer.is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    let started = std::time::Instant::now();
+    let out = f();
+    let took = started.elapsed();
+    helper.join().unwrap();
+    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+    out
+}
+
+/// Rev 3.6: the containment checks read a lineage with `O_PATH`: a FIFO at
+/// a build's writable mount or at a recorded build directory never blocks
+/// the check (it holds the claims lock and the base flock).
+#[test]
+fn a_fifo_never_blocks_the_containment_check() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let fifo = p.roots.join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = p.roots.join("out");
+    let mounts = [WorkerMount {
+        host_path: fifo.to_str().unwrap().into(),
+        guest_path: "/fifo".into(),
+        read_only: false,
+    }];
+    let _ = without_fifo_open(&fifo, || {
+        p.vms
+            .claim_build_output("project", "b", &out, out.to_str().unwrap(), &mounts)
+            .map(|_| ())
+    });
+    drop(a);
+    // A recorded build directory that the host replaced with a FIFO.
+    let built = p.roots.join("built");
+    fixture::directory(&built);
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(&scoped, "builder", &built, "build_dir", None, None)
+        .unwrap();
+    std::fs::remove_dir(&built).unwrap();
+    nix::unistd::mkfifo(&built, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    drop(without_fifo_open(&built, || run(&p, "a", &[], &[&notes])).unwrap());
+}
+
+/// Rev 3.6: a writable folder whose root chain cannot be read (here the
+/// `..` walk stops at a folder above it with no search permission) is
+/// refused: S501 with no path.
+#[test]
+fn a_writable_folder_with_no_root_chain_is_refused() {
+    use crate::worker_vm::mount_claims::writable_root;
+    use std::os::unix::fs::PermissionsExt;
+    let p = placed();
+    let notes = grant(&p.roots.join("notes"), "/notes", SealMountKind::Directory);
+    let (admitted, _) = p.vms.admit_folders(&[&notes]).unwrap();
+    let mode = |m| std::fs::set_permissions(&p.roots, std::fs::Permissions::from_mode(m));
+    mode(0o600).unwrap();
+    let refused = writable_root(&admitted[0].pin).err();
+    mode(0o700).unwrap();
+    let refused = refused.unwrap();
+    assert_eq!(
+        refused.to_string(),
+        "worker source rejected: a writable folder's identity chain cannot be read \
+         (writable folder grants need Linux 5.8 or newer: statx STATX_MNT_ID)"
+    );
+    assert_eq!(refused.code().as_str(), "S501");
+    assert!(writable_root(&admitted[0].pin).is_ok());
+}
+
+/// Review probe: a build into `.iii` below a live writable folder (the
+/// folder view hides `.iii`).
+#[test]
+fn probe_build_into_hidden_iii() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    fixture::directory(notes.join(".iii").join("build"));
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = notes.join(".iii").join("build").join("c");
+    let r = p
+        .vms
+        .claim_build_output("project", "c", &out, out.to_str().unwrap(), &[])
+        .map(|_| ());
+    drop(a);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Rev 3.6: Compose state under `.iii` (any case, also with trailing dots
+/// or spaces, at any depth) below a live writable folder is no overlap, in
+/// both orders, also for a recorded build directory: the folder proxy hides
+/// it and never creates, renames or links a `.iii` name (`folder_proxy`
+/// write tests). A build at or above the folder, or into it by a `..` past
+/// `.iii`, is still refused.
+#[test]
+fn compose_state_under_iii_is_no_overlap() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let claim = |key: &str, out: &Path| {
+        p.vms
+            .claim_build_output("project", key, out, out.to_str().unwrap(), &[])
+            .map(|(_, writer)| writer)
+    };
+    fixture::directory(notes.join("x").join(".III.").join("b"));
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    // Existing, made below an existing `.iii`, and a `.iii` not made yet.
+    drop(claim("b", &notes.join("x/.III./b")).unwrap());
+    drop(claim("b", &notes.join("x/.III./b/new")).unwrap());
+    drop(claim("b", &notes.join(".iii /build/c")).unwrap());
+    live_overlap(claim("b", &notes.join("x/.iii2")), &p.host);
+    live_overlap(claim("b", &notes.join(".iii/../y")), &p.host);
+    live_overlap(claim("b", &notes), &p.host);
+    // Next to a live exact-file seal, by the proof too.
+    let file = p.roots.join("f");
+    owner_only(&file);
+    let seal = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    drop(claim("b", &notes.join("x/.III./b")).unwrap());
+    live_overlap(claim("b", &notes.join("y")), &p.host);
+    drop(seal);
+    drop(a);
+    // A live build in `.iii` first, then the folder run. (No exact file is
+    // admitted under `.iii`.)
+    let writer = claim("b", &notes.join("x/.III./b")).unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+    drop(writer);
+    // A recorded build directory in `.iii`.
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(
+            &scoped,
+            "builder",
+            &notes.join("x/.III./b"),
+            "build_dir",
+            None,
+            None,
+        )
+        .unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+}
+
+/// Rev 3.6: next to a live exact-file seal a build takes the proof, and the
+/// containment check runs there too: a build into a live writable folder,
+/// or with a writable mount of it, is refused. With only the folder run
+/// live, a writable file mount in the folder is refused by its directory.
+#[test]
+fn a_build_into_a_live_folder_is_refused_next_to_a_seal() {
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let claim = |key: &str, out: &Path, mounts: &[WorkerMount]| {
+        p.vms
+            .claim_build_output("project", key, out, out.to_str().unwrap(), mounts)
+            .map(|(_, writer)| writer)
+    };
+    let mount = |path: &Path| WorkerMount {
+        host_path: path.to_str().unwrap().into(),
+        guest_path: "/m".into(),
+        read_only: false,
+    };
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let file = p.roots.join("f");
+    owner_only(&file);
+    let seal = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    live_overlap(claim("b", &notes.join("out"), &[]), &p.host);
+    live_overlap(claim("b", &p.roots.join("out"), &[mount(&notes)]), &p.host);
+    drop(claim("b", &p.roots.join("out"), &[]).unwrap());
+    drop(seal);
+    let inside = notes.join("g");
+    owner_only(&inside);
+    live_overlap(
+        claim("b", &p.roots.join("out2"), &[mount(&inside)]),
+        &p.host,
+    );
+    drop(a);
+    drop(claim("b", &p.roots.join("out2"), &[mount(&inside)]).unwrap());
+}
+
+/// What `f` logs with `tracing`, as text.
+fn logged(f: impl FnOnce()) -> String {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+}
+
+/// Rev 3.6: the refusal names no path; the host log has the live run's VM
+/// id, for both orders and for a recorded build directory.
+#[test]
+fn a_live_overlap_logs_the_live_vm_on_the_host() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = notes.join("out");
+    let log = logged(|| {
+        live_overlap(
+            p.vms
+                .claim_build_output("project", "b", &out, out.to_str().unwrap(), &[]),
+            &p.host,
+        )
+    });
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("a"))),
+        "{log}"
+    );
+    drop(a);
+    let file = notes.join("f");
+    owner_only(&file);
+    let s = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    let log = logged(|| live_overlap(run(&p, "a", &[], &[&notes]), &p.host));
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("s"))),
+        "{log}"
+    );
+    drop(s);
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(&scoped, "builder", &built, "build_dir", None, None)
+        .unwrap();
+    let log = logged(|| live_overlap(run(&p, "a", &[], &[&notes]), &p.host));
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("builder"))),
+        "{log}"
+    );
+    assert!(!log.contains(p.host.to_str().unwrap()), "{log}");
+}
+
+/// A label with `//` or `/./` parts is the same label: the reservation
+/// proves its plain form.
+#[test]
+fn a_label_with_empty_parts_reserves_by_its_plain_form() {
+    let p = placed();
+    let file = p.roots.join("notes").join("h");
+    owner_only(&file);
+    let spelled = PathBuf::from(format!("{}//notes/./h", p.roots.display()));
+    drop(run(&p, "a", &[(&spelled, false)], &[]).unwrap());
 }
