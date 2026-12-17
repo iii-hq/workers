@@ -26,9 +26,10 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
     walk(root, base, true)
 }
 
-/// The same walk without the rules (review L7): a destroy, like a marker
-/// release, never fails on a later change to the host's folders. A link in
-/// the adapter's own folders is still refused.
+/// The same walk without the host folder rule and without a mode change
+/// (review L7): a destroy, like a marker release, never fails on a later
+/// change to the host's folders. The adapter's own folders still must be
+/// real folders of this user that others cannot write.
 pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
     walk(root, base, false)
 }
@@ -76,9 +77,6 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
         };
         path.push(part);
         dir = own_child(&dir, part, name, &path)?;
-        if !rules {
-            continue;
-        }
         let m = dir
             .metadata()
             .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
@@ -102,7 +100,8 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
                 ),
             ));
         }
-        if m.mode() & 0o020 != 0 {
+        // `reach` neither changes a mode nor applies the host rule.
+        if rules && m.mode() & 0o020 != 0 {
             dir.set_permissions(Permissions::from_mode(0o700))
                 .map_err(|e| refused(name, &path, format!("cannot be set to 0700 ({e})")))?;
             tracing::warn!(folder = name, "set a group-writable folder to 0700");
