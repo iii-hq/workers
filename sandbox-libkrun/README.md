@@ -132,14 +132,27 @@ process starts.
 - **Between live runs and builds.** The first one wins. A run is refused when
   a writable exact file of it is in a live run's writable folder, or a
   writable folder of it holds a live run's writable exact file, or is in, at
-  or above a live build's writable directory or a recorded build directory. A build is refused when it
-  writes in, at or above a live run's writable folder. The error is S501
+  or above a live build's writable directory or another VM's recorded build
+  directory. A build is refused when it writes in, at or above a live run's
+  writable folder, and so is a `worker::start` whose `build_dir` is in, at
+  or above one. A run's own build may write in its own writable folders.
+  The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
-  no path of the other run. Only a containment proved by identity chains
+  no path of the other run. The host log has the VM id of the live run or
+  build. Only a containment proved by identity chains
   refuses: a footprint that cannot be proved is no overlap, and no folder
   run adds a proof (audit or file system list) to a build. Writable folders
   of two runs may overlap, and a read-only exact file may be in another
-  run's writable folder.
+  run's writable folder. Compose build state under `.iii` is never visible
+  to a writable folder grant and does not count as an overlap: a path in a
+  folder through a `.iii` name (any case, also with trailing dots or
+  spaces) is no overlap. A writable exact file, or a build next to a live
+  exact-file seal, takes the proof: it is also refused on the device of a
+  live writable folder through another mount (a bind view), as the Rev 3.4
+  host rule does. The ledger holds each live writable folder by the
+  identity chain from `/` to it: writable folder grants need Linux 5.8 or
+  newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
+  is refused with S501.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
@@ -618,6 +631,12 @@ Sealed folder grants:
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.
   Both paths are granted, so nothing outside the grants is reachable.
+- Between live runs and builds, a folder run is compared by proved
+  containment only: a bind mount of part of a live writable folder, granted
+  as another folder, is not seen as an overlap.
+- The recorded chains are from admission. After the host renames an
+  ancestor of a live writable folder, the check can miss a build above the
+  root, or refuse one at the old place.
 - When a host process moves an object out of a granted folder, each request
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an
