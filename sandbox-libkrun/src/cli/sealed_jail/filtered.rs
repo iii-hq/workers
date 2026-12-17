@@ -97,7 +97,7 @@ pub(crate) fn serve_files(control: OwnedFd, data: OwnedFd, args: &[OsString]) ->
             }
         }
         // SAFETY: F_GETFD only inspects the number; an open descriptor
-        // there was placed by `files_command`.
+        // there was placed by `files_command_at`.
         if unsafe { libc::fcntl(FILES_DEVICE, libc::F_GETFD) } < 0 {
             return Err(unsupported("missing exact files device"));
         }
@@ -158,12 +158,6 @@ fn fd(ctl: &UnixStream, tag: &[u8]) -> io::Result<OwnedFd> {
 /// proxy's TreeFs stream, fd 0 and fd 2 /dev/null; nothing else above
 /// stdio. Returns the command and its watch: a clone of the stream, so a
 /// proxy that ends stops the run.
-pub(super) fn folders_command(
-    device: File,
-    stream: UnixStream,
-) -> io::Result<(Command, Vec<UnixStream>)> {
-    folders_command_at("/proc/self/exe", device, stream)
-}
 fn folders_command_at(
     exe: &str,
     device: File,
@@ -184,12 +178,6 @@ fn folders_command_at(
 /// frame there states every mode), fd 1 bytes, fd 3 = the one files device;
 /// nothing else above stdio. Returns the command and its watch: a clone of
 /// the control lane.
-pub(super) fn files_command(
-    device: File,
-    view: exact::View,
-) -> io::Result<(Command, Vec<UnixStream>)> {
-    files_command_at("/proc/self/exe", device, view)
-}
 fn files_command_at(
     exe: &str,
     device: File,
@@ -371,7 +359,22 @@ pub(super) struct Served {
 /// The run keeps ONE drain witness, written from `finish`.
 pub(super) struct Helpers(Vec<Helper>);
 impl Helpers {
-    pub(super) fn start(ctl: &UnixStream, served: Served, stop: &Stop) -> io::Result<Self> {
+    /// `helped`: set before the first helper spawn.
+    pub(super) fn start(
+        ctl: &UnixStream,
+        served: Served,
+        stop: &Stop,
+        helped: &mut bool,
+    ) -> io::Result<Self> {
+        Self::start_at("/proc/self/exe", ctl, served, stop, helped)
+    }
+    fn start_at(
+        exe: &str,
+        ctl: &UnixStream,
+        served: Served,
+        stop: &Stop,
+        helped: &mut bool,
+    ) -> io::Result<Self> {
         let Served { folders, files } = served;
         if folders.is_none() && files.is_none() {
             return Err(unsupported("no private jail stage to serve"));
@@ -383,12 +386,13 @@ impl Helpers {
         announce_confinement()?;
         let mut commands = Vec::with_capacity(2);
         if let (Some(device), Some(stream)) = (folders_device, folders) {
-            commands.push(folders_command(device, stream)?);
+            commands.push(folders_command_at(exe, device, stream)?);
         }
         if let (Some(device), Some(view)) = (files_device, files) {
-            commands.push(files_command(device, view)?);
+            commands.push(files_command_at(exe, device, view)?);
         }
         let mut helpers = Self(Vec::with_capacity(commands.len()));
+        *helped = true;
         for (cmd, watches) in commands {
             helpers.0.push(Helper::spawn(cmd, watches, stop)?);
         }
@@ -856,17 +860,18 @@ mod tests {
         }
     }
     /// Every stage's device is checked before any helper starts or PID 1 is
-    /// attached, and a run with no stage has no helpers.
+    /// attached, and a run with no stage has no helpers: none ran (`helped`).
     #[test]
     fn helpers_start_only_from_fuse_devices_in_stage_order() {
         let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
         let ctl = UnixStream::from(ctl);
         let stop = Stop::default();
+        let mut helped = false;
         let none = Served {
             folders: None,
             files: None,
         };
-        assert!(Helpers::start(&ctl, none, &stop).is_err());
+        assert!(Helpers::start(&ctl, none, &stop, &mut helped).is_err());
         // A folders stage whose device is a plain file never reaches a command.
         let not_fuse = tempfile::tempfile().unwrap();
         crate::sealed::handoff::packet::send(&peer, frame::DEVICE, &[not_fuse.as_raw_fd()])
@@ -876,7 +881,7 @@ mod tests {
             folders: Some(stream),
             files: None,
         };
-        assert!(Helpers::start(&ctl, served, &stop).is_err());
+        assert!(Helpers::start(&ctl, served, &stop, &mut helped).is_err());
         // A missing device is no stage either.
         drop(peer);
         let (stream, _proxy) = UnixStream::pair().unwrap();
@@ -884,6 +889,29 @@ mod tests {
             folders: Some(stream),
             files: None,
         };
-        assert!(Helpers::start(&ctl, served, &stop).is_err());
+        assert!(Helpers::start(&ctl, served, &stop, &mut helped).is_err());
+        assert!(!helped);
+    }
+    /// `helped` is set before the first helper spawn: a spawn that then
+    /// fails (no such program here) still counts as a helper that ran.
+    #[test]
+    fn a_helper_spawn_marks_the_run_helped_before_it_can_fail() {
+        let Ok(fuse) = File::options().read(true).write(true).open("/dev/fuse") else {
+            eprintln!("[skip] no /dev/fuse");
+            return;
+        };
+        let (ctl, peer) = jail_boot::seqpacket_pair().unwrap();
+        let ctl = UnixStream::from(ctl);
+        crate::sealed::handoff::packet::send(&peer, frame::DEVICE, &[fuse.as_raw_fd()]).unwrap();
+        let (stream, _proxy) = UnixStream::pair().unwrap();
+        let served = Served {
+            folders: Some(stream),
+            files: None,
+        };
+        let mut helped = false;
+        let missing = "/nonexistent/iii-jail-view";
+        let error = Helpers::start_at(missing, &ctl, served, &Stop::default(), &mut helped);
+        assert_eq!(error.err().map(|e| e.kind()), Some(io::ErrorKind::NotFound));
+        assert!(helped);
     }
 }

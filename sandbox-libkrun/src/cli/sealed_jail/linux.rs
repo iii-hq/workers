@@ -315,12 +315,13 @@ fn run(
     drop((
         child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace,
     ));
-    stop.attach(&running.child)?;
+    let mut helped = false;
     let handshake = (|| {
+        stop.attach(&running.child)?;
         running.group.verify(running.child.id())?;
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
         let helpers = served
-            .map(|served| Helpers::start(&ctl, served, &stop))
+            .map(|served| Helpers::start(&ctl, served, &stop, &mut helped))
             .transpose()?;
         network.start(runtime);
         let relay = Relay::connect(tap, network.take_backend(), stop)?;
@@ -332,12 +333,16 @@ fn run(
         Err(e) => {
             running.group.kill();
             let _ = running.child.kill();
-            let _ = running.child.wait();
+            let reaped = running.child.wait().is_ok();
             // Only the trusted launcher owns this pipe. Never capture the workload's stderr.
             let mut detail = String::new();
             if let Some(pipe) = running.child.stderr.take() {
                 let _ = pipe.take(2048).read_to_string(&mut detail);
             }
+            let whole = super::drain::failed_install_whole(helped, reaped, || {
+                running.group.retire().is_ok()
+            });
+            end_failed_install(drain, whole);
             return Err(unsupported(format!(
                 "managed jail installation failed: {e}; {}",
                 detail.trim()
@@ -443,6 +448,15 @@ fn copy_said(mut from: impl Read, to: &mut impl Write, limit: usize) -> io::Resu
     }
 }
 
+/// A whole failed install (`drain::failed_install_whole`) writes a positive
+/// witness; otherwise it stays unconfirmed. The ticket ends its lanes after
+/// the witness.
+fn end_failed_install(drain: Option<super::drain::Pending>, whole: bool) {
+    if whole && let Some(ticket) = drain {
+        let _ = ticket.finish(Ok(()));
+    }
+}
+
 /// The gate's slots and what serves them (F2, F3): one `folders` stage for
 /// every folder and one `files` stage for every exact file, as on the VM.
 /// Every slot is a private stage of the launcher; no host file or folder
@@ -543,6 +557,22 @@ mod tests {
         copy_held(&File::from(OwnedFd::from(read)), &mut out).unwrap();
         assert_eq!(out, b"iii-jail: managed init: x\n");
         drop(write);
+    }
+    /// A failed install's witness is positive only for a whole drain.
+    #[test]
+    fn a_failed_install_drains_only_when_no_helper_ran() {
+        use super::super::drain::{FilteredDrain, Pending};
+        use std::os::unix::fs::PermissionsExt;
+        for whole in [true, false] {
+            let d = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let witness = FilteredDrain::arm(d.path(), &run()).unwrap();
+            let ticket = Pending::take(&std::fs::File::open(d.path()).unwrap(), &run()).unwrap();
+            end_failed_install(Some(ticket), whole);
+            assert_eq!(witness.confirm().is_ok(), whole);
+        }
     }
     fn slot(path: &str, read_only: bool) -> ExactSlot {
         ExactSlot {

@@ -53,6 +53,7 @@ async fn trusted_child() {
     if !plan.folders.is_empty() && plan.selected == SealBoundary::Jail {
         let withhold = plan.workload.env.contains_key(WITHHOLD)
             || std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_some();
+        let refused = plan.workload.env.contains_key(REFUSAL);
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
         let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
@@ -67,7 +68,14 @@ async fn trusted_child() {
             () = stopped => false,
         };
         leaf.finish(Ok(())).unwrap();
-        if !withhold {
+        // A refusal drains by the boot owner's rule: withheld stands for a
+        // helper that ran; the inert launcher is reaped and retired.
+        let whole = if refused {
+            crate::cli::sealed_jail::drain::failed_install_whole(withhold, true, || true)
+        } else {
+            !withhold
+        };
+        if whole {
             mounted().unwrap();
         }
         return exit(by_itself);
@@ -1111,6 +1119,85 @@ async fn a_failed_jail_boot_with_an_unconfirmed_drain_reports_the_boot_error_fir
             matches!(&error, SandboxError::BoundaryUnavailable(r) if r.starts_with(&first)),
             "{error}"
         );
+    })
+    .await
+    .unwrap();
+}
+
+/// A refused jail boot with a writable folder, drained by the boot owner's
+/// rule (`failed_install_whole`): with no stage helper the witness is
+/// positive, the slot and the generation record are freed, and the next start
+/// of the key boots, after a restart and in the same process. With a helper
+/// that ran the key stays held: the stale record after a restart, S502 here.
+#[tokio::test]
+async fn a_refused_jail_boot_frees_its_key_only_with_a_positive_witness() {
+    if !isolated("a_refused_jail_boot_frees_its_key_only_with_a_positive_witness") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        std::fs::create_dir(f.root.join("notes")).unwrap();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        for withheld in [false, true] {
+            let key = format!("refused-{withheld}");
+            let mut req = f.req(&key, None, false);
+            req.seal.mounts = vec![SealMount {
+                host_path: f.root.join("notes").to_str().unwrap().into(),
+                guest_path: "/notes".into(),
+                kind: SealMountKind::Directory,
+                read_only: false,
+            }];
+            let mut refused = req.clone();
+            refused.env.insert(REFUSAL.into(), "1".into());
+            if withheld {
+                refused.env.insert(WITHHOLD.into(), "1".into());
+            }
+            let mut start = launch_on(&vms, &refused, &listener, SealBoundary::Jail);
+            let mut peer = tokio::select! {
+                result = &mut start => panic!("{key}: start ended before the boot: {:?}", result.map(|r| r.map(|_| ()))),
+                peer = listener.accept() => peer.unwrap().0,
+            };
+            assert_eq!(peer.read_u8().await.unwrap(), 0);
+            let error = start.await.unwrap().unwrap_err();
+            assert!(
+                error.to_string().contains(control::GUEST_COMMAND_LINE),
+                "{key}: {error}"
+            );
+            let vm = booted(&key, vms.slot(&vm_id(&key)).unwrap()).unwrap();
+            let record = vms
+                .base
+                .join(crate::worker_vm::mount_claims::SEALS)
+                .join(vm_id(&key));
+            assert_eq!(vm.ended.borrow().is_some(), !withheld, "{key}: {error}");
+            assert_eq!(record.exists(), withheld, "{key}");
+            // After a restart: the generation record alone decides.
+            let restarted = f.manager();
+            let mut next = launch_on(&restarted, &req, &listener, SealBoundary::Jail);
+            if withheld {
+                let stale = next.await.unwrap().unwrap_err();
+                assert!(
+                    stale.to_string().contains("already has a write generation"),
+                    "{key}: {stale}"
+                );
+            } else {
+                let mut peer = gate_while(&listener, &[], &mut next, SandboxError::code).await;
+                peer.write_u8(b'R').await.unwrap();
+                let run = next.await.unwrap().unwrap().run;
+                stop(&restarted, &run).await;
+            }
+            // In the same process: the slot alone decides.
+            let mut next = launch_on(&vms, &req, &listener, SealBoundary::Jail);
+            if withheld {
+                let busy = next.await.unwrap().unwrap_err();
+                assert!(matches!(busy, SandboxError::StateBusy { .. }), "{key}: {busy}");
+                continue;
+            }
+            let mut peer = gate_while(&listener, &[], &mut next, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = next.await.unwrap().unwrap().run;
+            stop(&vms, &run).await;
+        }
     })
     .await
     .unwrap();
