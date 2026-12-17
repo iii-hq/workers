@@ -404,8 +404,11 @@ pub mod deny {
         }
         // No input injected into a terminal, no console control (the
         // bubblewrap CVE-2017-5226 class): the request is the low 32 bits
-        // of arg 1. x32's ioctl is refused above with every x32 call.
+        // of arg 1. x32's ioctl is refused above with every x32 call; before
+        // Linux 5.4 it was also 514 without the bit.
         use super::super::tty_filter::{TIOCLINUX, TIOCSTI};
+        #[cfg(target_arch = "x86_64")]
+        p.push(eq(514, 1, 0));
         p.extend([
             eq(SYS_ioctl as u32, 0, 5),
             load(24),
@@ -647,7 +650,9 @@ mod tests {
         for request in [libc::TIOCSTI, libc::TIOCLINUX] {
             assert_eq!(decide_args(arch, ioctl, 0, request as u32), no);
             #[cfg(target_arch = "x86_64")]
-            assert_eq!(decide_args(arch, 0x4000_0000 | 514, 0, request as u32), no);
+            for x32 in [514, 0x4000_0000 | 514] {
+                assert_eq!(decide_args(arch, x32, 0, request as u32), no);
+            }
         }
         for request in [
             libc::TCGETS,
@@ -656,6 +661,8 @@ mod tests {
             libc::FIONREAD,
         ] {
             assert_eq!(decide_args(arch, ioctl, 0, request as u32), allow);
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(decide_args(arch, 514, 0, request as u32), allow);
         }
         assert_eq!(
             decide_args(arch, nr(libc::SYS_read), 0, libc::TIOCSTI as u32),

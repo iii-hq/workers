@@ -24,8 +24,9 @@ const X32: u32 = 0x4000_0000;
 #[cfg(target_arch = "x86_64")]
 const ABIS: [(u32, &[u32]); 2] = [
     // x86-64, and x32: the same arch with `X32` in nr. x32's ioctl is 514;
-    // 16 | X32 is no x32 call (ENOSYS), checked all the same.
-    (0xc000_003e, &[16, X32 | 16, X32 | 514]),
+    // 16 | X32 is no x32 call (ENOSYS), and 514 without the bit reached it
+    // before Linux 5.4: both checked all the same.
+    (0xc000_003e, &[16, 514, X32 | 16, X32 | 514]),
     // i386: a 32-bit binary, or `int 0x80`.
     (0x4000_0003, &[54]),
 ];
