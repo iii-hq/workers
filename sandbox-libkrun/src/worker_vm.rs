@@ -329,10 +329,11 @@ impl WorkerVms {
         }
         let id = vm_id(&req.state_key);
         let start = self.starts.fetch_add(1, Ordering::SeqCst);
+        let stored = blocking(|| self.stored_instance(&id))?;
         {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
-            let next = self.next_instance(&id)?;
+            let next = self.next_instance(&id, stored, slots.get(&id))?;
             slots.insert(id.clone(), Slot::Preparing(next, start, false));
         }
         let _unreserve = Unreserve(self, &id, start);
@@ -878,6 +879,7 @@ impl WorkerVms {
     ) -> Result<SpawnedVm, SandboxError> {
         let id = vm_id(state_key);
         let dir = self.base.join(&id);
+        let stored = blocking(|| self.stored_instance(&id))?;
         // Held to the insert, so two launches of one key cannot both spawn.
         let mut slots = self.slots();
         match (slots.get(&id), start) {
@@ -908,7 +910,7 @@ impl WorkerVms {
             state_dir::vm_folder(&base, &self.base, &id)?;
             let instance = match (writable, slots.get(&id)) {
                 (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
-                _ => self.next_instance(&id)?,
+                (_, slot) => self.next_instance(&id, stored, slot)?,
             };
             let spawned = spawn(&dir, state_key, instance, cmd).map_err(|e| {
                 SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
@@ -1169,7 +1171,11 @@ impl WorkerVms {
             mount_claims::launch_key(&self.base, &id, None)?;
             // A daemon restarted since the last boot knows it only from disk:
             // read by descriptor, not under `slots` (review H1).
-            let last = last.max(stored_instance_at(&base, &id).unwrap_or(0));
+            let stored = stored_instance_at(&base, &id).unwrap_or_else(|e| {
+                tracing::warn!(vm_id = %id, "the VM state file cannot be read ({e}); the instance floor is the one in memory");
+                0
+            });
+            let last = last.max(stored);
             Ok((base, lock, last))
         }) {
             Ok(held) => held,
@@ -1220,13 +1226,44 @@ impl WorkerVms {
         }
     }
 
-    /// The instance the next boot of `vm_id` gets. Call it holding `slots`.
-    fn next_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
+    /// The instance the next boot of `vm_id` gets: above `stored`, what its
+    /// `state.json` records (read outside `slots` with `stored_instance`),
+    /// the floor a destroy left, and an ended VM in `slot`, its entry in
+    /// `slots`. Call it holding `slots`.
+    fn next_instance(
+        &self,
+        vm_id: &str,
+        stored: u64,
+        slot: Option<&Slot>,
+    ) -> Result<u64, SandboxError> {
         let floor = self.destroyed().get(vm_id).copied().unwrap_or(0);
-        stored_instance(&self.base.join(vm_id))?
+        // A VM booted after `stored` was read is in `slots`.
+        let booted = match slot {
+            Some(Slot::Booted(vm)) => vm.instance,
+            _ => 0,
+        };
+        stored
             .max(floor)
+            .max(booted)
             .checked_add(1)
             .ok_or_else(|| SandboxError::BootFailed("worker instance exhausted".into()))
+    }
+
+    /// What `<vm_id>/state.json` records, 0 before the first boot. Read
+    /// before `slots` is taken, by descriptor from the proven state folder:
+    /// a `<vm_id>` link is refused, and a FIFO never blocks (review H1).
+    fn stored_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
+        let base = state_dir::ensure(&self.state_root, &self.base)?;
+        if matches!(at::kind(&base, vm_id.as_ref()), Ok(at::Kind::Missing)) {
+            return Ok(0);
+        }
+        let dir = state_dir::vm_folder(&base, &self.base, vm_id)?;
+        read_instance(&dir).map_err(|e| {
+            tracing::warn!(path = %self.base.join(vm_id).join(STATE_FILE).display(), "{e}");
+            SandboxError::BootFailed(format!(
+                "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+            ))
+        })
     }
 
     /// Taken only while `slots` is held, so the two locks cannot deadlock.
@@ -2237,7 +2274,7 @@ fn ensure_upper_at(dir: &File, vm_dir: &Path) -> io::Result<PathBuf> {
     )?
     .into();
     let moved = crate::cli::upper::write_golden_into(out)
-        .and_then(|()| at::rename_new(dir, tmp.as_ref(), dir, upper));
+        .and_then(|()| at::move_new(dir, tmp.as_ref(), dir, UPPER_NAME));
     if let Err(e) = moved {
         let _ = at::remove(dir, tmp.as_ref());
         // Another start of this VM made it first: a regular file is its disk.
@@ -2685,11 +2722,16 @@ fn stored_instance(dir: &Path) -> Result<u64, SandboxError> {
 /// As `stored_instance`, from the proven state folder `base` (review H1): no
 /// link at any level, no FIFO, a regular file of at most 4 KiB.
 fn stored_instance_at(base: &File, id: &str) -> io::Result<u64> {
-    let dir = match at::folder(base, id.as_ref()) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        dir => dir?,
-    };
-    let file = match at::regular_file(&dir, STATE_FILE.as_ref()) {
+    match at::folder(base, id.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        dir => read_instance(&dir?),
+    }
+}
+
+/// The instance `state.json` in the VM folder `dir` records, 0 when there
+/// is none: a regular file (never a link or a FIFO) of at most 4 KiB.
+fn read_instance(dir: &File) -> io::Result<u64> {
+    let file = match at::regular_file(dir, STATE_FILE.as_ref()) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         file => file?,
     };
@@ -3512,7 +3554,9 @@ mod tests {
     /// Review H1: no link inside `<vm_id>` is followed either: a `root`
     /// link (whose target has `upper.ext4` and `bin`, the old pre-build
     /// cases) and an `upper.ext4` link in a real `root` go themselves, and
-    /// their targets keep every file and byte.
+    /// their targets keep every file and byte. It passes on the code before
+    /// this change too (H1 already opened `root` with O_NOFOLLOW): it pins
+    /// that behaviour.
     #[test]
     fn a_destroy_follows_no_link_inside_the_vm_folder() {
         for prune in [false, true] {
@@ -3546,6 +3590,38 @@ mod tests {
                 assert_eq!(at::tests::listing(&outside), before, "{key} prune {prune}");
             }
         }
+    }
+
+    /// Review: a FIFO named `state.json` does not block a start, which
+    /// reads it before `slots` by descriptor with O_NONBLOCK, and refuses
+    /// it; `slots` stays free.
+    #[test]
+    fn a_fifo_state_file_does_not_block_a_start() {
+        let t = state_dir::private_tempdir();
+        let vms = Arc::new(vms(t.path(), Some("t"), vec![]));
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        nix::unistd::mkfifo(&dir.join(STATE_FILE), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        let run = vms.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(
+                run.launch("k", sh("exit 0"), Vec::new(), None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        let refused = wait
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the start blocked on a FIFO");
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.ends_with(
+                "`~/.iii/sandbox/workers/<vm_id>/state.json` cannot be read (not a regular file)"
+            ),
+            "{refused}"
+        );
+        assert!(vms.slots().is_empty());
     }
 
     /// Review H1: a FIFO named `state.json` does not block a destroy, which
@@ -4747,6 +4823,20 @@ mod tests {
         assert_eq!(e.to_string(), "upper.ext4 is not a regular file");
         assert!(std::fs::symlink_metadata(&upper).unwrap().is_symlink());
         assert_eq!(at::tests::listing(&outside), before);
+
+        // A filesystem without the no-replace flag still gets its data disk.
+        std::fs::remove_file(&upper).unwrap();
+        at::tests::NO_FLAG.with(|f| f.set(Some(libc::EINVAL)));
+        let made = adopt(&vm_dir);
+        at::tests::NO_FLAG.with(|f| f.set(None));
+        assert_eq!(made.unwrap().0, upper);
+        assert!(std::fs::symlink_metadata(&upper).unwrap().is_file());
+        let mut names: Vec<_> = std::fs::read_dir(&vm_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [BUILD_MODE_SEAL, crate::cli::upper::UPPER_NAME]);
     }
 
     /// A 0.26 overlay VM dir: its disk in the trampoline `root/`.

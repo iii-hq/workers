@@ -87,22 +87,73 @@ pub(super) fn clear(dir: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// How many names `move_to_unused` tries before it gives EEXIST.
+const MOVE_TRIES: u32 = 64;
+
 /// Moves `from` in `from_dir` to `name`, or `name.<n>` for the first `n`
-/// free, in `dir`, and returns the name used. A name taken between the
-/// check and the move is never replaced: the next one is tried.
+/// free, in `dir`, and returns the name used (see [`move_new`]). A name
+/// taken between the check and the move is never replaced: the next one is
+/// tried, at most `MOVE_TRIES` times.
 pub(super) fn move_to_unused(
     from_dir: &File,
     from: &OsStr,
     dir: &File,
     name: &str,
 ) -> io::Result<String> {
-    loop {
-        let to = unused_name(dir, name)?;
-        match rename_new(from_dir, from, dir, OsStr::new(&to)) {
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => continue,
+    move_to_unused_with(from_dir, from, dir, name, |_| {})
+}
+
+/// [`move_to_unused`]; `before` runs before each move, so a test can take
+/// the name.
+fn move_to_unused_with(
+    from_dir: &File,
+    from: &OsStr,
+    dir: &File,
+    name: &str,
+    mut before: impl FnMut(&str),
+) -> io::Result<String> {
+    let mut next = 0;
+    for _ in 0..MOVE_TRIES {
+        let (to, n) = unused_name_from(dir, name, next)?;
+        before(&to);
+        match move_new(from_dir, from, dir, &to) {
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => next = n + 1,
             done => return done.map(|()| to),
         }
     }
+    Err(io::Error::from_raw_os_error(libc::EEXIST))
+}
+
+/// Moves `from` to `to`, never over an entry: [`rename_new`], or where the
+/// filesystem refuses its flag (see [`no_flag`]), a folder takes the place
+/// of a new empty folder `to` (a rename replaces only an empty folder), and
+/// a file gets the second name `to` (`linkat`), then loses the first. A
+/// crash between the two steps leaves both names, never no name.
+pub(super) fn move_new(from_dir: &File, from: &OsStr, dir: &File, to: &str) -> io::Result<()> {
+    match rename_new(from_dir, from, dir, OsStr::new(to)) {
+        Err(e) if no_flag(&e) => {}
+        done => return done,
+    }
+    if matches!(kind(from_dir, from)?, Kind::Folder) {
+        nix::sys::stat::mkdirat(dir, to, Mode::S_IRWXU)?;
+        nix::fcntl::renameat(from_dir, from, dir, to).map_err(|e| {
+            // Only a folder this call made, and only while empty.
+            let _ = unlinkat(dir, to, UnlinkatFlags::RemoveDir);
+            e.into()
+        })
+    } else {
+        nix::unistd::linkat(from_dir, from, dir, to, AtFlags::empty())?;
+        Ok(unlinkat(from_dir, from, UnlinkatFlags::NoRemoveDir)?)
+    }
+}
+
+/// The filesystem has no rename that never replaces: NFS and ecryptfs give
+/// EINVAL for any flag, a kernel before 3.15 ENOSYS, a macOS volume ENOTSUP.
+fn no_flag(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported
+        || e.raw_os_error().is_some_and(|n| {
+            [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&n)
+        })
 }
 
 /// `renameat` that fails with EEXIST when `to` exists.
@@ -112,38 +163,53 @@ pub(super) fn rename_new(
     to_dir: &File,
     to: &OsStr,
 ) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let (from, to) = (
-        std::ffi::CString::new(from.as_bytes())?,
-        std::ffi::CString::new(to.as_bytes())?,
-    );
-    // SAFETY: live descriptors and NUL-terminated names that outlive the call.
-    #[cfg(target_os = "linux")]
-    let done = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            from_dir.as_raw_fd(),
-            from.as_ptr(),
-            to_dir.as_raw_fd(),
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    } == 0;
-    // SAFETY: as above.
-    #[cfg(target_os = "macos")]
-    let done = unsafe {
-        libc::renameatx_np(
-            from_dir.as_raw_fd(),
-            from.as_ptr(),
-            to_dir.as_raw_fd(),
-            to.as_ptr(),
-            libc::RENAME_EXCL,
-        )
-    } == 0;
-    if done {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    #[cfg(test)]
+    if let Some(n) = tests::NO_FLAG.with(std::cell::Cell::get) {
+        return Err(io::Error::from_raw_os_error(n));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        let (from, to) = (
+            std::ffi::CString::new(from.as_bytes())?,
+            std::ffi::CString::new(to.as_bytes())?,
+        );
+        // SAFETY: live descriptors and NUL-terminated names that outlive the call.
+        #[cfg(target_os = "linux")]
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                from_dir.as_raw_fd(),
+                from.as_ptr(),
+                to_dir.as_raw_fd(),
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } == 0;
+        // SAFETY: as above.
+        #[cfg(target_os = "macos")]
+        let done = unsafe {
+            libc::renameatx_np(
+                from_dir.as_raw_fd(),
+                from.as_ptr(),
+                to_dir.as_raw_fd(),
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        } == 0;
+        if done {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (from_dir, from, to_dir, to);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no rename that never replaces",
+        ))
     }
 }
 
@@ -158,19 +224,19 @@ pub(super) fn regular_file(dir: &File, name: &OsStr) -> io::Result<File> {
     Ok(file)
 }
 
-/// `name`, or `name.<n>` for the first `n` not taken in `dir`.
-pub(super) fn unused_name(dir: &File, name: &str) -> io::Result<String> {
-    let free = |n: &str| kind(dir, OsStr::new(n)).map(|k| matches!(k, Kind::Missing));
-    if free(name)? {
-        return Ok(name.into());
-    }
-    for n in 1.. {
-        let candidate = format!("{name}.{n}");
-        if free(&candidate)? {
-            return Ok(candidate);
+/// `name`, or `name.<n>` for the first `n` from `start` on (0 is `name`
+/// itself) not taken in `dir`, with the `n` it took.
+fn unused_name_from(dir: &File, name: &str, start: u32) -> io::Result<(String, u32)> {
+    for n in start.. {
+        let candidate = match n {
+            0 => name.to_string(),
+            n => format!("{name}.{n}"),
+        };
+        if matches!(kind(dir, OsStr::new(&candidate))?, Kind::Missing) {
+            return Ok((candidate, n));
         }
     }
-    unreachable!("an unused name")
+    Err(io::Error::from_raw_os_error(libc::EEXIST))
 }
 
 #[cfg(test)]

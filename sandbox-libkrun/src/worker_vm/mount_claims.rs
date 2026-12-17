@@ -488,6 +488,7 @@ impl WorkerVms {
         let vm = vm_id(state_key);
         // The key is reserved first, with `slots` held only for that: the
         // audits below walk whole trees.
+        let stored = self.stored_instance(&vm)?;
         let (start, floor, mut placeholder) = {
             let mut slots = self.slots();
             if self.shutting_down.load(Ordering::Acquire) {
@@ -495,7 +496,7 @@ impl WorkerVms {
             }
             refuse_busy(&vm, slots.get(&vm))?;
             let start = self.starts.fetch_add(1, Ordering::SeqCst);
-            let floor = self.next_instance(&vm)?;
+            let floor = self.next_instance(&vm, stored, slots.get(&vm))?;
             let prev = slots.insert(vm.clone(), Slot::Preparing(floor, start, false));
             (
                 start,
