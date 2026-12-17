@@ -237,21 +237,21 @@ static INSTALL_CLEANUP: LazyLock<String> = LazyLock::new(|| workspace_cleanup(BU
 // Shared helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// libkrunfw for a VM start: provisioned, or why not. Round 4: when the
-/// provision fails and no copy is found, the user sees the reason (a refused
-/// `~/.iii/lib` names why, with no path), not only the hint.
+/// libkrunfw for a VM start: provisioned, or why not. Round 4: when no copy
+/// is found, the user sees the reason (a failed provision first, else why
+/// the lookup found none; neither names a path), not only the hint.
 async fn require_libkrunfw() -> Result<(), String> {
     let provisioned = super::firmware::provision::ensure_libkrunfw().await;
-    if super::worker_manager::libkrun::libkrun_available() {
+    let Err(why) = super::firmware::resolve::libkrunfw_choice() else {
         if let Err(e) = provisioned {
             tracing::warn!(error = %e, "failed to ensure libkrunfw");
         }
         return Ok(());
-    }
+    };
     let hint = "Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/";
     Err(match provisioned {
         Err(e) => format!("No runtime available: {e:#}\n  {hint}"),
-        Ok(_) => format!("No runtime available.\n  {hint}"),
+        Ok(_) => format!("No runtime available: {why}\n  {hint}"),
     })
 }
 

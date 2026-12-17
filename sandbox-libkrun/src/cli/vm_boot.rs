@@ -287,15 +287,15 @@ pub fn resolve_krunfw_file_path() -> Option<std::path::PathBuf> {
     crate::cli::firmware::resolve::resolve_libkrunfw_file()
 }
 
-/// Round 4: the libkrunfw that `__vm-boot` loads, by its full path only.
-/// Without one, the boot fails here: no load by name through the dynamic
-/// linker's search path, which could find another copy.
-pub(crate) fn krunfw_file() -> Result<std::path::PathBuf, String> {
-    resolve_krunfw_file_path().ok_or_else(|| {
-        "libkrunfw is not available: no copy in `~/.iii/lib` that only this user can \
-         write, and none in III_LIBKRUNFW_PATH or a system library folder"
-            .to_string()
-    })
+/// Round 4: the kernel `__vm-boot` boots: libkrunfw by the full path of a
+/// checked copy (`libkrunfw_choice`), and `/init.krun`. Without a copy, the
+/// boot fails here with the reason (no path): never a load by name through
+/// the dynamic linker's search path, which could find another copy.
+pub(crate) fn kernel() -> Result<msb_krun::KernelBuilder, String> {
+    let krunfw = crate::cli::firmware::resolve::libkrunfw_choice()?;
+    Ok(msb_krun::KernelBuilder::new()
+        .krunfw_path(krunfw)
+        .init_path("/init.krun"))
 }
 
 /// Pre-flight check for KVM availability on Linux.
@@ -1138,7 +1138,7 @@ fn boot_vm(
         ));
     }
 
-    let krunfw = krunfw_file()?;
+    let kernel = kernel()?;
     let passthrough_fs = root_share(args)?;
 
     let worker_cmd = build_worker_cmd(&args.exec, &args.arg);
@@ -1157,7 +1157,7 @@ fn boot_vm(
                 // default overlay worker with net already uses; no effect on other arches.
                 .split_irqchip(true)
         })
-        .kernel(|k| k.krunfw_path(&krunfw).init_path("/init.krun"))
+        .kernel(|_| kernel)
         .fs(move |fs| fs.tag("/dev/root").custom(Box::new(passthrough_fs)));
 
     let mount_plan =
@@ -1643,11 +1643,12 @@ fn shut_down_vm(trigger: impl FnOnce(), why: &str) {
 mod tests {
     use super::*;
 
-    /// Round 4: libkrunfw only by the full path of a copy that only this
-    /// user can write; with none, an error that names no path, never a load
-    /// by name.
+    /// Round 4: the kernel loads libkrunfw only by the full path of a
+    /// checked copy. With none, the boot fails with the reason, which names
+    /// no path; never a kernel without a path (a load by name). A relative
+    /// III_LIBKRUNFW_PATH is refused.
     #[test]
-    fn krunfw_loads_only_a_checked_copy_by_its_full_path() {
+    fn the_kernel_loads_only_a_checked_copy_by_its_full_path() {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::cli::test_support::TempHome::new();
         let prior = std::env::var_os("III_LIBKRUNFW_PATH");
@@ -1655,27 +1656,51 @@ mod tests {
         unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") };
         let lib = dirs::home_dir().unwrap().join(".iii/lib");
         crate::cli::rootfs_cache::private_folder(&lib, "lib").unwrap();
-        let file = lib.join(crate::cli::firmware::constants::libkrunfw_filename());
+        let name = crate::cli::firmware::constants::libkrunfw_filename();
+        let file = lib.join(&name);
         std::fs::write(&file, b"fixture").unwrap();
         let chmod = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        let shown = |k: Result<msb_krun::KernelBuilder, String>| k.map(|k| format!("{k:?}"));
         chmod(0o755).unwrap();
-        let strict = krunfw_file();
+        let strict = shown(kernel());
         chmod(0o775).unwrap();
-        let lax = krunfw_file();
-        if let Some(v) = prior {
+        let lax = shown(kernel());
+        chmod(0o755).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("III_LIBKRUNFW_PATH", &name) };
+        let relative = shown(kernel());
+        match prior {
             // SAFETY: as above.
-            unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) };
+            Some(v) => unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) },
+            None => unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") },
         }
-        assert_eq!(strict, Ok(file.clone()));
+        let strict = strict.unwrap();
+        assert!(
+            strict.contains(&format!("krunfw_path: Some({file:?})"))
+                && strict.contains("init_path: Some(\"/init.krun\")"),
+            "{strict}"
+        );
         match lax {
             // A system copy: by its full path too.
-            Ok(other) => assert!(other != file && other.is_absolute(), "{other:?}"),
+            Ok(other) => assert!(
+                !other.contains("krunfw_path: None") && !other.contains(lib.to_str().unwrap()),
+                "{other}"
+            ),
             Err(text) => assert_eq!(
                 text,
-                "libkrunfw is not available: no copy in `~/.iii/lib` that only this user can \
-                 write, and none in III_LIBKRUNFW_PATH or a system library folder"
+                format!(
+                    "libkrunfw is not available: the firmware folder `~/.iii/lib` holds \
+                     `{name}`, which another user owns or the group or others can write; \
+                     remove it; no other copy is in III_LIBKRUNFW_PATH or a system library \
+                     folder"
+                )
             ),
         }
+        assert_eq!(
+            relative.unwrap_err(),
+            "III_LIBKRUNFW_PATH is not an absolute path; set it to the full path of libkrunfw \
+             or of its folder"
+        );
     }
 
     #[test]

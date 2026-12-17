@@ -147,12 +147,17 @@ fn entry_strict(uid: u32, mode: u32, link: bool) -> bool {
     crate::cli::rootfs_cache::strict(uid, if link { 0 } else { mode })
 }
 
-/// Resolve the libkrunfw file to load.
-///
-/// Checks (in order): env var override, `~/.iii/lib/` (only when
-/// [`lib_dir_fault`] finds none), system paths.
-/// Returns `None` if the library is not found in any location.
+/// Resolve the libkrunfw file to load: [`libkrunfw_choice`], or `None`.
 pub fn resolve_libkrunfw_file() -> Option<PathBuf> {
+    libkrunfw_choice().ok()
+}
+
+/// The libkrunfw file to load, by its full path, or why there is none (a
+/// text that names no path). Checks (in order): the `III_LIBKRUNFW_PATH`
+/// override, which must be absolute; `~/.iii/lib/`, only when
+/// [`lib_dir_fault`] finds none (its reason goes to the log and the text);
+/// the system paths.
+pub(crate) fn libkrunfw_choice() -> Result<PathBuf, String> {
     let filename = libkrunfw_filename();
 
     // Build list of paths to check
@@ -177,6 +182,10 @@ pub fn resolve_libkrunfw_file() -> Option<PathBuf> {
     )
 }
 
+/// No libkrunfw, and no reason against `~/.iii/lib`.
+pub(crate) const NO_LIBKRUNFW: &str = "libkrunfw is not available: no copy in `~/.iii/lib` that \
+     only this user can write, and none in III_LIBKRUNFW_PATH or a system library folder";
+
 /// The on-disk iii-init named by `III_INIT_PATH`, if it is a file. Release
 /// builds embed iii-init instead.
 pub fn resolve_init_binary() -> Option<PathBuf> {
@@ -191,25 +200,44 @@ fn resolve_file_with_paths(
     lib_dir: Option<&Path>,
     system_paths: &[&Path],
     filename: &str,
-) -> Option<PathBuf> {
-    // 1. III_LIBKRUNFW_PATH env var
+) -> Result<PathBuf, String> {
+    // 1. III_LIBKRUNFW_PATH env var: a bare name would make the loader search.
     if let Some(env_val) = env_path {
         let p = PathBuf::from(env_val);
+        if !p.is_absolute() {
+            return Err(
+                "III_LIBKRUNFW_PATH is not an absolute path; set it to the full \
+                 path of libkrunfw or of its folder"
+                    .into(),
+            );
+        }
         if p.is_file() {
-            return Some(p);
+            return Ok(p);
         }
         if p.is_dir() && p.join(filename).exists() {
-            return Some(p.join(filename));
+            return Ok(p.join(filename));
         }
     }
 
     // 2. ~/.iii/lib/, then 3. system paths
-    lib_dir
-        .filter(|dir| lib_dir_fault(dir).is_none())
+    let fault = lib_dir.and_then(|dir| Some((dir, lib_dir_fault(dir)?)));
+    if let Some((dir, fault)) = &fault {
+        tracing::warn!(path = %dir.display(), "{LIB_DIR} {fault}; not used");
+    }
+    let found = lib_dir
+        .filter(|_| fault.is_none())
         .into_iter()
         .chain(system_paths.iter().copied())
         .map(|dir| dir.join(filename))
-        .find(|file| file.exists())
+        .find(|file| file.exists());
+    match (found, fault) {
+        (Some(file), _) => Ok(file),
+        (None, Some((_, fault))) => Err(format!(
+            "libkrunfw is not available: {LIB_DIR} {fault}; no other copy is in \
+             III_LIBKRUNFW_PATH or a system library folder"
+        )),
+        (None, None) => Err(NO_LIBKRUNFW.into()),
+    }
 }
 
 #[cfg(test)]
@@ -235,7 +263,7 @@ mod tests {
         std::fs::write(&file_path, b"fake").unwrap();
 
         let result =
-            resolve_file_with_paths(Some(file_path.to_str().unwrap()), None, &[], &filename);
+            resolve_file_with_paths(Some(file_path.to_str().unwrap()), None, &[], &filename).ok();
         assert_eq!(result, Some(file_path));
     }
 
@@ -254,7 +282,8 @@ mod tests {
             Some(lib.path()),
             &[],
             &libkrunfw_filename(),
-        );
+        )
+        .ok();
         assert_eq!(result, Some(file_path));
     }
 
@@ -271,7 +300,8 @@ mod tests {
             None,
             &[sys.path()],
             &filename,
-        );
+        )
+        .ok();
         assert_eq!(result, Some(sys.path().join(&filename)));
 
         std::fs::write(env.path().join(&filename), b"fake").unwrap();
@@ -280,7 +310,8 @@ mod tests {
             None,
             &[sys.path()],
             &filename,
-        );
+        )
+        .ok();
         assert_eq!(result, Some(env.path().join(&filename)));
     }
 
@@ -302,7 +333,7 @@ mod tests {
         std::fs::write(&file, b"fake").unwrap();
         chmod(&file, 0o755).unwrap();
         std::os::unix::fs::symlink(&filename, lib.join("libkrunfw.so")).unwrap();
-        let found = || resolve_file_with_paths(None, Some(&lib), &[], &filename);
+        let found = || resolve_file_with_paths(None, Some(&lib), &[], &filename).ok();
         assert_eq!(lib_dir_fault(&lib), None);
         assert_eq!(found(), Some(file.clone()));
         for (path, lax, strict) in [
@@ -431,7 +462,7 @@ mod tests {
 
     #[test]
     fn test_resolve_not_found() {
-        let result = resolve_file_with_paths(None, None, &[], &libkrunfw_filename());
+        let result = resolve_file_with_paths(None, None, &[], &libkrunfw_filename()).ok();
         assert!(result.is_none());
     }
 
