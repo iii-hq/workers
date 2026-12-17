@@ -47,11 +47,16 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
-/// The jail's own refusal of a raw file grant keeps the manager's S305;
-/// every other backend failure is a boot failure.
+/// The jail's own refusal of a raw file grant keeps the manager's S305; a
+/// failed group drop gets the preflight's S300 text; every other backend
+/// failure is a boot failure.
 fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
     use crate::sealed::control::{Error, StartupFailure};
     match e {
+        #[cfg(target_os = "linux")]
+        crate::sealed::supervisor::Error::Control(Error::Startup(StartupFailure::GroupsDrop)) => {
+            boot_error(crate::cli::sealed_jail::groups::launch_failure())
+        }
         crate::sealed::supervisor::Error::Control(Error::Startup(
             StartupFailure::ExactFilesNeedVm,
         )) => SandboxError::BoundaryUnavailable(EXACT_FILES_NEED_VM.into()),
@@ -231,8 +236,8 @@ fn select() -> Result<SealBoundary, SandboxError> {
     })
 }
 
-/// The jail launcher refuses supplementary groups: name them before any
-/// admission, pin or spawn. `host`: the host's backend (`readiness`, as
+/// The jail launcher refuses supplementary groups it cannot drop: name them
+/// before any admission, pin or spawn. `host`: the host's backend (`readiness`, as
 /// `select`), since the run's selection comes after admission.
 #[cfg(target_os = "linux")]
 fn jail_groups(

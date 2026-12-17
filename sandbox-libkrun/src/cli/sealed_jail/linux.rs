@@ -2,7 +2,7 @@ use super::{
     cgroup::Group,
     filtered::{Helpers, Served},
     frame::{self, Work},
-    launcher,
+    groups, launcher,
     owner::{Guard, Owner, Stop},
     tap::Relay,
     unsupported,
@@ -178,6 +178,8 @@ fn run(
         ));
     }
     let image = launcher::trusted()?;
+    // With extra groups: A asks for its gid map first (`groups::Plan`).
+    let gidmap = groups::plan()?;
     let slash = File::open("/")?;
     let scratch = staged(
         &slash,
@@ -235,6 +237,9 @@ fn run(
     let (ctl, child_ctl) = jail_boot::seqpacket_pair().map_err(io::Error::other)?;
     let ctl = UnixStream::from(ctl);
     deadline(&ctl)?;
+    if gidmap.is_some() {
+        groups::Plan::listen(&ctl)?;
+    }
     let (gate, child_gate) = UnixStream::pair()?;
     deadline(&gate)?;
     let (data, child_data) = UnixStream::pair()?;
@@ -319,6 +324,9 @@ fn run(
     let handshake = (|| {
         stop.attach(&running.child)?;
         running.group.verify(running.child.id())?;
+        if let Some(plan) = &gidmap {
+            plan.serve(&ctl, &running.child).map_err(groups::failed)?;
+        }
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
         let helpers = served
             .map(|served| Helpers::start(&ctl, served, &stop, &mut helped))
@@ -343,10 +351,13 @@ fn run(
                 running.group.retire().is_ok()
             });
             end_failed_install(drain, whole);
-            return Err(unsupported(format!(
-                "managed jail installation failed: {e}; {}",
-                detail.trim()
-            )));
+            let failed = format!("managed jail installation failed: {e}; {}", detail.trim());
+            // A failed group drop keeps its type: the manager names the groups.
+            if groups::is_failed(&e) {
+                let _ = writeln!(io::stderr(), "iii jail: {failed}");
+                return Err(groups::typed());
+            }
+            return Err(unsupported(failed));
         }
     };
     // Only trusted code writes this pipe: the launcher and PID 1. PID 1 is
