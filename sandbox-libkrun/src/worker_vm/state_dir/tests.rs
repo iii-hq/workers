@@ -140,16 +140,19 @@ fn an_open_host_folder_refuses_the_state_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_foreign_or_linked_own_folder_is_refused() {
-    let shm = Path::new("/dev/shm");
-    let before = mode(shm);
-    let refused = message(ensure(shm, shm).unwrap_err());
-    assert!(
-        refused.starts_with(
-            "adapter state folder is owned by another user (uid 0); remove it, or make uid "
-        ),
-        "{refused}"
-    );
-    assert_eq!(mode(shm), before);
+    // Under euid 0 the host's /dev/shm would be this user's: not a fixture.
+    if unsafe { libc::geteuid() } != 0 {
+        let shm = Path::new("/dev/shm");
+        let before = mode(shm);
+        let refused = message(ensure(shm, shm).unwrap_err());
+        assert!(
+            refused.starts_with(
+                "adapter state folder is owned by another user (uid 0); remove it, or make uid "
+            ),
+            "{refused}"
+        );
+        assert_eq!(mode(shm), before);
+    }
     let (_t, home) = home();
     let (root, base) = layout(&home);
     private_dirs(&home.join("real")).unwrap();
