@@ -186,7 +186,12 @@ async fn a_signed_out_answer_to_auth_status_is_sign_in() {
     let log = agent.log();
     assert_eq!(logged(&log, "auth/status").unwrap()["params"], json!({}));
     let detail = cache.detail.unwrap();
-    assert!(detail.starts_with("Run `"), "detail: {detail}");
+    let run = if cfg!(unix) {
+        "Sign in from Settings › Harnesses in the ADE, or run `"
+    } else {
+        "Run `"
+    };
+    assert!(detail.starts_with(run), "detail: {detail}");
     assert!(
         detail.ends_with(" --cli login` in a terminal"),
         "detail: {detail}"

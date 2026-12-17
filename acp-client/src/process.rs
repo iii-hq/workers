@@ -264,6 +264,18 @@ fn as_agent(command: &mut CommandWrap) {
     command.wrap(JobObject);
 }
 
+/// The whole environment of the process `spec` starts.
+pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
+    child_env(
+        &parent_env(spec.path),
+        spec.env,
+        spec.engine_url,
+        spec.iii_env,
+        spec.session,
+        spec.also,
+    )
+}
+
 pub struct SpawnSpec<'a> {
     pub command: &'a str,
     pub args: &'a [String],
@@ -317,14 +329,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = child_env(
-        &parent_env(spec.path),
-        spec.env,
-        spec.engine_url,
-        spec.iii_env,
-        spec.session,
-        spec.also,
-    );
+    let env = env_of(spec);
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
