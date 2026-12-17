@@ -593,12 +593,24 @@ fn deep_and_big_grants_reserve_without_caps() {
 fn a_marker_never_keeps_the_state_folder_lock() {
     let (_t, root) = root();
     let vms = manager(&root);
-    let free = || {
+    let free_now = || {
         let proven = crate::worker_vm::state_dir::ensure(&vms.state_root, &vms.base).unwrap();
         crate::worker_vm::state_dir::reopen(&proven)
             .unwrap()
             .try_lock()
             .is_ok()
+    };
+    // A child that another test forks shares each open file until it runs
+    // its program: the lock can stay a moment after the last close here.
+    let free = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !free_now() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
     };
     let lock = vms.lock_build_dirs().unwrap().unwrap();
     let marker = Marker::create(
@@ -609,7 +621,7 @@ fn a_marker_never_keeps_the_state_folder_lock() {
         false,
     )
     .unwrap();
-    assert!(!free());
+    assert!(!free_now());
     drop(lock);
     // `retain` before a failed check: a marker that keeps the lock would
     // wait for it in its own `Drop`, and the test would hang.
