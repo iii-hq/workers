@@ -651,6 +651,7 @@ mod tests {
         assert!(at("fork_holder()") < at("thread::Builder"));
 
         // The same steps in a child (no securebits: they need privilege).
+        let parent_status = std::fs::read_to_string("/proc/self/status");
         let mut p = tty_filter::policy();
         let prog = libc::sock_fprog {
             len: p.len() as u16,
@@ -695,20 +696,121 @@ mod tests {
         }
         assert!(holder > 0, "the child failed");
         let status = std::fs::read_to_string(format!("/proc/{holder}/status"));
+        let owner = std::fs::metadata(format!("/proc/{holder}/fd"))
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m));
         // SAFETY: the holder runs as our uid.
         unsafe { libc::kill(holder, libc::SIGKILL) };
-        let status = status.unwrap();
-        let field = |name: &str| {
+        let field = |status: &str, name: &str| {
             status
                 .lines()
                 .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
-                .unwrap_or_else(|| panic!("no {name}"))
-                .trim()
-                .to_string()
+                .map(|v| v.trim().to_string())
         };
+        let (status, ours) = (status.unwrap(), parent_status.unwrap());
+        let field = |name| field(&status, name).unwrap_or_else(|| panic!("no {name}"));
         assert_eq!(field("Seccomp"), "2");
         assert_eq!(field("NoNewPrivs"), "1");
         assert_eq!(field("CapEff"), "0000000000000000");
         assert_eq!(field("CapPrm"), "0000000000000000");
+        // One filter more than this process: the child's, not one of ours
+        // (`Seccomp_filters` is from Linux 5.9).
+        let ours = ours
+            .lines()
+            .find_map(|l| l.strip_prefix("Seccomp_filters:"))
+            .map(|v| v.trim().parse::<u32>().unwrap());
+        if let Some(ours) = ours {
+            assert_eq!(field("Seccomp_filters"), (ours + 1).to_string());
+        }
+        // Not dumpable: its /proc files are root's, out of our uid's reach
+        // (not /proc/<pid> itself, which shows the owner).
+        // SAFETY: no failure mode.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(owner.unwrap(), 0);
+        }
+    }
+
+    /// The jail maps one uid and one gid ("0 {uid} 1"); a file with any
+    /// other id shows it as 65534, and a chown to that is EINVAL. A mv across
+    /// filesystems of such a file still works there: the copy stays PID 1's
+    /// and drops its set-GID bit. Skipped where this host gives no user
+    /// namespace (as under Ubuntu's AppArmor restriction) or no second
+    /// filesystem and group to make such a file.
+    #[test]
+    fn a_mv_of_a_file_with_an_unmapped_group_works_under_the_jails_ids() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: no failure mode.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let mut groups = [0 as libc::gid_t; 256];
+        // SAFETY: valid buffer of that size.
+        let n = unsafe { libc::getgroups(256, groups.as_mut_ptr()) };
+        let other = groups[..n.max(0) as usize]
+            .iter()
+            .copied()
+            .find(|&g| g != gid);
+        let shm = tempfile::tempdir_in("/dev/shm").ok();
+        let dir = tempfile::tempdir().unwrap();
+        let dev = |p: &Path| std::fs::metadata(p).unwrap().dev();
+        let (Some(other), Some(shm)) = (other, shm) else {
+            eprintln!("[skip] no second group or no /dev/shm");
+            return;
+        };
+        if dev(shm.path()) == dev(dir.path()) {
+            eprintln!("[skip] /dev/shm and the temp dir share a filesystem");
+            return;
+        }
+        let src = shm.path().join("src");
+        std::fs::write(&src, "x").unwrap();
+        std::os::unix::fs::chown(&src, None, Some(other)).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o2755)).unwrap();
+        let dst = dir.path().join("dst");
+        let maps = [
+            (c"/proc/self/setgroups", "deny".to_string()),
+            (c"/proc/self/uid_map", format!("0 {uid} 1")),
+            (c"/proc/self/gid_map", format!("0 {gid} 1")),
+        ];
+        let (from, to) = (
+            src.to_string_lossy().into_owned(),
+            dst.to_string_lossy().into_owned(),
+        );
+        // SAFETY: the child sets up its own user namespace, runs the mv,
+        // then `_exit`s.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: syscalls on this child's own state.
+            let code = unsafe {
+                let mapped = libc::unshare(libc::CLONE_NEWUSER) == 0
+                    && maps.iter().all(|(file, text)| {
+                        let fd = libc::open(file.as_ptr(), libc::O_WRONLY);
+                        fd >= 0
+                            && libc::write(fd, text.as_ptr().cast(), text.len())
+                                == text.len() as isize
+                    });
+                if !mapped {
+                    77
+                } else if crate::fs_handler::ops::mv(from, to, false).is_ok() {
+                    0
+                } else {
+                    1
+                }
+            };
+            unsafe { libc::_exit(code) }
+        }
+        let mut status = 0;
+        // SAFETY: valid out pointer.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status), "{status:#x}");
+        match libc::WEXITSTATUS(status) {
+            77 => {
+                eprintln!("[skip] no user namespace here");
+                return;
+            }
+            0 => {}
+            _ => panic!("the mv failed under the jail's ids"),
+        }
+        let md = std::fs::metadata(&dst).unwrap();
+        assert_eq!((md.gid(), md.mode() & 0o7777), (gid, 0o755));
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "x");
+        assert!(!src.exists());
     }
 }

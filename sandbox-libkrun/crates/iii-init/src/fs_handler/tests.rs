@@ -1927,3 +1927,83 @@ fn mv_reads_through_open_read() {
         "a temp file is left"
     );
 }
+
+/// The line limit counts no line ending: a line of exactly the limit is
+/// matched with an LF or a CRLF ending, and one byte more is skipped.
+#[test]
+fn grep_keeps_a_line_of_exactly_the_limit_with_either_ending() {
+    let dir = tmpdir();
+    let line = |len: usize| format!("needle{}", "a".repeat(len - "needle".len()));
+    let max = ops::GREP_MAX_LINE;
+    let body = [
+        line(max) + "\n",
+        line(max) + "\r\n",
+        line(max + 1) + "\r\n",
+        line(max + 1) + "\n",
+        "needle".to_string(),
+    ]
+    .concat();
+    write_file(dir.path(), "f", &body);
+    let path = dir.path().join("f").to_string_lossy().into_owned();
+    let Ok(FsResult::Grep { matches, .. }) =
+        ops::grep(path, "needle".into(), false, false, vec![], vec![], 0, 0)
+    else {
+        panic!("grep failed");
+    };
+    let got: Vec<_> = matches.iter().map(|m| (m.line, m.content.len())).collect();
+    assert_eq!(got, [(1, max), (2, max), (5, 6)]);
+}
+
+/// A refused chown, EPERM or EINVAL (an id with no mapping, as in the
+/// jail), keeps the copy and drops its set-ID bits; another error fails it.
+#[test]
+fn a_refused_chown_keeps_the_file_without_set_id_bits() {
+    let err = std::io::Error::from_raw_os_error;
+    assert_eq!(ops::mode_after_chown(Ok(()), 0o6755).unwrap(), 0o6755);
+    assert_eq!(
+        ops::mode_after_chown(Err(err(libc::EPERM)), 0o6755).unwrap(),
+        0o755
+    );
+    assert_eq!(
+        ops::mode_after_chown(Err(err(libc::EINVAL)), 0o6755).unwrap(),
+        0o755
+    );
+    assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755).is_err());
+}
+
+/// sed refuses a result larger than its limit, before it is built: an empty
+/// match with a long replacement, a literal one, and an expansion of `$0`.
+/// The file stays as it was.
+#[test]
+fn sed_refuses_a_result_larger_than_its_limit() {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", &"a".repeat(1000));
+    let path = dir.path().join("f");
+    let long = "b".repeat(1 << 20);
+    let dollars = "$0".repeat(40_000);
+    let cases: [(&str, &str, bool, bool); 4] = [
+        ("", &long, true, false),
+        ("a", &long, false, false),
+        ("A", &long, false, true),
+        ("a+", &dollars, true, false),
+    ];
+    for (pattern, replacement, regex, ignore_case) in cases {
+        let Ok(FsResult::Sed { results, .. }) = ops::sed(
+            vec![path.to_string_lossy().into()],
+            None,
+            false,
+            vec![],
+            vec![],
+            pattern.into(),
+            replacement.into(),
+            regex,
+            false,
+            ignore_case,
+        ) else {
+            panic!("sed failed");
+        };
+        assert!(!results[0].success, "{pattern:?}");
+        assert!(results[0].error.as_deref().unwrap().contains("larger than"));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a".repeat(1000));
+}

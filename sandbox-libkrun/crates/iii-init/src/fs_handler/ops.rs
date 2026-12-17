@@ -39,13 +39,15 @@ pub(super) fn entry_from_metadata(name: String, _path: &Path, md: &std::fs::Meta
     }
 }
 
-/// The most sed reads of one file: it holds the file and its output in
-/// memory, and a VM has 512 MiB by default.
+/// The most sed reads of one file, and the most it makes of one: it holds
+/// both in memory, and a VM has 512 MiB by default.
 pub(super) const SED_MAX_BYTES: u64 = 32 << 20;
 
-/// The longest line grep matches: a match goes back whole (when
-/// `max_line_bytes` is 0) in a reply of at most one frame. Longer lines are
-/// skipped, as lines that are not UTF-8 are.
+/// The longest line grep reads, its ending not counted. A longer line could
+/// never go back whole in a reply of one frame, so grep skips it, as it
+/// skips lines that are not UTF-8, and does not hold it in memory. A line at
+/// the limit can still make a reply too large for a frame (with the path,
+/// the JSON and other matches); that grep then fails.
 pub(super) const GREP_MAX_LINE: usize = iii_shell_proto::MAX_FRAME_SIZE;
 
 /// Opens a host-named file to read. `O_NOCTTY`: in the jail, PID 1 leads a
@@ -119,23 +121,40 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     done
 }
 
-/// Gives a new file the owner and mode of the one it replaces. Only root
-/// may give a file away (EPERM): the file then stays PID 1's, and loses its
-/// set-ID bits, which would run as PID 1's uid.
+/// Gives a new file the owner and mode of the one it replaces. A chown that
+/// is refused keeps PID 1 the owner ([`mode_after_chown`]).
 pub(super) fn take_owner_and_mode(
     f: &std::fs::File,
     uid: u32,
     gid: u32,
     mode: u32,
 ) -> std::io::Result<()> {
-    let mut mode = mode & 0o7777;
+    let now = f.metadata()?;
+    let (uid, gid) = (
+        (uid != now.uid()).then_some(uid),
+        (gid != now.gid()).then_some(gid),
+    );
     // Before the mode: chown clears the set-ID bits.
-    match std::os::unix::fs::fchown(f, Some(uid), Some(gid)) {
-        Err(e) if e.raw_os_error() == Some(libc::EPERM) => mode &= !0o6000,
-        Err(e) => return Err(e),
-        Ok(()) => {}
-    }
+    let chown = match (uid, gid) {
+        (None, None) => Ok(()),
+        _ => std::os::unix::fs::fchown(f, uid, gid),
+    };
+    let mode = mode_after_chown(chown, mode & 0o7777)?;
     f.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// The mode a new file gets after its chown. Only root may give a file away
+/// (EPERM), and an id with no mapping here cannot be given (EINVAL: the jail
+/// maps one uid and one gid, and shows any other as 65534). The file then
+/// stays PID 1's, and loses its set-ID bits, which would run as PID 1's ids.
+pub(super) fn mode_after_chown(chown: std::io::Result<()>, mode: u32) -> std::io::Result<u32> {
+    match chown {
+        Ok(()) => Ok(mode),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EINVAL)) => {
+            Ok(mode & !0o6000)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Build a sibling path `<path>.iii-tmp-<uuid>` for atomic write
@@ -287,15 +306,54 @@ pub(super) fn looks_binary(path: &Path) -> bool {
     buf[..n].contains(&0)
 }
 
-/// Expand a regex-mode replacement template. Delegates to
-/// `regex::Captures::expand` which handles `$1`, `$name`, etc.
-fn expand_regex_replacement(caps: &regex::Captures, template: &str) -> String {
+/// `line` with each match of `re` replaced (only the first with
+/// `first_only`), and the count. With `expand`, `$N` and `$name` in
+/// `replacement` name groups; else it is literal. `None` when the result
+/// would pass `budget` bytes: each expansion is bounded before it is made.
+fn replace_line(
+    re: &regex::Regex,
+    line: &str,
+    replacement: &str,
+    expand: bool,
+    first_only: bool,
+    budget: usize,
+) -> Option<(String, u64)> {
+    let dollars = if expand {
+        replacement.matches('$').count()
+    } else {
+        0
+    };
     let mut out = String::new();
-    caps.expand(template, &mut out);
-    out
+    let (mut last, mut n) = (0, 0u64);
+    for caps in re.captures_iter(line) {
+        let whole = caps.get(0).expect("group 0 is the match");
+        out.push_str(&line[last..whole.start()]);
+        // Each `$` adds at most the widest group.
+        let widest = caps.iter().flatten().map(|g| g.len()).max().unwrap_or(0);
+        let most = out
+            .len()
+            .saturating_add(replacement.len())
+            .saturating_add(dollars.saturating_mul(widest));
+        if most > budget {
+            return None;
+        }
+        if expand {
+            caps.expand(replacement, &mut out);
+        } else {
+            out.push_str(replacement);
+        }
+        last = whole.end();
+        n += 1;
+        if first_only {
+            break;
+        }
+    }
+    out.push_str(&line[last..]);
+    (out.len() <= budget).then_some((out, n))
 }
 
-/// Literal per-line replace. Returns `(new_line, replacement_count)`.
+/// Literal per-line replace. Returns `(new_line, replacement_count)`, or
+/// `None` when the result would pass `budget` bytes.
 ///
 /// When `case_insensitive` is true we delegate to the regex engine with
 /// `(?i)` and an escaped pattern. Hand-rolling case-fold over UTF-8 is
@@ -310,43 +368,30 @@ fn literal_replace_line(
     case_insensitive: bool,
     replacement: &str,
     first_only: bool,
-) -> (String, u64) {
+    budget: usize,
+) -> Option<(String, u64)> {
+    let unchanged = || (line.len() <= budget).then(|| (line.to_string(), 0));
     if line.is_empty() || needle.is_empty() {
-        return (line.to_string(), 0);
+        return unchanged();
     }
     if case_insensitive {
         // `(?i)` + literal-escaped needle gives correct Unicode case
-        // folding without re-implementing it. A closure replacer's
-        // output is never expanded, so `$` in `replacement` stays literal.
+        // folding without re-implementing it. The replacement is not
+        // expanded, so `$` in it stays literal.
         let escaped_needle = regex::escape(needle);
         let pattern = format!("(?i){escaped_needle}");
-        let re = match regex::Regex::new(&pattern) {
-            Ok(r) => r,
+        return match regex::Regex::new(&pattern) {
+            Ok(re) => replace_line(&re, line, replacement, false, first_only, budget),
             // An invalid pattern shouldn't be reachable (escape() always
             // produces a valid regex); fall back to no-op so we never
             // panic on otherwise-good input.
-            Err(_) => return (line.to_string(), 0),
+            Err(_) => unchanged(),
         };
-        let mut count = 0u64;
-        let out = if first_only {
-            re.replacen(line, 1, |_caps: &regex::Captures| {
-                count += 1;
-                replacement
-            })
-            .into_owned()
-        } else {
-            re.replace_all(line, |_caps: &regex::Captures| {
-                count += 1;
-                replacement
-            })
-            .into_owned()
-        };
-        return (out, count);
     }
 
     // Case-sensitive byte search. Same-byte-length needle and haystack
     // (both `line`), so the byte walk is sound.
-    let mut out = String::with_capacity(line.len());
+    let mut out = String::with_capacity(line.len().min(budget));
     let mut n = 0u64;
     let mut i = 0usize;
     let bytes = line.as_bytes();
@@ -355,12 +400,15 @@ fn literal_replace_line(
         if i + needle_bytes.len() <= bytes.len()
             && &bytes[i..i + needle_bytes.len()] == needle_bytes
         {
+            if out.len() + replacement.len() > budget {
+                return None;
+            }
             out.push_str(replacement);
             i += needle_bytes.len();
             n += 1;
             if first_only {
                 out.push_str(&line[i..]);
-                return (out, n);
+                break;
             }
         } else {
             // Advance by one char boundary.
@@ -373,7 +421,7 @@ fn literal_replace_line(
             i = next;
         }
     }
-    (out, n)
+    (out.len() <= budget).then_some((out, n))
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -681,23 +729,26 @@ pub fn grep(
             .map_err(|e| FsError::from_io(&file_path.to_string_lossy(), e))?;
         let mut reader = std::io::BufReader::new(f);
         for idx in 0u64.. {
-            // A line without its `\n` or `\r\n`, as `BufRead::lines` gives it.
-            // A read error ends the file.
+            // A line without its `\n` or `\r\n`, as `BufRead::lines` gives it;
+            // the limit counts neither. A read error ends the file.
             let mut buf = Vec::new();
             match (&mut reader)
-                .take(GREP_MAX_LINE as u64 + 1)
+                .take(GREP_MAX_LINE as u64 + 2)
                 .read_until(b'\n', &mut buf)
             {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            if buf.last() == Some(&b'\n') {
+            let ended = buf.last() == Some(&b'\n');
+            if ended {
                 buf.pop();
                 if buf.last() == Some(&b'\r') {
                     buf.pop();
                 }
-            } else if buf.len() > GREP_MAX_LINE {
-                if reader.skip_until(b'\n').is_err() {
+            }
+            if buf.len() > GREP_MAX_LINE {
+                // The read stopped inside the line: skip its rest.
+                if !ended && reader.skip_until(b'\n').is_err() {
                     break;
                 }
                 continue;
@@ -907,7 +958,8 @@ fn collect_files_to_sed(
 ///   pattern can never match the terminator, the CR of a CRLF included.
 /// - Per-file failures are isolated; the handler continues to the next
 ///   file and reports `success=false` in that entry's result. A file that
-///   is not regular, or is larger than [`SED_MAX_BYTES`], is such a failure.
+///   is not regular, or whose text or result is larger than
+///   [`SED_MAX_BYTES`], is such a failure.
 /// - Writes are atomic: content goes to a temp sibling and is renamed
 ///   over the original only on success. A file without a match is not
 ///   rewritten.
@@ -1008,8 +1060,13 @@ pub fn sed(
 
     for file in files {
         let p = Path::new(&file);
-        let original = match open_regular(p, 0).and_then(|f| read_text(f, SED_MAX_BYTES)) {
-            Ok(s) => s,
+        // The owner and mode of the file read, not of the path later.
+        let read = open_regular(p, 0).and_then(|f| {
+            let md = f.metadata()?;
+            Ok((read_text(f, SED_MAX_BYTES)?, md))
+        });
+        let (original, original_md) = match read {
+            Ok(read) => read,
             Err(e) => {
                 results.push(FsSedFileResult {
                     path: file.clone(),
@@ -1023,6 +1080,7 @@ pub fn sed(
 
         let mut replacements: u64 = 0;
         let mut output = String::with_capacity(original.len());
+        let mut too_large = false;
 
         for full_line in original.split_inclusive('\n') {
             // Match the line without its terminator, as grep's `lines()` does.
@@ -1030,31 +1088,36 @@ pub fn sed(
                 .strip_suffix("\r\n")
                 .or_else(|| full_line.strip_suffix('\n'))
                 .unwrap_or(full_line);
-            let (new_line, n) = match &matcher {
-                Some(re) => {
-                    let mut count_here = 0u64;
-                    let produced = if first_only {
-                        re.replacen(line, 1, |caps: &regex::Captures| {
-                            count_here += 1;
-                            expand_regex_replacement(caps, &replacement)
-                        })
-                        .into_owned()
-                    } else {
-                        re.replace_all(line, |caps: &regex::Captures| {
-                            count_here += 1;
-                            expand_regex_replacement(caps, &replacement)
-                        })
-                        .into_owned()
-                    };
-                    (produced, count_here)
-                }
-                None => literal_replace_line(line, &pattern, case_fold, &replacement, first_only),
+            let budget = (SED_MAX_BYTES as usize).saturating_sub(output.len());
+            let replaced = match &matcher {
+                Some(re) => replace_line(re, line, &replacement, true, first_only, budget),
+                None => literal_replace_line(
+                    line,
+                    &pattern,
+                    case_fold,
+                    &replacement,
+                    first_only,
+                    budget,
+                ),
+            };
+            let Some((new_line, n)) = replaced else {
+                too_large = true;
+                break;
             };
             replacements += n;
             output.push_str(&new_line);
             output.push_str(&full_line[line.len()..]);
         }
 
+        if too_large || output.len() as u64 > SED_MAX_BYTES {
+            results.push(FsSedFileResult {
+                path: file,
+                replacements: 0,
+                success: false,
+                error: Some(format!("the result is larger than {SED_MAX_BYTES} bytes")),
+            });
+            continue;
+        }
         if replacements == 0 {
             results.push(FsSedFileResult {
                 path: file,
@@ -1069,7 +1132,6 @@ pub fn sed(
         // per-file failure and leave the original intact.
         let tmp = temp_sibling(p);
         let write_result: Result<(), std::io::Error> = (|| {
-            let original_md = std::fs::metadata(p)?;
             // Private until complete, like an upload's temp file.
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
