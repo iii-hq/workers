@@ -37,9 +37,10 @@ pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
 /// may be (or is missing). It must be a folder of this user with no group or
 /// other write, and so must every entry in it (a link: this user's). The
 /// `__vm-boot` child loads libkrunfw from it by its full path: who can write
-/// an entry chooses code that child runs. Round
-/// 4: `~/.iii` and the folders above it take the 3.6d rule
-/// (`home_folders`), or one who can write there could swap the folder.
+/// an entry chooses code that child runs. Round 4: `~/.iii` and the folders
+/// above it take the 3.6d rule (`home_folders`), or one who can write there
+/// could swap the folder; a link's target takes the entry rule
+/// (`link_fault`); an entry removed during the scan is skipped.
 pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
     use crate::cli::rootfs_cache::strict;
     use std::os::unix::fs::MetadataExt;
@@ -62,18 +63,72 @@ pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
         return Some("cannot be read".into());
     };
     for entry in entries {
-        let Ok((name, m)) = entry.and_then(|e| Ok((e.file_name(), e.metadata()?))) else {
+        let Ok(entry) = entry else {
             return Some("cannot be read".into());
         };
-        if !entry_strict(m.uid(), m.mode(), m.file_type().is_symlink()) {
+        #[cfg(test)]
+        BEFORE_ENTRY.with(|hook| hook.get().map(|f| f(&entry.path())));
+        let m = match entry.metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Some("cannot be read".into()),
+            Ok(m) => m,
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let link = m.file_type().is_symlink();
+        if !entry_strict(m.uid(), m.mode(), link) {
             return Some(format!(
-                "holds `{}`, which another user owns or the group or others can write; \
-                 remove it",
-                name.to_string_lossy()
+                "holds `{name}`, which another user owns or the group or others can write; \
+                 remove it"
+            ));
+        }
+        if let Some(fault) = link.then(|| link_fault(&entry.path())).flatten() {
+            return Some(format!(
+                "holds `{name}`, a link whose target {fault}; remove it"
             ));
         }
     }
     None
+}
+
+// Test hook: runs before each entry of the firmware folder is read.
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_ENTRY: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Round 4: why the target of `link`, an entry of the firmware folder, is
+/// not used, or `None` when it may be (or the link was removed). The target
+/// takes the entry rule, and its folder and every folder above it the 3.6d
+/// rule, or one who can write there could swap it. A link whose target is
+/// missing is refused: who can make that path chooses the target.
+fn link_fault(link: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let target = match link.canonicalize() {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(link).is_err() =>
+        {
+            return None;
+        }
+        Err(_) => return Some("cannot be resolved".into()),
+        Ok(target) => target,
+    };
+    let Ok(m) = std::fs::symlink_metadata(&target) else {
+        return Some("cannot be resolved".into());
+    };
+    if !entry_strict(m.uid(), m.mode(), false) {
+        return Some("another user owns, or the group or others can write".into());
+    }
+    let folder = target.parent()?;
+    crate::worker_vm::host_folders(
+        folder,
+        "the folder of a link target in `~/.iii/lib`",
+        "a folder above it",
+    )
+    .err()
+    .map(|e| format!("is in a folder that cannot be used: {e}"))
 }
 
 /// An entry of the firmware folder: this user's, with no group or other
@@ -267,6 +322,88 @@ mod tests {
         assert!(!entry_strict(me.wrapping_add(1), 0o120777, true));
         assert!(entry_strict(me, 0o120777, true));
         assert!(entry_strict(me, 0o100755, false));
+    }
+
+    /// Round 4: a link's target takes the entry rule, and its folders the
+    /// 3.6d rule; a link to a missing target is refused.
+    #[test]
+    fn a_link_target_takes_the_entry_rule() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let chmod = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let lib = tmp.path().join("lib");
+        let out = tmp.path().join("out");
+        for dir in [&lib, &out] {
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let target = out.join("libkrunfw.so");
+        std::fs::write(&target, b"fake").unwrap();
+        chmod(&target, 0o755).unwrap();
+        std::os::unix::fs::symlink(&target, lib.join("ext.so")).unwrap();
+        assert_eq!(lib_dir_fault(&lib), None);
+        chmod(&target, 0o775).unwrap();
+        assert_eq!(
+            lib_dir_fault(&lib).as_deref(),
+            Some(
+                "holds `ext.so`, a link whose target another user owns, or the group or others \
+                 can write; remove it"
+            )
+        );
+        chmod(&target, 0o755).unwrap();
+        chmod(&out, 0o1777).unwrap();
+        assert_eq!(lib_dir_fault(&lib), None, "sticky");
+        chmod(&out, 0o777).unwrap();
+        assert_eq!(
+            lib_dir_fault(&lib).as_deref(),
+            Some(
+                "holds `ext.so`, a link whose target is in a folder that cannot be used: the \
+                 folder of a link target in `~/.iii/lib` is writable by others without the \
+                 sticky bit; check its contents, then chmod o-w; remove it"
+            )
+        );
+        chmod(&out, 0o700).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(
+            lib_dir_fault(&lib).as_deref(),
+            Some("holds `ext.so`, a link whose target cannot be resolved; remove it")
+        );
+        if unsafe { libc::geteuid() } != 0 {
+            std::fs::remove_file(lib.join("ext.so")).unwrap();
+            std::os::unix::fs::symlink("/etc/passwd", lib.join("root.so")).unwrap();
+            let fault = lib_dir_fault(&lib).unwrap();
+            assert!(
+                fault.contains("a link whose target another user owns"),
+                "{fault}"
+            );
+        }
+    }
+
+    /// Round 4: an entry removed during the scan is skipped, not refused.
+    #[test]
+    fn an_entry_removed_during_the_scan_is_skipped() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::DirBuilder::new().mode(0o700).create(&lib).unwrap();
+        let gone = lib.join(".libkrunfw.so.1");
+        std::fs::write(&gone, b"temp").unwrap();
+        std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(lib_dir_fault(&lib).is_some());
+        BEFORE_ENTRY.set(Some(|p| {
+            if p.ends_with(".libkrunfw.so.1") {
+                let _ = std::fs::remove_file(p);
+            }
+        }));
+        let fault = lib_dir_fault(&lib);
+        BEFORE_ENTRY.set(None);
+        assert_eq!(fault, None);
+        assert!(!gone.exists());
     }
 
     #[test]

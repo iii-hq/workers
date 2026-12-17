@@ -127,7 +127,14 @@ fn host_walk(
 /// folder above it, `$HOME` among them, for the image cache, the sealed
 /// image cache and `~/.iii/lib`. The error text names no path.
 pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
-    host_walk(iii, "`~/.iii`", "a folder above `~/.iii`", true)
+    host_folders(iii, "`~/.iii`", "a folder above `~/.iii`")
+}
+
+/// Round 4: the 3.6d rule for `dir` (which exists) and every folder above
+/// it; `nearest` and `above` name them in the error text, which names no
+/// path.
+pub(crate) fn host_folders(dir: &Path, nearest: &str, above: &str) -> std::io::Result<File> {
+    host_walk(dir, nearest, above, true)
         .map(|(dir, _)| dir)
         .map_err(|e| match e {
             SandboxError::StateFolderRefused(m) => {
