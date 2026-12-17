@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AGENT_OPTIONS_SUFFIXES,
+  type AgentOptionsView,
+  parseAgentOptions,
+} from '@/lib/backend/acp-options'
+import { errText } from '@/lib/errors'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+
+/** `iii::`, so the delivery spans read as internal and stay out of Traces. */
+export const AGENT_OPTIONS_HANDLER = 'iii::console::agent_options'
+
+export type AgentOptionsClient = Pick<
+  IiiClient,
+  'browserId' | 'call' | 'on' | 'observe' | 'addConnectionStateListener'
+>
+
+export interface AgentOptionsHandle {
+  view: AgentOptionsView
+  /** The change still out; rejects when the worker refused it. */
+  pending: Promise<void> | null
+  error: string | null
+  refresh(): void
+  pick(id: string, value: string | boolean): void
+  reset(): void
+}
+
+/** The connection to one chat's options on one harness; a new one when either changes. */
+interface Link {
+  client: AgentOptionsClient
+  sessionId: string
+  harness: string
+  alive: boolean
+  /** The rev of the last view taken; null takes any (just opened, or back from a drop). */
+  floor: number | null
+  /** The worker's last view, shown again when a change is refused. */
+  confirmed: AgentOptionsView | null
+  /** The last change out: the next one waits for it. */
+  tail: Promise<unknown>
+}
+
+function withValue(
+  view: AgentOptionsView,
+  id: string,
+  value: string | boolean,
+): AgentOptionsView {
+  return {
+    ...view,
+    options: view.options.map((option) =>
+      option.id === id ? { ...option, value } : option,
+    ),
+  }
+}
+
+/**
+ * An ACP agent's options in one chat: read when the chat opens, when its
+ * harness changes and when the connection comes back, and kept current
+ * with `on-changed`. Null with no harness, or when the agent lists none.
+ */
+export function useAgentOptions({
+  sessionId,
+  harness,
+  client,
+}: {
+  sessionId: string | null
+  harness: string | null
+  client?: AgentOptionsClient
+}): AgentOptionsHandle | null {
+  const [view, setView] = useState<AgentOptionsView | null>(null)
+  const [pending, setPending] = useState<Promise<void> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const linkRef = useRef<Link | null>(null)
+
+  const take = useCallback((link: Link, raw: unknown) => {
+    const next = parseAgentOptions(raw)
+    if (!next || !link.alive) return
+    if (link.floor !== null && next.rev < link.floor) return
+    link.floor = next.rev
+    link.confirmed = next
+    setView(next)
+  }, [])
+
+  const read = useCallback(
+    (link: Link) => {
+      link.client
+        .call(`${link.harness}${AGENT_OPTIONS_SUFFIXES.get}`, {
+          session_id: link.sessionId,
+        })
+        .then(
+          (raw) => take(link, raw),
+          () => {
+            // Keeps what it shows; the next reconnect reads again.
+          },
+        )
+    },
+    [take],
+  )
+
+  useEffect(() => {
+    setView(null)
+    setPending(null)
+    setError(null)
+    if (!sessionId || !harness) return
+    let link: Link | null = null
+    let alive = true
+    const cleanups: Array<() => void> = []
+    void (async () => {
+      let c: AgentOptionsClient
+      try {
+        c = client ?? (await getIiiClient())
+      } catch {
+        return
+      }
+      if (!alive) return
+      const current: Link = {
+        client: c,
+        sessionId,
+        harness,
+        alive: true,
+        floor: null,
+        confirmed: null,
+        tail: Promise.resolve(),
+      }
+      link = current
+      linkRef.current = current
+      cleanups.push(
+        c.on(AGENT_OPTIONS_HANDLER, (payload: unknown) => {
+          const input = (payload as { input?: { session_id?: unknown } } | null)
+            ?.input
+          // The handler is shared by every chat this tab observes.
+          if (input?.session_id === sessionId) take(current, input)
+        }),
+      )
+      const offObserver = c.observe(
+        {
+          function_id: `${harness}${AGENT_OPTIONS_SUFFIXES.onChanged}`,
+          filters: { 'input.session_id': { $eq: sessionId } },
+          // `on-changed` answers nothing: the view is its input.
+          capture: ['input'],
+        },
+        `${AGENT_OPTIONS_HANDLER}::${c.browserId}`,
+      )
+      cleanups.push(() => {
+        try {
+          offObserver()
+        } catch {
+          // The SDK is already disposed.
+        }
+      })
+      let wasConnected = true
+      cleanups.push(
+        c.addConnectionStateListener((state) => {
+          if (state === 'connected' && !wasConnected) {
+            // The worker may have restarted, its rev with it.
+            current.floor = null
+            read(current)
+          }
+          wasConnected = state === 'connected'
+        }),
+      )
+      read(current)
+    })()
+    return () => {
+      alive = false
+      if (link) link.alive = false
+      if (linkRef.current === link) linkRef.current = null
+      for (const cleanup of cleanups.splice(0)) cleanup()
+    }
+  }, [sessionId, harness, client, take, read])
+
+  const change = useCallback(
+    (functionSuffix: string, payload: Record<string, unknown>) => {
+      const link = linkRef.current
+      if (!link) return
+      setError(null)
+      const run = link.tail
+        .catch(() => {})
+        .then(async () => {
+          take(
+            link,
+            await link.client.call(`${link.harness}${functionSuffix}`, {
+              session_id: link.sessionId,
+              ...payload,
+            }),
+          )
+        })
+      link.tail = run
+      setPending(run)
+      run
+        .catch((err: unknown) => {
+          if (!link.alive) return
+          setError(errText(err))
+          if (link.confirmed) setView(link.confirmed)
+        })
+        .finally(() => {
+          if (link.alive) setPending((out) => (out === run ? null : out))
+        })
+    },
+    [take],
+  )
+
+  const pick = useCallback(
+    (id: string, value: string | boolean) => {
+      if (!linkRef.current) return
+      setView((shown) => shown && withValue(shown, id, value))
+      change(AGENT_OPTIONS_SUFFIXES.set, { id, value })
+    },
+    [change],
+  )
+  const reset = useCallback(
+    () => change(AGENT_OPTIONS_SUFFIXES.reset, {}),
+    [change],
+  )
+  const refresh = useCallback(() => {
+    if (linkRef.current) read(linkRef.current)
+  }, [read])
+
+  return useMemo(
+    () =>
+      harness && view && view.options.length > 0
+        ? { view, pending, error, refresh, pick, reset }
+        : null,
+    [harness, view, pending, error, refresh, pick, reset],
+  )
+}

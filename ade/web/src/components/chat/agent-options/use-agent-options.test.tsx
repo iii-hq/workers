@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  AGENT_OPTIONS_HANDLER,
+  type AgentOptionsClient,
+  type AgentOptionsHandle,
+  useAgentOptions,
+} from './use-agent-options'
+
+const GET = 'acp-codex::harness::options::get'
+const SET = 'acp-codex::harness::options::set'
+const ON_CHANGED = 'acp-codex::harness::options::on-changed'
+
+/** The view on the wire, its mode set to `mode`. */
+function wire(rev: number, mode = 'default', extra: object = {}) {
+  return {
+    rev,
+    options: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        permission: true,
+        value: mode,
+        values: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ],
+    chosen: rev > 0,
+    asks: rev > 0,
+    auto_allow: rev === 0,
+    ...extra,
+  }
+}
+
+type Handler = (payload: unknown) => void
+
+/** A fake page client: records calls and observers, answers by function id. */
+function fakeClient(answers: Record<string, (payload: unknown) => unknown>) {
+  const handlers = new Map<string, Handler[]>()
+  const calls: Array<{ fn: string; payload: unknown }> = []
+  const observers: Array<{ source: unknown; target: string }> = []
+  const connection: Array<(state: string) => void> = []
+  const client: AgentOptionsClient = {
+    browserId: 'tab',
+    call: (async (fn: string, payload?: Record<string, unknown>) => {
+      calls.push({ fn, payload })
+      const answer = answers[fn]
+      if (!answer) throw { code: 'function_not_found', message: fn }
+      return answer(payload)
+    }) as AgentOptionsClient['call'],
+    on: ((id: string, handler: Handler) => {
+      handlers.set(id, [...(handlers.get(id) ?? []), handler])
+      return () =>
+        handlers.set(
+          id,
+          (handlers.get(id) ?? []).filter((h) => h !== handler),
+        )
+    }) as AgentOptionsClient['on'],
+    observe: ((source: unknown, target: string) => {
+      const entry = { source, target }
+      observers.push(entry)
+      return () => observers.splice(observers.indexOf(entry), 1)
+    }) as AgentOptionsClient['observe'],
+    addConnectionStateListener: ((listener: (state: string) => void) => {
+      connection.push(listener)
+      return () => connection.splice(connection.indexOf(listener), 1)
+    }) as AgentOptionsClient['addConnectionStateListener'],
+  }
+  /** What the engine hands the handler for a captured `on-changed` input. */
+  const notice = (input: unknown) => {
+    for (const handler of handlers.get(AGENT_OPTIONS_HANDLER) ?? [])
+      handler({ observer_id: 'o1', status: 'ok', input })
+  }
+  const setConnection = (state: string) => {
+    for (const listener of [...connection]) listener(state)
+  }
+  const called = (fn: string) =>
+    calls.filter((c) => c.fn === fn).map((c) => c.payload)
+  return { client, calls, observers, notice, setConnection, called }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function settle() {
+  await act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
+  })
+}
+
+let root: Root | null = null
+let handle: AgentOptionsHandle | null = null
+
+function Probe(props: Parameters<typeof useAgentOptions>[0]) {
+  handle = useAgentOptions(props)
+  return null
+}
+
+async function mount(
+  client: AgentOptionsClient,
+  props: { sessionId?: string | null; harness?: string | null } = {},
+) {
+  const render = (next: typeof props = {}) =>
+    act(() => {
+      root?.render(
+        <Probe
+          sessionId="s1"
+          harness="acp-codex"
+          client={client}
+          {...props}
+          {...next}
+        />,
+      )
+    })
+  root = createRoot(document.createElement('div'))
+  await render()
+  await settle()
+  return render
+}
+
+const modeOf = () => handle?.view.options[0]?.value
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = null
+  handle = null
+})
+
+describe('useAgentOptions', () => {
+  it('reads_when_the_chat_opens_the_harness_changes_and_the_connection_returns', async () => {
+    let [rev, mode] = [4, 'plan']
+    const fake = fakeClient({
+      [GET]: () => wire(rev, mode),
+      'acp-opencode::harness::options::get': () => wire(1, 'build'),
+    })
+    const render = await mount(fake.client)
+    expect(fake.called(GET)).toEqual([{ session_id: 's1' }])
+    expect(handle?.view).toMatchObject({ rev: 4, chosen: true, asks: true })
+    expect(modeOf()).toBe('plan')
+    expect(fake.observers).toEqual([
+      {
+        source: {
+          function_id: ON_CHANGED,
+          filters: { 'input.session_id': { $eq: 's1' } },
+          capture: ['input'],
+        },
+        target: `${AGENT_OPTIONS_HANDLER}::tab`,
+      },
+    ])
+
+    // Another agent: its own functions, and its view even with a lower rev.
+    await render({ harness: 'acp-opencode' })
+    await settle()
+    expect(fake.calls.at(-1)).toEqual({
+      fn: 'acp-opencode::harness::options::get',
+      payload: { session_id: 's1' },
+    })
+    expect(modeOf()).toBe('build')
+    expect(
+      fake.observers.map(
+        (o) => (o.source as { function_id: string }).function_id,
+      ),
+    ).toEqual(['acp-opencode::harness::options::on-changed'])
+
+    // Back on the first, then the worker restarts: its rev starts again.
+    await render({ harness: 'acp-codex' })
+    await settle()
+    expect(modeOf()).toBe('plan')
+    ;[rev, mode] = [0, 'default']
+    act(() => fake.setConnection('disconnected'))
+    act(() => fake.setConnection('connected'))
+    await settle()
+    expect(fake.called(GET)).toHaveLength(3)
+    expect(handle?.view.rev).toBe(0)
+    expect(modeOf()).toBe('default')
+  })
+
+  it('a_pick_shows_at_once_and_calls_set', async () => {
+    const answer = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answer.promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    expect(modeOf()).toBe('plan')
+    expect(handle?.pending).toBeInstanceOf(Promise)
+    await settle()
+    expect(fake.called(SET)).toEqual([
+      { session_id: 's1', id: 'mode', value: 'plan' },
+    ])
+    const pending = handle?.pending
+    answer.resolve(wire(3, 'plan'))
+    await settle()
+    await expect(pending).resolves.toBeUndefined()
+    expect(handle?.pending).toBeNull()
+    expect(handle?.view.rev).toBe(3)
+    expect(modeOf()).toBe('plan')
+    expect(handle?.error).toBeNull()
+  })
+
+  it('a_refused_pick_goes_back_and_says_why', async () => {
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => {
+        throw { code: 'invocation_failed', message: 'unknown value: yolo' }
+      },
+    })
+    await mount(fake.client)
+    const before = handle?.view
+    act(() => handle?.pick('mode', 'yolo'))
+    expect(modeOf()).toBe('yolo')
+    const pending = handle?.pending
+    await settle()
+    await expect(pending).rejects.toMatchObject({
+      message: 'unknown value: yolo',
+    })
+    expect(handle?.error).toBe('unknown value: yolo')
+    expect(handle?.view).toEqual(before)
+    expect(handle?.pending).toBeNull()
+    // The next pick clears what the last one said.
+    act(() => handle?.pick('mode', 'plan'))
+    expect(handle?.error).toBeNull()
+    await settle()
+  })
+
+  it('picks_go_out_one_after_another', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    expect(modeOf()).toBe('auto')
+    await settle()
+    expect(fake.called(SET)).toHaveLength(1)
+    answers[0].resolve(wire(3, 'plan'))
+    await settle()
+    expect(fake.called(SET)).toEqual([
+      { session_id: 's1', id: 'mode', value: 'plan' },
+      { session_id: 's1', id: 'mode', value: 'auto' },
+    ])
+    // A send waits for the last change out.
+    expect(handle?.pending).not.toBeNull()
+    answers[1].resolve(wire(4, 'auto'))
+    await settle()
+    expect(handle?.pending).toBeNull()
+    expect(handle?.view.rev).toBe(4)
+    expect(modeOf()).toBe('auto')
+  })
+
+  it('an_older_view_is_dropped', async () => {
+    const fake = fakeClient({ [GET]: () => wire(5, 'plan') })
+    await mount(fake.client)
+    act(() => fake.notice({ session_id: 's1', ...wire(4, 'default') }))
+    expect(handle?.view.rev).toBe(5)
+    expect(modeOf()).toBe('plan')
+    act(() => fake.notice({ session_id: 's1', ...wire(6, 'auto') }))
+    expect(handle?.view.rev).toBe(6)
+    expect(modeOf()).toBe('auto')
+  })
+
+  it('a_notice_of_another_chat_is_ignored', async () => {
+    const fake = fakeClient({ [GET]: () => wire(1, 'plan') })
+    await mount(fake.client)
+    act(() => fake.notice({ session_id: 's2', ...wire(9, 'auto') }))
+    expect(handle?.view.rev).toBe(1)
+    expect(modeOf()).toBe('plan')
+  })
+
+  it('answers null when the view lists no option, and with no harness', async () => {
+    const fake = fakeClient({ [GET]: () => ({ ...wire(0), options: [] }) })
+    const render = await mount(fake.client)
+    expect(fake.called(GET)).toHaveLength(1)
+    expect(handle).toBeNull()
+    await render({ harness: null })
+    await settle()
+    expect(handle).toBeNull()
+    expect(fake.called(GET)).toHaveLength(1)
+    expect(fake.observers).toEqual([])
+  })
+})

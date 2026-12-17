@@ -248,6 +248,7 @@ import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
+import { useAgentOptions } from './agent-options/use-agent-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -1090,6 +1091,17 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
+  // The ACP agent's mode and other options in this chat, kept by acp-client.
+  // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentOptions = useAgentOptions({
+    sessionId: conversation.id,
+    harness:
+      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
+        ? harnessId
+        : null,
+  })
+  const agentOptionsRef = useRef(agentOptions)
+  agentOptionsRef.current = agentOptions
 
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
@@ -2544,6 +2556,23 @@ export function ChatView({
     async (payload: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) return
       const conversationId = conversation.id
+      // A message never runs in a mode other than the one just picked.
+      const optionsChange = agentOptionsRef.current?.pending
+      if (optionsChange) {
+        try {
+          await optionsChange
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
+              'error',
+            ),
+          )
+          return
+        }
+      }
       // Only the session's first send carries the prompt selection and the
       // agent; the harness inherits them afterwards and refuses a repeated
       // options.agent (see selectionForSend / agentIdForSend). Gate on a row
