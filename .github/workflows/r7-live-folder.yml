@@ -17,5 +17,5 @@ concurrency:
 jobs:
   qualify:
     if: github.repository == 'iii-hq/workers' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'feat/fx-')
-    # Reviewed provisioner through workers#2318 (one disposable VM per job; its guard accepts same-repository feat/fx-* heads; rev 3 host-folder lanes: tree-ro, tree-rw, big-file, many-files, many-folders and mixed on the x86_64 VM and the aarch64 jail, plus the exact-file lanes, the aarch64 jail-build lane, the rw-setid EPERM check and the drain diagnostics). Never run privileged setup from this PR.
-    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@13be0bfb8b531fea19e52a5cfcd43f17f78809bb
+    # Reviewed provisioner through workers#2319 (one disposable VM per job; its guard accepts same-repository feat/fx-* heads; rev 3 host-folder lanes: tree-ro, tree-rw, big-file, many-files, many-folders and mixed on the x86_64 VM and the aarch64 jail, plus the exact-file lanes, the aarch64 jail-build lane, the rw-setid EPERM check, the drain diagnostics, a cgroup tree the verifier can list, and group-writable mixed grants). Never run privileged setup from this PR.
+    uses: iii-hq/workers/.github/workflows/_r7-platform-qualification.yml@2759e53c993ce9f1a631e04519a9a3ec0a03cd00
