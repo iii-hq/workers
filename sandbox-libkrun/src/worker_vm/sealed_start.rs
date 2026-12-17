@@ -232,17 +232,32 @@ fn select() -> Result<SealBoundary, SandboxError> {
 }
 
 /// The jail launcher refuses supplementary groups: name them before any
-/// admission, pin or spawn. The run's selection comes after admission, so
-/// this reads the host's backend (`readiness`, as `select`).
-fn jail_groups() -> Result<(), SandboxError> {
-    // Lib tests run on any host: only `TEST_GROUPS` refuses there.
-    #[cfg(target_os = "linux")]
-    if (cfg!(test) || matches!(readiness(), Ok(SealBoundary::Jail)))
-        && let Some(why) = crate::cli::sealed_jail::groups::refusal()
+/// admission, pin or spawn. `host`: the host's backend (`readiness`, as
+/// `select`), since the run's selection comes after admission.
+#[cfg(target_os = "linux")]
+fn jail_groups(
+    host: Option<SealBoundary>,
+    refusal: impl FnOnce() -> Option<String>,
+) -> Result<(), SandboxError> {
+    if host == Some(SealBoundary::Jail)
+        && let Some(why) = refusal()
     {
         return Err(boot_error(why));
     }
     Ok(())
+}
+
+/// Lib tests run on any host: there a test sets the host's backend.
+#[cfg(all(test, target_os = "linux"))]
+static TEST_HOST: std::sync::Mutex<Option<SealBoundary>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn host_backend() -> Option<SealBoundary> {
+    #[cfg(test)]
+    if let Some(host) = *TEST_HOST.lock().unwrap() {
+        return Some(host);
+    }
+    readiness().ok()
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
@@ -594,7 +609,8 @@ impl WorkerVms {
         })?;
         // The jail's group rule, before any admission or pin.
         attempting!(BoundarySelection);
-        jail_groups()?;
+        #[cfg(target_os = "linux")]
+        jail_groups(host_backend(), crate::cli::sealed_jail::groups::refusal)?;
         // Rev 3.3: the run's descriptors, then R10 for every folder, before
         // backend selection. The pins go to the proxy unchanged.
         #[cfg(target_os = "linux")]
