@@ -301,7 +301,8 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
             entry,
             "options::on-changed",
             "Called by acp-client, for windows to observe, when a chat's options changed: {session_id, ...view}. Does nothing.".to_string(),
-            no_fields(),
+            // Windows filter on it.
+            json!({"type": "object", "required": ["session_id"], "properties": {"session_id": {"type": "string"}}}),
             handler(manager, &entry.key, |_, _, _| async move { Ok(json!({})) }),
         ),
     ])

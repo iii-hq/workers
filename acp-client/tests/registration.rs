@@ -148,6 +148,8 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
             .get("cwd")
             .is_some()
     );
+    let changed = host.def(OPTIONS_ON_CHANGED).unwrap().request_format;
+    assert_eq!(changed["required"], json!(["session_id"]));
     let description = host.def(DESCRIBE).unwrap().description;
     assert_eq!(description, "The ACP agent Fake as a Chat harness.");
     // Agents list and call `task`: it is not internal.
