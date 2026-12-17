@@ -5113,6 +5113,7 @@ export function ChatView({
                 onMemoryBankChange={(next) =>
                   conversationsCtx?.setMemoryBank(conversation.id, next)
                 }
+                agentOptions={agentOptions}
                 workingDirLocked={false}
                 defaultWorkingDir={defaultWorkingDir}
                 onWorkingDirChange={handleWorkingDirChange}

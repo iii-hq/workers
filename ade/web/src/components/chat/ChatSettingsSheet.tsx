@@ -1,4 +1,10 @@
-import { Brain, Paperclip, ShieldCheck, Sparkles } from '@iii-workers/icons'
+import {
+  Brain,
+  Paperclip,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+} from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
@@ -19,6 +25,9 @@ import type {
   ThinkingLevel,
 } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
+import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
+import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
+import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelPickerPanel } from './ModelPicker'
@@ -36,6 +45,7 @@ type ChatSettingsPage =
   | 'permissions'
   | 'full-permissions'
   | 'memory'
+  | 'agent-options'
   | 'directory'
 
 interface ChatSettingsSheetProps {
@@ -77,6 +87,12 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** An ACP agent's mode and other options for this chat; null hides them. */
+  agentOptions?: AgentOptionsHandle | null
+  /** A turn runs: an option changed now reaches the agent with the next message. */
+  running?: boolean
+  /** Options follow the composer, not the turn: usable while a turn runs. */
+  agentOptionsDisabled?: boolean
 }
 
 interface SettingsSectionProps {
@@ -145,6 +161,9 @@ export function ChatSettingsSheet({
   onAttachFiles,
   attachDisabled,
   controls,
+  agentOptions,
+  running = false,
+  agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const [configurationProvider, setConfigurationProvider] = useState<
@@ -217,7 +236,9 @@ export function ChatSettingsSheet({
               </SettingsSection>
             ) : null}
 
-            {showPermissionMode || (showMemoryBank && onMemoryBankChange) ? (
+            {showPermissionMode ||
+            (showMemoryBank && onMemoryBankChange) ||
+            agentOptions ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
                 {showPermissionMode ? (
                   <SheetMenuRow
@@ -235,6 +256,20 @@ export function ChatSettingsSheet({
                     icon={<Brain className="size-4.5" aria-hidden />}
                     disabled={disabled}
                     onClick={() => navigation.push('memory')}
+                  />
+                ) : null}
+                {agentOptions ? (
+                  <SheetMenuRow
+                    label="Mode"
+                    value={agentOptionsLabel(agentOptions.view)}
+                    icon={
+                      <SlidersHorizontal className="size-4.5" aria-hidden />
+                    }
+                    disabled={agentOptionsDisabled}
+                    onClick={() => {
+                      agentOptions.refresh()
+                      navigation.push('agent-options')
+                    }}
                   />
                 ) : null}
               </SettingsSection>
@@ -375,6 +410,21 @@ export function ChatSettingsSheet({
                 onMemoryBankChange(next)
                 navigation.back()
               }}
+            />
+          </SheetPage>
+        ) : null}
+
+        {navigation.page === 'agent-options' && agentOptions ? (
+          <SheetPage
+            title="Mode"
+            description="How the agent works in this chat."
+            onBack={navigation.back}
+            backLabel="Back to chat settings"
+          >
+            <AgentOptionsPanel
+              options={agentOptions}
+              running={running}
+              disabled={agentOptionsDisabled}
             />
           </SheetPage>
         ) : null}

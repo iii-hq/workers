@@ -34,6 +34,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 const composer = vi.hoisted(() => ({
   props: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+    agentOptions?: AgentOptionsHandle | null
   },
 }))
 vi.mock('./Composer', () => ({
@@ -174,6 +175,11 @@ describe("a send and the agent's options", () => {
           "the agent's option was not changed, so nothing was sent — unknown value",
       }),
     )
+  })
+
+  it('hands the options to the composer', () => {
+    withPending(null)
+    expect(render().agentOptions).toBe(hook.handle)
   })
 
   it('sends in the same tick with nothing pending', () => {
