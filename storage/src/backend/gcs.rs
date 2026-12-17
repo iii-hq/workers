@@ -769,6 +769,18 @@ impl RelayUpload for GcsRelayUpload {
         Ok(())
     }
 
+    /// Every whole 256 KiB but the end, once the session is open: the
+    /// request that commits carries less than 256 KiB.
+    async fn prepare_finish(&mut self) -> Result<(), BackendError> {
+        if self.session.is_some() && self.buffer.len() > 1 {
+            let len = (self.buffer.len() - 1) / (256 * 1024) * (256 * 1024);
+            if len > 0 {
+                self.send(len, false).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn finish(&mut self) -> Result<PutResp, BackendError> {
         let object = if self.session.is_none() {
             let (req, kind) = self.request();

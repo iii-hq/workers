@@ -479,6 +479,14 @@ pub trait RelayUpload: Send {
     /// Append the next bytes, at most [`RELAY_WRITE_MAX`] at a time. A
     /// failure leaves the upload unusable: the caller aborts it.
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError>;
+
+    /// Send everything [`RelayUpload::finish`] can send before the request
+    /// that commits the object (S3/R2: the last part; GCS: all but under
+    /// 256 KiB), so the caller can check the bucket right before the
+    /// commit. Nothing to send by default.
+    async fn prepare_finish(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
     /// Make everything written the object at the key.
     async fn finish(&mut self) -> Result<PutResp, BackendError>;
     /// Give the upload up and remove what the provider staged for it
@@ -651,6 +659,12 @@ pub mod mock {
         pub bytes: Vec<u8>,
         pub finished: bool,
         pub aborted: bool,
+        /// When set, `prepare_finish` signals the first and waits for the
+        /// second: a test changes the bucket in between.
+        pub hold_prepare: Option<(
+            std::sync::Arc<tokio::sync::Notify>,
+            std::sync::Arc<tokio::sync::Notify>,
+        )>,
     }
 
     struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>, u64);
@@ -663,6 +677,15 @@ pub mod mock {
 
         async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
             self.0.lock().unwrap().bytes.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        async fn prepare_finish(&mut self) -> Result<(), BackendError> {
+            let hold = self.0.lock().unwrap().hold_prepare.clone();
+            if let Some((entered, release)) = hold {
+                entered.notify_one();
+                release.notified().await;
+            }
             Ok(())
         }
 

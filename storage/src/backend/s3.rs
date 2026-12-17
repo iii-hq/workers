@@ -1310,6 +1310,15 @@ impl RelayUpload for S3RelayUpload {
         Ok(())
     }
 
+    /// The last part, when the upload is a multipart one: what is left is
+    /// CompleteMultipartUpload.
+    async fn prepare_finish(&mut self) -> Result<(), BackendError> {
+        if self.upload_id.is_some() && !self.buffer.is_empty() {
+            self.send_part().await?;
+        }
+        Ok(())
+    }
+
     async fn finish(&mut self) -> Result<PutResp, BackendError> {
         let if_none_match = self.if_none_match;
         let Some(upload_id) = self.upload_id.clone() else {

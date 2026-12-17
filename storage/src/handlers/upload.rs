@@ -278,26 +278,43 @@ fn not_found(upload_id: &str) -> String {
 
 /// End a session the worker can no longer complete: its bucket is
 /// read-only, gone, or configured differently than when it started.
-async fn check_bucket(state: &AppState, upload_id: &str, entry: &Entry) -> Result<(), String> {
-    let ended = if state.read_only(&entry.bucket).await {
-        Some(StorageError::BucketReadOnly {
-            bucket: entry.bucket.clone(),
-        })
-    } else if state.backend(&entry.bucket).await.is_err() {
-        Some(StorageError::UploadAborted {
-            upload_id: upload_id.to_string(),
-            reason: format!("bucket `{}` was removed", entry.bucket),
-        })
-    } else if state.bucket_generation(&entry.bucket).await != entry.generation {
-        Some(StorageError::UploadAborted {
-            upload_id: upload_id.to_string(),
-            reason: format!("the configuration of bucket `{}` changed", entry.bucket),
-        })
-    } else {
-        None
+/// Why the configuration no longer lets the session complete: its bucket
+/// became read-only, was removed, or was configured differently.
+async fn ended_by_config(state: &AppState, upload_id: &str, entry: &Entry) -> Option<StorageError> {
+    let removed = || StorageError::UploadAborted {
+        upload_id: upload_id.to_string(),
+        reason: format!("bucket `{}` was removed", entry.bucket),
     };
-    let Some(error) = ended else {
-        return Ok(());
+    if state.read_only(&entry.bucket).await {
+        return Some(StorageError::BucketReadOnly {
+            bucket: entry.bucket.clone(),
+        });
+    }
+    let generation = state.bucket_generation(&entry.bucket).await;
+    if generation.is_none() && entry.generation.is_some() {
+        return Some(removed());
+    }
+    (generation != entry.generation).then(|| StorageError::UploadAborted {
+        upload_id: upload_id.to_string(),
+        reason: format!("the configuration of bucket `{}` changed", entry.bucket),
+    })
+}
+
+/// End a session its bucket's configuration no longer allows. A bucket that
+/// is configured as before but not usable right now (a secret that did not
+/// resolve, an endpoint that failed its check: `BUCKET_UNAVAILABLE`) is
+/// answered as such and the session stays, for the caller to retry.
+async fn check_bucket(state: &AppState, upload_id: &str, entry: &Entry) -> Result<(), String> {
+    let error = match ended_by_config(state, upload_id, entry).await {
+        Some(error) => error,
+        None => match state.backend(&entry.bucket).await {
+            Ok(_) => return Ok(()),
+            Err(StorageError::UnknownBucket { .. }) => StorageError::UploadAborted {
+                upload_id: upload_id.to_string(),
+                reason: format!("bucket `{}` was removed", entry.bucket),
+            },
+            Err(error) => return Err(err_to_str(error)),
+        },
     };
     state.uploads.remove(upload_id);
     if let Some(mut upload) = entry.session.lock().await.upload.take() {
@@ -591,9 +608,7 @@ pub async fn finish(state: &AppState, req: FinishReq) -> Result<FinishResp, Stri
             size: session.size,
         }));
     }
-    // From here the session ends, whatever happens. (A bucket that becomes
-    // read-only from here on is still checked by the commit itself on
-    // local buckets.)
+    // From here the session ends, whatever happens.
     state.uploads.remove(&req.upload_id);
     let actual = B64.encode(session.hasher.clone().finalize());
     if let Some(expected) = req.sha256
@@ -605,6 +620,25 @@ pub async fn finish(state: &AppState, req: FinishReq) -> Result<FinishResp, Stri
             expected,
             actual,
         }));
+    }
+    // Send all but the commit (S3/R2: the last part), then check the bucket
+    // once more right before committing: only the commit request itself
+    // can race a change (local buckets check under the commit lock).
+    let prepared = match upload.prepare_finish().await {
+        Ok(()) => match ended_by_config(state, &req.upload_id, &entry).await {
+            Some(error) => Err(error),
+            None => Ok(()),
+        },
+        Err(error) => Err(backend_error_to_storage(
+            error,
+            entry.provider,
+            &entry.bucket,
+            &entry.key,
+        )),
+    };
+    if let Err(error) = prepared {
+        upload.abort().await;
+        return Err(err_to_str(error));
     }
     match upload.finish().await {
         Ok(done) => {
@@ -1021,5 +1055,73 @@ mod tests {
         let error = code(&error);
         assert_eq!(error["code"], "UPLOAD_ABORTED");
         assert!(error["reason"].as_str().unwrap().contains("removed"));
+    }
+
+    #[tokio::test]
+    async fn a_bucket_unavailable_for_now_keeps_its_sessions() {
+        let (state, mock) = state();
+        configure(&state, "buckets:\n  files:\n    provider: local\n").await;
+        let id = open(&state, 6).await;
+        send(&state, &id, 0, b"abc").await.unwrap();
+        // Same configuration, but the bucket could not be built this time
+        // (a secret that did not resolve).
+        let backend = state.backends.write().await.remove("files").unwrap();
+        state.catalog.write().await.errors.insert(
+            "files".into(),
+            crate::material::BucketError::new(
+                crate::material::Stage::Secrets,
+                "secret://x did not resolve",
+            ),
+        );
+        let error = code(&send(&state, &id, 3, b"def").await.unwrap_err());
+        assert_eq!(error["code"], "BUCKET_UNAVAILABLE", "{error}");
+        assert!(!mock.relay.lock().unwrap().aborted, "the session stays");
+        state.catalog.write().await.errors.clear();
+        state.backends.write().await.insert("files".into(), backend);
+        assert_eq!(send(&state, &id, 3, b"def").await.unwrap(), 6);
+        finish(
+            &state,
+            FinishReq {
+                upload_id: id,
+                sha256: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(mock.relay.lock().unwrap().bytes, b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn a_bucket_made_read_only_while_the_last_part_goes_is_not_committed() {
+        let (state, mock) = state();
+        configure(&state, "buckets:\n  files:\n    provider: local\n").await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let id = open(&state, 3).await;
+        // Each relay start resets what the mock records.
+        mock.relay.lock().unwrap().hold_prepare = Some((entered.clone(), release.clone()));
+        send(&state, &id, 0, b"abc").await.unwrap();
+        let (finished, ()) = tokio::join!(
+            finish(
+                &state,
+                FinishReq {
+                    upload_id: id,
+                    sha256: None,
+                },
+            ),
+            async {
+                entered.notified().await;
+                configure(
+                    &state,
+                    "buckets:\n  files:\n    provider: local\n    read_only: true\n",
+                )
+                .await;
+                release.notify_one();
+            },
+        );
+        let error = code(&finished.unwrap_err());
+        assert_eq!(error["code"], "BUCKET_READ_ONLY", "{error}");
+        let relay = mock.relay.lock().unwrap();
+        assert!(relay.aborted && !relay.finished);
     }
 }

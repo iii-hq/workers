@@ -723,6 +723,14 @@ ends), `createMultipartUpload`, `presignUploadPart` and
 `completeMultipartUpload`. Reads, signed `GET`s and copies out of the bucket
 work.
 
+`uploadFinish` checks the flag once more after sending everything but the
+request that commits, so only that request can race the flag: on S3 and R2
+`CompleteMultipartUpload` (or the single `PutObject` of a body under one
+part), on GCS the last piece (under 256 KiB, or the single upload of a body
+under one piece). A local bucket checks it under the commit lock, with no
+window. The same holds for a `completeMultipartUpload` already sent when
+the flag is set.
+
 URLs signed before the flag was set:
 
 - `local`: refused. The worker's listener checks the flag when a signed
@@ -882,7 +890,9 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   empty or refused chunks do not move it), when its bucket is removed or
   reconfigured (`UPLOAD_ABORTED` with `reason`) or made read-only
   (`BUCKET_READ_ONLY`), and when the worker stops. Sessions live in the
-  worker process.
+  worker process. A bucket configured as before but unusable for now (a
+  secret that did not resolve: `BUCKET_UNAVAILABLE`) is answered as such and
+  the session stays: retry the chunk or the finish.
 - At most 32 sessions are open at once (`--relay-max-sessions`,
   `STORAGE_RELAY_MAX_SESSIONS`): past it `uploadStart` is `TOO_MANY_UPLOADS`
   with `retry_after_seconds`, when the first idle session can expire. The
