@@ -128,6 +128,22 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.
+- **Hosts with umask 002.** The adapter makes `~/.iii/sandbox` and
+  `~/.iii/sandbox/workers` 0700 whatever the umask, and sets one it owns that
+  is group-writable back to 0700, with a warning. A folder above them is
+  refused only when another user than the adapter's or root owns it, or when
+  others can write it without the sticky bit: S300
+  `adapter state folder refused: ...`. Writable exact files and build outputs,
+  and the folders above them, can be group-writable; S501 only for another
+  owner or write by others.
+- **Guest file operations.** `fs::grep`, `fs::sed`, `fs::mv` across file
+  systems, and `fs::read` open a file without a controlling tty, and without
+  blocking on a FIFO. `fs::grep`, `fs::sed` and the copy of `fs::mv` take
+  regular files only. `fs::sed` reads at most 32 MiB of a file; `fs::grep` skips
+  a line longer than 4 MiB. The copy of `fs::mv` does not follow a link. It
+  creates its target 0600 first, drops the set-ID bits when it cannot give
+  the target the source's owner, and leaves no file when it fails. A
+  command's tty is taken with `TIOCGPTPEER` where the kernel has it.
 - **No Python for live folders.** The jail's views are served by this binary
   (`__jail-view`) with the VMM's own virtio-fs request decoder over
   `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`

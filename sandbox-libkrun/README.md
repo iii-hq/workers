@@ -730,6 +730,23 @@ bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 
+The adapter makes `~/.iii/sandbox` and `~/.iii/sandbox/workers` 0700 whatever
+the umask, and sets one it owns that is group-writable back to 0700, with a
+warning. A folder above them is refused (S300, `adapter state folder refused`)
+only when a user other than the adapter's user or root owns it, or when others
+can write it without the sticky bit. Group write on those folders is allowed, so
+members of the group that owns `~/.iii` or a folder above it can replace the
+adapter's state folder. On hosts with shared groups, keep them 0755.
+
+A writable exact file or build output, and every folder above it, follows the
+same rule: S501 only when another user than the adapter's or root owns one, or
+when one is writable by others. A sticky bit excepts a folder above the grant,
+but never the grant itself. Folder grants have no owner or mode rule. Group write
+is allowed, so the 0664 files and 0775 folders of a umask 002 host work. On a
+host where other users share the file's group, those users can change or replace
+a granted file or folder while a run uses it; the run sees ESTALE or the new
+content, never a path outside the grant.
+
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
 ## Errors
