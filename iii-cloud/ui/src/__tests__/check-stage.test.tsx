@@ -160,7 +160,12 @@ describe('opening the screen', () => {
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
       id: 'iii-cloud::check',
-      payload: { run: true, from_page: true, manifest: 'api/worker-compose-prod.yaml' },
+      payload: {
+        expected_environment_id: B('deploy-checking').project!.environment!.id,
+        run: true,
+        from_page: true,
+        manifest: 'api/worker-compose-prod.yaml',
+      },
     })
   })
 })

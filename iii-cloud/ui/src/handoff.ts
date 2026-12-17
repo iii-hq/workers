@@ -10,6 +10,7 @@ import {
   followUp,
   HANDOFF_POINTER,
   handoffMessage,
+  hasAgentContext,
   type ImportChoice,
   importMessage,
   isFailedDeploy,
@@ -48,6 +49,7 @@ export async function handOff(
     context?: ChatContext
   } = {},
 ): Promise<boolean> {
+  if (!hasAgentContext(status)) return false
   const compose = host.chat?.compose
   if (!compose) return false
   // One launch at a time, and never a second session for a hand-off the agent is already on.
@@ -178,6 +180,7 @@ export async function askAgent(
   intent: 'ask' | 'investigate' | undefined,
   context: ChatContext,
 ): Promise<boolean> {
+  if (!hasAgentContext(status)) return false
   if (isLaunching()) return false
   setLaunch({ kind: 'launching' })
   let made: HandoffResult

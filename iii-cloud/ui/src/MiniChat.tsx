@@ -47,6 +47,7 @@ import {
   deployWord,
   handoffDeploy,
   handoffPr,
+  hasAgentContext,
   isFailedDeploy,
   minutesLabel,
   plainMessage,
@@ -130,6 +131,7 @@ export function WithMiniChat({
 }) {
   const [pick, setPick] = usePickState()
   const scope = chatScope(route, status, pick)
+  const available = hasAgentContext(status, route && 'env' in route ? route.env : undefined)
   const a = status.agent
   // Open or minimized is the person's, kept per hand-off in one map (no remount: the page under the window keeps its
   // state when a hand-off starts); missing: not decided yet (a new hand-off).
@@ -143,7 +145,7 @@ export function WithMiniChat({
   const [focus, setFocus] = useState(0)
   // Only a new piece of work opens it by itself: a new hand-off, or the agent going back to work. A reload keeps
   // what the person chose.
-  const working = agentOn(status) && a?.state === 'working'
+  const working = available && agentOn(status) && a?.state === 'working'
   const wasWorking = useRef<boolean | null>(null)
   useEffect(() => {
     const was = wasWorking.current
@@ -172,6 +174,7 @@ export function WithMiniChat({
     [pr?.state, go, envId],
   )
   const value = useMemo(() => ({ open, asks, next: done ? next : null, show }), [open, asks, done, next, show])
+  if (!available) return children
   return (
     <MiniState.Provider value={value}>
       <ChatPick.Provider value={setPick}>{children}</ChatPick.Provider>
@@ -672,7 +675,7 @@ function Idle({ host, status: s, open, setOpen, want, focus, narrow, scope }: Sh
           launch?.kind === 'refused'
             ? plainMessage(launch.error)
             : launch?.kind === 'model'
-              ? 'Not sent: your agent needs a model first. Pick one in a chat, then send this again.'
+              ? 'Not sent: set up a model in the Harness, then send this again. Check and deploy stay available.'
               : launch?.kind === 'asks'
                 ? 'Not sent: your agent has a question open. Answer it in its chat first.'
                 : null

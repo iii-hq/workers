@@ -259,7 +259,7 @@ export const heldElsewhere = (d: Deploy) =>
 export function checkPayload(s: Status, manifest = appFile(s).path): CheckRequest {
   // Always named: a check with none stays on the newest check's file, so going back to the environment's own is an ask too.
   // `from_page`: the person asked for it here (the worker wakes a waiting agent only for such a check).
-  return { run: true, from_page: true, manifest }
+  return { expected_environment_id: s.project?.environment?.id, run: true, from_page: true, manifest }
 }
 
 /**

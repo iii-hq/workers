@@ -1233,9 +1233,21 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The person's check is of what they committed since: the copy takes it first. An agent's (a hand-off) or a
     // named commit is checked as it is.
     if request.from_page && request.handoff_id.is_none() && request.commit.is_none() {
-        crate::project::follow_checkout(ctx).await?;
+        crate::project::follow_checkout(ctx, request.expected_environment_id.as_deref()).await?;
     }
+    // The execution snapshot is read after `follow_checkout` may replace the
+    // worktree, and guarded again in case the selection moved meanwhile.
     let mut sel = selected_for(ctx, request.handoff_id.as_deref()).await?;
+    if request
+        .expected_environment_id
+        .as_deref()
+        .is_some_and(|expected| expected != sel.env.id)
+    {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read it again.",
+        ));
+    }
     // What this check is made for, read before anything slow: a `use` that lands meanwhile is not its source.
     let made_for = ctx.store.read(|s| s.checked_for_now(&sel.env.id));
     // Without a credential the checks on this machine still run; the plan is

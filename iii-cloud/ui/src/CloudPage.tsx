@@ -11,7 +11,7 @@ import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { drafts, needsConnect, needsProject, whoLine } from './model'
+import { drafts, hasAgentContext, needsConnect, needsProject, whoLine } from './model'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea, setupCancel, setupSignedOut } from './Setup'
@@ -86,6 +86,12 @@ export function CloudPage({
   }, [ctxId])
 
   const route = status ? shown(stored, status) : null
+  const agentHere =
+    !!status &&
+    !!route &&
+    route.at !== 'start' &&
+    route.at !== 'setup' &&
+    hasAgentContext(status, route.env)
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
   useEffect(() => clearRefusal, [routeKey])
@@ -147,8 +153,8 @@ export function CloudPage({
   const overStart = !!status && route?.at === 'setup' && !setupSignedOut(status) && !!setupCancel(route, status)
   const notes = (
     <>
-      {status ? <LaunchNote host={host} check={status.check?.id} /> : null}
-      {status ? <ChatDidntStart host={host} status={status} /> : null}
+      {agentHere ? <LaunchNote host={host} check={status.check?.id} /> : null}
+      {agentHere ? <ChatDidntStart host={host} status={status} /> : null}
       {status?.reset && route?.at !== 'start' && !overStart ? (
         <div className="iii-cloud-body">
           <ResetNotice host={host} status={status} />

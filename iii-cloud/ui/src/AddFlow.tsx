@@ -32,6 +32,7 @@ import {
   ASSISTED,
   assistedHow,
   composeFile,
+  hasAgentContext,
   liveOf,
   looksLikeTest,
   plural,
@@ -960,7 +961,7 @@ export function AddFlow({
                   <RowAction disabled={!!actions.busy} onClick={reread}>
                     Read again
                   </RowAction>
-                  {noFile && fromGitHub && host.chat?.compose ? (
+                  {noFile && fromGitHub && host.chat?.compose && hasAgentContext(status) ? (
                     <RowAction disabled={launching} onClick={writeIt}>
                       Ask your agent to write it
                     </RowAction>

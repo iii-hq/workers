@@ -14,6 +14,14 @@
           "null"
         ]
       },
+      "expected_environment_id": {
+        "default": null,
+        "description": "The selected environment the caller read. When set, refuse a different selection before the check changes or contacts anything.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "force": {
         "default": null,
         "description": "With `run`: run again even when a passed run of the same commit, compose file, engine and run environment exists.",

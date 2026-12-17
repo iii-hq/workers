@@ -282,6 +282,10 @@ pub struct CheckRequest {
     /// An agent works on its own hand-off: use that one's environment and worktree.
     #[serde(default)]
     pub handoff_id: Option<String>,
+    /// The selected environment the caller read. When set, refuse a different
+    /// selection before the check changes or contacts anything.
+    #[serde(default)]
+    pub expected_environment_id: Option<String>,
     /// Default: the workspace's `HEAD`.
     #[serde(default)]
     pub commit: Option<String>,

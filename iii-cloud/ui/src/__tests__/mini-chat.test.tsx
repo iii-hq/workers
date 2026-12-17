@@ -5,8 +5,9 @@
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
-import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, T } from '../fixtures/base'
+import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, signedOut, T } from '../fixtures/base'
 import { hubOf } from '../hub'
+import { drafts } from '../model'
 import type { AgentFeed, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
@@ -92,6 +93,50 @@ describe('the mini chat on a place that is not the Check', () => {
       context: { place: 'overview' },
     })
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+  })
+})
+
+describe('where an agent does not exist yet', () => {
+  it('shows no agent after sign-out', async () => {
+    const draft = Symbol('draft')
+    drafts.add(draft)
+    try {
+      const signedOutHost = await mount({ ...idle, connection: signedOut }, place, answers(feedOf()))
+      await settle()
+      expect(pill()).toBeNull()
+      expect(region()).toBeNull()
+      expect(feedCalls(signedOutHost)).toEqual([])
+    } finally {
+      drafts.delete(draft)
+    }
+  })
+
+  it('shows no agent on a stale environment route', async () => {
+    const staleRouteHost = await mount(idle, ctx({ at: 'env', env: 'another-environment' }), answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(staleRouteHost)).toEqual([])
+  })
+
+  it('shows no agent while the selected check still belongs elsewhere', async () => {
+    const staleCheck = { ...idle, check: { ...ready, environment_id: 'another-environment' } }
+    const staleCheckHost = await mount(staleCheck, place, answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(staleCheckHost)).toEqual([])
+  })
+
+  it('does not show an agent record from another project', async () => {
+    const status = withAgent('working', {
+      agent: { ...agent('working'), cloud_project_id: 'another-project' },
+    })
+    const h = await mount(status, place, answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(h)).toEqual([])
   })
 })
 
@@ -490,6 +535,7 @@ describe('a start with no model to run it on', () => {
   it('sends nothing, keeps the words, and asks again through the worker once there is a model', async () => {
     const openScreen = vi.fn()
     const openDraft = vi.fn(() => 'draft-1')
+    const openPalette = vi.fn()
     let model = false
     const h = fakeHost(
       idle,
@@ -499,6 +545,7 @@ describe('a start with no model to run it on', () => {
       }),
     )
     Object.assign(h.host.chat as object, { openDraft, requestWorkingDirectoryChange: () => true })
+    Object.assign(h.host as object, { palette: { open: openPalette } })
     ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
     await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
     await settle()
@@ -511,19 +558,19 @@ describe('a start with no model to run it on', () => {
     expect(openScreen).not.toHaveBeenCalled()
     expect(box().value).toBe('Why does the deploy wait?')
     expect(el.querySelector('.iii-cloud-mini-error')?.textContent).toBe(
-      'Not sent: your agent needs a model first. Pick one in a chat, then send this again.',
+      'Not sent: set up a model in the Harness, then send this again. Check and deploy stay available.',
     )
-    expect(el.textContent).toContain('Pick a model for your agent')
-    // "Open a chat" is an empty chat to pick the model in: none of the person's words go there.
-    await click(btn('Open a chat'))
-    expect(openDraft).toHaveBeenCalledWith({ text: '', title: 'Your agent' }, { show: true })
+    expect(el.textContent).toContain('Set up a model for your agent')
+    await click(btn('Set up models'))
+    expect(openPalette).toHaveBeenCalledWith({ query: 'Set up models and keys' })
+    expect(openDraft).not.toHaveBeenCalled()
     model = true
     await click(btn('Ask again'))
     await settle()
     const asks = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
     expect(asks).toHaveLength(2)
     expect(asks[1]).toEqual(asks[0])
-    expect(el.textContent).not.toContain('Pick a model for your agent')
+    expect(el.textContent).not.toContain('Set up a model for your agent')
     expect(h.compose).not.toHaveBeenCalled()
   })
 

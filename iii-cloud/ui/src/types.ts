@@ -241,6 +241,8 @@ export type Problem = {
 
 /** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker wakes a waiting agent only for such a check). */
 export type CheckRequest = {
+  /** Refuse the check if the selected environment changed since the caller read it. */
+  expected_environment_id?: string
   run?: boolean
   push?: boolean
   manifest?: string | null

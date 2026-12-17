@@ -175,21 +175,30 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
   }
   if (launch?.kind === 'model') {
     const open = host.chat?.openDraft
+    const setup = host.palette?.open
     return (
       <div className="iii-cloud-body">
         <Notice
           variant="info"
-          headline="Pick a model for your agent"
-          detail="Your agent answers in a chat this page starts on the model of your latest chat, and there is none yet. Open a chat, pick its model and send it anything, then ask again. Nothing was sent."
+          headline="Set up a model for your agent"
+          detail="The Harness has no model to start this agent with. Set up a model, then ask again. The check and deploy remain available without one. Nothing was sent."
           action={
             <span className="iii-cloud-cs-acts-row">
-              {open ? (
+              {setup ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setup({ query: 'Set up models and keys' })}
+                >
+                  Set up models
+                </Button>
+              ) : open ? (
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={() => void open({ text: '', title: 'Your agent' }, { show: true })}
                 >
-                  Open a chat
+                  Pick a model in a chat
                 </Button>
               ) : null}
               <Button size="sm" variant="secondary" onClick={launch.retry}>

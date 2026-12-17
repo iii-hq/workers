@@ -164,6 +164,35 @@ async fn check_needs_a_selected_environment_and_a_credential() {
 }
 
 #[tokio::test]
+async fn expected_environment_refuses_a_moved_selection_before_any_effect() {
+    let server = MockServer::start().await;
+    let (h, repo, ws) = ready(&server, 200).await;
+    let before = git(&ws, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.checkout.join("later.txt"), "later").unwrap();
+    git(&repo.checkout, &["add", "."]);
+    git(&repo.checkout, &["commit", "-m", "later"]);
+    let requests = server.received_requests().await.unwrap().len();
+
+    let err = check(
+        &h.ctx,
+        CheckRequest {
+            expected_environment_id: Some("another-environment".into()),
+            from_page: true,
+            run: Some(true),
+            push: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), before);
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    assert!(h.ctx.store.read(|s| s.check.is_none()));
+}
+
+#[tokio::test]
 async fn an_unreadable_base_is_a_problem_not_a_pass() {
     let server = MockServer::start().await;
     let (h, repo, _ws) = ready(&server, 200).await;
@@ -227,6 +256,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
         &h.ctx,
         CheckRequest {
             handoff_id: None,
+            expected_environment_id: None,
             commit: Some(full[..10].to_uppercase()),
             run: None,
             manifest: None,
@@ -260,6 +290,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
         &h.ctx,
         CheckRequest {
             handoff_id: None,
+            expected_environment_id: None,
             commit: Some("ABCDEF1".into()),
             run: None,
             manifest: None,

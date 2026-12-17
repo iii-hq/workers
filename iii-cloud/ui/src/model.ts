@@ -78,6 +78,17 @@ export const isConnected = (c: Connection) => c.status === 'connected'
 export const needsConnect = (s: Status) => !isConnected(s.connection)
 export const needsProject = (s: Status) => !s.project?.workspace
 
+/** The selected cloud project is safe to talk about here: every local and cloud record names the same environment. */
+export function hasAgentContext(s: Status, environmentId?: string): boolean {
+  const p = s.project
+  const env = p?.environment
+  if (!isConnected(s.connection) || !p?.workspace || !p.cloud_project || !env) return false
+  if (environmentId && environmentId !== env.id) return false
+  if (s.check && s.check.environment_id !== env.id) return false
+  if (s.agent?.environment_id && s.agent.environment_id !== env.id) return false
+  return !s.agent?.cloud_project_id || s.agent.cloud_project_id === p.cloud_project.id
+}
+
 export function envName(s: Status): string {
   const p = s.project
   if (!p?.environment) return ''
