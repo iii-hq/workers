@@ -820,8 +820,18 @@ mod tests {
     /// the plan maps it and reads the map back, `setgroups(1, [gid])`
     /// leaves the gid alone, and the jail's nested `deny` map is written.
     /// Skips without uidmap, a subgid range or a second group (CI proves it).
+    /// The child does not exec, so the test runs alone in its own process
+    /// (no other test holds a lock or a descriptor at the fork), and every
+    /// wait has a deadline: a stuck child fails the test, never hangs it.
     #[test]
     fn the_real_helper_maps_a_child_that_then_drops_its_groups() {
+        let path = format!(
+            "{}::the_real_helper_maps_a_child_that_then_drops_its_groups",
+            module_path!()
+        );
+        if !crate::cli::test_support::alone_within(&path, Duration::from_secs(60)) {
+            return;
+        }
         let gid = nix::unistd::getgid().as_raw();
         let groups = nix::unistd::getgroups().unwrap();
         if groups.iter().all(|g| g.as_raw() == gid) {
@@ -844,10 +854,18 @@ mod tests {
             ("/proc/self/gid_map", format!("0 {gid} 1")),
         ];
         let own_uid = format!("{uid} {uid} 1");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let parent = unsafe { libc::getpid() };
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0);
         if pid == 0 {
             let code = (|| unsafe {
+                // It dies with this process if the outer deadline kills it.
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                    || libc::getppid() != parent
+                {
+                    return 14;
+                }
                 drop(go_w);
                 drop(ready_r);
                 if libc::unshare(libc::CLONE_NEWUSER) != 0
@@ -881,14 +899,28 @@ mod tests {
         drop(ready_w);
         drop(go_r);
         let mut byte = [0];
-        let ready = ready_r.read(&mut byte).unwrap_or(0) == 1;
+        let ready = readable(&ready_r, deadline) && ready_r.read(&mut byte).unwrap_or(0) == 1;
         let mapped = ready.then(|| plan.map(pid as u32));
         if ready {
             let _ = go_w.write_all(b"g");
         }
         drop(go_w);
         let mut status = 0;
-        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        let reaped = loop {
+            let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if reaped != 0 {
+                break reaped;
+            }
+            if Instant::now() >= deadline {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::waitpid(pid, &mut status, 0);
+                }
+                panic!("the forked child did not end in 30 s: killed and reaped");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(reaped, pid);
         assert!(libc::WIFEXITED(status));
         if libc::WEXITSTATUS(status) == 77 {
             eprintln!("[skip] no user namespace here");
@@ -896,5 +928,21 @@ mod tests {
         }
         mapped.unwrap().unwrap();
         assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+
+    /// Whether `fd` can be read before `by`.
+    fn readable(fd: &impl AsRawFd, by: Instant) -> bool {
+        loop {
+            let left = by.saturating_duration_since(Instant::now()).as_millis();
+            let mut p = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let n = unsafe { libc::poll(&mut p, 1, left.min(i32::MAX as u128) as i32) };
+            if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return n == 1;
+            }
+        }
     }
 }
