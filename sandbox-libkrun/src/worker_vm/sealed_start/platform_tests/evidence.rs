@@ -28,19 +28,54 @@ pub(super) fn hex_label(value: &str, prefix: &str, n: usize) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Each platform builds the tests of its own lanes.
 pub(super) enum Scenario {
-    LiveFolder,
     ExactFiles,
     ExactRo,
     ExactRw,
+    TreeRo,
+    TreeRw,
+    BigFile,
+    ManyFiles,
+    ManyFolders,
+    Mixed,
+    JailBuild,
 }
 impl Scenario {
     fn name(self) -> &'static str {
         match self {
-            Self::LiveFolder => "live-folder",
             Self::ExactFiles => "exact-files",
             Self::ExactRo => "exact-ro",
             Self::ExactRw => "exact-rw",
+            Self::TreeRo => "tree-ro",
+            Self::TreeRw => "tree-rw",
+            Self::BigFile => "big-file",
+            Self::ManyFiles => "many-files",
+            Self::ManyFolders => "many-folders",
+            Self::Mixed => "mixed",
+            Self::JailBuild => "jail-build",
         }
+    }
+    /// Whether the run has host folders (under `R7_TREE`).
+    pub(super) fn tree(self) -> bool {
+        matches!(
+            self,
+            Self::TreeRo | Self::TreeRw | Self::BigFile | Self::ManyFolders | Self::Mixed
+        )
+    }
+    /// Whether the base hands over an exact project.
+    pub(super) fn exact(self) -> bool {
+        matches!(
+            self,
+            Self::ExactFiles
+                | Self::ExactRo
+                | Self::ExactRw
+                | Self::ManyFiles
+                | Self::Mixed
+                | Self::JailBuild
+        )
+    }
+    /// Whether the base names a never-granted sibling of the tree.
+    pub(super) fn outside(self) -> bool {
+        matches!(self, Self::TreeRo | Self::TreeRw)
     }
 }
 impl Prepare {
@@ -73,10 +108,11 @@ pub(super) fn asynchronous(s: UnixStream) -> Result<AsyncStream> {
     s.set_nonblocking(true)?;
     Ok(AsyncStream::from_std(s)?)
 }
-pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<File>)> {
+/// The evidence lane and, on an exact lane, the exact project (root, held fd).
+pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, Option<(PathBuf, File)>)> {
     let n = number("R7_EVIDENCE_FD")?;
     let ctrl = UnixStream::from(adopt(n)?);
-    let (root, pin) = if exact {
+    let pin = if exact {
         let p = number("R7_EXACT_PROJECT_FD")?;
         ensure!(p != n);
         let file = File::from(adopt(p)?);
@@ -89,15 +125,14 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<Fil
                 && a.mode() & 0o7777 == 0o700
                 && a.uid() == unsafe { libc::geteuid() }
                 && (a.dev(), a.ino()) == (b.dev(), b.ino())
-                && a.dev() != fs::metadata("/iii-note-state")?.dev()
         );
-        (root, Some(file))
+        Some((root, file))
     } else {
         ensure!(
             std::env::var_os("R7_EXACT_PROJECT_ROOT").is_none()
                 && std::env::var_os("R7_EXACT_PROJECT_FD").is_none()
         );
-        (PathBuf::from("/iii-note-project"), None)
+        None
     };
     ensure!(ctrl.local_addr()?.is_unnamed() && ctrl.peer_addr()?.is_unnamed());
     let mut kind = 0i32;
@@ -114,7 +149,33 @@ pub(super) fn inherited(exact: bool) -> Result<(AsyncStream, PathBuf, Option<Fil
         } == 0
             && kind == libc::SOCK_STREAM
     );
-    Ok((asynchronous(ctrl)?, root, pin))
+    Ok((asynchronous(ctrl)?, pin))
+}
+/// `R7_TREE`: the canonical host root of every folder of the run, not in
+/// `/dev/shm`. With `outside`, `R7_OUTSIDE` must be a sibling that the run
+/// never names.
+pub(super) fn tree_root(scenario: Scenario) -> Result<Option<PathBuf>> {
+    if !scenario.tree() {
+        ensure!(std::env::var_os("R7_TREE").is_none());
+        return Ok(None);
+    }
+    let root = PathBuf::from(std::env::var("R7_TREE")?);
+    ensure!(
+        root.is_absolute()
+            && root.canonicalize()? == root
+            && fs::symlink_metadata(&root)?.is_dir()
+            && !root.starts_with("/dev/shm")
+    );
+    if scenario.outside() {
+        let outside = PathBuf::from(std::env::var("R7_OUTSIDE")?);
+        ensure!(
+            outside.canonicalize()? == outside
+                && outside.parent() == root.parent()
+                && outside != root
+                && fs::metadata(&outside)?.dev() == fs::metadata(&root)?.dev()
+        );
+    }
+    Ok(Some(root))
 }
 pub(super) async fn receive<T: serde::de::DeserializeOwned>(s: &mut AsyncStream) -> Result<T> {
     let n = s.read_u32().await? as usize;

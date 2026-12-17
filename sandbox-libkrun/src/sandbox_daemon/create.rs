@@ -187,7 +187,10 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
     // launcher cannot boot an isolated root (no embedded iii-init).
     launcher.preflight(boundary)?;
 
-    let rootfs = match rootfs_cache::resolve_cached(&oci_ref) {
+    // Round 4: a refused cache folder is its own error, never S101.
+    let cached = rootfs_cache::resolve_cached(&oci_ref)
+        .map_err(|e| SandboxError::StateFolderRefused(e.to_string()))?;
+    let rootfs = match cached {
         Some(path) => path,
         None => {
             if !cfg.auto_install {
@@ -432,13 +435,9 @@ mod tests {
     /// default one boots, and the reply names it.
     #[test]
     fn create_refuses_a_boundary_the_host_does_not_make() {
-        let _g = crate::cli::test_support::lock_home();
-        let home = tempfile::tempdir().unwrap();
-        let prior = std::env::var_os("HOME");
-        // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-        unsafe { std::env::set_var("HOME", home.path()) };
+        let _home = crate::cli::test_support::TempHome::new();
         let oci_ref = "ghcr.io/acme/jail-app:1";
-        std::fs::create_dir_all(rootfs_cache::canonical_path(oci_ref).join("bin")).unwrap();
+        rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
         cfg.custom_images.insert("jail-app".into(), oci_ref.into());
         cfg.image_allowlist.push("jail-app".into());
@@ -481,11 +480,6 @@ mod tests {
         assert_eq!(listed[0].boundary, "jail");
         for state in listed {
             let _ = OverlayLayout::for_sandbox(state.id).cleanup();
-        }
-        match prior {
-            // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
         }
     }
 
@@ -562,17 +556,58 @@ mod tests {
         }
     }
 
+    /// Round 4: a refused image cache folder is not a missing rootfs (S101):
+    /// it is refused (S300) with its reason and no path.
+    #[test]
+    fn a_refused_cache_folder_is_not_a_missing_rootfs() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::cli::test_support::TempHome::new();
+        let oci_ref = "ghcr.io/acme/my-app:1";
+        let rootfs = rootfs_cache::canonical_path(oci_ref);
+        rootfs_cache::warm(&rootfs);
+        let cache = rootfs.parent().unwrap();
+        std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let mut cfg = cfg_with_python_allowed();
+        cfg.custom_images.insert("my-app".into(), oci_ref.into());
+        cfg.image_allowlist.push("my-app".into());
+        let req = CreateRequest {
+            image: "my-app".into(),
+            cpus: None,
+            memory_mb: None,
+            name: None,
+            network: None,
+            idle_timeout_secs: None,
+            env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: None,
+        };
+        let launcher = Scripted {
+            boot: Boot::Succeeds,
+            base: Default::default(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let reg = SandboxRegistry::new();
+        let err = rt
+            .block_on(handle_create(req, &cfg, &reg, &launcher, |_| {}))
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S300", "{err}");
+        let text = err.to_string();
+        assert!(
+            text.contains("the image cache folder `~/.iii/cache` is writable by others")
+                && !text.contains(dirs::home_dir().unwrap().to_str().unwrap()),
+            "{text}"
+        );
+    }
+
     /// Only a finished create keeps its sandbox dir: a failed boot and a
     /// create dropped mid-boot remove it.
     #[test]
     fn only_a_finished_create_keeps_its_sandbox_dir() {
-        let _g = crate::cli::test_support::lock_home();
-        let home = tempfile::tempdir().unwrap();
-        let prior = std::env::var_os("HOME");
-        // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-        unsafe { std::env::set_var("HOME", home.path()) };
+        let home = crate::cli::test_support::TempHome::new();
         let oci_ref = "ghcr.io/acme/my-app:1";
-        std::fs::create_dir_all(rootfs_cache::canonical_path(oci_ref).join("bin")).unwrap();
+        rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
         cfg.custom_images.insert("my-app".into(), oci_ref.into());
         cfg.image_allowlist.push("my-app".into());
@@ -611,10 +646,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(base);
             }
         }
-        match prior {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
+        drop(home);
         assert_eq!(
             kept,
             [Some(false), Some(false), Some(true)],

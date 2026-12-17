@@ -13,7 +13,7 @@ use sandbox_libkrun::sandbox_daemon::adapter_info;
 use sandbox_libkrun::wire::{
     FEATURE_BINARY, FEATURE_BUILD, FEATURE_MOUNTS, FEATURE_PRUNE, FEATURE_WORKER_SEAL,
 };
-use sandbox_libkrun::worker_vm::sealed_backend_supported;
+use sandbox_libkrun::worker_vm::{sealed_backend_supported, sealed_backend_unavailable};
 
 fn advertises_build() -> bool {
     let info = adapter_info();
@@ -24,6 +24,46 @@ fn advertises_build() -> bool {
         advertises(FEATURE_WORKER_SEAL),
         build && sealed_backend_supported()
     );
+    // And why not, exactly when it is not advertised.
+    assert_eq!(
+        info.seal_unavailable.is_none(),
+        advertises(FEATURE_WORKER_SEAL)
+    );
+    // The start's own reasons: the mode lines first (separate for the mode
+    // switch and a missing iii-init), then the backends'.
+    if let Some(reasons) = &info.seal_unavailable {
+        assert_eq!(Some(reasons), sealed_backend_unavailable().as_ref());
+        let mode = reasons
+            .iter()
+            .take_while(|r| r.starts_with("worker.seal needs the overlay rootfs mode: "))
+            .count();
+        assert_eq!(mode > 0, !build, "{reasons:?}");
+        let off = std::env::var("III_ROOTFS_MODE").is_ok();
+        assert_eq!(
+            reasons
+                .iter()
+                .any(|r| r.ends_with("III_ROOTFS_MODE turns it off")),
+            off
+        );
+        assert_eq!(
+            reasons.iter().any(|r| r.ends_with("no embedded iii-init")),
+            !iii_filesystem::init::has_init()
+        );
+        assert!(reasons.len() > mode || !build);
+        for r in &reasons[mode..] {
+            assert!(
+                ["vm: ", "jail: ", "cgroup: "]
+                    .iter()
+                    .any(|p| r.starts_with(p)),
+                "{r}"
+            );
+        }
+        assert!(
+            reasons
+                .iter()
+                .all(|r| !r.contains("/sys/") && !r.contains("/proc/"))
+        );
+    }
     // A binary package boots only a build, and only a start with build boots on
     // the data a destroy without prune kept. Mounts need the overlay mode too.
     assert_eq!(advertises(FEATURE_BINARY), build);

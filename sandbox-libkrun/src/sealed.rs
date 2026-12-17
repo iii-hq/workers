@@ -9,6 +9,7 @@
 //! handshake for the reserved instance may turn a start into a ready reply.
 
 pub(crate) mod boot_plan;
+pub(crate) mod caps;
 #[cfg(target_os = "linux")]
 pub(crate) mod cgroup;
 pub(crate) mod control;

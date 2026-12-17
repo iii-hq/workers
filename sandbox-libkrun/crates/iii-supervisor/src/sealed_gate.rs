@@ -38,10 +38,24 @@ pub fn decode_argv(payload: &str) -> io::Result<Vec<String>> {
     validate_argv(&argv)?;
     Ok(argv)
 }
-const VERSION: &str = "iii.seal/1";
-// 64 descriptor grants and an optional installer-owned workspace snapshot.
-const MAX_SLOTS: usize = 65;
-const MAX_PLAN: usize = 512 * 1024;
+const VERSION: &str = "iii.seal/3";
+/// The uid and gid of the worker in a sealed VM guest. The folders view
+/// reports them as the owner of every object.
+pub const VM_WORKER_ID: u32 = 65534;
+/// The one device (VM) or stage (jail) that serves every folder of a run.
+pub const FOLDERS_TAG: &str = "folders";
+/// The one device (VM) or stage (jail) that serves every exact file of a run.
+pub const FILES_TAG: &str = "files";
+/// The name of entry `i` under a `FOLDERS_TAG` or `FILES_TAG` root.
+pub fn entry_name(i: u32) -> String {
+    i.to_string()
+}
+// No cap on the slot count: the header states it, and each row has a
+// derived bound. A destination is below PATH_MAX; JSON escapes at most
+// double it; the rest of a row is under 128 bytes.
+const PATH_MAX: usize = 4096;
+const ROW_MAX: usize = 2 * PATH_MAX + 128;
+const HEADER_MAX: usize = 128;
 const ID_BYTES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +64,9 @@ pub struct MountSpec {
     pub guest_path: String,
     pub file: bool,
     pub read_only: bool,
+    /// `Some(i)`: bind entry `entry_name(i)` of device `tag` onto
+    /// `guest_path`. `None`: mount device `tag` itself (the workspace snapshot).
+    pub entry: Option<u32>,
 }
 
 impl MountSpec {
@@ -60,6 +77,7 @@ impl MountSpec {
             guest_path: "/mnt/host-src".into(),
             file: false,
             read_only: true,
+            entry: None,
         }
     }
 }
@@ -79,16 +97,12 @@ fn validate_id(id: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn contains(parent: &str, child: &str) -> bool {
-    child
-        .strip_prefix(parent)
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
-}
-
+/// Per slot: a safe tag and a canonical absolute destination. Per tag: one
+/// device mount (`entry: None`), or entries `0..n` in order; the slots of a
+/// tag are adjacent. No destination is at or under another (sorted by
+/// component, a path under another follows it or a path under it).
 fn validate(mounts: &[MountSpec]) -> io::Result<()> {
-    if mounts.len() > MAX_SLOTS {
-        return Err(invalid("too many sealed mount slots"));
-    }
+    let mut started = std::collections::HashSet::new();
     for (i, slot) in mounts.iter().enumerate() {
         let tag = &slot.tag;
         let path = &slot.guest_path;
@@ -102,7 +116,7 @@ fn validate(mounts: &[MountSpec]) -> io::Result<()> {
         {
             return Err(invalid("invalid sealed mount tag"));
         }
-        if path.len() >= 4096
+        if path.len() >= PATH_MAX
             || path.bytes().any(|b| b.is_ascii_control())
             || !path.strip_prefix('/').is_some_and(|p| {
                 p.split('/')
@@ -111,19 +125,58 @@ fn validate(mounts: &[MountSpec]) -> io::Result<()> {
         {
             return Err(invalid("invalid sealed mount destination"));
         }
-        if mounts[..i].iter().any(|old| {
-            old.tag == *tag || contains(&old.guest_path, path) || contains(path, &old.guest_path)
-        }) {
-            return Err(invalid(
-                "duplicate tag or overlapping sealed mount destinations",
-            ));
+        let previous = i
+            .checked_sub(1)
+            .map(|p| &mounts[p])
+            .filter(|p| p.tag == *tag);
+        let next = match previous {
+            None => Some(0),
+            Some(p) => p.entry.and_then(|e| e.checked_add(1)),
+        };
+        if (previous.is_none() && !started.insert(tag))
+            || slot.entry.is_some_and(|e| Some(e) != next)
+            || (slot.entry.is_none() && previous.is_some())
+        {
+            return Err(invalid("duplicate tag or out-of-order sealed mount entry"));
         }
+    }
+    let mut parts: Vec<Vec<&str>> = mounts
+        .iter()
+        .map(|m| m.guest_path.split('/').collect())
+        .collect();
+    parts.sort_unstable();
+    if parts.windows(2).any(|w| w[1].starts_with(&w[0])) {
+        return Err(invalid("overlapping sealed mount destinations"));
     }
     Ok(())
 }
 
-// u32 BE length + bounded JSON tuple for the plan; all three responses are
-// fixed-size: a distinct phase byte followed by the exact boot ID.
+// The plan: a header record `[version, id, rows]`, then `rows` records
+// `[tag, path, file, read_only, entry]`; each record is a u32 BE length and
+// bounded JSON. All three responses are fixed-size: a distinct phase byte
+// followed by the exact boot ID.
+fn record(out: &mut Vec<u8>, json: Vec<u8>, max: usize) -> io::Result<()> {
+    if json.len() > max {
+        return Err(invalid("sealed plan record too large"));
+    }
+    out.extend((json.len() as u32).to_be_bytes());
+    out.extend(json);
+    Ok(())
+}
+fn read_record(s: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+    let mut header = [0; 4];
+    s.read_exact(&mut header)?;
+    let n = u32::from_be_bytes(header) as usize;
+    if !(1..=max).contains(&n) {
+        return Err(invalid("invalid sealed plan record length"));
+    }
+    let mut json = vec![0; n];
+    s.read_exact(&mut json)?;
+    Ok(json)
+}
+fn malformed(_: serde_json::Error) -> io::Error {
+    invalid("malformed sealed plan")
+}
 fn signal(s: &mut impl Write, phase: u8, id: &str) -> io::Result<()> {
     let mut message = [phase; 1 + ID_BYTES];
     message[1..].copy_from_slice(id.as_bytes());
@@ -177,16 +230,18 @@ impl<S: Read + Write> HostGate<S> {
     pub fn install(mut stream: S, seal_id: &str, mounts: &[MountSpec]) -> io::Result<Self> {
         validate_id(seal_id)?;
         validate(mounts)?;
-        let rows: Vec<_> = mounts
-            .iter()
-            .map(|m| (&m.tag, &m.guest_path, m.file, m.read_only))
-            .collect();
-        let frame = serde_json::to_vec(&(VERSION, seal_id, rows))?;
-        if frame.len() > MAX_PLAN {
-            return Err(invalid("sealed plan too large"));
+        let rows = u32::try_from(mounts.len()).map_err(|_| invalid("too many sealed mounts"))?;
+        let mut plan = Vec::new();
+        record(
+            &mut plan,
+            serde_json::to_vec(&(VERSION, seal_id, rows))?,
+            HEADER_MAX,
+        )?;
+        for m in mounts {
+            let row = (&m.tag, &m.guest_path, m.file, m.read_only, m.entry);
+            record(&mut plan, serde_json::to_vec(&row)?, ROW_MAX)?;
         }
-        stream.write_all(&(frame.len() as u32).to_be_bytes())?;
-        stream.write_all(&frame)?;
+        stream.write_all(&plan)?;
         stream.flush()?;
         expect(&mut stream, b'I', seal_id)?;
         Ok(Self {
@@ -217,29 +272,27 @@ pub struct GuestGate<S> {
 impl<S: Read + Write> GuestGate<S> {
     pub fn receive(mut stream: S, expected_seal_id: &str) -> io::Result<Self> {
         validate_id(expected_seal_id)?;
-        let mut header = [0; 4];
-        stream.read_exact(&mut header)?;
-        let n = u32::from_be_bytes(header) as usize;
-        if !(1..=MAX_PLAN).contains(&n) {
-            return Err(invalid("invalid sealed plan length"));
+        let header = read_record(&mut stream, HEADER_MAX)?;
+        let (version, id, rows): (String, String, u32) =
+            serde_json::from_slice(&header).map_err(malformed)?;
+        if version != VERSION || id != expected_seal_id {
+            return Err(invalid("wrong sealed plan version or id"));
         }
-        let mut frame = vec![0; n];
-        stream.read_exact(&mut frame)?;
-        type Rows = Vec<(String, String, bool, bool)>;
-        let (version, id, rows): (String, String, Rows) =
-            serde_json::from_slice(&frame).map_err(|_| invalid("malformed sealed plan"))?;
-        if version != VERSION || id != expected_seal_id || rows.len() > MAX_SLOTS {
-            return Err(invalid("wrong sealed plan version, id or slot count"));
-        }
-        let mounts: Vec<_> = rows
-            .into_iter()
-            .map(|(tag, guest_path, file, read_only)| MountSpec {
+        // Streamed: memory follows the rows actually received, never the
+        // stated count.
+        let mut mounts = Vec::new();
+        for _ in 0..rows {
+            let row = read_record(&mut stream, ROW_MAX)?;
+            let (tag, guest_path, file, read_only, entry) =
+                serde_json::from_slice(&row).map_err(malformed)?;
+            mounts.push(MountSpec {
                 tag,
                 guest_path,
                 file,
                 read_only,
-            })
-            .collect();
+                entry,
+            });
+        }
         validate(&mounts)?;
         Ok(Self { stream, id, mounts })
     }

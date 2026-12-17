@@ -64,7 +64,7 @@ fn state(file: &File, expected: &[u8]) -> io::Result<u8> {
 const COMPLETE: u8 = 1;
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     LauncherWait = 2,
     Unmount,
     HelperWait,
@@ -119,7 +119,7 @@ impl FilteredDrain {
         }
     }
 }
-pub(super) struct Pending(File, Option<Box<dyn Send>>);
+pub(crate) struct Pending(File, Option<Box<dyn Send>>);
 impl Pending {
     pub fn take(scratch: &File, run: &SealRun) -> io::Result<Self> {
         let f = open(scratch, OFlag::O_RDWR).map_err(|e| {
@@ -219,6 +219,16 @@ impl LeafOwner {
         result
     }
 }
+/// A failed install's drain is whole only when no stage helper ran, the
+/// launcher is reaped and its group retired: nothing can serve a stage then.
+pub(crate) fn failed_install_whole(
+    helped: bool,
+    reaped: bool,
+    retire: impl FnOnce() -> bool,
+) -> bool {
+    !helped && reaped && retire()
+}
+
 // Only an inert re-exec of the manager test uses this; production completion is
 // exclusively issued by the trusted jail installer after its real unmount.
 #[cfg(test)]
@@ -233,6 +243,14 @@ pub(crate) fn inert_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_install_is_whole_only_without_a_helper_after_reap_and_retire() {
+        for bits in 0..8u8 {
+            let (helped, reaped, retired) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            let whole = failed_install_whole(helped, reaped, || retired);
+            assert_eq!(whole, bits == 6, "helped {helped}, reaped {reaped}");
+        }
+    }
     #[test]
     fn leaf_witness_requires_the_armed_identity_and_completed_cleanup() {
         use crate::wire::SealBoundary::{Jail, Vm};

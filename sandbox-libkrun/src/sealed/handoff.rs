@@ -159,8 +159,109 @@ fn validate(file: File, slot: MountSlot) -> io::Result<ReceivedMount> {
 #[cfg(target_os = "linux")]
 pub(crate) enum ReceivedGrants {
     Files(Vec<ReceivedMount>),
-    Filtered(filtered::ReadView),
-    Mediated(exact::View),
+    Mediated(MediatedGrants),
+}
+
+/// Every mediated grant of one run: `FRV3` (one TreeFs stream for every
+/// folder), then `EFM1` (exact files). At least one of the two is present.
+#[cfg(target_os = "linux")]
+pub(crate) struct MediatedGrants {
+    pub(crate) folders: Option<UnixStream>,
+    pub(crate) files: Option<exact::View>,
+}
+
+/// The gate's slots of a run's mediated grants and what serves them (R3),
+/// the same on the VM and the jail.
+#[cfg(target_os = "linux")]
+pub(crate) struct Planned {
+    /// Every folder entry (`folders`, `0..K`), then every file entry
+    /// (`files`, `0..N`), each in its own mode.
+    pub(crate) specs: Vec<iii_supervisor::sealed_gate::MountSpec>,
+    /// The folder proxy's TreeFs stream, bound to the plan's folders.
+    pub(crate) folders: Option<UnixStream>,
+    pub(crate) files: Option<exact::View>,
+}
+
+#[cfg(target_os = "linux")]
+impl MediatedGrants {
+    /// Only what the boot plan authorized, in its order. At least one grant.
+    pub(crate) fn planned(
+        self,
+        folders: &[super::boot_plan::FolderSlot],
+        files: &[super::boot_plan::ExactSlot],
+    ) -> io::Result<Planned> {
+        use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec};
+        let differs = || invalid("sealed grants differ from authorized boot plan");
+        let entry = |i: usize| u32::try_from(i).map_err(|_| differs());
+        // The stream came with FRV3, bound to these folders and modes.
+        match (folders.is_empty(), &self.folders, &self.files) {
+            (_, None, None) | (true, Some(_), _) | (false, None, _) => return Err(differs()),
+            _ => (),
+        }
+        let mut specs = Vec::with_capacity(folders.len() + files.len());
+        for (j, slot) in folders.iter().enumerate() {
+            specs.push(MountSpec {
+                tag: FOLDERS_TAG.into(),
+                guest_path: slot.guest_path.clone(),
+                file: false,
+                read_only: slot.read_only,
+                entry: Some(entry(j)?),
+            });
+        }
+        let files = match (files, self.files) {
+            ([], None) => None,
+            ([_, ..], Some(view)) if view.slots == files => {
+                for (i, slot) in files.iter().enumerate() {
+                    specs.push(MountSpec {
+                        tag: FILES_TAG.into(),
+                        guest_path: slot.guest_path.clone(),
+                        file: true,
+                        read_only: slot.read_only,
+                        entry: Some(entry(i)?),
+                    });
+                }
+                Some(view)
+            }
+            _ => return Err(differs()),
+        };
+        Ok(Planned {
+            specs,
+            folders: self.folders,
+            files,
+        })
+    }
+}
+
+/// Every grant of one run, in the frozen order (R5): `FRV3` if the plan has
+/// folders, then `EFM1` if it has exact files; `MFD1` only if it has neither.
+/// The plan chooses the packets: a mediated grant is never read as ordinary
+/// file grants, and a VM run takes no external file descriptor. Blocking.
+#[cfg(target_os = "linux")]
+pub(crate) fn receive_grants(
+    socket: UnixDatagram,
+    run: &crate::wire::SealRun,
+    folders: &[super::boot_plan::FolderSlot],
+    files: Vec<super::boot_plan::ExactSlot>,
+    selected: crate::wire::SealBoundary,
+) -> io::Result<ReceivedGrants> {
+    if folders.is_empty() && files.is_empty() {
+        let files = receive_mounts(socket)?;
+        if selected == crate::wire::SealBoundary::Vm && !files.is_empty() {
+            return Err(invalid("external file descriptors are not VM grants"));
+        }
+        return Ok(ReceivedGrants::Files(files));
+    }
+    let folders = if folders.is_empty() {
+        None
+    } else {
+        Some(filtered::receive_tree(&socket, run, folders)?)
+    };
+    let files = if files.is_empty() {
+        None
+    } else {
+        Some(exact::receive(&socket, run, files)?)
+    };
+    Ok(ReceivedGrants::Mediated(MediatedGrants { folders, files }))
 }
 
 /// Blocking, bounded operation for trusted boot (not an async executor thread). Caller

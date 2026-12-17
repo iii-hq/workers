@@ -1039,8 +1039,8 @@ async fn the_pre_build_disks_are_kept_and_destroy_removes_them() {
     let kept = vm_dir.join("upper.ext4.pre-build");
     assert!(
         log.contains(&format!(
-            "w: kept the pre-build data disk at {}",
-            kept.display()
+            "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{}`",
+            kept.file_name().unwrap().to_string_lossy()
         )),
         "{log}"
     );
@@ -1073,8 +1073,8 @@ async fn the_pre_build_disks_are_kept_and_destroy_removes_them() {
     let kept = vm_dir.join("root.pre-build");
     assert!(
         log.contains(&format!(
-            "w: kept the pre-build data disk at {}",
-            kept.display()
+            "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{}`",
+            kept.file_name().unwrap().to_string_lossy()
         )),
         "{log}"
     );
@@ -1179,8 +1179,8 @@ async fn a_boot_that_fails_after_the_migration_still_names_the_kept_disk() {
     let kept = vm_dir.join("upper.ext4.pre-build");
     assert!(
         failed.to_string().contains(&format!(
-            "w: kept the pre-build data disk at {}",
-            kept.display()
+            "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{}`",
+            kept.file_name().unwrap().to_string_lossy()
         )),
         "{failed}"
     );

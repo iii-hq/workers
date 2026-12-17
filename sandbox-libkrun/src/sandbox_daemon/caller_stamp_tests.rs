@@ -171,6 +171,9 @@ fn strict_requests_still_refuse_any_other_unknown_field() {
 /// is still S001.
 #[tokio::test]
 async fn sealed_calls_through_the_engine_reach_the_handler() {
+    // The SDK marks a connected worker in `~/.iii/run`, and the handlers
+    // make `~/.iii/sandbox/workers`: never the runner's.
+    let _home = crate::cli::test_support::TempHome::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let iii = iii_sdk::register_worker(
         &format!("ws://{}", listener.local_addr().unwrap()),

@@ -81,38 +81,19 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
             .try_into()
             .map_err(|_| io::Error::other(StartupFailure::Preparation))?;
         lifecycle::supervise(control, run, plan.selected, move |journal| async move {
-            // One bounded SCM_RIGHTS packet. receive_mounts verifies the count and
-            // corroborates each declared kind, dev/inode and access against the fd.
-            // No backend resource is created in this blocking task.
-            let expected_path = plan.filtered_guest_path.clone();
+            // Bounded SCM_RIGHTS packets in the plan's order (FRV3, EFM1, or
+            // MFD1 alone), each checked against the plan and the run. No
+            // backend resource is created in this blocking task.
+            let folders = plan.folders.clone();
             let expected_run = plan.run.clone();
             let slots = plan.mediated_files.clone();
             let selected = plan.selected;
-            let mounts =
-                tokio::task::spawn_blocking(move || match (expected_path, slots.is_empty()) {
-                    (Some(path), true) => {
-                        handoff::filtered::receive(ends.mounts, &expected_run, &path)
-                            .map(handoff::ReceivedGrants::Filtered)
-                    }
-                    // Both boundaries mediate every exact file, in either mode.
-                    // Anything else falls through to rejection without
-                    // consuming this packet as ordinary file grants.
-                    (None, false) => handoff::exact::receive(ends.mounts, &expected_run, slots)
-                        .map(handoff::ReceivedGrants::Mediated),
-                    (None, true) => {
-                        let files = handoff::receive_mounts(ends.mounts)?;
-                        if selected == SealBoundary::Vm && !files.is_empty() {
-                            return Err(io::Error::other(
-                                "external file descriptors are not VM grants",
-                            ));
-                        }
-                        Ok(handoff::ReceivedGrants::Files(files))
-                    }
-                    _ => Err(io::Error::other("inconsistent private grant profile")),
-                })
-                .await
-                .map_err(|_| StartupFailure::Preparation)?
-                .map_err(|_| StartupFailure::MountAdmission)?;
+            let mounts = tokio::task::spawn_blocking(move || {
+                handoff::receive_grants(ends.mounts, &expected_run, &folders, slots, selected)
+            })
+            .await
+            .map_err(|_| StartupFailure::Preparation)?
+            .map_err(|_| StartupFailure::MountAdmission)?;
             match plan.selected {
                 SealBoundary::Vm => super::sealed_vm::install(plan, mounts, journal).await,
                 SealBoundary::Jail => super::sealed_jail::install(plan, mounts, journal).await,
@@ -138,12 +119,15 @@ fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     if let Some(refusal) = crate::sealed::root_step::refusal(&error) {
         return refusal;
     }
-    if error
+    // Typed refusals that name their cause pass through unchanged.
+    match error
         .get_ref()
         .and_then(|e| e.downcast_ref::<StartupFailure>())
-        == Some(&StartupFailure::ExactFilesNeedVm)
     {
-        return StartupFailure::ExactFilesNeedVm;
+        Some(StartupFailure::ExactFilesNeedVm) => return StartupFailure::ExactFilesNeedVm,
+        Some(StartupFailure::GuestCommandLine) => return StartupFailure::GuestCommandLine,
+        Some(StartupFailure::GroupsDrop) => return StartupFailure::GroupsDrop,
+        _ => (),
     }
     match error.kind() {
         io::ErrorKind::Unsupported => StartupFailure::Unsupported,

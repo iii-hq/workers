@@ -26,7 +26,7 @@ pub(super) async fn observe_install<T>(
         .scope(std::cell::Cell::new(None), async {
             install.await.map_err(|failure| match failure {
                 // Typed before any exec: no stage reached says more.
-                StartupFailure::RootStep => failure,
+                StartupFailure::RootStep | StartupFailure::GuestCommandLine => failure,
                 _ => STAGE.with(|slot| slot.get().map(StartupFailure::VmStage).unwrap_or(failure)),
             })
         })
@@ -53,8 +53,10 @@ fn prerequisites() -> io::Result<()> {
     }))
 }
 
-pub(crate) fn supported() -> bool {
-    prerequisites().is_ok()
+/// The first prerequisite that fails, or `None` when the VM can run here.
+/// On Linux the last one is `cgroup::delegated()`, with its own text.
+pub(crate) fn unavailable() -> Option<String> {
+    prerequisites().err().map(|e| e.to_string())
 }
 
 pub(crate) async fn install(
@@ -68,7 +70,7 @@ pub(crate) async fn install(
             "wrong sealed boot boundary",
         ));
     }
-    prerequisites()?;
+    // The VM checks its prerequisites after it holds its end proof.
     #[cfg(sealed_vmm_abi)]
     {
         linux::install(plan, grants, journal).await
@@ -76,6 +78,7 @@ pub(crate) async fn install(
     #[cfg(not(sealed_vmm_abi))]
     {
         let _ = (grants, journal);
+        prerequisites()?;
         Err(unsupported("sealed VMM unavailable on this platform"))
     }
 }

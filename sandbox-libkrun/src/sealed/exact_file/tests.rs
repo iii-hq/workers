@@ -93,6 +93,18 @@ fn overwrites_have_no_lifetime_byte_budget() -> io::Result<()> {
     owner.drain()
 }
 
+/// The owner's hello for `access` (0 read-only, 2 read-write per slot).
+fn hello(generation: [u8; 32], access: &[u8]) -> Vec<u8> {
+    let count = (access.len() as u64).to_le_bytes();
+    [&b"EFH1"[..], &generation, &count, access].concat()
+}
+/// A raw peer of the owner first reads its hello.
+fn skip_hello(ctrl: &mut UnixStream, access: &[u8]) -> io::Result<()> {
+    let mut frame = vec![0; 44 + access.len()];
+    ctrl.read_exact(&mut frame)?;
+    assert_eq!(frame, hello(G, access));
+    Ok(())
+}
 fn request(ctrl: &mut UnixStream, generation: [u8; 32], fields: [u64; 7]) -> io::Result<()> {
     ctrl.write_all(&generation)?;
     for field in fields {
@@ -127,6 +139,7 @@ fn stale_generation_cannot_open_a_file() -> io::Result<()> {
     let (owner, (mut ctrl, _data)) =
         Owner::new(G, vec![(tempfile::tempfile()?, GrantMode::ReadWrite)])?;
     ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[2])?;
     request(&mut ctrl, [0; 32], [1, 2, 0, 0, 0, 0, 2])?;
     match reply(&mut ctrl) {
         Ok((_, seq, status, _)) => {
@@ -149,6 +162,7 @@ fn revoke_settles_admitted_write_without_a_success_receipt_or_replay() -> io::Re
     let (owner, (mut ctrl, mut data)) =
         Owner::new(G, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
     ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[2])?;
     request(&mut ctrl, G, [1, 2, 0, 0, 0, 0, 2])?;
     let (generation, seq, status, h) = reply(&mut ctrl)?;
     assert_eq!((generation, seq, status), (G, 1, 0));
@@ -251,6 +265,7 @@ async fn data_loss_revokes_even_with_incomplete_control() -> io::Result<()> {
         for half in [false, true] {
             let (owner, (mut ctrl, data)) =
                 Owner::new(G, vec![(tempfile::tempfile()?, GrantMode::ReadOnly)])?;
+            skip_hello(&mut ctrl, &[0])?;
             let mut loss = owner.failure_signal();
             if partial {
                 ctrl.write_all(&G[..13])?;
@@ -292,6 +307,11 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
         let (mut data, d) = UnixStream::pair()?;
         ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
         c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        data.set_read_timeout(Some(Duration::from_secs(5)))?;
+        ctrl.write_all(&hello(G, &[0, 0]))?;
+        // Another copy of the client's lanes (the boot owner's) never hides
+        // a broken client from the owner.
+        let _held = (c.try_clone()?, d.try_clone()?);
         let client = Client::new(G, (c, d), vec![GrantMode::ReadOnly; 2])?;
         let peer = std::thread::spawn(move || -> io::Result<()> {
             let mut req = [0; 88];
@@ -318,6 +338,7 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
                 record(&mut ctrl, 2, 0, 6)?;
             } else {
                 assert_eq!(ctrl.read(&mut req)?, 0);
+                assert_eq!(data.read(&mut req)?, 0);
             }
             Ok(())
         });
@@ -330,6 +351,140 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
             assert!(client.slot(1)?.size().is_err());
         }
         peer.join().unwrap()?;
+    }
+    Ok(())
+}
+
+/// The owner states every slot's mode first: the manifest's modes must be
+/// exactly these, a count from argv takes them, and nothing else is a hello.
+#[test]
+fn the_owner_states_every_slots_mode_before_any_request() -> io::Result<()> {
+    use GrantMode::{ReadOnly, ReadWrite};
+    let slots = || -> io::Result<_> {
+        Ok(vec![
+            (tempfile::tempfile()?, ReadOnly),
+            (tempfile::tempfile()?, ReadWrite),
+        ])
+    };
+    let (owner, lanes) = Owner::new(G, slots()?)?;
+    let client = Client::from_owner(G, lanes, 2)?;
+    assert!(client.slot(0)?.read_only() && !client.slot(1)?.read_only());
+    assert_eq!(client.slot(1)?.size()?, 0);
+    owner.drain()?;
+    for (modes, refused) in [
+        (vec![ReadOnly, ReadWrite], None),
+        (vec![ReadWrite, ReadOnly], Some(libc::EACCES)),
+        (vec![ReadOnly], Some(libc::EACCES)),
+        (vec![ReadOnly; 3], Some(libc::EACCES)),
+    ] {
+        let (owner, lanes) = Owner::new(G, slots()?)?;
+        let opened = Client::new(G, lanes, modes.clone());
+        assert_eq!(
+            opened.err().and_then(|e| e.raw_os_error()),
+            refused,
+            "{modes:?}"
+        );
+        drop(owner);
+    }
+    let (owner, lanes) = Owner::new(G, slots()?)?;
+    let other = Client::from_owner([1; 32], lanes, 2);
+    assert_eq!(
+        other.err().and_then(|e| e.raw_os_error()),
+        Some(libc::EPROTO)
+    );
+    drop(owner);
+    for frame in [
+        [&b"EFH2"[..], &G, &1u64.to_le_bytes(), &[0]].concat(),
+        hello(G, &[1]),
+        hello(G, &[3]),
+    ] {
+        let (mut ctrl, c) = UnixStream::pair()?;
+        let (_data, d) = UnixStream::pair()?;
+        ctrl.write_all(&frame)?;
+        let opened = Client::from_owner(G, (c, d), 1);
+        assert_eq!(
+            opened.err().and_then(|e| e.raw_os_error()),
+            Some(libc::EPROTO)
+        );
+    }
+    Ok(())
+}
+
+/// No count cap: an owner of 50 000 slots states them all. It holds one
+/// descriptor per slot; a host that cannot hold them skips this (the
+/// refusal is `reserve_descriptors`'s own test).
+/// Runs `name` alone in a fresh test process, so its descriptors do not
+/// push another test's above the VMM's bound (2048). True in that process.
+fn alone(name: &str) -> bool {
+    if std::env::var("EXACT_FILE_CASE").as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("EXACT_FILE_CASE", name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[test]
+fn an_owner_of_50k_slots_states_every_mode() -> io::Result<()> {
+    if !alone("an_owner_of_50k_slots_states_every_mode") {
+        return Ok(());
+    }
+    if super::reserve_descriptors(50_000).is_err() {
+        return Ok(());
+    }
+    let file = tempfile::tempfile()?;
+    let access: Vec<u8> = (0..50_000)
+        .map(|i| if i % 64 == 0 { 2 } else { 0 })
+        .collect();
+    let slots = access
+        .iter()
+        .map(|&a| {
+            let mode = if a == 2 {
+                GrantMode::ReadWrite
+            } else {
+                GrantMode::ReadOnly
+            };
+            Ok((file.try_clone()?, mode))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let (owner, (mut ctrl, _data)) = Owner::new(G, slots)?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &access)?;
+    owner.drain()
+}
+
+/// The VMM's client takes the owner's hello and nothing more: a byte queued
+/// after it, or an owner that hung up, is no lane.
+#[test]
+fn the_vmms_client_needs_a_quiet_live_owner_after_the_hello() -> io::Result<()> {
+    for case in ["quiet", "more", "gone"] {
+        let (mut ctrl, c) = UnixStream::pair()?;
+        let (data, d) = UnixStream::pair()?;
+        ctrl.write_all(&hello(G, &[0]))?;
+        match case {
+            "more" => ctrl.write_all(b"x")?,
+            "gone" => drop(
+                ctrl.try_clone()
+                    .map(|s| s.shutdown(std::net::Shutdown::Both))?,
+            ),
+            _ => (),
+        }
+        let opened = Client::new(G, (c, d), vec![GrantMode::ReadOnly]);
+        assert_eq!(opened.is_ok(), case == "quiet", "{case}");
+        drop((ctrl, data));
     }
     Ok(())
 }

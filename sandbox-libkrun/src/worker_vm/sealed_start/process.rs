@@ -39,11 +39,30 @@ enum Phase {
 // teardown stages back through its existing stop error, never backend messages.
 pub(super) type Completion = Option<Result<(), &'static str>>;
 
+/// The loss signal of one folder lease, as the process watches it.
+#[cfg(target_os = "linux")]
+trait Liveness: Send + Sync {
+    fn live(&self) -> bool;
+    fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+#[cfg(target_os = "linux")]
+impl Liveness for proxy::Lease {
+    fn live(&self) -> bool {
+        proxy::Lease::live(self)
+    }
+    fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(proxy::Lease::lost(self))
+    }
+}
+
 pub(crate) struct Process {
     #[cfg(target_os = "linux")]
     start_hint: std::sync::atomic::AtomicU8,
+    /// Every folder lease of the run, in plan order. Weak: a lease and its
+    /// end proof live with the proxy's owner and do not outlive its drain;
+    /// a dropped lease reads as lost.
     #[cfg(target_os = "linux")]
-    provider: std::sync::OnceLock<std::sync::Weak<folder::Health>>,
+    folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
     #[cfg(target_os = "linux")]
     exact_owner: std::sync::OnceLock<std::sync::Weak<crate::sealed::exact_file::Owner>>,
     #[cfg(target_os = "linux")]
@@ -94,20 +113,31 @@ impl Waiter {
         }
         Ok(())
     }
-    /// A jail's exact files end in order: the boot owner closes the lanes
-    /// only after its drain proof, and a stop revokes only after the
-    /// launcher's unmount receipt. `None` for any other run.
+    /// Exact files end in order only with the trusted boot owner's proof (the
+    /// jail's drain witness), written before it closes its own copy of the
+    /// lanes. The jail: its drain proof, and a stop revokes only after the
+    /// launcher's unmount receipt (`true`). The VM: the same witness, armed
+    /// here and written for the VMM's own exit 0 or a refusal before the VMM;
+    /// a stop revokes at once (`false`).
     pub(super) fn order_exact(
         &self,
         owner: &crate::sealed::exact_file::Owner,
+        scratch: &Path,
+        run: &SealRun,
     ) -> Result<bool, SandboxError> {
-        let Some(drain) = &self.jail_drain else {
-            return Ok(false);
+        let armed;
+        let (witness, ordered) = match &self.jail_drain {
+            Some(drain) => (drain, true),
+            None => {
+                armed = crate::cli::sealed_jail::drain::FilteredDrain::arm(scratch, run)
+                    .map_err(boot_error)?;
+                (&armed, false)
+            }
         };
         owner
-            .end_when(drain.completion().map_err(boot_error)?)
+            .end_when(witness.completion().map_err(boot_error)?)
             .map_err(boot_error)?;
-        Ok(true)
+        Ok(ordered)
     }
 }
 
@@ -134,7 +164,7 @@ impl Process {
                 phase: Mutex::new(Phase::Starting),
                 ending: Default::default(),
                 #[cfg(target_os = "linux")]
-                provider: Default::default(),
+                folders: Default::default(),
                 external_stop: watch::channel(false).0,
                 lost_end: watch::channel(false).0,
                 stop,
@@ -151,13 +181,23 @@ impl Process {
         )
     }
 
+    /// Every folder lease of the run: live while all are live (an orderly
+    /// end included); lost at the first loss.
     #[cfg(target_os = "linux")]
-    pub(super) fn watch_folder(&self, health: &Arc<folder::Health>) -> Result<(), SandboxError> {
-        if !health.live() {
+    pub(super) fn watch_folders(&self, healths: &[Arc<proxy::Lease>]) -> Result<(), SandboxError> {
+        let healths: Vec<Arc<dyn Liveness>> = healths
+            .iter()
+            .map(|h| h.clone() as Arc<dyn Liveness>)
+            .collect();
+        self.watch_live(&healths)
+    }
+    #[cfg(target_os = "linux")]
+    fn watch_live(&self, healths: &[Arc<dyn Liveness>]) -> Result<(), SandboxError> {
+        if healths.is_empty() || !healths.iter().all(|h| h.live()) {
             return Err(closed());
         }
-        self.provider
-            .set(Arc::downgrade(health))
+        self.folders
+            .set(healths.iter().map(Arc::downgrade).collect())
             .map_err(|_| closed())
     }
     pub(super) fn interrupted_start(&self) -> SandboxError {
@@ -195,8 +235,8 @@ impl Process {
         self.check_start()
     }
     /// The exact-file owner's sticky failure, still readable after the run's end
-    /// (a revoke or the boot owner's drain proof never sets it). A folder's health
-    /// is not: its socket reads as gone once the run ends.
+    /// (a revoke or the boot owner's drain proof never sets it). A folder
+    /// proxy's health is not: it ends with the run.
     fn exact_failed(&self) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(s) = self.exact_failure.get() {
@@ -204,32 +244,46 @@ impl Process {
         }
         false
     }
+    /// The exact owner has not failed and every folder lease is live.
     pub(super) fn provider_live(&self) -> bool {
         #[cfg(target_os = "linux")]
-        if let Some(s) = self.exact_failure.get() {
-            return !*s.borrow();
+        if self.exact_failure.get().is_some_and(|s| *s.borrow()) {
+            return false;
         }
         #[cfg(target_os = "linux")]
-        if let Some(p) = self.provider.get() {
-            return p.upgrade().is_some_and(|p| p.live());
+        if let Some(folders) = self.folders.get() {
+            return folders
+                .iter()
+                .all(|f| f.upgrade().is_some_and(|f| f.live()));
         }
         true
     }
-    async fn provider_lost(&self) {
+    /// The first loss of any provider: the exact owner or one folder lease.
+    pub(super) async fn provider_lost(&self) {
         #[cfg(target_os = "linux")]
-        if let Some(s) = self.exact_failure.get() {
-            if s.clone().wait_for(|failed| *failed).await.is_ok() {
-                return;
-            }
-            std::future::pending::<()>().await;
+        {
+            let exact = async {
+                match self.exact_failure.get() {
+                    Some(s) if s.clone().wait_for(|failed| *failed).await.is_ok() => (),
+                    _ => std::future::pending().await,
+                }
+            };
+            let folders = async {
+                let Some(folders) = self.folders.get() else {
+                    return std::future::pending().await;
+                };
+                let Some(live) = folders
+                    .iter()
+                    .map(std::sync::Weak::upgrade)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return; // A dropped lease is a lost one.
+                };
+                futures::future::select_all(live.iter().map(|f| f.lost())).await;
+            };
+            tokio::select! { () = exact => (), () = folders => () }
         }
-        #[cfg(target_os = "linux")]
-        if let Some(p) = self.provider.get() {
-            if let Some(p) = p.upgrade() {
-                p.lost().await;
-            }
-            return;
-        }
+        #[cfg(not(target_os = "linux"))]
         std::future::pending().await
     }
     #[cfg(target_os = "linux")]
@@ -312,12 +366,25 @@ impl Process {
         *self.ended_at.get_or_init(now_ms)
     }
     pub(crate) async fn wait(&self) -> Result<(), SandboxError> {
+        self.completion().await.map_err(boot_error)
+    }
+    async fn completion(&self) -> Result<(), &'static str> {
         let mut finished = self.finished.clone();
         let result = finished
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| boot_error("sealed-stop/waiter-lost"))?;
-        result.expect("waited for completion").map_err(boot_error)
+            .map_err(|_| "sealed-stop/waiter-lost")?;
+        result.expect("waited for completion")
+    }
+
+    /// Stop a start that failed and wait for its reap. The start's own error
+    /// stays first, with its code: an unconfirmed stop must not hide it.
+    pub(super) async fn fail_start(&self, first: SandboxError) -> SandboxError {
+        self.stop();
+        match self.completion().await {
+            Ok(()) => first,
+            Err(stage) => then_stopped(first, stage),
+        }
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -402,10 +469,11 @@ pub(super) fn supervise_child(
             process.lost_end.send_replace(true);
         }
         process.teardown();
-        // The manager has already closed admission. For a healthy filtered jail,
+        // The manager has already closed admission. For a healthy mediated jail,
         // signal the boot owner first: its Guard cancels PID 1 and its independent
-        // blocking waiter needs a served mount until the launcher proves removal.
-        // Provider loss and non-jail backends retain immediate revocation.
+        // blocking waiter needs every served stage until the launcher proves their
+        // removal. Then the owner, then each folder in index order (`drain`).
+        // Provider loss, escalation and the VM end every grant at once.
         #[cfg(target_os = "linux")]
         let ordered = jail_drain.is_some() && !provider_failed;
         #[cfg(not(target_os = "linux"))]
@@ -419,13 +487,7 @@ pub(super) fn supervise_child(
             ordered,
             || {
                 #[cfg(target_os = "linux")]
-                if let Some(exact) = &grants.exact {
-                    let _ = exact.revoke();
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(folder) = &grants.folder {
-                    let _ = folder.invalidate();
-                }
+                grants.invalidate();
             },
         )
         .await;
@@ -508,6 +570,70 @@ pub(super) fn supervise_child(
     (stdin, teardown)
 }
 
+/// `first`, then the stop's stage. A failed start is refused already, and an
+/// unconfirmed stop keeps the run's slot reserved for reconciliation, so the
+/// first error keeps its variant and code. A message that ends in free text
+/// gets the stage; any other stays as it is and the stage goes to the log.
+/// No wildcard: a new variant must choose.
+fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
+    use SandboxError as E;
+    let t = |s: String| format!("{s}; then: {stage}");
+    match first {
+        E::InvalidRequest(s) => E::InvalidRequest(t(s)),
+        E::NotFound(s) => E::NotFound(t(s)),
+        E::AlreadyStopped(s) => E::AlreadyStopped(t(s)),
+        E::AutoInstallFailed { image, reason } => E::AutoInstallFailed {
+            image,
+            reason: t(reason),
+        },
+        E::BootFailed(s) => E::BootFailed(t(s)),
+        E::StateFolderRefused(s) => E::StateFolderRefused(t(s)),
+        E::BoundaryUnavailable(s) => E::BoundaryUnavailable(t(s)),
+        E::ResourceLimit(s) => E::ResourceLimit(t(s)),
+        E::SourceRejected(s) => E::SourceRejected(t(s)),
+        E::BuildDirRefused(s) => E::BuildDirRefused(t(s)),
+        E::ScopeRefused(s) => E::ScopeRefused(t(s)),
+        E::PrepareFailed(s) => E::PrepareFailed(t(s)),
+        E::BuildFailed(s) => E::BuildFailed(t(s)),
+        E::BuildMismatch(s) => E::BuildMismatch(t(s)),
+        E::FsInvalidRequest(s) => E::FsInvalidRequest(t(s)),
+        E::FsPermission(s) => E::FsPermission(t(s)),
+        E::FsIo(s) => E::FsIo(t(s)),
+        E::FsRegex(s) => E::FsRegex(t(s)),
+        E::FsChannelAborted(s) => E::FsChannelAborted(t(s)),
+        E::RunStepFailed {
+            step,
+            sandbox_id,
+            message,
+            inner_code,
+        } => E::RunStepFailed {
+            step,
+            sandbox_id,
+            message: t(message),
+            inner_code,
+        },
+        // An identifier inside the message, a path, or no text.
+        other @ (E::ConcurrentExec(_)
+        | E::VmNotFound(_)
+        | E::BuildInProgress(_)
+        | E::ImageNotInCatalog { .. }
+        | E::RootfsMissing { .. }
+        | E::ExecTimedOut { .. }
+        | E::StateBusy { .. }
+        | E::InstanceMismatch { .. }
+        | E::Unauthorized
+        | E::FsNotFound { .. }
+        | E::FsParentNotFound { .. }
+        | E::FsWrongType { .. }
+        | E::FsAlreadyExists { .. }
+        | E::FsNotEmpty { .. }
+        | E::FsUnsupported) => {
+            tracing::warn!(error = %other, stage, "failed sealed start: stop unconfirmed");
+            other
+        }
+    }
+}
+
 /// In order: the manager's stop that the boot owner obeyed within the grace, or its
 /// exit 0 (its workload ended while its journal was whole), with no provider loss.
 /// Any other end has no final page.
@@ -524,6 +650,8 @@ fn end_order(
     }
 }
 
+/// `ordered`: `invalidate` runs only on escalation, after the kill; the
+/// caller's drain then ends each grant in order. Otherwise it runs at once.
 async fn reap_boot(
     child: &mut tokio::process::Child,
     lifeline: Lifeline,
@@ -549,7 +677,9 @@ async fn reap_boot(
             }
         },
     };
-    if let Some(invalidate) = deferred {
+    if result.1
+        && let Some(invalidate) = deferred
+    {
         invalidate();
     }
     result
@@ -559,6 +689,278 @@ async fn reap_boot(
 mod tests {
     use super::*;
     use std::{net::Shutdown, os::fd::OwnedFd, os::unix::net::UnixStream, process::Stdio};
+
+    /// A folder lease that the test ends.
+    struct Lease(watch::Sender<bool>);
+    impl Lease {
+        fn set(k: usize) -> (Vec<Arc<Self>>, Vec<Arc<dyn Liveness>>) {
+            let leases: Vec<_> = (0..k)
+                .map(|_| Arc::new(Self(watch::channel(false).0)))
+                .collect();
+            let live = leases.iter().map(|l| l.clone() as _).collect();
+            (leases, live)
+        }
+        fn lose(&self) {
+            self.0.send_replace(true);
+        }
+    }
+    impl Liveness for Lease {
+        fn live(&self) -> bool {
+            !*self.0.borrow()
+        }
+        fn lost(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let mut lost = self.0.subscribe();
+            Box::pin(async move {
+                let _ = lost.wait_for(|lost| *lost).await;
+            })
+        }
+    }
+    const SHORT: Duration = Duration::from_millis(50);
+    const LIMIT: Duration = Duration::from_secs(5);
+    /// A guard against a hang, never a timing claim.
+    const HANG: Duration = Duration::from_secs(20);
+    const FAKE_BOOT: &str = "PRIVATE_FAKE_BOOT";
+
+    /// A started boot owner stand-in. A test that fails kills it on drop.
+    struct Fake {
+        child: tokio::process::Child,
+        life: Lifeline,
+        stderr: tokio::process::ChildStderr,
+    }
+
+    /// The boot owner stand-in: this test binary in `fake_boot` `mode`,
+    /// with its lifeline, `lane` on fd 0. Returns once the fake runs (its
+    /// ready byte on fd 2), so no timed part counts its start.
+    async fn boot(mode: &str, lane: Option<OwnedFd>) -> Fake {
+        use tokio::io::AsyncReadExt;
+        let path = module_path!().split_once("::").unwrap().1;
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear()
+            .env(FAKE_BOOT, mode)
+            .args([
+                "--exact",
+                &format!("{path}::fake_boot"),
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+                "-q",
+            ])
+            .stdin(lane.map_or_else(Stdio::null, Stdio::from))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let mut ready = [0];
+        tokio::time::timeout(HANG, stderr.read_exact(&mut ready))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ready, b"R");
+        Fake {
+            child,
+            life,
+            stderr,
+        }
+    }
+
+    /// How a fake ended, and what it wrote on fd 2 after its ready byte.
+    #[derive(Debug)]
+    struct Outcome {
+        status: std::process::ExitStatus,
+        forced: bool,
+        #[allow(dead_code)] // Read only through `Debug`, in assert messages.
+        stderr: String,
+    }
+
+    /// `reap_boot` of `fake`, with a hang guard.
+    async fn reaped(
+        fake: Fake,
+        grace: Duration,
+        ordered: bool,
+        invalidate: impl FnOnce(),
+    ) -> Outcome {
+        use tokio::io::AsyncReadExt;
+        let Fake {
+            mut child,
+            life,
+            mut stderr,
+        } = fake;
+        let reap = reap_boot(&mut child, life, None, grace, ordered, invalidate);
+        let (status, forced) = tokio::time::timeout(grace + HANG, reap)
+            .await
+            .expect("the reap hung");
+        let mut text = String::new();
+        let _ = tokio::time::timeout(HANG, stderr.read_to_string(&mut text)).await;
+        Outcome {
+            status: status.unwrap(),
+            forced,
+            stderr: text,
+        }
+    }
+
+    /// The boot owner stand-in that `boot` starts. It writes its ready
+    /// byte, then by mode: `ignores` the stop (exit 3 after a long time);
+    /// `obeys` it (exit 0 at lifeline EOF); `retires <ms>` (exit 0 that long
+    /// after the EOF); `receipt` (after the EOF, one byte on fd 0: exit 0,
+    /// or 1 when the lane is gone).
+    #[test]
+    #[ignore = "child helper for boot()"]
+    fn fake_boot() {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+        let Ok(mode) = std::env::var(FAKE_BOOT) else {
+            return;
+        };
+        // SAFETY: fd 2 is this fake's stderr pipe; one live byte.
+        assert_eq!(unsafe { libc::write(2, b"R".as_ptr().cast(), 1) }, 1);
+        let fd = std::env::var(crate::daemon_exit::LIFELINE_FD_ENV)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the lifeline's read end, inherited by this fake alone.
+        let mut lifeline = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut eof = || assert_eq!(lifeline.read(&mut [0]).unwrap(), 0);
+        let code = match mode.split_once(' ').unwrap_or((&mode, "")) {
+            ("ignores", _) => {
+                std::thread::sleep(HANG * 3);
+                3
+            }
+            ("obeys", _) => {
+                eof();
+                0
+            }
+            ("retires", ms) => {
+                eof();
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                0
+            }
+            ("receipt", _) => {
+                eof();
+                // SAFETY: fd 0 is the lane this fake borrows.
+                let mut lane = unsafe { std::fs::File::from_raw_fd(0) };
+                i32::from(lane.write_all(b"U").is_err())
+            }
+            _ => 2,
+        };
+        std::process::exit(code);
+    }
+
+    #[tokio::test]
+    async fn the_first_loss_of_any_of_k_folders_is_the_runs_provider_loss() {
+        for k in [1, 3, 40] {
+            for lost in [0, k / 2, k - 1] {
+                let (process, _waiter) = Process::new();
+                let (leases, live) = Lease::set(k);
+                process.watch_live(&live).unwrap();
+                assert!(process.provider_live() && process.check_start().is_ok());
+                assert!(
+                    tokio::time::timeout(SHORT, process.provider_lost())
+                        .await
+                        .is_err()
+                );
+                leases[lost].lose();
+                assert!(!process.provider_live());
+                tokio::time::timeout(LIMIT, process.provider_lost())
+                    .await
+                    .unwrap();
+                assert!(process.check_start().is_err());
+                // One loss is enough; the others stay live.
+                assert_eq!(leases.iter().filter(|l| l.live()).count(), k - 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_lease_is_lost_and_registration_needs_every_lease_live_once() {
+        let (process, _waiter) = Process::new();
+        let (_, mut live) = Lease::set(3);
+        process.watch_live(&live).unwrap();
+        // The process holds no lease: dropping one is its loss.
+        live.remove(1);
+        assert!(!process.provider_live());
+        tokio::time::timeout(LIMIT, process.provider_lost())
+            .await
+            .unwrap();
+        assert!(process.watch_live(&live).is_err(), "registered twice");
+        let (process, _waiter) = Process::new();
+        assert!(process.watch_live(&[]).is_err());
+        let (leases, live) = Lease::set(2);
+        leases[1].lose();
+        assert!(process.watch_live(&live).is_err());
+    }
+
+    #[tokio::test]
+    async fn exact_files_and_folders_are_live_only_together() {
+        for owner_fails in [true, false] {
+            let (process, _waiter) = Process::new();
+            let (owner, channels) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+            let owner = Arc::new(owner);
+            process.watch_exact(&owner, false).unwrap();
+            let (leases, live) = Lease::set(2);
+            process.watch_live(&live).unwrap();
+            assert!(process.provider_live());
+            if owner_fails {
+                drop(channels);
+            } else {
+                leases[1].lose();
+            }
+            tokio::time::timeout(LIMIT, process.provider_lost())
+                .await
+                .unwrap();
+            assert!(!process.provider_live());
+            let _ = owner.revoke();
+            tokio::task::spawn_blocking(move || owner.drain())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    /// One rule on the jail: the boot owner ends first (its witness, every
+    /// stage removed), then the exact owner, then the folder proxy. A VM stop
+    /// (unordered) and an escalation end every grant at once, then drain.
+    #[tokio::test]
+    async fn grants_end_after_the_reap_in_order_or_at_once() {
+        use super::super::{LoggedGrant, drain_in_order, invalidate_all};
+        use std::os::unix::process::ExitStatusExt;
+        // (ordered, the boot owner ignores the stop)
+        for (ordered, stuck) in [(true, false), (false, false), (true, true)] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut owner = LoggedGrant::new("owner", true, &log);
+            let mut proxy = LoggedGrant::new("proxy", true, &log);
+            let fake = boot(if stuck { "ignores" } else { "obeys" }, None).await;
+            // The escalation's bound: short for an owner that ignores the
+            // stop; for one that obeys, only a hang guard.
+            let grace = if stuck { SHORT } else { HANG };
+            let o = reaped(fake, grace, ordered, || {
+                invalidate_all(&mut owner, &mut proxy)
+            })
+            .await;
+            assert_eq!(o.forced, stuck, "{o:?}");
+            if stuck {
+                assert_eq!(o.status.signal(), Some(libc::SIGKILL), "{o:?}");
+            } else {
+                assert!(o.status.success(), "{o:?}");
+            }
+            log.lock().unwrap().push("reaped".into());
+            assert!(drain_in_order(&mut owner, &mut proxy).await);
+            let at_once = ["end owner", "end proxy"];
+            let reaped = ["reaped"];
+            let in_order = ["drain owner", "drain proxy"];
+            let expected: Vec<&str> = if ordered && !stuck {
+                [&reaped[..], &in_order].concat()
+            } else {
+                [&at_once[..], &reaped, &in_order].concat()
+            };
+            assert_eq!(
+                *log.lock().unwrap(),
+                expected,
+                "ordered {ordered}, stuck {stuck}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn manager_control_exact_owner_failure_invalidates_generation() {
@@ -623,26 +1025,109 @@ mod tests {
         let retire = DRAIN_GRACE + Duration::from_millis(500);
         assert!(BOOT_STOP_GRACE >= crate::sealed::cgroup::RETIRE_DEADLINE + retire);
         for ordered in [true, false] {
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear().args([
-                "-I",
-                "-B",
-                "-c",
-                r#"
-import os, sys, time
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-time.sleep(float(sys.argv[2]))
-"#,
-                crate::daemon_exit::LIFELINE_FD_ENV,
-                &retire.as_secs_f64().to_string(),
-            ]);
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) =
-                reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
-            assert!(!forced);
-            assert!(status.unwrap().success());
+            let mode = format!("retires {}", retire.as_millis());
+            let o = reaped(boot(&mode, None).await, BOOT_STOP_GRACE, ordered, || ()).await;
+            assert!(!o.forced && o.status.success(), "{o:?}");
+        }
+    }
+
+    /// C4 (try-9): a boot that fails, then a drain that is unconfirmed. The
+    /// boot error stays first, with its code; the stop's stage follows it.
+    #[tokio::test]
+    async fn a_failed_start_keeps_its_cause_before_an_unconfirmed_stop() {
+        let refusal =
+            || SandboxError::BoundaryUnavailable(crate::sealed::control::GUEST_COMMAND_LINE.into());
+        for (first, stop, code) in [
+            (
+                boot_error("sealed control channel lost"),
+                Some("sealed-stop/filtered-witness"),
+                "S300",
+            ),
+            (refusal(), Some("sealed-stop/cgroup-witness"), "S305"),
+            (refusal(), None, "S305"),
+        ] {
+            let (p, waiter) = Process::new();
+            let cause = first.to_string();
+            let (done, mut stopped) = (waiter.finished.clone(), waiter.stop.clone());
+            tokio::spawn(async move {
+                let _ = stopped.wait_for(|s| *s).await;
+                done.send_replace(Some(stop.map_or(Ok(()), Err)));
+            });
+            let e = p.fail_start(first).await;
+            let expected = match stop {
+                Some(stage) => format!("{cause}; then: {stage}"),
+                None => cause,
+            };
+            assert_eq!(e.to_string(), expected);
+            assert_eq!(e.code().as_str(), code);
+            assert!(*waiter.stop.borrow(), "the failed start is stopped");
+        }
+        // A lost waiter is an unconfirmed stop too.
+        let (p, waiter) = Process::new();
+        drop(waiter);
+        let e = p.fail_start(boot_error("sealed readiness timed out")).await;
+        assert_eq!(
+            e.to_string(),
+            "VM boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
+        );
+        // Every kind keeps its variant and code; every message that ends
+        // in free text gets the stage.
+        use SandboxError as E;
+        let stage = "sealed-stop/filtered-witness";
+        let x = || "x".to_string();
+        let free = [
+            E::InvalidRequest(x()),
+            E::NotFound(x()),
+            E::AlreadyStopped(x()),
+            E::AutoInstallFailed {
+                image: "i".into(),
+                reason: x(),
+            },
+            E::BootFailed(x()),
+            E::StateFolderRefused(x()),
+            E::BoundaryUnavailable(x()),
+            E::ResourceLimit(x()),
+            E::SourceRejected(x()),
+            E::BuildDirRefused(x()),
+            E::ScopeRefused(x()),
+            E::PrepareFailed(x()),
+            E::BuildFailed(x()),
+            E::BuildMismatch(x()),
+            E::FsInvalidRequest(x()),
+            E::FsPermission(x()),
+            E::FsIo(x()),
+            E::FsRegex(x()),
+            E::FsChannelAborted(x()),
+            E::RunStepFailed {
+                step: "exec".into(),
+                sandbox_id: "s".into(),
+                message: x(),
+                inner_code: crate::sandbox_daemon::errors::SandboxErrorCode::S216,
+            },
+        ];
+        for first in free {
+            let (code, text) = (first.code(), first.to_string());
+            let e = then_stopped(first, stage);
+            assert_eq!(
+                (e.code(), e.to_string()),
+                (code, format!("{text}; then: {stage}"))
+            );
+        }
+        let kept = [
+            E::ConcurrentExec(x()),
+            E::VmNotFound(x()),
+            E::BuildInProgress(x()),
+            E::StateBusy {
+                vm_id: "v".into(),
+                instance: 1,
+            },
+            E::FsNotFound { path: "/p".into() },
+            E::Unauthorized,
+        ];
+        for first in kept {
+            let (code, text) = (first.code(), first.to_string());
+            let e = then_stopped(first, stage);
+            assert_eq!((e.code(), e.to_string()), (code, text));
         }
     }
 
@@ -674,36 +1159,28 @@ time.sleep(float(sys.argv[2]))
     #[tokio::test]
     async fn a_boot_owner_that_ignores_the_stop_is_killed_after_the_grace() {
         use std::os::unix::process::ExitStatusExt;
-        let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-        cmd.env_clear()
-            .args(["-I", "-B", "-c", "import time; time.sleep(60)"]);
-        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-        let mut child = cmd.spawn().unwrap();
-        drop(cmd);
-        let (status, forced) = reap_boot(
-            &mut child,
-            life,
-            None,
-            Duration::from_millis(200),
-            false,
-            || (),
-        )
-        .await;
-        assert!(forced);
-        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+        let o = reaped(boot("ignores", None).await, SHORT, false, || ()).await;
+        assert!(o.forced, "{o:?}");
+        assert_eq!(o.status.signal(), Some(libc::SIGKILL), "{o:?}");
     }
 
-    /// The jail's view ends (and with it the mediated lanes) in every orderly
-    /// end: a worker that exits by itself or an ordered stop. The boot owner
-    /// closes its last lanes only after its drain proof; that is no provider
-    /// loss. A close before the proof (a crashed boot owner) still is one.
-    /// A read-write file has every acknowledged write before the lanes end.
+    /// The view ends (and with it the mediated lanes) in every orderly end:
+    /// the jail's view helper, or the VMM that exits 0. The boot owner closes
+    /// its last copy of the lanes only after its proof (the jail's drain
+    /// witness, on both boundaries); that is no provider loss. A close before
+    /// the proof (a crashed peer or boot owner) still is one. A read-write
+    /// file has every acknowledged write before the lanes end.
     #[tokio::test]
-    async fn exact_lanes_closed_after_the_jail_drain_proof_are_no_provider_loss() {
+    async fn exact_lanes_closed_after_the_boot_owners_proof_are_no_provider_loss() {
         use crate::sealed::exact_file::Client;
         use iii_filesystem::GrantMode::ReadWrite;
         use std::os::unix::fs::{FileExt, PermissionsExt};
-        for proven in [true, false] {
+        for (boundary, proven) in [
+            (SealBoundary::Jail, true),
+            (SealBoundary::Jail, false),
+            (SealBoundary::Vm, true),
+            (SealBoundary::Vm, false),
+        ] {
             let scratch = tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
@@ -715,17 +1192,19 @@ time.sleep(float(sys.argv[2]))
             };
             let (process, mut waiter) = Process::new();
             waiter
-                .arm_filtered_jail(SealBoundary::Jail, true, scratch.path(), &run)
+                .arm_filtered_jail(boundary, true, scratch.path(), &run)
                 .unwrap();
-            // The boot owner's side of the ticket.
-            let proof =
-                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let file = tempfile::tempfile().unwrap();
             let slots = vec![(file.try_clone().unwrap(), ReadWrite)];
             let (owner, lanes) = crate::sealed::exact_file::Owner::new([0; 32], slots).unwrap();
-            assert!(waiter.order_exact(&owner).unwrap());
+            // Only the jail's stop waits for the unmount receipt.
+            let ordered = waiter.order_exact(&owner, scratch.path(), &run).unwrap();
+            assert_eq!(ordered, boundary == SealBoundary::Jail);
+            // The boot owner's side of the ticket.
+            let proof =
+                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let owner = Arc::new(owner);
-            process.watch_exact(&owner, true).unwrap();
+            process.watch_exact(&owner, ordered).unwrap();
             // The view's last write, acknowledged before the drain proof.
             let client = tokio::task::spawn_blocking(move || {
                 let client = Client::new([0; 32], lanes, vec![ReadWrite])?;
@@ -753,10 +1232,6 @@ time.sleep(float(sys.argv[2]))
             assert_eq!(process.provider_live(), proven);
             let lost = tokio::time::timeout(Duration::from_millis(100), process.provider_lost());
             assert_eq!(lost.await.is_ok(), !proven);
-            // No jail drain (the VM), no ordered end: every close is a loss.
-            let (_, vm) = Process::new();
-            let (other, _lanes) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
-            assert!(!vm.order_exact(&other).unwrap());
         }
     }
 
@@ -772,38 +1247,14 @@ time.sleep(float(sys.argv[2]))
             let owner = Arc::new(owner);
             process.watch_exact(&owner, ordered).unwrap();
             process.stop(); // An external stop runs teardown first.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(ctrl)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    let _ = owner.revoke();
-                },
-            )
+            let fake = boot("receipt", Some(OwnedFd::from(ctrl))).await;
+            let o = reaped(fake, HANG, ordered, || {
+                let _ = owner.revoke();
+            })
             .await;
-            assert!(!forced);
-            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
-            // Either way the generation ends revoked.
+            assert!(!o.forced, "{o:?}");
+            assert_eq!(o.status.code(), Some(if ordered { 0 } else { 1 }), "{o:?}");
+            // Either way the generation ends revoked (ordered: by the drain).
             assert!(owner.revoke().is_ok());
         }
     }
@@ -814,37 +1265,13 @@ except BrokenPipeError: sys.exit(1)
             let (lane, peer) = UnixStream::pair().unwrap();
             // After actual lifeline EOF the inert boot emits one final byte on
             // the borrowed lane. Early shutdown deterministically prevents it.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(peer)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    lane.shutdown(Shutdown::Both).unwrap();
-                },
-            )
+            let fake = boot("receipt", Some(OwnedFd::from(peer))).await;
+            let o = reaped(fake, HANG, ordered, || {
+                lane.shutdown(Shutdown::Both).unwrap();
+            })
             .await;
-            assert!(!forced);
-            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
+            assert!(!o.forced, "{o:?}");
+            assert_eq!(o.status.code(), Some(if ordered { 0 } else { 1 }), "{o:?}");
         }
     }
 }

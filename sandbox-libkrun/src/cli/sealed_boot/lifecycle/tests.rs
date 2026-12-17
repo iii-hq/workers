@@ -57,7 +57,11 @@ struct Fixture {
 }
 
 fn fixture(gate_ack: bool, selected: SealBoundary) -> Fixture {
-    let mut child = Command::new("cat")
+    fixture_of(Command::new("cat"), gate_ack, selected)
+}
+
+fn fixture_of(mut worker: Command, gate_ack: bool, selected: SealBoundary) -> Fixture {
+    let mut child = worker
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -127,6 +131,24 @@ async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event(
     }
 }
 
+/// A worker that fails after the release is the run's end, not an
+/// installation failure.
+#[tokio::test]
+async fn a_worker_failure_after_the_release_is_the_runs_end() {
+    let mut worker = Command::new("sh");
+    worker.args(["-c", "cat >/dev/null; exit 3"]);
+    let f = fixture_of(worker, true, SealBoundary::Jail);
+    let pending = control::await_install(f.control, run()).await.unwrap();
+    let _parent = pending.release().await.unwrap();
+    drop(f.input);
+    assert_eq!(f.boot.await.unwrap(), Err(control::Error::Ended));
+    assert_eq!(status(f.reaped).await.code(), Some(3));
+    assert_eq!(
+        control::Error::Ended.to_string(),
+        "sealed run ended after its release"
+    );
+}
+
 #[tokio::test]
 async fn failed_gate_ack_after_install_is_not_a_receipt_and_reaps_owner() {
     let f = fixture(false, SealBoundary::Jail);
@@ -189,19 +211,21 @@ async fn installer_errors_are_redacted_and_propagated_without_a_receipt() {
 
 #[tokio::test]
 async fn the_jail_refusal_of_exact_files_stays_typed() {
-    use control::StartupFailure::ExactFilesNeedVm;
-    let (parent, boot) = tokio::io::duplex(64);
-    // An Unsupported error, but not the generic JailUnsupported.
-    let boot = supervise(boot, run(), SealBoundary::Jail, |_| async {
-        Err(super::super::backend_failure(io::Error::new(
-            io::ErrorKind::Unsupported,
-            ExactFilesNeedVm,
-        )))
-    });
-    let (reply, exit) = tokio::join!(control::await_install(parent, run()), boot);
-    assert!(matches!(
-        reply,
-        Err(control::Error::Startup(ExactFilesNeedVm))
-    ));
-    assert_eq!(exit, Err(ExactFilesNeedVm.into()));
+    use control::StartupFailure::{ExactFilesNeedVm, GroupsDrop};
+    for typed in [ExactFilesNeedVm, GroupsDrop] {
+        let (parent, boot) = tokio::io::duplex(64);
+        // An Unsupported error, but not the generic JailUnsupported.
+        let boot = supervise(boot, run(), SealBoundary::Jail, |_| async move {
+            Err(super::super::backend_failure(io::Error::new(
+                io::ErrorKind::Unsupported,
+                typed,
+            )))
+        });
+        let (reply, exit) = tokio::join!(control::await_install(parent, run()), boot);
+        assert!(
+            matches!(reply, Err(control::Error::Startup(r)) if r == typed),
+            "{typed:?}"
+        );
+        assert_eq!(exit, Err(typed.into()));
+    }
 }

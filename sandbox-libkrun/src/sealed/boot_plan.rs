@@ -24,13 +24,22 @@ pub(crate) struct BootPlan {
     pub(crate) network: Vec<SealDestination>,
     pub(crate) workload: Workload,
     pub(crate) hidden_dirs: Vec<(u64, u64)>,
-    /// When set, require a run-bound read socket instead of the pinned-files packet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) filtered_guest_path: Option<String>,
-    /// VM, or jail when every slot is read-only. The corresponding handoff
-    /// carries two connected sockets, never a host file.
+    /// Host folders, read-only or writable, in order. The handoff (`FRV3`)
+    /// carries the folder proxy's one run-bound stream, never a directory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) folders: Vec<FolderSlot>,
+    /// Exact files, read-only or read-write, in order. The handoff (`EFM1`,
+    /// after `FRV3`) carries two connected sockets, never a host file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mediated_files: Vec<ExactSlot>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FolderSlot {
+    pub(crate) guest_path: String,
+    /// R7 rev 3: a folder grant is read-only or writable.
+    pub(crate) read_only: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

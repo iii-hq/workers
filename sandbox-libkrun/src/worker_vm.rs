@@ -6,9 +6,17 @@
 
 //! `sandbox-libkrun::worker::*`: worker VMs that Compose or `iii sandbox run` supervises.
 
+mod at;
+mod jail_build;
 mod mount_claims;
 mod sealed_start;
+mod state_dir;
 use mount_claims::Marker;
+#[cfg(test)]
+pub(crate) use state_dir::WALK_EUID;
+#[cfg(test)]
+pub(crate) use state_dir::private_group;
+pub(crate) use state_dir::{home_folders, host_file};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -85,6 +93,9 @@ const BUILD_MODE_SEAL: &str = "build-mode";
 /// dir: a 0.26 overlay disk (`root/upper.ext4`) and a legacy rootfs clone (`root/`).
 const PRE_BUILD_DISK: &str = "upper.ext4.pre-build";
 const PRE_BUILD_ROOT: &str = "root.pre-build";
+/// Where a start moves a `root/` that group or others could write
+/// (`state_dir::root_proven`, review H1), as `root.replaced[.<n>]`.
+const ROOT_REPLACED: &str = "root.replaced";
 /// `<vm_id>/build-dir`, beside `root/` and out of the guest's reach: the build
 /// directory the VM's scoped token claimed (see `claim_build_dir`).
 const BUILD_DIR_RECORD: &str = "build-dir";
@@ -134,11 +145,17 @@ pub struct WorkerVmState {
     /// [`WorkerVms::from_env`]: its image cache (sealed starts boot on it),
     /// its firmware and `base` ([`MountGuard`]).
     home: Option<PathBuf>,
+    /// The adapter's top own folder: `base` or a folder above it, kept
+    /// private with it (`state_dir`).
+    state_root: PathBuf,
     /// Files the adapter loads from outside its state: `III_LIBKRUNFW_PATH`
     /// and `III_INIT_PATH`, when set.
     own_files: Vec<PathBuf>,
     token: Option<String>,
     roots: Vec<PathBuf>,
+    /// `III_SANDBOX_PROJECT_ROOT`: the one host root that sealed mounts may
+    /// be under. `None`: a sealed run with mounts needs exactly one root.
+    project_root: Option<PathBuf>,
     /// Keyed by `vm_id`. An exited VM stays, so `status` can report it.
     slots: Mutex<HashMap<String, Slot>>,
     preparations: Mutex<HashMap<String, (u64, Arc<sealed_start::Process>)>>,
@@ -163,8 +180,9 @@ pub struct WorkerVmState {
     claims: Mutex<()>,
     #[cfg(target_os = "linux")]
     project_placement: Option<File>,
+    /// The exact files' project when it is not `roots[0]` (a mixed run).
     #[cfg(target_os = "linux")]
-    folder_provider: Option<crate::folder_host::client::Enrollment>,
+    exact_root: Option<PathBuf>,
     seal_notices: tokio::sync::broadcast::Sender<crate::wire::WorkerSealBreach>,
     /// How long a VM a scoped `start` booted may go without a log follower before
     /// it is stopped. A field so tests can shorten it.
@@ -229,11 +247,13 @@ impl WorkerVms {
         Self {
             shutdown_on_drop: true,
             state: Arc::new(WorkerVmState {
+                state_root: base.clone(),
                 base,
                 home: None,
                 own_files: Vec::new(),
                 token,
                 roots,
+                project_root: None,
                 slots: Mutex::default(),
                 preparations: Mutex::default(),
                 shutting_down: AtomicBool::new(false),
@@ -246,7 +266,7 @@ impl WorkerVms {
                 #[cfg(target_os = "linux")]
                 project_placement: None,
                 #[cfg(target_os = "linux")]
-                folder_provider: None,
+                exact_root: None,
                 seal_notices: tokio::sync::broadcast::channel(64).0,
                 lease_grace: LEASE_GRACE,
             }),
@@ -256,7 +276,6 @@ impl WorkerVms {
     /// Compose sets the token and the roots on this container only.
     pub fn from_env() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-        let base = home.join(".iii/sandbox/workers");
         let token = std::env::var("III_SANDBOX_WORKER_TOKEN").ok();
         let roots = std::env::var_os("III_SANDBOX_HOST_ROOTS")
             .map(|v| {
@@ -265,7 +284,10 @@ impl WorkerVms {
                     .collect()
             })
             .unwrap_or_default();
-        let mut vms = Self::new(base, token, roots).with_home(home);
+        let project = std::env::var_os("III_SANDBOX_PROJECT_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let mut vms = Self::in_home(&home, token, roots).with_project_root(project);
         // The firmware and init it loads, and its own binary.
         let named = ["III_LIBKRUNFW_PATH", "III_INIT_PATH"]
             .into_iter()
@@ -288,6 +310,21 @@ impl WorkerVms {
     pub fn with_home(mut self, home: PathBuf) -> Self {
         self.home = Some(home);
         self
+    }
+
+    /// The sealed mount authority (`III_SANDBOX_PROJECT_ROOT`).
+    pub(crate) fn with_project_root(mut self, project: Option<PathBuf>) -> Self {
+        self.project_root = project;
+        self
+    }
+
+    /// The adapter state in `<home>/.iii/sandbox/workers`; its own folders
+    /// start at `<home>/.iii/sandbox`.
+    pub(crate) fn in_home(home: &Path, token: Option<String>, roots: Vec<PathBuf>) -> Self {
+        let mut vms = Self::new(home.join(".iii/sandbox/workers"), token, roots)
+            .with_home(home.to_path_buf());
+        vms.state_root = home.join(".iii/sandbox");
+        vms
     }
 
     /// Validate the source and pull its base image (and, under overlay, build
@@ -317,10 +354,19 @@ impl WorkerVms {
         }
         // For a client reattaching to a live boot: its `start` writes nothing, it gets S502.
         if let Some(state_key) = &req.state_key {
-            let vm_dir = self.base.join(vm_id(state_key));
-            std::fs::create_dir_all(&vm_dir)
-                .and_then(|()| store_state_key(&vm_dir, state_key))
-                .map_err(|e| SandboxError::PrepareFailed(format!("{}: {e}", vm_dir.display())))?;
+            let id = vm_id(state_key);
+            let vm_dir = self.base.join(&id);
+            // Review M2: the state folder is proven before anything is made in it.
+            blocking(|| {
+                let base = state_dir::ensure(&self.state_root, &self.base)?;
+                let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+                store_state_key(&vm, state_key).map_err(|e| {
+                    tracing::warn!(path = %vm_dir.display(), error = %e, "cannot record the state key");
+                    SandboxError::PrepareFailed(format!(
+                        "the state key cannot be recorded in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                    ))
+                })
+            })?;
         }
         Ok(WorkerPrepareResponse {})
     }
@@ -348,36 +394,62 @@ impl WorkerVms {
         }
         let id = vm_id(&req.state_key);
         let start = self.starts.fetch_add(1, Ordering::SeqCst);
+        let stored = blocking(|| self.stored_instance(&id))?;
         {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
-            let next = self.next_instance(&id)?;
+            let next = self.next_instance(&id, stored, slots.get(&id))?;
             slots.insert(id.clone(), Slot::Preparing(next, start, false));
         }
         let _unreserve = Unreserve(self, &id, start);
+        // Rev 3.6h: `<vm_id>` proven and locked down before anything in it is
+        // read or written: the build-dir record, the data disk, the command.
+        let overlay = crate::cli::overlay::overlay_active();
+        let (vm, replaced) = blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+            let replaced = state_dir::root_proven(&vm, &self.base, &id, overlay)?;
+            if overlay && req.build.is_none() {
+                state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
+            }
+            Ok::<_, SandboxError>((vm, replaced))
+        })?;
         // Under the reservation: no destroy runs while the claim writes the
         // VM's build-dir record, so none leaves it behind.
         let image = match &req.build {
-            Some(build) => Some(self.admit_build(&req.auth, &req.state_key, build)?),
+            Some(build) => Some(blocking(|| {
+                self.admit_build(&req.auth, &req.state_key, build)
+            })?),
             None => None,
         };
         // A build's image is made: its base image no longer matters.
         source.validate(&dir, req.build.is_none())?;
-        let mut notes = Vec::new();
+        // Review H1: the client reads where a replaced `root` went.
+        let mut notes: Vec<String> = replaced
+            .map(|note| format!("{}: {note}", req.worker_name))
+            .into_iter()
+            .collect();
         let image = match image {
             Some(image) => {
                 let vm_dir = self.base.join(&id);
-                let (upper, kept) = adopt_build_mode(&vm_dir, &req.worker_name).map_err(|e| {
-                    SandboxError::BootFailed(format!(
-                        "cannot set up the data disk in {}: {e}",
-                        vm_dir.display()
-                    ))
+                let (upper, kept) = blocking(|| adopt_build_mode(&vm, &vm_dir, &req.worker_name))
+                    .map_err(|e| {
+                    tracing::warn!(path = %vm_dir.display(), "cannot set up the data disk: {e}");
+                    let text = format!(
+                        "cannot set up the data disk in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                    );
+                    // Review L2: a filesystem with no safe move (SMB, exFAT).
+                    if e.kind() == io::ErrorKind::Unsupported {
+                        SandboxError::FsIo(text)
+                    } else {
+                        SandboxError::BootFailed(text)
+                    }
                 })?;
                 // Now: the seal is written, so no later start logs them again.
                 for note in &kept {
                     tracing::warn!(vm_id = %id, "{note}");
                 }
-                notes = kept;
+                notes.extend(kept);
                 Some(BootImage { image, upper })
             }
             None => None,
@@ -399,7 +471,13 @@ impl WorkerVms {
         }
         .map_err(|e| SandboxError::BootFailed(with_notes(e, &notes)))?;
         let started = self
-            .launch(&req.state_key, built.command, built.env_stdin, Some(start))
+            .launch(
+                &req.state_key,
+                built.command,
+                built.env_stdin,
+                Some(start),
+                overlay && req.build.is_none(),
+            )
             .map_err(|e| match e {
                 SandboxError::BootFailed(e) => SandboxError::BootFailed(with_notes(e, &notes)),
                 e => e,
@@ -493,6 +571,12 @@ impl WorkerVms {
         let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
         let dir = self.admit_source(source.host_path)?;
         let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
+        let boundary = tokio::task::spawn_blocking(jail_build::this_host)
+            .await
+            .map_err(|e| {
+                SandboxError::BuildFailed(format!("cannot choose the build's boundary: {e}"))
+            })?;
+        jail_build::admit_mounts(&boundary, mounts.iter().any(|m| !m.read_only))?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
         // Dropped last of the locals below: the key is free only once the
@@ -501,25 +585,34 @@ impl WorkerVms {
         // Under the hold, so no `destroy` removes the claim while this build
         // writes; the claim creates the directory, so a refused token creates
         // nothing and two claims never both create one directory.
-        let (out, writer_claim) = self.claim_build_output(
-            &req.auth,
-            &req.state_key,
-            &planned,
-            &req.output_dir,
-            &mounts,
-        )?;
+        // Rev 3.6h, review M2: `<vm_id>` proven and locked down before the
+        // claim records anything in it; the scratch is made in it.
+        let vm = blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            state_dir::vm_dir_proven(&base, &self.base, &id)
+        })?;
+        let (out, writer_claim) = blocking(|| {
+            self.claim_build_output(
+                &req.auth,
+                &req.state_key,
+                &planned,
+                &req.output_dir,
+                &mounts,
+            )
+        })?;
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
         let vm_dir = self.base.join(&id);
-        sweep_build_scratch(&vm_dir);
+        sweep_build_scratch(&vm);
         sweep_image_partials(&out);
         let tag = format!(
             "{}-{}",
             std::process::id(),
             self.build_seq.fetch_add(1, Ordering::SeqCst)
         );
-        let scratch = vm_dir.join(format!("{BUILD_SCRATCH_PREFIX}{tag}"));
-        let _scratch = RemoveOnDrop(scratch.clone());
+        let name = format!("{BUILD_SCRATCH_PREFIX}{tag}");
+        let scratch = vm_dir.join(&name);
+        let _scratch = RemoveIn(vm, name.into());
         let writer = open_writer(&req.logs)?;
         writer.bind(iii);
         let mut log = BuildLog::new(&writer);
@@ -542,6 +635,7 @@ impl WorkerVms {
             done: &done,
             mounts: &mounts,
             compose_state: &compose_state,
+            boundary,
         };
         let mut built = tokio::select! {
             built = job.run(&mut log) => built,
@@ -681,7 +775,9 @@ impl WorkerVms {
             };
             dir = match openat(&dir, name, flags, Mode::empty()) {
                 Err(Errno::ENOENT) => {
-                    match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
+                    // 0755: no group or other write under any umask, with no
+                    // window and no reopen by name.
+                    match mkdirat(&dir, name, Mode::from_bits_truncate(0o755)) {
                         Ok(()) | Err(Errno::EEXIST) => {}
                         Err(e) => return Err(refused(e)),
                     }
@@ -748,7 +844,7 @@ impl WorkerVms {
         reservation: Option<&Marker>,
     ) -> Result<PathBuf, SandboxError> {
         let _claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        let lock = self.lock_build_dirs()?;
         let seals = self.build_exclusions_for(lock.as_ref(), state_key, reservation)?;
         seals.check(self, dir, create.is_some())?;
         self.claim_build_dir_locked(auth, state_key, dir, field, create, &seals)
@@ -782,18 +878,24 @@ impl WorkerVms {
         // A scoped token that got here derives from a non-empty project token.
         let token = self.token.as_deref().unwrap_or("");
         let id = vm_id(state_key);
-        let mut own = self.recorded_owner(token, &id, dir, field)?;
+        // Review M2: the record goes in a proven, locked-down `<vm_id>`, by
+        // descriptor; proven before the claim creates anything.
+        let base = state_dir::ensure(&self.state_root, &self.base)?;
+        let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+        let mut own = self.recorded_owner(&base, token, &id, dir, field)?;
         let dir = made()?;
         if create.is_some() {
-            own = self.recorded_owner(token, &id, &dir, field)?;
+            own = self.recorded_owner(&base, token, &id, &dir, field)?;
         }
         if own.as_deref() == Some(dir.as_path()) {
             return Ok(dir);
         }
         // A first claim, a move from another directory, or a new spelling.
-        store_build_dir(&self.base, &id, state_key, &dir, token).map_err(|e| {
-            SandboxError::FsIo(format!("cannot record the build directory of VM {id}: {e}"))
-        })?;
+        store_build_dir(&vm, state_key, &dir, token)
+            .and_then(|()| base.sync_all())
+            .map_err(|e| {
+                SandboxError::FsIo(format!("cannot record the build directory of VM {id}: {e}"))
+            })?;
         Ok(dir)
     }
 
@@ -801,6 +903,7 @@ impl WorkerVms {
     /// another VM names it (see `claim_build_dir`). Under the claims' lock.
     fn recorded_owner(
         &self,
+        state: &File,
         token: &str,
         id: &str,
         dir: &Path,
@@ -808,17 +911,23 @@ impl WorkerVms {
     ) -> Result<Option<PathBuf>, SandboxError> {
         let here = dir_identity(dir);
         let mut own = None;
-        for (vm, recorded) in recorded_build_dirs(&self.base, token, false)? {
+        for (vm, recorded) in recorded_build_dirs(state, token)? {
             if recorded != dir && (here.is_none() || dir_identity(&recorded) != here) {
                 continue;
             }
             if vm != id {
-                return Err(SandboxError::BuildDirRefused(format!(
-                    "{field} {} is the build directory of VM {vm}, recorded in {}, not of VM \
-                     {id}; destroy VM {vm}, or delete that file, to use it for VM {id}",
-                    dir.display(),
-                    self.base.join(&vm).join(BUILD_DIR_RECORD).display()
-                )));
+                // Review L7: host paths go to the log only.
+                let text = format!(
+                    "{field} is the build directory of VM {vm}, recorded in \
+                     `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, not of VM {id}; \
+                     destroy VM {vm}, or delete that record, to use it for VM {id}"
+                );
+                tracing::warn!(
+                    dir = %dir.display(),
+                    record = %self.base.join(&vm).join(BUILD_DIR_RECORD).display(),
+                    "{text}"
+                );
+                return Err(SandboxError::BuildDirRefused(text));
             }
             own = Some(recorded);
         }
@@ -828,14 +937,17 @@ impl WorkerVms {
     /// Spawn `cmd` as the next instance of `state_key`'s VM, its output pumped
     /// into `console.log`, and write `env_stdin` (the `--env-stdin` frame) to
     /// its stdin. `start` names the `start` call whose reservation this fills.
+    /// `root_disk`: an overlay start with no build, whose data disk is
+    /// `root/upper.ext4`.
     pub(crate) fn launch(
         &self,
         state_key: &str,
         cmd: Command,
         env_stdin: Vec<u8>,
         start: Option<u64>,
+        root_disk: bool,
     ) -> Result<WorkerStartResponse, SandboxError> {
-        self.launch_inner(state_key, cmd, env_stdin, start, None)
+        self.launch_inner(state_key, cmd, env_stdin, start, None, root_disk)
     }
 
     fn launch_inner(
@@ -845,13 +957,14 @@ impl WorkerVms {
         env_stdin: Vec<u8>,
         start: Option<u64>,
         writable: Option<Marker>,
+        root_disk: bool,
     ) -> Result<WorkerStartResponse, SandboxError> {
         let SpawnedVm {
             vm,
             mut child,
             lifeline,
             pumps,
-        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None)?;
+        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None, root_disk)?;
         let writable = writable.map(Marker::spawned);
         let stdin = child.stdin.take();
         tokio::spawn(async move {
@@ -885,41 +998,103 @@ impl WorkerVms {
         start: Option<u64>,
         writable: Option<&Marker>,
         sealed: Option<Arc<sealed_start::Process>>,
+        root_disk: bool,
     ) -> Result<SpawnedVm, SandboxError> {
         let id = vm_id(state_key);
         let dir = self.base.join(&id);
-        // Held to the insert, so two launches of one key cannot both spawn.
-        let mut slots = self.slots();
-        match (slots.get(&id), start) {
-            (slot, None) => refuse_busy(&id, slot)?,
-            (Some(Slot::Preparing(_, held, false)), Some(start)) if *held == start => {}
-            // `worker::stop` cancelled the reservation while the VM was being built.
-            _ => {
+        let stored = blocking(|| self.stored_instance(&id))?;
+        let cancelled = || {
+            SandboxError::BootFailed(
+                "worker::stop cancelled this start before its VM booted".to_string(),
+            )
+        };
+        // Review M3: the key is ours, as `Preparing`, before `slots` is let
+        // go for the flock wait, so two launches of one key cannot both
+        // spawn. A launch without a reservation marks it here; on an error
+        // its slot goes back as it was.
+        let (ours, mut placeholder) = {
+            let mut slots = self.slots();
+            match (slots.get(&id), start) {
+                (slot, None) => {
+                    refuse_busy(&id, slot)?;
+                    let instance = self.next_instance(&id, stored, slot)?;
+                    let ours = self.starts.fetch_add(1, Ordering::SeqCst);
+                    let prev = slots.insert(id.clone(), Slot::Preparing(instance, ours, false));
+                    let placeholder = mount_claims::Placeholder {
+                        owner: self,
+                        vm: id.clone(),
+                        start: ours,
+                        prev: Some(prev),
+                    };
+                    (ours, Some(placeholder))
+                }
+                (Some(Slot::Preparing(_, held, false)), Some(start)) if *held == start => {
+                    (start, None)
+                }
+                // `worker::stop` cancelled the reservation while the VM was being built.
+                _ => return Err(cancelled()),
+            }
+        };
+        // Serialize the key check with sealed admission across manager processes. A failed
+        // close leaves the key reserved, even after this adapter restarts. The flock wait
+        // leaves the runtime worker (review L6) and holds no `slots` (review M3): the
+        // lock order is the flock, then `slots`, and no path takes the flock under `slots`.
+        let (generation_lock, reread, vm) = blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            let generation_lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
+                SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
+            })?)?;
+            if writable.is_some() && generation_lock.is_none() {
                 return Err(SandboxError::BootFailed(
-                    "worker::stop cancelled this start before its VM booted".to_string(),
+                    "sealed generation lock unavailable".into(),
                 ));
             }
-        }
-        // Serialize the key check with sealed admission across manager processes. A failed
-        // close leaves the key reserved, even after this adapter restarts.
-        let generation_lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
-        if writable.is_some() && generation_lock.is_none() {
-            return Err(SandboxError::BootFailed(
-                "sealed generation lock unavailable".into(),
-            ));
-        }
-        mount_claims::launch_key(&self.base, &id, writable)?;
-        let instance = match (writable, slots.get(&id)) {
-            (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
-            _ => self.next_instance(&id)?,
+            mount_claims::launch_key(&self.base, &id, writable)?;
+            // Rev 3.6h: `<vm_id>` proven and locked down.
+            let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+            // Review L4: and the data disk the VM boots, again under the flock.
+            if root_disk {
+                state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
+            }
+            // Review M3: another adapter process on this state folder may have
+            // booted the key since `stored` was read; under the flock it shows.
+            let reread = read_instance(&vm).map_err(|e| {
+                SandboxError::BootFailed(format!(
+                    "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+                ))
+            })?;
+            Ok((generation_lock, reread, vm))
+        })?;
+        // Held to the insert of `Booted`.
+        let mut slots = self.slots();
+        // `worker::stop` cancels a `Preparing` slot while the flock is waited for.
+        let reserved = match slots.get(&id) {
+            Some(Slot::Preparing(instance, held, false)) if *held == ours => *instance,
+            _ => return Err(cancelled()),
         };
-        let (console, lifeline, mut child) =
-            spawn(&dir, state_key, instance, cmd).map_err(|e| {
-                SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
+        let instance = match (writable, start) {
+            // Review M1: a start of another adapter process booted the key
+            // after the reservation; the sealed run never shares its instance.
+            (Some(_), _) if reread >= reserved => {
+                return Err(SandboxError::StateBusy {
+                    vm_id: id,
+                    instance: reread,
+                });
+            }
+            (Some(_), _) => reserved,
+            (None, None) => reserved.max(self.next_instance(&id, reread, None)?),
+            (None, Some(_)) => self.next_instance(&id, stored.max(reread), None)?,
+        };
+        let (console, lifeline, mut child) = blocking(|| spawn(&vm, state_key, instance, cmd))
+            .map_err(|e| {
+                tracing::warn!(path = %dir.display(), "cannot launch the VM: {e}");
+                SandboxError::BootFailed(format!(
+                    "cannot launch the VM in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                ))
             })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
-            dir,
+            dir: vm,
             file: Some(console),
             len: 0,
             base: 0,
@@ -952,6 +1127,9 @@ impl WorkerVms {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
+        if let Some(placeholder) = placeholder.as_mut() {
+            placeholder.prev = None;
+        }
         slots.insert(id, Slot::Booted(vm.clone()));
         Ok(SpawnedVm {
             vm,
@@ -1122,7 +1300,12 @@ impl WorkerVms {
                 }
                 // `destroy` removed the dir of an exited VM: nothing left to read.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(SandboxError::FsIo(format!("{}: {e}", path.display()))),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "cannot read the console log: {e}");
+                    return Err(SandboxError::FsIo(format!(
+                        "cannot read `~/.iii/sandbox/workers/<vm_id>/{CONSOLE_LOG}` ({e})"
+                    )));
+                }
             }
             if exited || !req.follow {
                 return Ok(());
@@ -1146,7 +1329,7 @@ impl WorkerVms {
         let dir = self.base.join(&id);
         // The marker, not the lock, keeps a `start` out of a half-removed dir:
         // a legacy rootfs clone takes seconds to remove.
-        let (prev, last, generation_lock) = {
+        let (prev, last) = {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
             // The build writes in `<vm_id>/`, so it must end first.
@@ -1154,22 +1337,46 @@ impl WorkerVms {
                 return Err(SandboxError::BuildInProgress(id));
             }
             let instance = slots.get(&id).map_or(0, Slot::instance);
-            // A daemon restarted since the last boot knows it only from disk.
-            let last = instance.max(stored_instance(&dir).unwrap_or(0));
-            // A seal owned by another manager also protects its private run state.
-            let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
-            mount_claims::launch_key(&self.base, &id, None)?;
             (
                 slots.insert(id.clone(), Slot::Destroying(instance)),
-                last,
-                lock,
+                instance,
             )
         };
-        let removed = if req.prune {
-            std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
-        } else {
-            remove_runtime_state(&dir, &id)
+        // A seal owned by another manager also protects its private run state.
+        // The marker keeps this process's starts out, so the flock wait does
+        // not hold `slots` (review L6). Like a release, the lock does not
+        // apply the host folder rules (review L7).
+        let (base, generation_lock, last) = match blocking(|| {
+            let base = state_dir::reach(&self.state_root, &self.base)?;
+            let lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
+                SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
+            })?)?;
+            mount_claims::launch_key(&self.base, &id, None)?;
+            // Rev 3.6h: a VM folder is locked down before the removal; a
+            // `<vm_id>` link goes itself in `remove_runtime_state`.
+            if let Ok(at::Kind::Folder) = at::kind(&base, id.as_ref()) {
+                state_dir::vm_dir_locked(&base, &self.base, &id)?;
+            }
+            // A daemon restarted since the last boot knows it only from disk:
+            // read by descriptor, not under `slots` (review H1).
+            let stored = stored_instance_at(&base, &id).unwrap_or_else(|e| {
+                tracing::warn!(vm_id = %id, "the VM state file cannot be read ({e}); the instance floor is the one in memory");
+                0
+            });
+            let last = last.max(stored);
+            Ok((base, lock, last))
+        }) {
+            Ok(held) => held,
+            Err(e) => {
+                let mut slots = self.slots();
+                match prev {
+                    Some(prev) => slots.insert(id, prev),
+                    None => slots.remove(&id),
+                };
+                return Err(e);
+            }
         };
+        let removed = remove_runtime_state(&base, &self.base, &id, &id, req.prune);
         drop(generation_lock);
         let mut slots = self.slots();
         slots.remove(&id);
@@ -1185,9 +1392,9 @@ impl WorkerVms {
                 if let Some(prev) = prev {
                     slots.insert(id, prev);
                 }
+                tracing::warn!(path = %dir.display(), "cannot remove the VM state: {e}");
                 return Err(SandboxError::FsIo(format!(
-                    "cannot remove {}: {e}",
-                    dir.display()
+                    "cannot remove `~/.iii/sandbox/workers/<vm_id>` ({e})"
                 )));
             }
         };
@@ -1207,13 +1414,44 @@ impl WorkerVms {
         }
     }
 
-    /// The instance the next boot of `vm_id` gets. Call it holding `slots`.
-    fn next_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
+    /// The instance the next boot of `vm_id` gets: above `stored`, what its
+    /// `state.json` records (read outside `slots` with `stored_instance`),
+    /// the floor a destroy left, and an ended VM in `slot`, its entry in
+    /// `slots`. Call it holding `slots`.
+    fn next_instance(
+        &self,
+        vm_id: &str,
+        stored: u64,
+        slot: Option<&Slot>,
+    ) -> Result<u64, SandboxError> {
         let floor = self.destroyed().get(vm_id).copied().unwrap_or(0);
-        stored_instance(&self.base.join(vm_id))?
+        // A VM booted after `stored` was read is in `slots`.
+        let booted = match slot {
+            Some(Slot::Booted(vm)) => vm.instance,
+            _ => 0,
+        };
+        stored
             .max(floor)
+            .max(booted)
             .checked_add(1)
             .ok_or_else(|| SandboxError::BootFailed("worker instance exhausted".into()))
+    }
+
+    /// What `<vm_id>/state.json` records, 0 before the first boot. Read
+    /// before `slots` is taken, by descriptor from the proven state folder:
+    /// a `<vm_id>` link is refused, and a FIFO never blocks (review H1).
+    fn stored_instance(&self, vm_id: &str) -> Result<u64, SandboxError> {
+        let base = state_dir::ensure(&self.state_root, &self.base)?;
+        if matches!(at::kind(&base, vm_id.as_ref()), Ok(at::Kind::Missing)) {
+            return Ok(0);
+        }
+        let dir = state_dir::vm_dir_proven(&base, &self.base, vm_id)?;
+        read_instance(&dir).map_err(|e| {
+            tracing::warn!(path = %self.base.join(vm_id).join(STATE_FILE).display(), "{e}");
+            SandboxError::BootFailed(format!(
+                "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+            ))
+        })
     }
 
     /// Taken only while `slots` is held, so the two locks cannot deadlock.
@@ -1239,8 +1477,14 @@ impl WorkerVms {
     /// `vm_id`'s entry, whatever its instance: S504 when there is none.
     fn slot(&self, vm_id: &str) -> Result<Slot, SandboxError> {
         match self.slots().get(vm_id) {
-            // Being destroyed reads as already destroyed.
-            None | Some(Slot::Destroying(_)) => Err(SandboxError::VmNotFound(vm_id.to_string())),
+            None => Err(SandboxError::VmNotFound(vm_id.to_string())),
+            // Review L6/L(6): a destroy marks the key before its flock wait and
+            // puts it back when it fails, so the VM is busy, not gone, until
+            // the destroy ends.
+            Some(Slot::Destroying(instance)) => Err(SandboxError::StateBusy {
+                vm_id: vm_id.to_string(),
+                instance: *instance,
+            }),
             Some(slot) => Ok(slot.clone()),
         }
     }
@@ -1277,7 +1521,12 @@ impl WorkerVms {
         if self.is_project_token(auth) {
             return Ok(());
         }
-        self.authorize(auth, stored_state_key(&self.base, vm_id).as_deref())
+        // Review L2: by descriptor from the state folder (`reach`: no mode
+        // change); one that cannot be proven records no key.
+        let key = state_dir::reach(&self.state_root, &self.base)
+            .ok()
+            .and_then(|base| stored_state_key(&base, vm_id));
+        self.authorize(auth, key.as_deref())
     }
 
     /// `host_path`, canonicalized, if it lies under a canonicalized root.
@@ -1933,6 +2182,8 @@ struct BuildJob<'a> {
     mounts: &'a [WorkerMount],
     /// Each host root's `.iii` ([`WorkerVms::compose_state_roots`]).
     compose_state: &'a [PathBuf],
+    /// A build VM, or a jail on a host with no KVM.
+    boundary: jail_build::BuildBoundary,
 }
 
 /// What a build did before it may have been dropped: its base image once its
@@ -1944,29 +2195,81 @@ struct BuildDone {
 }
 
 impl BuildJob<'_> {
-    async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
-        std::fs::create_dir_all(self.scratch).map_err(|e| {
-            SandboxError::BuildFailed(format!("cannot create {}: {e}", self.scratch.display()))
-        })?;
-        log.note(format!(
-            "iii: building {} from {}",
-            self.worker_name,
-            self.dir.display()
-        ))
-        .await?;
-        let vm = image_build_command(
+    /// The jail of this build and its cgroup, the command set to enter it.
+    #[cfg(target_os = "linux")]
+    async fn jail_command(
+        &self,
+        launcher: &Path,
+    ) -> Result<(crate::cli::local_worker::BuildVm, jail_build::BuildLeaf), SandboxError> {
+        let (mut vm, (vcpus, ram)) = crate::cli::local_worker::jail_build::jail_build_command(
             self.dir,
             self.source.package,
             self.source.run_override,
             self.source.executable,
             self.base_image,
             self.scratch,
-            self.env,
+            self.env.clone(),
             self.mounts,
             self.compose_state,
+            launcher,
         )
         .await
         .map_err(SandboxError::BuildFailed)?;
+        let leaf = jail_build::BuildLeaf::create(ram, vcpus).map_err(jail_build::no_leaf)?;
+        leaf.enroll(&mut vm.command.command);
+        Ok((vm, leaf))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn jail_command(
+        &self,
+        _launcher: &Path,
+    ) -> Result<(crate::cli::local_worker::BuildVm, ()), SandboxError> {
+        Err(SandboxError::BuildFailed("no jail build on this OS".into()))
+    }
+
+    async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
+        // Rev 3.6h: a new folder (its name has this process's id), never
+        // one that was there; `<vm_id>` is proven.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(self.scratch)
+            .map_err(|e| {
+                tracing::warn!(path = %self.scratch.display(), "cannot create the build scratch: {e}");
+                SandboxError::BuildFailed(format!(
+                    "cannot create the build scratch in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                ))
+            })?;
+        log.note(format!(
+            "iii: building {} from {}",
+            self.worker_name,
+            self.dir.display()
+        ))
+        .await?;
+        let (vm, leaf) = match &self.boundary {
+            jail_build::BuildBoundary::Vm => (
+                image_build_command(
+                    self.dir,
+                    self.source.package,
+                    self.source.run_override,
+                    self.source.executable,
+                    self.base_image,
+                    self.scratch,
+                    self.env,
+                    self.mounts,
+                    self.compose_state,
+                )
+                .await
+                .map_err(SandboxError::BuildFailed)?,
+                None,
+            ),
+            jail_build::BuildBoundary::Jail(launcher) => {
+                let (vm, leaf) = self.jail_command(launcher).await?;
+                (vm, Some(leaf))
+            }
+            jail_build::BuildBoundary::Unavailable(reason) => {
+                return Err(jail_build::no_boundary(reason));
+            }
+        };
         self.done
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1974,9 +2277,13 @@ impl BuildJob<'_> {
             digest: crate::cli::rootfs_cache::cached_digest(&vm.reference),
             reference: vm.reference.clone(),
         });
-        log.note(format!("iii: build VM on {}", vm.reference))
+        let on = if leaf.is_some() { "jail" } else { "VM" };
+        log.note(format!("iii: build {on} on {}", vm.reference))
             .await?;
         let status = run_build_vm(vm.command, log, self.writer_claim).await?;
+        // The jail's processes are gone with its PID 1; the leaf kills strays.
+        #[cfg(target_os = "linux")]
+        drop(leaf);
         if !status.success() {
             let how = match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exited {code}"),
@@ -2094,6 +2401,15 @@ fn sweep_image_partials(out: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Whether no process `pid` runs (ESRCH); a pid out of range is gone.
+fn pid_gone(pid: &str) -> bool {
+    pid.parse::<i32>().map_or(true, |pid| {
+        pid <= 0
+            || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+                == Err(nix::errno::Errno::ESRCH)
+    })
 }
 
 /// The pid of a `<pid>-<seq>` build tag.
@@ -2422,35 +2738,58 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        match std::fs::symlink_metadata(&self.0) {
-            Ok(m) if m.is_dir() => {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-            Ok(_) => {
-                let _ = std::fs::remove_file(&self.0);
-            }
-            Err(_) => {}
+        // A jail build's upper can hold folders of mode 000.
+        let _ = crate::sandbox_daemon::overlay::remove_tree(&self.0);
+    }
+}
+
+/// Removes the entry it names in its folder, by descriptor, when dropped
+/// (review M3): a build's scratch in its proven `<vm_id>`.
+struct RemoveIn(File, std::ffi::OsString);
+
+impl Drop for RemoveIn {
+    fn drop(&mut self) {
+        if let Err(e) = crate::sandbox_daemon::overlay::remove_tree_at(&self.0, &self.1) {
+            tracing::warn!(name = ?self.1, "cannot remove a build scratch: {e}");
         }
     }
 }
 
 /// Remove the scratch dirs (`build-<pid>-<seq>`) that a build of an earlier
-/// adapter process left in `vm_dir`; this process's own builds remove theirs.
-/// Nothing else matches: not the `build-mode` seal.
-fn sweep_build_scratch(vm_dir: &Path) {
+/// adapter process, no longer running, left in `vm`, the proven `<vm_id>`;
+/// this process's own builds remove theirs. Nothing else matches: not the `build-mode` seal,
+/// nor a folder of another owner. By descriptor, following no link (review M3).
+fn sweep_build_scratch(vm: &File) {
     let mine = std::process::id().to_string();
-    let Ok(entries) = std::fs::read_dir(vm_dir) else {
+    let Ok(names) = at::names(vm) else {
         return;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
+    let euid = unsafe { libc::geteuid() };
+    for name in names {
+        // Another adapter process's build runs while that process lives.
         let stale = name
             .to_str()
             .and_then(|name| name.strip_prefix(BUILD_SCRATCH_PREFIX))
             .and_then(pid_seq)
-            .is_some_and(|pid| pid != mine);
-        if stale && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            .is_some_and(|pid| pid != mine && pid_gone(pid));
+        let ours = || {
+            nix::sys::stat::fstatat(
+                vm,
+                name.as_os_str(),
+                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .is_ok_and(|st| {
+                nix::sys::stat::SFlag::from_bits_truncate(st.st_mode)
+                    & nix::sys::stat::SFlag::S_IFMT
+                    == nix::sys::stat::SFlag::S_IFDIR
+                    && st.st_uid == euid
+            })
+        };
+        if stale
+            && ours()
+            && let Err(e) = crate::sandbox_daemon::overlay::remove_tree_at(vm, &name)
+        {
+            tracing::warn!(name = ?name, "cannot remove a stale build scratch: {e}");
         }
     }
 }
@@ -2462,45 +2801,105 @@ fn sweep_build_scratch(vm_dir: &Path) {
 /// `root.pre-build/`, with a fresh `root/` in its place. The data disk is
 /// `<vm_id>/upper.ext4`, outside `root/` (the guest's share), and outlives
 /// every build; only `worker::destroy` removes it.
-fn adopt_build_mode(vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
-    std::fs::create_dir_all(vm_dir)?;
+///
+/// Rev 3.6g: `dir` is `vm_dir` open (`state_dir::vm_dir_proven`); every step is
+/// relative to it and follows no link. A `build-mode` or `upper.ext4` that
+/// is not a regular file fails the start, and what it names is not touched.
+fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
+    use nix::fcntl::OFlag;
     let mut notes = Vec::new();
-    let seal = vm_dir.join(BUILD_MODE_SEAL);
-    if std::fs::symlink_metadata(&seal).is_err() {
-        let (kept, root_moved) = keep_pre_build(vm_dir, worker)?;
-        if root_moved {
-            std::fs::create_dir(vm_dir.join("root"))?;
+    match at::kind(dir, BUILD_MODE_SEAL.as_ref())? {
+        at::Kind::File => {}
+        at::Kind::Missing => {
+            let (kept, root_moved) = keep_pre_build(dir, vm_dir, worker)?;
+            if root_moved {
+                // The guest's share: 0755 under any umask (Rev 3.6h, review H1).
+                at::new_folder(dir, "root", 0o755)?;
+            }
+            notes = kept;
+            let seal: File = nix::fcntl::openat(
+                dir,
+                BUILD_MODE_SEAL,
+                OFlag::O_WRONLY
+                    | OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                nix::sys::stat::Mode::from_bits_truncate(0o600),
+            )?
+            .into();
+            (&seal).write_all(b"1\n")?;
+            seal.sync_all()?;
         }
-        notes = kept;
-        write_new_file(&seal, b"1\n")?;
+        _ => return Err(io::Error::other("build-mode is not a regular file")),
     }
-    let upper = crate::cli::upper::ensure_upper_ext4(vm_dir)?;
-    Ok((upper, notes))
+    Ok((ensure_upper_at(dir, vm_dir)?, notes))
+}
+
+/// `crate::cli::upper::ensure_upper_ext4` relative to the open `vm_dir`
+/// (Rev 3.6g): an `upper.ext4` that is not a regular file fails, never
+/// followed or replaced; a new one is made 0600 and moved in without replace.
+fn ensure_upper_at(dir: &File, vm_dir: &Path) -> io::Result<PathBuf> {
+    use crate::cli::upper::UPPER_NAME;
+    use nix::fcntl::OFlag;
+    let upper = std::ffi::OsStr::new(UPPER_NAME);
+    match at::kind(dir, upper)? {
+        at::Kind::File => return Ok(vm_dir.join(UPPER_NAME)),
+        at::Kind::Missing => {}
+        _ => return Err(io::Error::other("upper.ext4 is not a regular file")),
+    }
+    let tmp = format!("{UPPER_NAME}.{}.partial", std::process::id());
+    at::remove(dir, tmp.as_ref())?;
+    let out: File = nix::fcntl::openat(
+        dir,
+        tmp.as_str(),
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    )?
+    .into();
+    let moved = crate::cli::upper::write_golden_into(out)
+        .and_then(|()| at::move_new(dir, tmp.as_ref(), dir, UPPER_NAME));
+    if let Err(e) = moved {
+        let _ = at::remove(dir, tmp.as_ref());
+        // Another start of this VM made it first: a regular file is its disk.
+        if e.raw_os_error() != Some(libc::EEXIST)
+            || !matches!(at::kind(dir, upper)?, at::Kind::File)
+        {
+            return Err(e);
+        }
+    }
+    Ok(vm_dir.join(UPPER_NAME))
 }
 
 /// Move the data an earlier adapter kept in `vm_dir/root/` beside it: a 0.26
 /// overlay disk `root/upper.ext4` to `upper.ext4.pre-build`, a legacy rootfs
 /// clone `root/` to `root.pre-build/` (or the first free `.<n>` of each).
-/// Returns the lines to log, and whether `root/` itself moved.
-fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)> {
+/// `dir` is `vm_dir` open; no link is followed (`at`). Returns the lines to
+/// log, and whether `root/` itself moved.
+fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)> {
     let mut notes = Vec::new();
-    let root = vm_dir.join("root");
-    let old_upper = root.join(crate::cli::upper::UPPER_NAME);
-    if std::fs::symlink_metadata(&old_upper).is_ok_and(|m| m.is_file()) {
-        let kept = unused_name(vm_dir, PRE_BUILD_DISK);
-        std::fs::rename(&old_upper, &kept)?;
+    // A `root` that is a link or cannot be opened holds nothing to keep.
+    let Ok(root) = at::folder(dir, "root".as_ref()) else {
+        return Ok((notes, false));
+    };
+    let upper = std::ffi::OsStr::new(crate::cli::upper::UPPER_NAME);
+    if matches!(at::kind(&root, upper)?, at::Kind::File) {
+        let kept = at::move_to_unused(&root, upper, dir, PRE_BUILD_DISK)?;
+        tracing::info!(path = %vm_dir.join(&kept).display(), "kept the pre-build data disk");
         notes.push(format!(
-            "{worker}: kept the pre-build data disk at {}",
-            kept.display()
+            "{worker}: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{kept}`"
         ));
     }
-    let root_moved = is_rootfs_clone(&root);
+    // A legacy rootfs clone; an overlay trampoline has no `/bin` or `/usr`.
+    let mut root_moved = false;
+    for d in ["bin", "usr"] {
+        root_moved |= !matches!(at::kind(&root, d.as_ref())?, at::Kind::Missing);
+    }
     if root_moved {
-        let kept = unused_name(vm_dir, PRE_BUILD_ROOT);
-        std::fs::rename(&root, &kept)?;
+        let kept = at::move_to_unused(dir, "root".as_ref(), dir, PRE_BUILD_ROOT)?;
+        tracing::info!(path = %vm_dir.join(&kept).display(), "kept the pre-build root");
         notes.push(format!(
-            "{worker}: kept the pre-build data disk at {}",
-            kept.display()
+            "{worker}: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{kept}`"
         ));
     }
     Ok((notes, root_moved))
@@ -2509,8 +2908,9 @@ fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)
 /// What `worker::destroy` without `prune` removes from `vm_dir`: the VM's
 /// runtime state (`root/`, the console log, `state.json`, the state-key file,
 /// build scratch) and its `build-dir` record, which frees its build directory.
-/// What stays is the VM's data, the data disk `upper.ext4` and the pre-build
-/// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`), with the seal
+/// What stays is the VM's data, the data disk `upper.ext4`, the pre-build
+/// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) and a
+/// replaced root (`root.replaced[.<n>]`, review H1), with the seal
 /// `build-mode`: a later start with `build` boots over the same data disk.
 /// Every destroy first moves the disk of a start without `build`
 /// (`root/upper.ext4`, a 0.26 disk among them) or a legacy rootfs clone
@@ -2519,52 +2919,86 @@ fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)
 /// `build` begins with a new disk. A VM without data goes whole. Returns
 /// whether runtime state went (`false` for a VM that is gone, or holds data
 /// only), and the data paths kept.
-fn remove_runtime_state(vm_dir: &Path, worker: &str) -> io::Result<(bool, Vec<PathBuf>)> {
-    match std::fs::symlink_metadata(vm_dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, Vec::new())),
-        checked => checked?,
-    };
-    let seal = vm_dir.join(BUILD_MODE_SEAL);
-    let sealed = std::fs::symlink_metadata(&seal).is_ok();
+fn remove_runtime_state(
+    base: &File,
+    shown: &Path,
+    id: &str,
+    worker: &str,
+    prune: bool,
+) -> io::Result<(bool, Vec<PathBuf>)> {
+    // Review H1: by descriptor from the proven state folder. A `<vm_id>`
+    // link goes itself, never its target.
+    let name = std::ffi::OsStr::new(id);
+    match at::kind(base, name)? {
+        at::Kind::Missing => return Ok((false, Vec::new())),
+        at::Kind::Link => {
+            at::remove(base, name)?;
+            return Ok((true, Vec::new()));
+        }
+        at::Kind::File | at::Kind::Other => {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        at::Kind::Folder => {}
+    }
+    let dir = at::folder(base, name)?;
+    let vm_dir = shown.join(id);
+    if prune {
+        at::remove(base, name)?;
+        return Ok((true, Vec::new()));
+    }
+    let sealed = !matches!(at::kind(&dir, BUILD_MODE_SEAL.as_ref())?, at::Kind::Missing);
     let mut removed = false;
-    for note in keep_pre_build(vm_dir, worker)?.0 {
+    for note in keep_pre_build(&dir, &vm_dir, worker)?.0 {
         tracing::info!("{note}");
     }
     let mut kept = Vec::new();
-    for entry in std::fs::read_dir(vm_dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or("");
+    for entry in at::names(&dir)? {
+        let name = entry.to_str().unwrap_or("");
         if is_vm_data(name) {
-            kept.push(entry.path());
+            kept.push(vm_dir.join(&entry));
         } else if name != BUILD_MODE_SEAL {
-            remove_entry(&entry.path())?;
+            at::remove(&dir, &entry)?;
             removed = true;
         }
     }
     if kept.is_empty() {
-        std::fs::remove_dir_all(vm_dir)?;
+        at::remove(base, std::ffi::OsStr::new(id))?;
         return Ok((true, kept));
     }
     if !sealed {
         // What moved out of `root/` is pre-build data now: no start moves it again.
-        write_new_file(&seal, b"1\n")?;
+        let seal: File = nix::fcntl::openat(
+            &dir,
+            BUILD_MODE_SEAL,
+            nix::fcntl::OFlag::O_WRONLY
+                | nix::fcntl::OFlag::O_CREAT
+                | nix::fcntl::OFlag::O_EXCL
+                | nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_CLOEXEC,
+            nix::sys::stat::Mode::from_bits_truncate(0o600),
+        )?
+        .into();
+        (&seal).write_all(b"1\n")?;
+        seal.sync_all()?;
     }
     kept.sort();
     Ok((removed, kept))
 }
 
-/// A name in `<vm_id>/` that holds the VM's data: `upper.ext4`, and the
-/// pre-build copies `upper.ext4.pre-build[.<n>]` and `root.pre-build[.<n>]`.
+/// A name in `<vm_id>/` that holds the VM's data: `upper.ext4`, the
+/// pre-build copies `upper.ext4.pre-build[.<n>]` and `root.pre-build[.<n>]`,
+/// and a replaced root `root.replaced[.<n>]`.
 fn is_vm_data(name: &str) -> bool {
     name == crate::cli::upper::UPPER_NAME
-        || [PRE_BUILD_DISK, PRE_BUILD_ROOT].iter().any(|kept| {
-            name == *kept
-                || name
-                    .strip_prefix(kept)
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
+        || [PRE_BUILD_DISK, PRE_BUILD_ROOT, ROOT_REPLACED]
+            .iter()
+            .any(|kept| {
+                name == *kept
+                    || name
+                        .strip_prefix(kept)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
 }
 
 /// `error`, followed by the paths a migration kept: a boot that fails after
@@ -2577,29 +3011,15 @@ fn with_notes(error: String, notes: &[String]) -> String {
     format!("{error} ({})", notes.join("; "))
 }
 
-/// A legacy-mode `root/` is a whole rootfs; an overlay trampoline has no `/bin`
-/// or `/usr` of its own.
-fn is_rootfs_clone(root: &Path) -> bool {
-    ["bin", "usr"]
-        .iter()
-        .any(|d| std::fs::symlink_metadata(root.join(d)).is_ok())
-}
-
-/// `dir/name`, or `dir/name.<n>` for the first `n` not taken.
-fn unused_name(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if std::fs::symlink_metadata(&first).is_err() {
-        return first;
-    }
-    (1..)
-        .map(|n| dir.join(format!("{name}.{n}")))
-        .find(|p| std::fs::symlink_metadata(p).is_err())
-        .expect("an unused name")
-}
-
 /// Whether a sealed start finds a backend on this host: a sealed VM, else a jail.
 pub fn sealed_backend_supported() -> bool {
     sealed_start::supported()
+}
+
+/// Why a sealed start finds no backend on this host, one line per cause
+/// (`vm: `, `jail: `, `cgroup: `); `None` when it finds one.
+pub fn sealed_backend_unavailable() -> Option<Vec<String>> {
+    sealed_start::unavailable()
 }
 
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
@@ -2865,66 +3285,65 @@ impl Vm {
     }
 }
 
-/// Opens a control file with `O_NOFOLLOW`: a planted
-/// symlink fails the open instead of redirecting it. A write truncates, mode 0600.
-fn open_private(path: &Path, write: bool) -> io::Result<File> {
-    let mut opts = OpenOptions::new();
-    if write {
-        opts.write(true).create(true).truncate(true).mode(0o600);
-    } else {
-        opts.read(true);
+/// As `stored_instance`, from the proven state folder `base` (review H1): no
+/// link at any level, no FIFO, a regular file of at most 4 KiB.
+fn stored_instance_at(base: &File, id: &str) -> io::Result<u64> {
+    match at::folder(base, id.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        dir => read_instance(&dir?),
     }
-    opts.custom_flags(libc::O_NOFOLLOW).open(path)
 }
 
-/// The instance `<dir>/state.json` records: 0 before the first boot.
-fn stored_instance(dir: &Path) -> Result<u64, SandboxError> {
-    let path = dir.join(STATE_FILE);
-    let read = match open_private(&path, false) {
+/// The instance `state.json` in the VM folder `dir` records, 0 when there
+/// is none: a regular file (never a link or a FIFO) of at most 4 KiB.
+fn read_instance(dir: &File) -> io::Result<u64> {
+    let file = match at::regular_file(dir, STATE_FILE.as_ref()) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        file => file.and_then(|f| Ok(serde_json::from_reader::<_, StateFile>(f)?.instance)),
+        file => file?,
     };
-    read.map_err(|e| SandboxError::BootFailed(format!("{}: {e}", path.display())))
+    let mut data = Vec::new();
+    file.take(4096).read_to_end(&mut data)?;
+    Ok(serde_json::from_slice::<StateFile>(&data)?.instance)
 }
 
-/// Replace `<dir>/state.json` with one recording `instance`. Written to a
-/// temp file and renamed over it, so a crash or a full disk mid-write leaves
-/// the previous file whole: a truncated one failed every later start.
-fn store_instance(dir: &Path, instance: u64) -> io::Result<()> {
-    let tmp = dir.join("state.json.tmp");
-    // A crash between the create and the rename leaves it behind.
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    serde_json::to_writer(&mut file, &StateFile { instance })?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, dir.join(STATE_FILE))
+/// Replace `state.json` in the VM folder `dir` with one recording
+/// `instance`. Written to a new temp file and renamed over it, so a crash or
+/// a full disk mid-write leaves the previous file whole: a truncated one
+/// failed every later start.
+fn store_instance(dir: &File, instance: u64) -> io::Result<()> {
+    at::replace_file(
+        dir,
+        STATE_FILE,
+        &serde_json::to_vec(&StateFile { instance })?,
+    )
 }
 
-/// Record `state_key` in `<dir>`, where `stored_state_key` reads it.
-fn store_state_key(dir: &Path, state_key: &str) -> io::Result<()> {
-    open_private(&dir.join(STATE_KEY_FILE), true)?.write_all(state_key.as_bytes())
+/// Record `state_key` in the VM folder `dir`, where `stored_state_key` reads
+/// it: a new file (review M1), never one a link or a hard link names.
+fn store_state_key(dir: &File, state_key: &str) -> io::Result<()> {
+    at::fresh_file(dir, STATE_KEY_FILE, 0o600)?.write_all(state_key.as_bytes())
 }
 
-/// The state key `<base>/<vm_id>/` records, if any. `vm_id` is whatever the caller sent,
-/// not yet authorized, and `<base>/<vm_id>/root/` is the guest's: only an id `vm_id()`
-/// could have made reaches the path.
-fn stored_state_key(base: &Path, id: &str) -> Option<String> {
+/// The state key `<vm_id>/` records in the proven state folder `base`, if any.
+/// `vm_id` is whatever the caller sent, not yet authorized, and
+/// `<vm_id>/root/` is the guest's: only an id `vm_id()` could have made is
+/// opened. Review L2: by descriptor, no link at any level, a regular file of
+/// at most 64 KiB, and only a key whose `vm_id` is `id`.
+fn stored_state_key(base: &File, id: &str) -> Option<String> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
+    let dir = at::folder(base, id.as_ref()).ok()?;
+    let file = at::regular_file(&dir, STATE_KEY_FILE.as_ref()).ok()?;
     let mut state_key = String::new();
-    open_private(&base.join(id).join(STATE_KEY_FILE), false)
-        .and_then(|mut file| file.read_to_string(&mut state_key))
+    file.take(STATE_KEY_LIMIT + 1)
+        .read_to_string(&mut state_key)
         .ok()?;
-    Some(state_key)
+    (state_key.len() as u64 <= STATE_KEY_LIMIT && vm_id(&state_key) == id).then_some(state_key)
 }
+
+/// The largest `<vm_id>/state_key` read.
+const STATE_KEY_LIMIT: u64 = 64 * 1024;
 
 /// A `<vm_id>/build-dir` record: the build directory of the VM of `state_key`.
 #[derive(Serialize, Deserialize)]
@@ -2951,31 +3370,47 @@ fn build_dir_mac(token: &str, state_key: &str, dir: &Path) -> Hmac<Sha256> {
 /// The build directory `<base>/<id>/build-dir` records, when the record is whole,
 /// names a state key whose `vm_id` is `id`, and carries `token`'s MAC. As in
 /// `stored_state_key`, only an id `vm_id()` could have made reaches the path.
+#[cfg(test)]
 fn read_build_dir(base: &Path, id: &str, token: &str) -> Option<PathBuf> {
-    if token.is_empty() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+    let base = at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok()?;
+    let vm = at::folder(&base, id.as_ref()).ok()?;
+    match build_dir_record_at(&vm, id, token) {
+        Ok(Some((dir, true))) => Some(dir),
+        _ => None,
     }
-    let file = open_private(&base.join(id).join(BUILD_DIR_RECORD), false).ok()?;
-    let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024)).ok()?;
-    let tag = hex::decode(&record.mac).ok()?;
-    (vm_id(&record.state_key) == id
-        && build_dir_mac(token, &record.state_key, &record.dir)
-            .verify_slice(&tag)
-            .is_ok())
-    .then_some(record.dir)
 }
 
-/// Record `dir` as the build directory of VM `id` (`state_key`'s) in
-/// `<base>/<id>/build-dir`: a temp file flushed and renamed over the record, and
-/// the directories flushed, so a crash or a power failure leaves the previous
+/// The `build-dir` record in `vm`, the open `<id>` folder: the directory it
+/// names, and whether `id` and `token` prove it. `None` for a missing
+/// record; an error for one that cannot be read (no regular file of at most
+/// 64 KiB, or no record), as then no directory is known.
+fn build_dir_record_at(vm: &File, id: &str, token: &str) -> io::Result<Option<(PathBuf, bool)>> {
+    let file = match at::regular_file(vm, BUILD_DIR_RECORD.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    if file.metadata()?.len() > 64 * 1024 {
+        return Err(io::Error::other("an oversized record"));
+    }
+    let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024))
+        .map_err(|_| io::Error::other("an unreadable record"))?;
+    let proven = !token.is_empty()
+        && id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && vm_id(&record.state_key) == id
+        && hex::decode(&record.mac).is_ok_and(|tag| {
+            build_dir_mac(token, &record.state_key, &record.dir)
+                .verify_slice(&tag)
+                .is_ok()
+        });
+    Ok(Some((record.dir, proven)))
+}
+
+/// Record `dir` as the build directory of `state_key`'s VM in `build-dir` of
+/// `vm`, its proven `<vm_id>`: a temp file flushed and renamed over the record,
+/// and the folder flushed, so a crash or a power failure leaves the previous
 /// record or this one, whole.
-fn store_build_dir(
-    base: &Path,
-    id: &str,
-    state_key: &str,
-    dir: &Path,
-    token: &str,
-) -> io::Result<()> {
+fn store_build_dir(vm: &File, state_key: &str, dir: &Path, token: &str) -> io::Result<()> {
     let record = BuildDirRecord {
         state_key: state_key.to_string(),
         dir: dir.to_path_buf(),
@@ -2983,68 +3418,93 @@ fn store_build_dir(
     };
     // A directory whose path is not UTF-8 fails here, and is never claimed.
     let data = serde_json::to_vec(&record)?;
-    let vm_dir = base.join(id);
-    std::fs::create_dir_all(&vm_dir)?;
-    sync_dir(base)?;
-    let tmp = vm_dir.join(format!("{BUILD_DIR_RECORD}.tmp"));
-    // A crash between the create and the rename leaves it behind.
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)?;
-    file.write_all(&data)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, vm_dir.join(BUILD_DIR_RECORD))?;
-    sync_dir(&vm_dir)
+    at::replace_file(vm, BUILD_DIR_RECORD, &data)
 }
 
 /// Every build directory a VM of `token`'s project recorded under `base`, with
-/// its VM: the records `read_build_dir` accepts.
-fn recorded_build_dirs(
-    base: &Path,
+/// its VM: the records `token` proves. A record that cannot be read or
+/// proven is skipped.
+fn recorded_build_dirs(state: &File, token: &str) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+    Ok(build_dir_records(state, token, false)?
+        .into_iter()
+        .filter_map(|(id, dir, proven)| proven.then_some((id, dir)))
+        .collect())
+}
+
+/// Review C14: every build directory recorded under `base`, to reserve, with
+/// its VM and whether `token` proves its record. A record of an earlier
+/// session (Compose mints a token per session) or a forged one still
+/// reserves its directory: a reservation only refuses more. A record that
+/// cannot be read is S216: no directory is known. An unproven one that
+/// names no absolute path is a hint of nothing (round 2): it is left out.
+fn reserved_build_dirs(
+    state: &File,
     token: &str,
-    require_evidence: bool,
-) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
+    let mut dirs = build_dir_records(state, token, true)?;
+    dirs.retain(|(_, dir, proven)| *proven || dir.is_absolute());
+    if let Some((id, _, _)) = dirs.iter().find(|(_, dir, _)| !dir.is_absolute()) {
+        return Err(unreadable_record(id));
+    }
+    Ok(dirs)
+}
+
+/// Every `build-dir` record in `state`, the proven adapter state folder,
+/// that can be read, with its VM and whether `token` proves it. `strict`: a
+/// listing or a record that cannot be read fails (S216), and the entries
+/// are bounded; else it is skipped.
+fn build_dir_records(
+    state: &File,
+    token: &str,
+    strict: bool,
+) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
     let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
+    // Review L3: every `<id>` and record by descriptor from the state folder.
+    let flags =
+        nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_CLOEXEC;
+    let mut listing = nix::dir::Dir::openat(state, ".", flags, nix::sys::stat::Mode::empty())
+        .map_err(|_| unavailable())?;
     let mut dirs = Vec::new();
-    for (index, entry) in std::fs::read_dir(base)
-        .map_err(|_| unavailable())?
-        .enumerate()
-    {
-        if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
-            return Err(unavailable());
+    for (index, entry) in listing.iter().enumerate() {
+        if strict && index >= mount_claims::STATE_ENTRY_LIMIT {
+            return Err(mount_claims::state_limit(
+                "entries in the adapter state directory",
+                "STATE_ENTRY_LIMIT",
+                mount_claims::STATE_ENTRY_LIMIT,
+            ));
         }
         let entry = entry.map_err(|_| unavailable())?;
-        let name = entry.file_name();
-        let Some(id) = name
+        let Some(id) = entry
+            .file_name()
             .to_str()
+            .ok()
             .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
             continue;
         };
-        if require_evidence {
-            if !entry.file_type().map_err(|_| unavailable())?.is_dir() {
-                return Err(unavailable());
-            }
-            match std::fs::symlink_metadata(entry.path().join(BUILD_DIR_RECORD)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Ok(m) if m.is_file() && m.len() <= 64 * 1024 => (),
-                _ => return Err(unavailable()),
-            }
-        }
-        match read_build_dir(base, id, token) {
-            Some(dir) => dirs.push((id.to_owned(), dir)),
-            None if require_evidence => return Err(unavailable()),
-            None => (),
+        // No link, no file: a folder, or nothing proven.
+        let found =
+            at::folder(state, id.as_ref()).and_then(|vm| build_dir_record_at(&vm, id, token));
+        match found {
+            Ok(Some((dir, proven))) => dirs.push((id.to_owned(), dir, proven)),
+            // A `<id>` removed since the listing holds no record.
+            Ok(None) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(_) if strict => return Err(unreadable_record(id)),
+            Err(_) => (),
         }
     }
     Ok(dirs)
+}
+
+/// Round 3: S216 for the `build-dir` record of VM `id`, named by its id so
+/// that the user knows which one to remove; no host path.
+fn unreadable_record(id: &str) -> SandboxError {
+    SandboxError::FsIo(format!(
+        "cannot verify the build directory record of VM {id} \
+         (`~/.iii/sandbox/workers/{id}/{BUILD_DIR_RECORD}`); destroy VM {id}, or delete that \
+         record"
+    ))
 }
 /// A directory's identity, device and inode, when `path` is a directory now
 /// (not through a final symlink): two spellings of one directory share it.
@@ -3062,19 +3522,41 @@ fn dir_identity(path: &Path) -> Option<(u64, u64)> {
 /// exits. `None` where the filesystem cannot lock a directory
 /// ([`lock_unsupported`], NFS among them): a warning, once, and the claims are
 /// then serialized within this adapter process only, by its mutex.
-fn lock_build_dirs(base: &Path) -> Result<Option<File>, String> {
+/// Runs `f`, which may block on file system walks (the write-claim audits).
+/// On a multi-thread runtime the worker first hands its other tasks to
+/// another thread. On a current-thread runtime (the private manager), where
+/// `block_in_place` cannot run, or with no runtime, `f` runs inline.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
+impl WorkerVmState {
+    /// The flock on the adapter state folder that `state_dir::ensure` proved
+    /// private (Rev 3.6d), on the descriptor of that proof.
+    fn lock_build_dirs(&self) -> Result<Option<File>, SandboxError> {
+        lock_dir(state_dir::ensure(&self.state_root, &self.base)?)
+    }
+}
+
+/// The flock on `dir`, a proven adapter state folder. Each call needs its own
+/// open of the folder: an flock belongs to the open, not to the descriptor.
+fn lock_dir(dir: File) -> Result<Option<File>, SandboxError> {
     static WARNED: AtomicBool = AtomicBool::new(false);
-    std::fs::create_dir_all(base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let dir = File::open(base).map_err(|e| format!("open {}: {e}", base.display()))?;
     match dir.lock() {
         Ok(()) => Ok(Some(dir)),
         Err(e) if lock_unsupported(&e) => {
             if !WARNED.swap(true, Ordering::SeqCst) {
-                tracing::warn!(dir = %base.display(), error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
+                tracing::warn!(error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
             }
             Ok(None)
         }
-        Err(e) => Err(format!("lock {}: {e}", base.display())),
+        Err(e) => Err(SandboxError::FsIo(format!(
+            "the adapter state folder cannot be locked ({e})"
+        ))),
     }
 }
 
@@ -3097,15 +3579,15 @@ fn lock_unsupported(e: &io::Error) -> bool {
 /// Record `state_key` and `instance`, truncate `console.log` and spawn `cmd`
 /// with piped stdin (the env frame) and output, and a lifeline.
 fn spawn(
-    dir: &Path,
+    vm: &File,
     state_key: &str,
     instance: u64,
     mut cmd: Command,
 ) -> io::Result<(File, Lifeline, Child)> {
-    std::fs::create_dir_all(dir)?;
-    let console = open_private(&dir.join(CONSOLE_LOG), true)?;
-    store_state_key(dir, state_key)?;
-    store_instance(dir, instance)?;
+    // New files (review M1): no descriptor from before writes them.
+    let console = at::fresh_file(vm, CONSOLE_LOG, 0o600)?;
+    store_state_key(vm, state_key)?;
+    store_instance(vm, instance)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3118,7 +3600,9 @@ fn spawn(
 /// A log offset counts every byte this instance logged, across rotations: the
 /// current file holds the offsets from `base` on, the rotated one those below.
 struct Console {
-    dir: PathBuf,
+    /// The proven VM folder: every open and the rotation go through it
+    /// (review L5), never by path.
+    dir: File,
     file: Option<File>,
     len: u64,
     base: u64,
@@ -3144,9 +3628,8 @@ impl Console {
             .write_all(&record)?;
         self.len += record.len() as u64;
         if self.len > CONSOLE_LOG_CAP {
-            let path = self.dir.join(CONSOLE_LOG);
-            std::fs::rename(&path, self.dir.join(CONSOLE_LOG_OLD))?;
-            self.file = Some(open_private(&path, true)?);
+            nix::fcntl::renameat(&self.dir, CONSOLE_LOG, &self.dir, CONSOLE_LOG_OLD)?;
+            self.file = Some(at::fresh_file(&self.dir, CONSOLE_LOG, 0o600)?);
             self.base += self.len;
             self.len = 0;
         }
@@ -3199,9 +3682,9 @@ fn read_records(console: &Mutex<Console>, from: u64) -> io::Result<(Vec<LogRecor
     let (rotated, current, base) = {
         let console = console.lock().unwrap_or_else(PoisonError::into_inner);
         let rotated = (console.base > 0)
-            .then(|| open_private(&console.dir.join(CONSOLE_LOG_OLD), false))
+            .then(|| at::regular_file(&console.dir, CONSOLE_LOG_OLD.as_ref()))
             .transpose()?;
-        let current = open_private(&console.dir.join(CONSOLE_LOG), false)?;
+        let current = at::regular_file(&console.dir, CONSOLE_LOG.as_ref())?;
         (rotated, current, console.base)
     };
     let mut from = if from > base + current.metadata()?.len() {
@@ -3299,6 +3782,20 @@ mod tests {
         })
         .await
         .expect_err("prepare must be refused")
+    }
+
+    /// The pid of a process that has ended.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// `store_build_dir` in `<base>/<id>`, made if missing.
+    fn record_build_dir(base: &Path, id: &str, key: &str, dir: &Path, token: &str) {
+        state_dir::private_dirs(&base.join(id)).unwrap();
+        store_build_dir(&File::open(base.join(id)).unwrap(), key, dir, token).unwrap();
     }
 
     fn sh(script: &str) -> tokio::process::Command {
@@ -3432,7 +3929,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_ops_answer_s505_without_the_token() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let iii = iii_sdk::IIIClient::new("ws://127.0.0.1:9");
         // An adapter started without a token (or with an empty one) must refuse
@@ -3444,7 +3941,7 @@ mod tests {
 
             // A known VM: without the token, a stale instance is S505, not S503.
             let known = vms
-                .launch("k", sh("exit 0"), Vec::new(), None)
+                .launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .vm_id;
             assert_eq!(
@@ -3465,11 +3962,11 @@ mod tests {
 
     #[tokio::test]
     async fn start_status_stop_destroy_cycle() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let started = vms
-            .launch("k", sh("echo hi; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo hi; sleep 30"), Vec::new(), None, false)
             .unwrap();
         let id = started.vm_id;
         assert_eq!((id.as_str(), started.instance), (vm_id("k").as_str(), 1));
@@ -3488,14 +3985,60 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// Review L4: an overlay start with no build checks its data disk
+    /// `root/upper.ext4` again under the flock: a link put there after the
+    /// start's checks boots nothing; a disk with a lax mode is set to 0600.
+    #[tokio::test]
+    async fn the_launch_checks_the_root_disk_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let root = vms.base.join(vm_id("k")).join("root");
+        state_dir::private_dirs(&root).unwrap();
+        let outside = t.path().join("outside");
+        std::fs::write(&outside, "disk").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("upper.ext4")).unwrap();
+        let refused = vms.launch("k", sh("exit 0"), Vec::new(), None, true);
+        assert_eq!(code(refused), "S300");
+        assert!(vms.slots().get(&vm_id("k")).is_none());
+        std::fs::remove_file(root.join("upper.ext4")).unwrap();
+        std::fs::write(root.join("upper.ext4"), "disk").unwrap();
+        std::fs::set_permissions(
+            root.join("upper.ext4"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let id = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, true)
+            .unwrap()
+            .vm_id;
+        let disk = std::fs::metadata(root.join("upper.ext4")).unwrap();
+        assert_eq!(disk.permissions().mode() & 0o7777, 0o600);
+        wait_ended(&vms, &id, 1).await;
+    }
+
+    /// Review L7: a folder at the temp name of a replaced file is named in
+    /// the error.
+    #[test]
+    fn a_replace_names_a_folder_at_its_temp_name() {
+        let t = state_dir::private_tempdir();
+        std::fs::create_dir(t.path().join(format!("{STATE_FILE}.tmp"))).unwrap();
+        let dir = File::open(t.path()).unwrap();
+        let e = at::replace_file(&dir, STATE_FILE, b"1").unwrap_err();
+        assert!(
+            e.to_string().contains(&format!("`{STATE_FILE}.tmp`")),
+            "{e}"
+        );
+    }
+
     /// A stop delayed past a destroy and a new boot must not reach that boot,
     /// even when the destroying daemon never booted the VM itself.
     #[tokio::test]
     async fn instance_survives_a_destroy() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let first = vms(t.path(), Some("t"), vec![]);
         let id = first
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&first, &id, 1).await;
@@ -3504,7 +4047,9 @@ mod tests {
         let vms = vms(t.path(), Some("t"), vec![]);
         assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
         assert!(!t.path().join("workers").join(&id).exists());
-        let again = vms.launch("k", sh("sleep 30"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
         assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S503");
         vms.stop(stop_req("t", &id, 2, 0)).await.unwrap();
@@ -3512,11 +4057,11 @@ mod tests {
 
     #[tokio::test]
     async fn instance_survives_an_adapter_restart() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let first = vms(t, Some("t"), vec![]);
         let id = first
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         first.stop(stop_req("t", &id, 1, 0)).await.unwrap();
@@ -3524,7 +4069,7 @@ mod tests {
 
         let vms = vms(t, Some("t"), vec![]);
         assert_eq!(
-            vms.launch("k", sh("exit 0"), Vec::new(), None)
+            vms.launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .instance,
             2
@@ -3534,7 +4079,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_escalates_to_sigkill_after_grace() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let id = vms
@@ -3543,6 +4088,7 @@ mod tests {
                 sh("trap '' TERM; echo ready; sleep 30"),
                 Vec::new(),
                 None,
+                false,
             )
             .unwrap()
             .vm_id;
@@ -3558,15 +4104,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_vm_refuses_start_and_destroy() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
 
-        let busy = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap_err();
+        let busy = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap_err();
         assert_eq!(busy.code().as_str(), "S502");
         assert_eq!(
             busy.to_payload()["fix"],
@@ -3583,14 +4131,14 @@ mod tests {
     /// has ended, so the retry never builds into the same state alongside it.
     #[tokio::test]
     async fn stop_cancels_a_start_still_preparing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vm_id("k");
         // Start call 7, still building.
         vms.slots().insert(id.clone(), Slot::Preparing(1, 7, false));
         let build = Unreserve(&vms, &id, 7);
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
 
@@ -3600,60 +4148,343 @@ mod tests {
         assert!(early.is_err(), "stop returned while the build still ran");
         // Meanwhile neither a retry nor a destroy touches the state.
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S502");
 
         // The cancelled build ends without a VM.
-        let cancelled = vms.launch("k", sh("sleep 30"), Vec::new(), Some(7));
+        let cancelled = vms.launch("k", sh("sleep 30"), Vec::new(), Some(7), false);
         assert_eq!(code(cancelled), "S300");
         drop(build);
         let stopped = stop.await.unwrap();
         assert!(matches!(stopped.state, State::Stopped), "{stopped:?}");
         assert_eq!(stopped.instance, 1);
 
-        let retried = vms.launch("k", sh("sleep 30"), Vec::new(), None).unwrap();
+        let retried = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(retried.instance, 1);
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
 
     #[tokio::test]
-    async fn a_vm_being_destroyed_is_busy_to_start_and_gone_to_status() {
-        let t = tempfile::tempdir().unwrap();
+    async fn a_vm_being_destroyed_is_busy_to_every_call() {
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let id = vm_id("k");
         vms.slots().insert(id.clone(), Slot::Destroying(1));
 
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
         assert_eq!(code(vms.start(start_req("t", "k", local(t))).await), "S502");
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S502");
-        assert_eq!(code(vms.status(status_req("t", &id, 1))), "S504");
-        assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S504");
+        assert_eq!(code(vms.status(status_req("t", &id, 1))), "S502");
+        assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S502");
+    }
+
+    /// Review H1: a destroy never follows a `<vm_id>` link: the link goes,
+    /// and the folder it names keeps every file and byte, with `prune` or
+    /// without. Only the pass without `prune` fails on the old code: its
+    /// `remove_dir_all` already removed a link itself.
+    #[test]
+    fn a_destroy_removes_a_vm_link_and_not_its_target() {
+        for prune in [false, true] {
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let outside = t.path().join("outside");
+            std::fs::create_dir_all(outside.join("root/bin")).unwrap();
+            for (name, body) in [
+                ("console.log", "not the VM's"),
+                ("state.json", r#"{"instance":3}"#),
+                ("root/upper.ext4", "data"),
+                ("upper.ext4", "disk"),
+            ] {
+                std::fs::write(outside.join(name), body).unwrap();
+            }
+            let before = at::tests::listing(&outside);
+            state_dir::private_dirs(&vms.base).unwrap();
+            let link = vms.base.join(vm_id("k"));
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let reply = vms
+                .destroy(WorkerDestroyRequest {
+                    auth: "t".into(),
+                    state_key: "k".into(),
+                    prune,
+                })
+                .unwrap();
+            assert!(reply.destroyed && reply.kept.is_empty(), "{reply:?}");
+            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert_eq!(at::tests::listing(&outside), before, "prune {prune}");
+        }
+    }
+
+    /// Review H1: no link inside `<vm_id>` is followed either: a `root`
+    /// link (whose target has `upper.ext4` and `bin`, the old pre-build
+    /// cases) and an `upper.ext4` link in a real `root` go themselves, and
+    /// their targets keep every file and byte. It passes on the code before
+    /// this change too (H1 already opened `root` with O_NOFOLLOW): it pins
+    /// that behaviour.
+    #[test]
+    fn a_destroy_follows_no_link_inside_the_vm_folder() {
+        for prune in [false, true] {
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let outside = t.path().join("outside");
+            std::fs::create_dir_all(outside.join("bin")).unwrap();
+            std::fs::write(outside.join("upper.ext4"), "disk").unwrap();
+            std::fs::write(outside.join("bin/sh"), "binary").unwrap();
+            let before = at::tests::listing(&outside);
+            for (key, inner) in [("a", "root"), ("b", "root/upper.ext4")] {
+                let dir = vms.base.join(vm_id(key));
+                state_dir::private_dirs(&dir.join("root")).unwrap();
+                if inner == "root" {
+                    std::fs::remove_dir(dir.join("root")).unwrap();
+                    std::os::unix::fs::symlink(&outside, dir.join("root")).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(outside.join("upper.ext4"), dir.join(inner))
+                        .unwrap();
+                }
+                std::fs::write(dir.join("console.log"), "log").unwrap();
+                let reply = vms
+                    .destroy(WorkerDestroyRequest {
+                        auth: "t".into(),
+                        state_key: key.into(),
+                        prune,
+                    })
+                    .unwrap();
+                assert!(reply.destroyed && reply.kept.is_empty(), "{reply:?}");
+                assert!(std::fs::symlink_metadata(&dir).is_err(), "{key}");
+                assert_eq!(at::tests::listing(&outside), before, "{key} prune {prune}");
+            }
+        }
+    }
+
+    /// Review: a FIFO named `state.json` does not block a start, which
+    /// reads it before `slots` by descriptor with O_NONBLOCK, and refuses
+    /// it; `slots` stays free.
+    #[test]
+    fn a_fifo_state_file_does_not_block_a_start() {
+        let t = state_dir::private_tempdir();
+        let vms = Arc::new(vms(t.path(), Some("t"), vec![]));
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        nix::unistd::mkfifo(&dir.join(STATE_FILE), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        let run = vms.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(
+                run.launch("k", sh("exit 0"), Vec::new(), None, false)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        let refused = wait
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the start blocked on a FIFO");
+        let refused = refused.unwrap_err();
+        // Rev 3.6h: the proof of the VM folder refuses it, before any read.
+        assert!(
+            refused.ends_with("`state.json` is not a regular file; check and remove it"),
+            "{refused}"
+        );
+        assert!(vms.slots().is_empty());
+    }
+
+    /// Review H1: a FIFO named `state.json` does not block a destroy, which
+    /// reads the instance with O_NONBLOCK and only from a regular file.
+    #[test]
+    fn a_fifo_state_file_does_not_block_a_destroy() {
+        let t = state_dir::private_tempdir();
+        let vms = Arc::new(vms(t.path(), Some("t"), vec![]));
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        nix::unistd::mkfifo(&dir.join(STATE_FILE), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        let run = vms.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(run.destroy(destroy_req("t", "k")).map(|r| r.destroyed));
+        });
+        let destroyed = wait
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the destroy blocked on a FIFO");
+        assert!(destroyed.unwrap());
+        assert!(std::fs::symlink_metadata(&dir).is_err());
+    }
+
+    /// Review H1: a destroy skips only the host folder rule. A state folder
+    /// that others can write is refused (S300), and nothing in it goes.
+    #[test]
+    fn a_destroy_in_an_open_state_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        std::fs::write(dir.join("console.log"), "log").unwrap();
+        std::fs::set_permissions(&vms.base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
+        assert!(dir.join("console.log").exists());
+        std::fs::set_permissions(&vms.base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
     }
 
     #[tokio::test]
     async fn a_failed_destroy_keeps_the_exited_vm() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 7"), Vec::new(), None)
+            .launch("k", sh("exit 7"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         // A file where the base dir was: ENOTDIR, which root cannot bypass.
+        // The walk proves the folder before it makes one: a refusal (S300).
         let base = t.join("workers");
         std::fs::rename(&base, t.join("moved")).unwrap();
         std::fs::write(&base, "").unwrap();
 
-        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S216");
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert_eq!(status.exit_code, Some(7), "{status:?}");
+    }
+
+    /// Review L6: a destroy waits for the state folder lock without `slots`,
+    /// so the runtime's other users of `slots` do not wait with it.
+    #[test]
+    fn a_destroy_waits_for_the_lock_without_holding_slots() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        std::thread::scope(|s| {
+            // Inside the scope: a failed assert drops it, so the destroy ends.
+            let held = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+            held.lock().unwrap();
+            let run = s.spawn(|| vms.destroy(destroy_req("t", "k")));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(slots) = vms.slots.try_lock()
+                    && matches!(slots.get(&id), Some(Slot::Destroying(_)))
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "destroy held `slots` while it waited for the lock"
+                );
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(vms.slots.try_lock().is_ok());
+            assert!(!run.is_finished());
+            drop(held);
+            assert!(!run.join().unwrap().unwrap().destroyed);
+        });
+        assert!(!vms.slots().contains_key(&id));
+    }
+
+    /// Review M3: a start waits for the state folder lock without `slots`:
+    /// its key shows as preparing and `slots` stays free. A stop in that
+    /// wait cancels the start, and the key goes back as it was.
+    #[test]
+    fn a_start_waits_for_the_lock_without_holding_slots() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        for cancel in [true, false] {
+            std::thread::scope(|s| {
+                // Inside the scope: a failed assert drops it, so the start ends.
+                let held = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+                held.lock().unwrap();
+                let run = s.spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async {
+                        vms.launch("k", sh("exit 0"), Vec::new(), None, false)
+                            .map(|r| r.instance)
+                    })
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    if let Ok(mut slots) = vms.slots.try_lock()
+                        && let Some(Slot::Preparing(1, _, cancelled)) = slots.get_mut(&id)
+                    {
+                        // As `worker::stop` does.
+                        *cancelled = cancel;
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the start held `slots` while it waited for the lock"
+                    );
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(vms.slots.try_lock().is_ok());
+                assert!(!run.is_finished());
+                drop(held);
+                let started = run.join().unwrap();
+                if cancel {
+                    let e = started.unwrap_err().to_string();
+                    assert!(e.contains("worker::stop cancelled this start"), "{e}");
+                    assert!(!vms.slots().contains_key(&id));
+                } else {
+                    assert_eq!(started.unwrap(), 1);
+                    assert!(matches!(vms.slots().get(&id), Some(Slot::Booted(_))));
+                }
+            });
+        }
+    }
+
+    /// Review M3: two adapter processes (two `WorkerVms` on one state folder)
+    /// that start one key together both read no instance before the flock;
+    /// the second reads the first's again under the flock and boots the next.
+    #[test]
+    fn two_adapters_never_boot_one_instance_twice() {
+        let t = state_dir::private_tempdir();
+        let (a, b) = (
+            vms(t.path(), Some("t"), vec![]),
+            vms(t.path(), Some("t"), vec![]),
+        );
+        let id = vm_id("k");
+        let launch = |vms: &WorkerVms| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                vms.launch("k", sh("exit 0"), Vec::new(), None, false)
+                    .map(|r| r.instance)
+            })
+        };
+        let instances = std::thread::scope(|s| {
+            let held = state_dir::ensure(&a.state_root, &a.base).unwrap();
+            held.lock().unwrap();
+            let runs = [s.spawn(|| launch(&a)), s.spawn(|| launch(&b))];
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // Both read the instance before the flock, and wait for it.
+            while ![&a, &b]
+                .iter()
+                .all(|v| matches!(v.slots().get(&id), Some(Slot::Preparing(1, ..))))
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no start waits for the lock"
+                );
+                std::thread::yield_now();
+            }
+            drop(held);
+            runs.map(|r| r.join().unwrap().unwrap())
+        });
+        let mut instances = instances.to_vec();
+        instances.sort();
+        assert_eq!(instances, [1, 2]);
     }
 
     /// `remove_dir_all` stops at the first entry it cannot remove, possibly
@@ -3661,10 +4492,10 @@ mod tests {
     #[tokio::test]
     async fn a_partly_failed_destroy_keeps_the_instance_order() {
         use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -3680,13 +4511,15 @@ mod tests {
             std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::remove_dir_all(&stuck).unwrap();
         }
-        let again = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
     }
 
     #[tokio::test]
     async fn unknown_vm_is_s504() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = Arc::new(vms(t.path(), Some("t"), vec![]));
         let iii = iii_sdk::IIIClient::new("ws://127.0.0.1:9");
         assert_eq!(code(vms.status(status_req("t", "nope", 1))), "S504");
@@ -3699,10 +4532,10 @@ mod tests {
 
     #[tokio::test]
     async fn exit_code_is_recorded() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 7"), Vec::new(), None)
+            .launch("k", sh("exit 7"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let status = wait_ended(&vms, &id, 1).await;
@@ -3712,7 +4545,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_source_is_s501_and_leaves_the_key_startable() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let empty = t.join("empty");
         std::fs::create_dir(&empty).unwrap();
@@ -3727,50 +4560,84 @@ mod tests {
 
     #[tokio::test]
     async fn launch_refuses_a_symlinked_console_log() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let dir = t.join("workers").join(vm_id("k"));
-        std::fs::create_dir_all(&dir).unwrap();
+        state_dir::private_dirs(&dir).unwrap();
         std::fs::write(t.join("target"), "keep").unwrap();
         std::os::unix::fs::symlink(t.join("target"), dir.join("console.log")).unwrap();
 
         let vms = vms(t, Some("t"), vec![]);
         assert_eq!(
-            code(vms.launch("k", sh("echo pwned"), Vec::new(), None)),
+            code(vms.launch("k", sh("echo pwned"), Vec::new(), None, false)),
             "S300"
         );
         assert_eq!(std::fs::read_to_string(t.join("target")).unwrap(), "keep");
+    }
+
+    /// Rev 3.6h: a VM folder an older adapter left under umask 002 (0775,
+    /// files 0664) with clean entries is locked down, and the start works.
+    #[tokio::test]
+    async fn a_legacy_group_writable_vm_folder_is_locked_down_and_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        std::fs::write(dir.join(STATE_FILE), r#"{"instance":3}"#).unwrap();
+        std::fs::write(dir.join(STATE_KEY_FILE), "k").unwrap();
+        std::fs::write(dir.join(CONSOLE_LOG), "old log").unwrap();
+        for (path, mode) in [
+            (dir.clone(), 0o775),
+            (dir.join(STATE_FILE), 0o664),
+            (dir.join(STATE_KEY_FILE), 0o664),
+            (dir.join(CONSOLE_LOG), 0o664),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let started = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
+        assert_eq!(started.instance, 4);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&dir), 0o700);
+        for file in [STATE_FILE, STATE_KEY_FILE, CONSOLE_LOG] {
+            assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
+        }
+        wait_ended(&vms, &started.vm_id, 4).await;
     }
 
     /// `state.json` is replaced, never rewritten in place: a write cut short
     /// must leave the previous instance readable, not an empty file.
     #[tokio::test]
     async fn state_json_is_replaced_not_rewritten_in_place() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         let dir = t.path().join("workers").join(&id);
-        // Same inode as state.json: an in-place rewrite would show through it.
-        std::fs::hard_link(dir.join(STATE_FILE), dir.join("old")).unwrap();
+        // The old inode: an in-place rewrite would show through it. (A hard
+        // link is refused since Rev 3.6h.)
+        let old = File::open(dir.join(STATE_FILE)).unwrap();
         // A temp file left by a crash mid-write must not block the next boot.
         std::fs::write(dir.join("state.json.tmp"), r#"{"inst"#).unwrap();
 
-        let again = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
-        assert_eq!(stored_instance(&dir).unwrap(), 2);
-        let old: StateFile =
-            serde_json::from_slice(&std::fs::read(dir.join("old")).unwrap()).unwrap();
+        assert_eq!(read_instance(&File::open(&dir).unwrap()).unwrap(), 2);
+        let old: StateFile = serde_json::from_reader(old).unwrap();
         assert_eq!(old.instance, 1);
         assert!(!dir.join("state.json.tmp").exists());
     }
 
     #[tokio::test]
     async fn console_log_rotates_past_the_cap() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let id = vms
@@ -3779,6 +4646,7 @@ mod tests {
                 sh(r#"yes "$(printf %01000d 0)" | head -n 11000"#),
                 Vec::new(),
                 None,
+                false,
             )
             .unwrap()
             .vm_id;
@@ -3792,7 +4660,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_paths_outside_the_roots_answer_s501() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         std::os::unix::fs::symlink("/etc", t.join("esc")).unwrap();
         let t_str = t.display().to_string();
@@ -3813,7 +4681,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_host_path_says_so_not_outside_the_roots() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let err = prepare_err(
             &vms(t, Some("t"), vec![t.into()]),
@@ -3829,7 +4697,7 @@ mod tests {
 
     #[test]
     fn host_roots_accept_a_path_under_a_symlinked_root() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         std::fs::create_dir_all(t.join("real/w")).unwrap();
         std::os::unix::fs::symlink(t.join("real"), t.join("link")).unwrap();
@@ -3861,7 +4729,7 @@ mod tests {
     /// checked, so a link cannot lead out of them.
     #[test]
     fn mounts_are_admitted_canonical_and_under_the_roots() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let project = t.join("project");
         let clients = project.join("worker-clients");
@@ -3906,7 +4774,7 @@ mod tests {
     /// any mount in the legacy mode. Checked before any host path.
     #[test]
     fn mounts_the_adapter_cannot_serve_are_s001() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let missing = t.join("missing");
@@ -3953,7 +4821,7 @@ mod tests {
     /// A start with a mount it refuses boots nothing and creates nothing.
     #[tokio::test]
     async fn a_start_with_a_refused_mount_creates_nothing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let worker = t.join("w");
         std::fs::create_dir(&worker).unwrap();
@@ -3980,7 +4848,7 @@ mod tests {
     fn a_symlink_swapped_in_after_the_admission_fails_the_boot() {
         use crate::cli::vm_boot::{build_virtiofs_mount_plan, worker_share};
 
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let project = t.join("project");
         std::fs::create_dir_all(project.join("a/clients")).unwrap();
@@ -4032,7 +4900,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bundle_naming_another_package_is_s501() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let bundle = t.join("bundle");
         std::fs::create_dir(&bundle).unwrap();
@@ -4053,7 +4921,7 @@ mod tests {
 
     #[test]
     fn records_resume_from_a_cursor() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let text = concat!(
             r#"{"stream":"stdout","line":"a","ts_ms":1}"#,
             "\n",
@@ -4085,7 +4953,7 @@ mod tests {
 
     #[test]
     fn a_partial_last_line_is_left_for_the_next_read() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let whole = r#"{"stream":"stdout","line":"a","ts_ms":1}"#;
         let console = console_over(t.path(), "", &format!("{whole}\n{{\"stream\":\"std"));
 
@@ -4108,7 +4976,7 @@ mod tests {
         }
         std::fs::write(dir.join(CONSOLE_LOG), current).unwrap();
         Mutex::new(Console {
-            dir: dir.to_path_buf(),
+            dir: File::open(dir).unwrap(),
             file: Some(File::open(dir.join(CONSOLE_LOG)).unwrap()),
             len: current.len() as u64,
             base: rotated.len() as u64,
@@ -4119,7 +4987,7 @@ mod tests {
     /// once the new file has grown past the cursor's position in the old one.
     #[test]
     fn a_cursor_survives_a_rotation() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let old = ["a", "b", "c"].map(record).concat();
         let new = ["d", "e", "f", "g", "h"].map(record).concat();
         let console = console_over(t.path(), &old, &new);
@@ -4142,10 +5010,13 @@ mod tests {
     /// every record after its cursor, in order.
     #[test]
     fn a_reader_behind_a_rotation_loses_no_record() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
+        let vm = t.path().join("vm");
+        std::fs::create_dir(&vm).unwrap();
+        let dir = File::open(&vm).unwrap();
         let console = Mutex::new(Console {
-            dir: t.path().to_path_buf(),
-            file: Some(open_private(&t.path().join(CONSOLE_LOG), true).unwrap()),
+            file: Some(at::fresh_file(&dir, CONSOLE_LOG, 0o600).unwrap()),
+            dir,
             len: 0,
             base: 0,
         });
@@ -4155,6 +5026,13 @@ mod tests {
         };
         append("first");
         let (_, cursor) = read_records(&console, 0).unwrap();
+        // Review L5: the folder moves and a link takes its name; the rotation
+        // and the reads stay in the folder the console was opened on.
+        let moved = t.path().join("moved");
+        let other = t.path().join("other");
+        std::fs::rename(&vm, &moved).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &vm).unwrap();
         // About 11.5 MB: past CONSOLE_LOG_CAP once.
         let filler = "x".repeat(1000);
         let n = 11_000;
@@ -4167,14 +5045,22 @@ mod tests {
         assert_eq!(recs.len(), n);
         assert!(recs[0].line.starts_with("0 "));
         assert!(recs[n - 1].line.starts_with(&format!("{} ", n - 1)));
+        assert!(moved.join(CONSOLE_LOG).is_file() && moved.join(CONSOLE_LOG_OLD).is_file());
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
     }
 
     #[tokio::test]
     async fn follow_streams_until_the_instance_ends() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; sleep 0.3; echo b >&2"), Vec::new(), None)
+            .launch(
+                "k",
+                sh("echo a; sleep 0.3; echo b >&2"),
+                Vec::new(),
+                None,
+                false,
+            )
             .unwrap()
             .vm_id;
 
@@ -4188,10 +5074,10 @@ mod tests {
 
     #[tokio::test]
     async fn follow_on_an_exited_instance_drains_and_returns() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a"), Vec::new(), None)
+            .launch("k", sh("echo a"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let status = wait_ended(&vms, &id, 1).await;
@@ -4207,13 +5093,13 @@ mod tests {
     /// The env reaches `__vm-boot` on stdin, never argv (MOT-5492).
     #[tokio::test]
     async fn launch_writes_the_env_frame_to_the_vm_stdin() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let env = vec![("API_KEY".to_string(), "sk-secret".to_string())];
         let frame = iii_supervisor::env_channel::encode_frame(&env).unwrap();
         // Drops the 4-byte length prefix; ends only at EOF, so the pipe was closed.
         let id = vms
-            .launch("k", sh("tail -c +5; echo"), frame, None)
+            .launch("k", sh("tail -c +5; echo"), frame, None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4223,10 +5109,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_pump_resumes_after_the_cursor_and_ends_without_follow() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.path().join("workers").join(&id), "b").await;
@@ -4242,10 +5128,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_sink_error_ends_the_pump() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.path().join("workers").join(&id), "a").await;
@@ -4262,16 +5148,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_scoped_token_controls_its_vm_and_no_other() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = Arc::new(vms(t, Some("t"), vec![t.into()]));
         let iii = IIIClient::new("ws://127.0.0.1:9");
         let mine = vms
-            .launch("mine", sh("sleep 30"), Vec::new(), None)
+            .launch("mine", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let other = vms
-            .launch("other", sh("sleep 30"), Vec::new(), None)
+            .launch("other", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let token = scoped_auth_token("t", "mine");
@@ -4312,11 +5198,11 @@ mod tests {
     /// An empty project token's MAC anyone can compute.
     #[tokio::test]
     async fn no_token_derives_from_an_absent_or_empty_project_token() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         for token in [None, Some("")] {
             let vms = vms(t.path(), token, vec![t.path().into()]);
             let id = vms
-                .launch("k", sh("exit 0"), Vec::new(), None)
+                .launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .vm_id;
             let forged = scoped_auth_token("", "k");
@@ -4328,7 +5214,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_scoped_prepare_needs_its_own_state_key() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let empty = t.join("empty");
         std::fs::create_dir(&empty).unwrap();
@@ -4355,10 +5241,10 @@ mod tests {
     #[tokio::test]
     async fn a_scoped_token_without_the_vms_record_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4378,7 +5264,7 @@ mod tests {
     /// is the guest's: nothing planted there may open a call, or even be read.
     #[tokio::test]
     async fn a_scoped_token_reads_no_record_outside_a_vms_own_dir() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let share = t.path().join("workers").join(vm_id("k")).join("root");
         std::fs::create_dir_all(&share).unwrap();
@@ -4449,13 +5335,13 @@ mod tests {
     /// writer's stream when this adapter goes away, and a supervisor waits on that end.
     #[tokio::test]
     async fn a_quiet_vm_connects_its_followers_writer_at_once() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
@@ -4471,7 +5357,7 @@ mod tests {
     /// the follower, not for the engine to answer the upgrade.
     #[tokio::test]
     async fn a_stalled_channel_handshake_does_not_hold_the_follower_back() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let mut vms = vms(t, Some("t"), vec![]);
         vms.lease_grace = Duration::from_millis(900);
@@ -4480,7 +5366,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
@@ -4498,12 +5384,12 @@ mod tests {
 
     #[tokio::test]
     async fn from_end_starts_after_the_last_record_and_names_it() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let (cmd, go) = gated(t, "echo old", "new");
-        let id = vms.launch("k", cmd, Vec::new(), None).unwrap().vm_id;
+        let id = vms.launch("k", cmd, Vec::new(), None, false).unwrap().vm_id;
         let dir = t.join("workers").join(&id);
         wait_record(&dir, "old").await;
         let old = pumped(&vms, &logs_req("t", &id, false)).await;
@@ -4530,12 +5416,12 @@ mod tests {
     /// An empty log has no last record, and what comes next is the stream's first.
     #[tokio::test]
     async fn from_end_on_an_empty_log_names_nothing_and_loses_nothing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let (cmd, go) = gated(t, ":", "first");
-        let id = vms.launch("k", cmd, Vec::new(), None).unwrap().vm_id;
+        let id = vms.launch("k", cmd, Vec::new(), None, false).unwrap().vm_id;
 
         let mut req = logs_req("t", &id, true);
         req.from_end = true;
@@ -4552,7 +5438,7 @@ mod tests {
     /// record `read_records` does.
     #[test]
     fn the_end_of_a_rotated_log_is_a_read_cursor() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let console = console_over(t.path(), &record("a"), &record("b"));
         let (all, _) = read_records(&console, 0).unwrap();
         let end = console.lock().unwrap().end();
@@ -4562,12 +5448,12 @@ mod tests {
 
     #[tokio::test]
     async fn without_from_end_the_stream_honours_the_cursor_and_names_nothing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let id = vms
-            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.join("workers").join(&id), "b").await;
@@ -4578,13 +5464,38 @@ mod tests {
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
 
-    /// A VM left to its lease, with `grace`.
-    fn leased(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
+    /// A VM with a lease of `grace` that `arm_lease` has not armed yet.
+    fn launched(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
         let mut vms = vms(t, Some("t"), vec![]);
         vms.lease_grace = grace;
-        let id = vms.launch("k", sh(script), Vec::new(), None).unwrap().vm_id;
-        vms.arm_lease(&id);
+        let id = vms
+            .launch("k", sh(script), Vec::new(), None, false)
+            .unwrap()
+            .vm_id;
         (Arc::new(vms), id)
+    }
+
+    /// A VM left to its lease, with `grace`.
+    fn leased(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
+        let (vms, id) = launched(t, script, grace);
+        vms.arm_lease(&id);
+        (vms, id)
+    }
+
+    fn booted_vm(vms: &WorkerVms, id: &str) -> Arc<Vm> {
+        let Some(Slot::Booted(vm)) = vms.slots().get(id).cloned() else {
+            panic!("{id} is not booted");
+        };
+        vm
+    }
+
+    /// Waits until `n` streams follow `vm`.
+    async fn followed_by(vm: &Vm, n: usize) {
+        let mut followers = vm.followers.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), followers.wait_for(|f| *f == n))
+            .await
+            .expect("the followers did not reach their count")
+            .unwrap();
     }
 
     /// Follows the VM, sinking records without fail, for `held`.
@@ -4596,22 +5507,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_lease_stops_a_vm_nothing_follows() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(200));
         let status = wait_ended(&vms, &id, 1).await;
         assert!(matches!(status.state, State::Stopped), "{status:?}");
         assert_eq!(status.signal, Some(15), "{status:?}");
     }
 
-    /// A guest that ignores SIGTERM cannot outlive its lease.
+    /// A guest that ignores SIGTERM cannot outlive its lease. The lease is
+    /// armed once the guest is `ready`: a grace that ended before the `trap`
+    /// ran would stop it with SIGTERM.
     #[tokio::test]
     async fn a_lease_kills_a_vm_that_ignores_its_stop() {
-        let t = tempfile::tempdir().unwrap();
-        let (vms, id) = leased(
+        let t = state_dir::private_tempdir();
+        let (vms, id) = launched(
             t.path(),
             "trap '' TERM; echo ready; sleep 60",
             Duration::from_millis(200),
         );
+        wait_record(&t.path().join("workers").join(&id), "ready").await;
+        vms.arm_lease(&id);
         let status = wait_ended_within(&vms, &id, LEASE_STOP_GRACE + Duration::from_secs(10)).await;
         assert!(matches!(status.state, State::Stopped), "{status:?}");
         assert_eq!(status.signal, Some(9), "{status:?}");
@@ -4619,7 +5534,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_follower_holds_a_lease_and_its_end_starts_the_grace() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(300));
         follow_for(&vms, &id, Duration::from_millis(1000)).await;
         let status = vms.status(status_req("t", &id, 1)).unwrap();
@@ -4632,7 +5547,7 @@ mod tests {
     /// The last of several followers ending is what starts the grace.
     #[tokio::test]
     async fn a_lease_waits_for_the_last_follower() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(300));
         tokio::join!(
             follow_for(&vms, &id, Duration::from_millis(100)),
@@ -4645,7 +5560,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reattach_within_the_grace_keeps_the_vm() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(1000));
         follow_for(&vms, &id, Duration::from_millis(100)).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4658,7 +5573,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_sink_counts_as_a_gone_follower() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let (vms, id) = leased(t.path(), "echo a; sleep 30", Duration::from_millis(300));
         wait_record(&t.path().join("workers").join(&id), "a").await;
         let ended = vms
@@ -4676,10 +5591,16 @@ mod tests {
     /// writer's socket, and only a write can find out.
     #[tokio::test]
     async fn a_quiet_follower_whose_reader_left_counts_as_gone() {
-        let t = tempfile::tempdir().unwrap();
-        let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(900));
+        let t = state_dir::private_tempdir();
+        let (vms, id) = launched(t.path(), "sleep 30", Duration::from_millis(900));
+        let vm = booted_vm(&vms, &id);
+        // Held until the stream follows: the grace cannot end during the setup.
+        let held = Follower::new(vm.clone());
+        vms.arm_lease(&id);
         let (iii, mut frames, reader_left) = channel_engine().await;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
+        followed_by(&vm, 2).await;
+        drop(held);
 
         // Connected, and past the grace: the probes reach a live reader.
         next_frame(&mut frames).await;
@@ -4695,12 +5616,12 @@ mod tests {
     /// Only records reach a stream of a VM without a lease, whatever it waits for.
     #[tokio::test]
     async fn a_vm_without_a_lease_is_left_alone() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let mut vms = vms(t.path(), Some("t"), vec![]);
         vms.lease_grace = Duration::from_millis(100);
         let vms = Arc::new(vms);
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let (iii, mut frames, reader_left) = channel_engine().await;
@@ -4715,36 +5636,95 @@ mod tests {
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
 
-    /// An exit that needed no lease reads as the guest's own.
+    /// An exit that needed no lease reads as the guest's own. The lease is
+    /// armed once the exit is seen, as a start arms it for a guest that
+    /// exits at once: a grace that ended before a slow exit would stop it.
     #[tokio::test]
     async fn a_lease_leaves_an_exited_vm_alone() {
-        let t = tempfile::tempdir().unwrap();
-        let (vms, id) = leased(t.path(), "exit 3", Duration::from_millis(100));
+        let t = state_dir::private_tempdir();
+        let grace = Duration::from_millis(100);
+        let (vms, id) = launched(t.path(), "exit 3", grace);
         let status = wait_ended(&vms, &id, 1).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(matches!(status.state, State::Exited), "{status:?}");
+        vms.arm_lease(&id);
+        // Well past the grace: a lease that stops an exited VM has done so.
+        tokio::time::sleep(grace * 10).await;
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert!(matches!(status.state, State::Exited), "{status:?}");
         assert_eq!(status.exit_code, Some(3), "{status:?}");
     }
 
+    fn adopt(vm_dir: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+        adopt_build_mode(&File::open(vm_dir)?, vm_dir, "w")
+    }
+
+    /// Rev 3.6g: a start follows no link at `<vm_id>`, nor at `build-mode`
+    /// or `upper.ext4` inside it. Each fails, and its target keeps every
+    /// file and byte.
+    #[tokio::test]
+    async fn a_start_follows_no_link_in_the_vm_folder() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(outside.join("root")).unwrap();
+        std::fs::write(outside.join("file"), "keep").unwrap();
+        let before = at::tests::listing(&outside);
+        state_dir::private_dirs(&vms.base).unwrap();
+        let link = vms.base.join(vm_id("k"));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_eq!(
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
+            "S300"
+        );
+        assert_eq!(at::tests::listing(&outside), before);
+        std::fs::remove_file(&link).unwrap();
+
+        let vm_dir = t.path().join("vm");
+        state_dir::private_dirs(&vm_dir).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), vm_dir.join(BUILD_MODE_SEAL)).unwrap();
+        let e = adopt(&vm_dir).unwrap_err();
+        assert_eq!(e.to_string(), "build-mode is not a regular file");
+        std::fs::remove_file(vm_dir.join(BUILD_MODE_SEAL)).unwrap();
+        std::fs::write(vm_dir.join(BUILD_MODE_SEAL), "1\n").unwrap();
+        let upper = vm_dir.join(crate::cli::upper::UPPER_NAME);
+        std::os::unix::fs::symlink(outside.join("file"), &upper).unwrap();
+        let e = adopt(&vm_dir).unwrap_err();
+        assert_eq!(e.to_string(), "upper.ext4 is not a regular file");
+        assert!(std::fs::symlink_metadata(&upper).unwrap().is_symlink());
+        assert_eq!(at::tests::listing(&outside), before);
+
+        // A filesystem without the no-replace flag still gets its data disk.
+        std::fs::remove_file(&upper).unwrap();
+        at::tests::NO_FLAG.with(|f| f.set(Some(libc::EINVAL)));
+        let made = adopt(&vm_dir);
+        at::tests::NO_FLAG.with(|f| f.set(None));
+        assert_eq!(made.unwrap().0, upper);
+        assert!(std::fs::symlink_metadata(&upper).unwrap().is_file());
+        let mut names: Vec<_> = std::fs::read_dir(&vm_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [BUILD_MODE_SEAL, crate::cli::upper::UPPER_NAME]);
+    }
+
     /// A 0.26 overlay VM dir: its disk in the trampoline `root/`.
     #[test]
     fn a_pre_build_overlay_disk_is_kept_beside_root() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vm_dir = t.path().join("vm");
         std::fs::create_dir_all(vm_dir.join("root/runtime")).unwrap();
         std::fs::write(vm_dir.join("root/upper.ext4"), "0.26 data").unwrap();
 
-        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (upper, notes) = adopt(&vm_dir).unwrap();
 
         let kept = vm_dir.join(PRE_BUILD_DISK);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
+        // Review L3: the note names a template, never the host path.
         assert_eq!(
             notes,
             [format!(
-                "w: kept the pre-build data disk at {}",
-                kept.display()
+                "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{PRE_BUILD_DISK}`"
             )]
         );
         assert_eq!(upper, vm_dir.join("upper.ext4"));
@@ -4753,12 +5733,19 @@ mod tests {
         assert!(vm_dir.join("root/runtime").is_dir());
         assert!(!vm_dir.join(PRE_BUILD_ROOT).exists());
         assert!(vm_dir.join(BUILD_MODE_SEAL).is_file());
+        // 0600: no proof makes it again (M4).
+        let seal_mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(vm_dir.join(BUILD_MODE_SEAL))
+                .unwrap()
+                .permissions(),
+        );
+        assert_eq!(seal_mode & 0o7777, 0o600);
         assert!(!vm_dir.join("root").join(BUILD_MODE_SEAL).exists());
 
         // Sealed: the next start keeps the data disk and moves nothing.
         std::fs::write(vm_dir.join("root/upper.ext4"), "planted").unwrap();
         let len = std::fs::metadata(&upper).unwrap().len();
-        let (again, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (again, notes) = adopt(&vm_dir).unwrap();
         assert_eq!((again, notes.len()), (upper.clone(), 0));
         assert_eq!(std::fs::metadata(&upper).unwrap().len(), len);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
@@ -4767,14 +5754,14 @@ mod tests {
     /// A legacy VM dir: `root/` is the rootfs clone holding the guest's data.
     #[test]
     fn a_legacy_rootfs_clone_is_kept_as_root_pre_build() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vm_dir = t.path().join("vm");
         for dir in ["root/bin", "root/usr/lib", "root/var/lib/app"] {
             std::fs::create_dir_all(vm_dir.join(dir)).unwrap();
         }
         std::fs::write(vm_dir.join("root/var/lib/app/db"), "rows").unwrap();
 
-        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (upper, notes) = adopt(&vm_dir).unwrap();
 
         let kept = vm_dir.join(PRE_BUILD_ROOT);
         assert_eq!(
@@ -4784,8 +5771,7 @@ mod tests {
         assert_eq!(
             notes,
             [format!(
-                "w: kept the pre-build data disk at {}",
-                kept.display()
+                "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{PRE_BUILD_ROOT}`"
             )]
         );
         let root: Vec<_> = std::fs::read_dir(vm_dir.join("root")).unwrap().collect();
@@ -4796,19 +5782,22 @@ mod tests {
     /// A name already taken is never overwritten.
     #[test]
     fn a_kept_disk_never_replaces_another() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vm_dir = t.path().join("vm");
         std::fs::create_dir_all(vm_dir.join("root")).unwrap();
         std::fs::write(vm_dir.join(PRE_BUILD_DISK), "older").unwrap();
         std::fs::write(vm_dir.join("root/upper.ext4"), "newer").unwrap();
-        let (_, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (_, notes) = adopt(&vm_dir).unwrap();
         assert_eq!(
             std::fs::read_to_string(vm_dir.join(PRE_BUILD_DISK)).unwrap(),
             "older"
         );
         let second = vm_dir.join(format!("{PRE_BUILD_DISK}.1"));
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "newer");
-        assert!(notes[0].ends_with(&second.display().to_string()));
+        assert!(
+            notes[0].ends_with(&format!("/{PRE_BUILD_DISK}.1`")),
+            "{notes:?}"
+        );
     }
 
     fn build_ref(dir: &Path, build_id: &str) -> WorkerBuildRef {
@@ -4820,7 +5809,7 @@ mod tests {
 
     #[test]
     fn a_start_of_a_build_checks_image_id_and_refuses_with_s508() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let dir = t.join(".build/w");
@@ -4882,7 +5871,7 @@ mod tests {
 
     #[test]
     fn one_build_per_state_key_and_no_destroy_under_it() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vm_id("k");
         let held = vms.hold_build(&id).unwrap();
@@ -4901,7 +5890,7 @@ mod tests {
     /// one a link redirected since.
     #[test]
     fn an_output_dir_is_planned_under_the_host_roots_and_created_after() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let project = t.join("project");
         std::fs::create_dir(&project).unwrap();
@@ -4960,7 +5949,7 @@ mod tests {
     /// a failed boot.
     #[test]
     fn mounts_the_kernel_command_line_cannot_carry_are_s001() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         // A folder beside `base` (`t/workers`), which no mount may hold.
@@ -5000,7 +5989,7 @@ mod tests {
     /// another VM's build directory, and so does the project token's writable.
     #[test]
     fn a_scoped_token_makes_read_only_mounts_only() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let [dir_b] = build_dirs(&t, ["b"]);
         std::fs::create_dir_all(t.join("project/shared")).unwrap();
@@ -5038,7 +6027,7 @@ mod tests {
     /// read-only share hides `.iii`.
     #[test]
     fn no_mount_shows_compose_state() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let project = t.join("project");
         let state = project.join(".iii/compose/default");
@@ -5109,7 +6098,7 @@ mod tests {
     /// that place passes, nor the package cache under `~/.iii`.
     #[test]
     fn a_source_in_compose_state_is_s501() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let (project, other) = compose_project(&t);
         let iii = project.join(".iii");
@@ -5182,7 +6171,7 @@ mod tests {
     /// nothing at or under the state does.
     #[test]
     fn a_package_dir_behind_a_symlinked_iii_passes() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let p = t.join("p");
         let state = p.join("storage/state");
@@ -5217,7 +6206,7 @@ mod tests {
     /// passes as a whole.
     #[test]
     fn state_reached_by_another_name_is_refused() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let p = t.join("p");
         let state = p.join("storage/state");
@@ -5569,11 +6558,17 @@ mod tests {
     /// mount or another case on APFS is the same, matched by identity.
     #[test]
     fn an_output_dir_is_checked_again_once_made() {
+        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let t = t.path().canonicalize().unwrap();
         let home = t.join("home");
         std::fs::create_dir_all(home.join(".iii")).unwrap();
         std::fs::create_dir_all(t.join("project")).unwrap();
+        // Explicit modes: a test that runs the passthrough's FUSE `init` in
+        // this process leaves umask 0, and the state walk refuses o+w.
+        for dir in [t.clone(), home.clone(), home.join(".iii")] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let vms = WorkerVms::new(
             home.join(".iii/sandbox/workers"),
             Some("t".into()),
@@ -5686,7 +6681,7 @@ mod tests {
     /// a scoped one; the package directory passes it.
     #[tokio::test]
     async fn prepare_start_and_build_refuse_a_source_in_compose_state() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path().canonicalize().unwrap();
         let (project, _) = compose_project(&t);
         let vms = vms(&t, Some("t"), vec![project.clone()]);
@@ -5759,12 +6754,12 @@ mod tests {
     }
 
     /// A scoped token never takes a directory another VM of the project
-    /// recorded: S505, naming the record and the way out. The project token is
+    /// recorded: S505, naming the record (no host path) and the way out. The project token is
     /// never checked and records nothing.
     #[test]
     fn a_scoped_token_never_takes_a_dir_another_vm_recorded() {
         use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [dir_a, dir_b, dir_c] = build_dirs(t, ["a", "b", "c"]);
         let [a, b, c, d, f] = ["a", "b", "c", "d", "f"].map(|key| scoped_auth_token("t", key));
@@ -5778,12 +6773,14 @@ mod tests {
         let message = err.to_string();
         for part in [
             vm_id("b"),
-            record_of(t, "b").display().to_string(),
+            format!("`~/.iii/sandbox/workers/{}/{BUILD_DIR_RECORD}`", vm_id("b")),
             "destroy VM".to_string(),
-            "delete that file".to_string(),
+            "delete that record".to_string(),
         ] {
             assert!(message.contains(&part), "{part}: {message}");
         }
+        // Review L7: no host path.
+        assert!(!message.contains(&t.display().to_string()), "{message}");
         // C, which has recorded nothing, cannot take B's either.
         assert_eq!(code(claim(&first, &c, "c", &dir_b)), "S505");
         // The project token goes anywhere and records nothing.
@@ -5808,7 +6805,7 @@ mod tests {
         // new token nobody holds a directory, and a forged record holds none.
         let rotated = vms(t, Some("u"), vec![t.into()]);
         claim(&rotated, &scoped_auth_token("u", "c"), "c", &dir_a).unwrap();
-        store_build_dir(&t.join("workers"), &vm_id("e"), "e", &dir_c, "not-t").unwrap();
+        record_build_dir(&t.join("workers"), &vm_id("e"), "e", &dir_c, "not-t");
         claim(&again, &f, "f", &dir_c).unwrap();
     }
 
@@ -5817,7 +6814,7 @@ mod tests {
     /// directory and kept the old one).
     #[test]
     fn a_vm_moves_to_another_dir_and_releases_the_old_one() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [old, new] = build_dirs(t, ["old", "new"]);
         let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
@@ -5839,13 +6836,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn another_spelling_of_a_recorded_dir_is_still_that_vms() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [dir_b] = build_dirs(t, ["b"]);
         let alias = PathBuf::from(format!("/proc/self/root{}", dir_b.display()));
         assert_ne!(alias, dir_b);
         let base = t.join("workers");
-        store_build_dir(&base, &vm_id("b"), "b", &alias, "t").unwrap();
+        record_build_dir(&base, &vm_id("b"), "b", &alias, "t");
         let vms = vms(t, Some("t"), vec![t.into()]);
         let a = scoped_auth_token("t", "a");
         assert_eq!(code(claim(&vms, &a, "a", &dir_b)), "S505");
@@ -5861,7 +6858,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_created_output_dir_is_checked_again_once_it_exists() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [build] = build_dirs(t, [""]);
         let new = build.join("new");
@@ -5872,6 +6869,10 @@ mod tests {
         assert!(!new.exists());
         let b = scoped_auth_token("t", "b");
         let refused = vms.claim_build_dir(&b, "b", &new, "output_dir", Some("new"));
+        // Review L7: no host path in the text.
+        let text = refused.as_ref().unwrap_err().to_string();
+        assert!(!text.contains(&t.display().to_string()), "{text}");
+        assert!(text.contains("~/.iii/sandbox/workers/"), "{text}");
         assert_eq!(code(refused), "S505");
         let base = t.join("workers");
         assert_eq!(read_build_dir(&base, &vm_id("b"), "t"), None);
@@ -5885,10 +6886,11 @@ mod tests {
 
     /// A record counts only in its own VM's dir, and only as a regular file: a
     /// valid record copied into another VM's dir, or a `build-dir` that is a
-    /// symlink to one, holds nothing, and a claim replaces the link itself.
+    /// symlink to one, holds nothing. A claim of that VM refuses the link
+    /// (Rev 3.6h, review M2) and leaves its target as it was.
     #[test]
     fn a_transplanted_or_linked_record_counts_for_nothing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [dir_a, dir_b, dir_c, dir_x] = build_dirs(t, ["a", "b", "c", "x"]);
         let [a, b, c, d] = ["a", "b", "c", "d"].map(|key| scoped_auth_token("t", key));
@@ -5905,13 +6907,16 @@ mod tests {
         claim(&vms, &a, "a", &dir_a).unwrap();
 
         // C's record, valid, moved out and linked back.
-        store_build_dir(&base, &vm_id("c"), "c", &dir_c, "t").unwrap();
+        record_build_dir(&base, &vm_id("c"), "c", &dir_c, "t");
         let target = t.join("elsewhere-record");
         std::fs::rename(record_of(t, "c"), &target).unwrap();
         std::os::unix::fs::symlink(&target, record_of(t, "c")).unwrap();
         let kept = std::fs::read(&target).unwrap();
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), None);
         claim(&vms, &d, "d", &dir_c).unwrap();
+        assert_eq!(code(claim(&vms, &c, "c", &dir_x)), "S300");
+        assert_eq!(std::fs::read(&target).unwrap(), kept);
+        std::fs::remove_file(record_of(t, "c")).unwrap();
         claim(&vms, &c, "c", &dir_x).unwrap();
         let record = std::fs::symlink_metadata(record_of(t, "c")).unwrap();
         assert!(record.is_file(), "{record:?}");
@@ -5919,11 +6924,93 @@ mod tests {
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), Some(dir_x));
     }
 
+    /// Review L3: the records are read by descriptor. A `<vm_id>` that is a
+    /// link to a folder with a valid record holds nothing, and fails a read
+    /// that needs evidence; a real folder's record counts.
+    #[test]
+    fn a_linked_vm_folder_holds_no_recorded_build_dir() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let [dir_e] = build_dirs(t, ["e"]);
+        let base = t.join("workers");
+        record_build_dir(&base, &vm_id("e"), "e", &dir_e, "t");
+        let own = vec![(vm_id("e"), dir_e.clone())];
+        let state = File::open(&base).unwrap();
+        assert_eq!(recorded_build_dirs(&state, "t").unwrap(), own);
+        let reserved = vec![(vm_id("e"), dir_e.clone(), true)];
+        assert_eq!(reserved_build_dirs(&state, "t").unwrap(), reserved);
+        let aside = t.join("aside");
+        std::fs::rename(base.join(vm_id("e")), &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, base.join(vm_id("e"))).unwrap();
+        assert!(recorded_build_dirs(&state, "t").unwrap().is_empty());
+        assert!(reserved_build_dirs(&state, "t").is_err());
+        assert_eq!(read_build_dir(&base, &vm_id("e"), "t"), None);
+    }
+
+    /// Review M2: a `<vm_id>` that is a link refuses a scoped claim before the
+    /// claim makes the output folder, and its target stays as it was.
+    #[test]
+    fn a_linked_vm_folder_refuses_a_scoped_claim_before_any_write() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let target = t.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), "kept").unwrap();
+        let base = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+        drop(base);
+        std::os::unix::fs::symlink(&target, t.join("workers").join(vm_id("k"))).unwrap();
+        let out = t.join("out");
+        let scoped = scoped_auth_token("t", "k");
+        let got = vms.claim_build_dir(&scoped, "k", &out, "output_dir", Some("out"));
+        assert_eq!(code(got), "S300");
+        assert!(!out.exists(), "the claim made the output folder");
+        let names: Vec<_> = std::fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["keep"]);
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
+    }
+
+    /// Review L2: a VM's recorded state key counts only when it is the key of
+    /// that VM, read by descriptor: a key copied from another VM, a link and
+    /// an oversized file authorize nothing.
+    #[test]
+    fn only_a_vms_own_recorded_key_authorizes_it() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let a = vm_id("a");
+        let dir = vms.base.join(&a);
+        state_dir::private_dirs(&dir).unwrap();
+        let scoped_b = scoped_auth_token("t", "b");
+        let scoped_a = scoped_auth_token("t", "a");
+        std::fs::write(dir.join(STATE_KEY_FILE), "a").unwrap();
+        vms.authorize_vm(&scoped_a, &a).unwrap();
+        // VM b's key in VM a's folder.
+        std::fs::write(dir.join(STATE_KEY_FILE), "b").unwrap();
+        assert!(matches!(
+            vms.authorize_vm(&scoped_b, &a),
+            Err(SandboxError::Unauthorized)
+        ));
+        let outside = t.path().join("key");
+        std::fs::write(&outside, "a").unwrap();
+        std::fs::remove_file(dir.join(STATE_KEY_FILE)).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(STATE_KEY_FILE)).unwrap();
+        assert!(matches!(
+            vms.authorize_vm(&scoped_a, &a),
+            Err(SandboxError::Unauthorized)
+        ));
+        std::fs::remove_file(dir.join(STATE_KEY_FILE)).unwrap();
+        std::fs::write(dir.join(STATE_KEY_FILE), vec![b'a'; 64 * 1024 + 1]).unwrap();
+        assert!(stored_state_key(&File::open(&vms.base).unwrap(), &a).is_none());
+    }
+
     /// A scoped `worker::destroy` deletes its own VM's record only: another
     /// VM's directory stays out of reach.
     #[test]
     fn a_scoped_destroy_frees_only_its_own_dir() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let [dir_a, dir_b] = build_dirs(t, ["a", "b"]);
         let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
@@ -5946,7 +7033,7 @@ mod tests {
     /// other S505, every time.
     #[test]
     fn two_claims_of_one_dir_at_once_give_it_to_one_vm() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let first = vms(t, Some("t"), vec![t.into()]);
         let second = vms(t, Some("t"), vec![t.into()]);
@@ -5982,7 +7069,7 @@ mod tests {
     /// any other path to it (a symlink, `..`).
     #[test]
     fn a_scoped_start_boots_no_other_vms_build_dir() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let [dir_a, dir_b] = build_dirs(t, ["a", "b"]);
@@ -6023,7 +7110,7 @@ mod tests {
             eprintln!("[skip] a build needs the overlay rootfs (an embedded iii-init)");
             return;
         }
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let empty = t.join("empty");
         std::fs::create_dir(&empty).unwrap();
@@ -6083,6 +7170,8 @@ mod tests {
     /// disks kept beside it, and its runtime state.
     fn vm_with_data(t: &Path, vms: &WorkerVms, key: &str) -> PathBuf {
         let vm = t.join("workers").join(vm_id(key));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         std::fs::create_dir_all(vm.join("root/opt/iii")).unwrap();
         std::fs::create_dir_all(vm.join("root.pre-build/bin")).unwrap();
         std::fs::create_dir_all(vm.join("build-1-2/root")).unwrap();
@@ -6126,7 +7215,7 @@ mod tests {
     /// the build directory is free.
     #[test]
     fn a_destroy_without_prune_keeps_the_data_for_the_next_start() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = vm_with_data(t, &vms, "k");
@@ -6160,7 +7249,7 @@ mod tests {
         assert!(vm.join("root.pre-build/bin").is_dir());
 
         // The next start: the seal stands, nothing moves, the same disk.
-        let (upper, notes) = adopt_build_mode(&vm, "w").unwrap();
+        let (upper, notes) = adopt(&vm).unwrap();
         assert_eq!(upper, vm.join("upper.ext4"));
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(std::fs::read_to_string(&upper).unwrap(), "data");
@@ -6175,10 +7264,82 @@ mod tests {
         assert!(vm.join("upper.ext4").is_file());
     }
 
+    /// Review H1: a start makes a `root` that the next start keeps, under
+    /// umask 002 and 000: the trampoline `root_proven` makes, and a legacy
+    /// clone (`clone_root`, as the start makes it) of a base rootfs whose
+    /// top folder the umask left 0775 or 0777.
+    #[test]
+    fn a_started_root_is_kept_by_the_next_start_under_any_umask() {
+        // The umask is the whole process's: no other test may run meanwhile.
+        if !crate::cli::test_support::alone(&format!(
+            "{}::a_started_root_is_kept_by_the_next_start_under_any_umask",
+            module_path!()
+        )) {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        struct Umask(libc::mode_t);
+        impl Drop for Umask {
+            fn drop(&mut self) {
+                unsafe { libc::umask(self.0) };
+            }
+        }
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        // `mode_t` is a u16 on macOS.
+        for mask in [0o002_u32, 0o000] {
+            let _prior = Umask(unsafe { libc::umask(mask as libc::mode_t) });
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let base_rootfs = t.path().join("base");
+            std::fs::create_dir_all(base_rootfs.join("bin")).unwrap();
+            std::fs::write(base_rootfs.join("bin/sh"), "sh").unwrap();
+            assert_eq!(mode(&base_rootfs), 0o777 & !mask);
+            let id = vm_id("k");
+            let start = || {
+                let base = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+                let vm = state_dir::vm_dir_proven(&base, &vms.base, &id).unwrap();
+                state_dir::root_proven(&vm, &vms.base, &id, true).unwrap()
+            };
+            assert_eq!(start(), None);
+            let root = vms.base.join(&id).join("root");
+            assert_eq!(mode(&root), 0o755, "umask {mask:o}");
+            assert_eq!(start(), None, "umask {mask:o}");
+            // The legacy start removes the empty `root` and clones over it.
+            std::fs::remove_dir_all(&root).unwrap();
+            crate::cli::rootfs::clone_root(&base_rootfs, &root).unwrap();
+            assert_eq!(mode(&root), 0o755, "umask {mask:o}");
+            assert_eq!(start(), None, "umask {mask:o}");
+            assert!(root.join("bin/sh").is_file());
+        }
+    }
+
+    /// Review H1: a replaced root is the VM's data: a destroy without `prune`
+    /// keeps every `root.replaced[.<n>]`, one with `prune` removes them.
+    #[test]
+    fn a_destroy_keeps_a_replaced_root_unless_pruned() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&vm).unwrap();
+        for d in ["root.replaced/bin", "root.replaced.1/usr", "root"] {
+            std::fs::create_dir_all(vm.join(d)).unwrap();
+        }
+        let reply = vms.destroy(keep_req("t", "k")).unwrap();
+        assert!(reply.destroyed);
+        assert_eq!(
+            reply.kept,
+            ["root.replaced", "root.replaced.1"].map(|n| vm.join(n).display().to_string())
+        );
+        assert!(vm.join("root.replaced/bin").is_dir() && vm.join("root.replaced.1/usr").is_dir());
+        assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
+        assert!(!vm.exists());
+    }
+
     /// With `prune`, destroy leaves nothing, the data and the record included.
     #[test]
     fn a_destroy_with_prune_leaves_nothing() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = vm_with_data(t, &vms, "k");
@@ -6195,18 +7356,20 @@ mod tests {
     /// build start would have.
     #[tokio::test]
     async fn a_destroy_without_prune_keeps_only_what_holds_data() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let id = vms
-            .launch("empty", sh("exit 0"), Vec::new(), None)
+            .launch("empty", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         assert!(vms.destroy(keep_req("t", "empty")).unwrap().destroyed);
         assert!(!t.join("workers").join(&id).exists());
         // The same key boots on, as after a destroy with prune.
-        let again = vms.launch("empty", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("empty", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
         wait_ended(&vms, &again.vm_id, 2).await;
 
@@ -6251,7 +7414,7 @@ mod tests {
     #[test]
     fn a_binary_package_runs_its_executable_and_nothing_else() {
         use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let pkg = t.path().join("pkg");
         binary_package(&pkg);
         let project = validate_binary(&pkg, "pkg", "bin/worker").unwrap();
@@ -6359,7 +7522,7 @@ mod tests {
     /// `build`, are S501 before anything is read.
     #[tokio::test]
     async fn a_binary_package_is_neither_prepared_nor_started_without_a_build() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let source = binary_package(&t.join("pkg"));
@@ -6386,7 +7549,7 @@ mod tests {
             eprintln!("[skip] a build needs the overlay rootfs (an embedded iii-init)");
             return;
         }
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let iii = IIIClient::new("ws://127.0.0.1:9");
@@ -6431,7 +7594,7 @@ mod tests {
     /// worker's manifest leave `runtime.base_image` out; nothing else does.
     #[test]
     fn a_local_manifest_needs_no_base_image_when_the_request_names_one() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let dir = t.path().join("w");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -6450,7 +7613,7 @@ mod tests {
     /// to the next pre-build name and lists it, never deletes it.
     #[tokio::test]
     async fn a_second_destroy_keeps_what_a_start_without_build_wrote() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = vm_with_data(t, &vms, "k");
@@ -6462,7 +7625,9 @@ mod tests {
             vm.join("root").display(),
             disk.display()
         );
-        let started = vms.launch("k", sh(&script), Vec::new(), None).unwrap();
+        let started = vms
+            .launch("k", sh(&script), Vec::new(), None, false)
+            .unwrap();
         wait_ended(&vms, &started.vm_id, started.instance).await;
         assert!(disk.is_file());
 
@@ -6488,10 +7653,12 @@ mod tests {
     /// name, so no clone is ever deleted.
     #[test]
     fn a_destroy_without_prune_in_legacy_mode_keeps_every_clone() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = t.join("workers").join(vm_id("legacy"));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         let clone = |body: &str| {
             std::fs::create_dir_all(vm.join("root/bin")).unwrap();
             std::fs::write(vm.join("root/bin/data"), body).unwrap();
@@ -6524,7 +7691,7 @@ mod tests {
             eprintln!("[skip] a start of a build needs the overlay rootfs (an embedded iii-init)");
             return;
         }
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let [dir] = build_dirs(t, ["b"]);
@@ -6545,7 +7712,7 @@ mod tests {
     #[test]
     fn an_executable_through_a_linked_dir_or_under_iii_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let pkg = t.path().join("pkg");
         binary_package(&pkg);
         let outside = t.path().join("outside");
@@ -6577,7 +7744,7 @@ mod tests {
     /// symlink, and never past 64 KiB.
     #[test]
     fn a_binary_manifest_is_a_small_regular_file() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let pkg = t.path().join("pkg");
         binary_package(&pkg);
         let elsewhere = t.path().join("manifest.yaml");
@@ -6600,7 +7767,7 @@ mod tests {
     /// read: missing, or outside the host roots, it still gets that S501.
     #[tokio::test]
     async fn a_binary_outside_a_build_is_refused_before_its_path_is_read() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms_without_roots(t);
         let real = t.join("pkg");
@@ -6676,7 +7843,7 @@ mod tests {
 
     #[test]
     fn an_image_lands_with_its_id_and_a_cancelled_one_leaves_the_previous_pair() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let (write, state) = image_write(t, "v1", BUILD_RUNNING);
         let id = write.write().unwrap();
@@ -6713,7 +7880,7 @@ mod tests {
     /// previous build or of the new one is S508, until a rebuild completes.
     #[test]
     fn a_crash_between_the_renames_leaves_no_id_and_a_start_gets_s508() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let (write, _) = image_write(t, "v1", BUILD_RUNNING);
         let previous = write.write().unwrap();
@@ -6765,6 +7932,38 @@ mod tests {
         }
     }
 
+    /// The claims' file system walks leave the runtime: on a multi-thread
+    /// runtime with one worker, a ticker task keeps running while `blocking`
+    /// sleeps; on a current-thread runtime it runs inline, with no panic.
+    #[test]
+    fn blocking_work_hands_off_the_runtime_worker() {
+        use std::sync::atomic::AtomicUsize;
+        let multi = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counted = ticks.clone();
+        multi.block_on(async move {
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            tokio::spawn(async { blocking(|| std::thread::sleep(Duration::from_millis(300))) })
+                .await
+                .unwrap();
+        });
+        assert!(ticks.load(Ordering::SeqCst) >= 5, "{ticks:?}");
+        let current = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(current.block_on(async { blocking(|| 7) }), 7);
+        assert_eq!(blocking(|| 8), 8);
+    }
+
     /// A filesystem that cannot lock a directory (NFS) leaves the claims to the
     /// in-process mutex instead of failing them; other errors still fail.
     #[test]
@@ -6788,7 +7987,7 @@ mod tests {
     /// build reports the image it installed.
     #[tokio::test]
     async fn a_build_dropped_after_its_commit_still_has_its_build_id() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let (write, state) = image_write(t, "v1", BUILD_RUNNING);
         let slot = WriterSlot::default();
@@ -6817,28 +8016,69 @@ mod tests {
 
     #[test]
     fn only_an_earlier_processs_build_scratch_is_swept() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let mine = t.path().join(format!("build-{}-0", std::process::id()));
-        let stale = t.path().join("build-1-0");
+        let stale = t.path().join(format!("build-{}-0", dead_pid()));
+        // pid 1 runs: as another adapter's live build, it stays.
+        let live = t.path().join("build-1-0");
         let root = t.path().join("root");
         let other = t.path().join("build-cache");
-        for dir in [&mine, &stale, &root, &other] {
+        for dir in [&mine, &stale, &live, &root, &other] {
             std::fs::create_dir_all(dir).unwrap();
         }
         // The seal shares the prefix and is no scratch dir.
         std::fs::write(t.path().join(BUILD_MODE_SEAL), "1\n").unwrap();
         std::fs::write(t.path().join("build-2-0"), "a file").unwrap();
-        sweep_build_scratch(t.path());
+        sweep_build_scratch(&File::open(t.path()).unwrap());
         assert!(mine.is_dir() && root.is_dir() && other.is_dir() && !stale.exists());
+        assert!(live.is_dir());
         assert!(t.path().join(BUILD_MODE_SEAL).is_file());
         assert!(t.path().join("build-2-0").is_file());
+    }
+
+    /// Review M3: a stale scratch with links, a closed folder and a read-only
+    /// folder in it goes whole; a stale name that is a link stays. What the
+    /// links name keeps its modes and contents.
+    #[test]
+    fn a_stale_scratch_goes_and_no_link_in_it_is_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let set = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let t = state_dir::private_tempdir();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        std::fs::write(target.join("inner/f"), "kept").unwrap();
+        set(&target.join("inner"), 0o555);
+        set(&target, 0o750);
+        let vm = t.path().join("vm");
+        let stale = vm.join(format!("build-{}-0", dead_pid()));
+        std::fs::create_dir_all(stale.join("closed/deep")).unwrap();
+        std::fs::create_dir_all(stale.join("ro")).unwrap();
+        std::os::unix::fs::symlink(&target, stale.join("link")).unwrap();
+        std::os::unix::fs::symlink(target.join("inner"), stale.join("ro/link")).unwrap();
+        let linked = vm.join(format!("build-{}-1", dead_pid()));
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        set(&stale.join("ro"), 0o555);
+        set(&stale.join("closed"), 0o000);
+
+        sweep_build_scratch(&File::open(&vm).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&stale).is_err(),
+            "the scratch stays"
+        );
+        assert!(std::fs::symlink_metadata(&linked).unwrap().is_symlink());
+        assert_eq!((mode(&target), mode(&target.join("inner"))), (0o750, 0o555));
+        assert_eq!(std::fs::read(target.join("inner/f")).unwrap(), b"kept");
+        set(&target.join("inner"), 0o755);
     }
 
     /// A build whose adapter died while writing left its temporary image in the
     /// project; the next build removes it, and only it.
     #[test]
     fn the_next_build_sweeps_an_earlier_processs_partial_image() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let mine = format!("{}-3", std::process::id());
         let names = [
             ".image.erofs.1-0.partial".to_string(),
@@ -6884,7 +8124,7 @@ mod tests {
     /// previous pair stays.
     #[tokio::test]
     async fn a_build_cancelled_while_writing_its_image_waits_for_the_writer() {
-        let t = tempfile::tempdir().unwrap();
+        let t = state_dir::private_tempdir();
         let t = t.path();
         let (write, _) = image_write(t, "v1", BUILD_RUNNING);
         let id = write.write().unwrap();

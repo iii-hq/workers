@@ -33,22 +33,29 @@ fn location(cgroups: &str) -> io::Result<&Path> {
     })
 }
 
+/// Its error texts name no path: `adapter::info` shows them.
 pub(crate) fn delegated() -> io::Result<PathBuf> {
-    let groups = fs::read_to_string("/proc/self/cgroup")?;
+    let context =
+        |what: &'static str| move |e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
+    let groups = fs::read_to_string("/proc/self/cgroup")
+        .map_err(context("cannot read the boot owner's cgroup"))?;
     let parent = Path::new("/sys/fs/cgroup").join(
         location(&groups)?
             .strip_prefix("/")
             .map_err(io::Error::other)?,
     );
-    let fd = File::open(&parent)?;
+    let fd = File::open(&parent).map_err(context("cannot open the delegated cgroup parent"))?;
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(fd.as_raw_fd(), s.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(context("cannot inspect the delegated cgroup parent")(
+            io::Error::last_os_error(),
+        ));
     }
     if unsafe { s.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
         return Err(unsupported("delegation is not on cgroup v2"));
     }
-    let enabled = fs::read_to_string(parent.join("cgroup.subtree_control"))?;
+    let enabled = fs::read_to_string(parent.join("cgroup.subtree_control"))
+        .map_err(context("cannot read the parent's enabled controllers"))?;
     if !["cpu", "memory", "pids"]
         .iter()
         .all(|c| enabled.split_whitespace().any(|s| &s == c))
