@@ -508,12 +508,12 @@ impl WorkerVms {
                 .filter(|m| m.is_dir())
                 .map(|m| (m.dev(), m.ino()))
         };
-        super::super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
+        // Review M2: proven before its path is read; the identity is the
+        // proven folder's.
+        let state = super::super::state_dir::ensure(&self.state_root, &self.base)?;
+        let id = state.metadata().map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
-        let mut reserved = vec![(
-            dir(&base).ok_or_else(|| boot_error("no adapter state"))?,
-            base,
-        )];
+        let mut reserved = vec![((id.dev(), id.ino()), base)];
         let home = dirs::home_dir().map(|home| home.join(".iii"));
         reserved.extend(
             home.and_then(|iii| iii.canonicalize().ok())

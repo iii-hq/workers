@@ -15,9 +15,11 @@ struct Host {
 /// A host root with `a/b`, a reserved `state`, a file, a symlink to `a`,
 /// and a `.iii`.
 fn host() -> Host {
-    let dir = tempfile::tempdir().unwrap();
+    // Folders above a state folder that `ensure` accepts, under any umask.
+    let dir = crate::worker_vm::state_dir::private_tempdir();
     let root = dir.path().canonicalize().unwrap().join("root");
     std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(root.join("state/inner")).unwrap();
     std::fs::create_dir_all(root.join(".iii/x")).unwrap();
     std::fs::write(root.join("file"), b"x").unwrap();
@@ -121,6 +123,26 @@ fn outside_the_roots_every_refusal_is_the_same() {
         Err(Refusal::Missing)
     );
     assert!(admit(&h.root.join("a/b"), &policy).is_ok());
+}
+
+/// Review M2: the policy proves the state folder before it makes anything
+/// there: a linked `~/.iii/sandbox` gets nothing in its target.
+#[test]
+fn the_policy_makes_nothing_through_a_linked_state_folder() {
+    let t = crate::worker_vm::state_dir::private_tempdir();
+    let home = t.path().canonicalize().unwrap();
+    crate::worker_vm::state_dir::private_dirs(&home.join(".iii")).unwrap();
+    crate::worker_vm::state_dir::private_dirs(&home.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(home.join("elsewhere"), home.join(".iii/sandbox")).unwrap();
+    let vms = WorkerVms::in_home(&home, None, vec![home.clone()]);
+    assert!(matches!(
+        vms.folder_policy(),
+        Err(SandboxError::StateFolderRefused(_))
+    ));
+    assert_eq!(
+        std::fs::read_dir(home.join("elsewhere")).unwrap().count(),
+        0
+    );
 }
 
 #[test]

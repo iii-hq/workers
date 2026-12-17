@@ -22,6 +22,14 @@ use crate::sandbox_daemon::SandboxError;
 /// they planted (a `<vm_id>` link, a folder of theirs) would stay. A missing
 /// adapter folder is made 0700 inside its proven parent. Returns `base`
 /// opened read-only, to lock and to name the folder by identity.
+///
+/// Known limit (review M2): after the proof, some state operations still
+/// work by path: `Marker::create` (the record and the `SEALS` folder), the
+/// sealed instance counter, `store_state_key`, `store_build_dir`, the files
+/// `spawn` writes in a proven `<vm_id>/`, the build scratch, and a
+/// release's `matches` and unlink. A group member of `~/.iii` who replaces
+/// the state folder in that window redirects them. They are follow-ups as
+/// "fd-relative state operations".
 pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
     walk(root, base, true)
 }

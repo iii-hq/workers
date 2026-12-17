@@ -307,7 +307,9 @@ fn a_run_with_folders_raises_the_soft_descriptor_limit() {
 
 #[tokio::test]
 async fn admission_refuses_before_any_spawn() {
-    let dir = tempfile::tempdir().unwrap();
+    // The policy proves the state folder (review M2): a private parent
+    // under any umask.
+    let dir = crate::worker_vm::state_dir::private_tempdir();
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir(root.join(".iii")).unwrap();
     let vms = WorkerVms::new(root.join("base"), None, vec![root.clone()]);
@@ -331,7 +333,9 @@ async fn admission_refuses_before_any_spawn() {
 /// decides which refusal the run gets.
 #[test]
 fn the_descriptor_refusal_comes_before_any_folder_pin() {
-    let dir = tempfile::tempdir().unwrap();
+    // The policy proves the state folder (review M2): a private parent
+    // under any umask.
+    let dir = crate::worker_vm::state_dir::private_tempdir();
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir(root.join(".iii")).unwrap();
     let vms = WorkerVms::new(root.join("base"), None, vec![root.clone()]);

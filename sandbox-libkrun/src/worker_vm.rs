@@ -298,10 +298,19 @@ impl WorkerVms {
         }
         // For a client reattaching to a live boot: its `start` writes nothing, it gets S502.
         if let Some(state_key) = &req.state_key {
-            let vm_dir = self.base.join(vm_id(state_key));
-            state_dir::private_dirs(&vm_dir)
-                .and_then(|()| store_state_key(&vm_dir, state_key))
-                .map_err(|e| SandboxError::PrepareFailed(format!("{}: {e}", vm_dir.display())))?;
+            let id = vm_id(state_key);
+            let vm_dir = self.base.join(&id);
+            // Review M2: the state folder is proven before anything is made in it.
+            blocking(|| {
+                let base = state_dir::ensure(&self.state_root, &self.base)?;
+                state_dir::vm_folder(&base, &self.base, &id)?;
+                store_state_key(&vm_dir, state_key).map_err(|e| {
+                    tracing::warn!(path = %vm_dir.display(), error = %e, "cannot record the state key");
+                    SandboxError::PrepareFailed(format!(
+                        "the state key cannot be recorded in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                    ))
+                })
+            })?;
         }
         Ok(WorkerPrepareResponse {})
     }
