@@ -203,7 +203,7 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The option kinds whose pick makes a chat ask, by category or id.
-const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+pub(crate) const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
 
 /// The choice `value` of `item`, with its name and description.
 fn choice(item: &Value, value: &str) -> Choice {
@@ -548,6 +548,46 @@ impl AgentCache {
         {
             modes.remove("current_mode_id");
             modes.insert("currentModeId".into(), Value::String(value.clone()));
+        }
+    }
+
+    /// The id of the chat option the entry's `mode` sets: the config option
+    /// `mode()` reads, else the legacy modes.
+    pub fn mode_id(&self) -> Option<String> {
+        match self.option_index("mode") {
+            Some(i) => self.config_options[i]["id"].as_str().map(str::to_string),
+            None => self.legacy_modes.as_ref().map(|_| "mode".to_string()),
+        }
+    }
+
+    /// Runs `f`, then puts back each chat option's current value that is still offered.
+    pub fn keeping_currents(&mut self, f: impl FnOnce(&mut AgentCache)) {
+        let before = self.chat_options();
+        f(self);
+        for option in self.chat_options() {
+            let old = before.iter().find(|o| o.id == option.id);
+            if let Some(old) = old.and_then(|o| o.current.as_ref())
+                && option.offers(old)
+            {
+                self.set_option(&option.id, old);
+            }
+        }
+    }
+
+    /// Copies the chat option `id` from `from`, with no current value.
+    pub fn take_option(&mut self, from: &AgentCache, id: &str) {
+        if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {
+            let mut raw = raw.clone();
+            if let Some(raw) = raw.as_object_mut() {
+                raw.remove("currentValue");
+                raw.remove("current_value");
+            }
+            self.config_options.push(raw);
+        } else if let (Some(Value::Object(modes)), "mode") = (&from.legacy_modes, id) {
+            let mut modes = modes.clone();
+            modes.remove("currentModeId");
+            modes.remove("current_mode_id");
+            self.legacy_modes = Some(Value::Object(modes));
         }
     }
 
@@ -1206,6 +1246,38 @@ mod tests {
         assert_eq!(options[0].current, Some(OptionValue::Text("plan".into())));
         assert_eq!(options[1].current, Some(OptionValue::Bool(true)));
         assert_eq!(cache.mode().and_then(|m| m.current), Some("plan".into()));
+    }
+
+    #[test]
+    fn keeping_currents_keeps_the_mode_and_takes_the_list() {
+        let three = json!([{"value": "default"}, {"value": "auto"}, {"value": "plan"}]);
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "a", two("a", "b")),
+            select("mode", "mode", "auto", two("default", "auto")),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+        ]}));
+        let new = json!({"configOptions": [
+            select("model", "model", "b", two("a", "b")),
+            select("mode", "mode", "plan", three.clone()),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "z", "options": two("z", "w")},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+        ]});
+        cache.keeping_currents(|c| {
+            c.absorb_config_answer(&new);
+        });
+        assert_eq!(ids(&cache), ["mode", "style", "fast"]);
+        let options = cache.chat_options();
+        assert_eq!(
+            options[0].kind,
+            Kind::Select(option_choices(&new["configOptions"][1]))
+        );
+        let text = |v: &str| Some(OptionValue::Text(v.into()));
+        // `auto` is still offered and stays; `x` is not, and `z` comes in.
+        assert_eq!(options[0].current, text("auto"));
+        assert_eq!(options[1].current, text("z"));
+        assert_eq!(options[2].current, Some(OptionValue::Bool(true)));
+        assert_eq!(cache.model().and_then(|m| m.current), Some("b".into()));
     }
 
     #[test]

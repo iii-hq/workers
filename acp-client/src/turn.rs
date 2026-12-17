@@ -13,12 +13,13 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::between::{self, Between, Parked};
-use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::cache::{AgentCache, OptionKind, PERMISSION_OPTIONS, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
+use crate::options::{AgentOption, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -497,6 +498,7 @@ impl Turn {
                     process,
                     inbound,
                     acp_session_id,
+                    session_id: self.req.session_id.clone(),
                     values,
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
@@ -760,13 +762,12 @@ impl Turn {
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
 
-    /// Sets the model, effort and mode the turn asks for where they differ
-    /// from the session's.
+    /// Sets the model and effort the turn asks for, then the chat's
+    /// options, each where it differs from the session's.
     async fn apply(&mut self, live: &mut Live) -> Result<(), Failure> {
         let wanted = [
             (OptionKind::Model, self.req.model.clone()),
             (OptionKind::Effort, self.req.thinking_level.clone()),
-            (OptionKind::Mode, self.entry.mode.clone()),
         ];
         for (kind, value) in wanted {
             let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
@@ -784,44 +785,127 @@ impl Turn {
             if option.current.as_deref() == Some(value.as_str()) {
                 continue;
             }
-            let session_id = &live.acp_session_id;
-            let wire = live.process.rpc.wire();
-            let (method, params) = if live.values.is_config_option(&option.id) {
-                let options = &live.values.config_options;
-                let raw = options.iter().find(|o| o["id"] == option.id.as_str());
-                let option_type = raw.and_then(|o| o["type"].as_str());
-                (
-                    "session/set_config_option",
-                    wire::set_config_option(wire, session_id, &option.id, option_type, &value),
-                )
-            } else if wire == Wire::V2 {
+            let (method, params) = match config_params(live, &option.id, &value) {
+                Some(params) => ("session/set_config_option", params),
                 // v2 has no set_mode or set_model: only config options are set.
-                continue;
-            } else if kind == OptionKind::Mode {
-                (
-                    "session/set_mode",
-                    json!({"sessionId": session_id, "modeId": value}),
-                )
-            } else {
-                (
+                None if live.process.rpc.wire() == Wire::V2 => continue,
+                None => (
                     "session/set_model",
-                    json!({"sessionId": session_id, "modelId": value}),
-                )
+                    json!({"sessionId": live.acp_session_id, "modelId": value}),
+                ),
             };
-            let answer = self.call(&live.process, method, params).await?;
-            // A new model can bring other effort levels: the next kind is
-            // checked against the agent's updated list.
-            if live.values.absorb_config_answer(&answer) {
-                self.manager
-                    .update_cache(&self.entry.key, self.sign_ins, |c| {
-                        c.absorb_config_answer(&answer);
-                    })
-                    .await;
-            } else {
+            if !self.set(live, method, params).await? {
                 live.values.set_current(kind, &value);
             }
         }
+        self.apply_options(live).await
+    }
+
+    /// The chat's values, else the entry's `mode` for the mode, in the
+    /// session's order. An option the session does not list is taken from
+    /// the agent's shared list; a permission one the agent no longer offers
+    /// fails the turn, any other is skipped.
+    async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
+        let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
+        let record = self.manager.chat_record(&session_id, &key);
+        let shared = self.manager.cache(&key).await;
+        let shared = shared.unwrap_or_else(|| AgentCache::new(""));
+        let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        let mut ids: Vec<String> = Vec::new();
+        let listed = [live.values.chat_options(), shared.chat_options()];
+        let listed = listed.into_iter().flatten().map(|o| o.id);
+        for id in listed.chain(record.values.keys().cloned()) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let name = self.entry.name.clone();
+        for id in ids {
+            let picked = record.values.get(&id).cloned();
+            let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
+            let Some(value) = picked.clone().or(by_entry.flatten().map(OptionValue::Text)) else {
+                continue;
+            };
+            // The entry's own mode is changed in the settings, not the composer.
+            let again = if picked.is_some() {
+                " Pick a mode in the composer."
+            } else {
+                ""
+            };
+            let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
+            let option = match listed {
+                Some(option) => option,
+                None => match shared.chat_options().into_iter().find(|o| o.id == id) {
+                    Some(option) => {
+                        live.values.take_option(&shared, &id);
+                        AgentOption {
+                            current: None,
+                            ..option
+                        }
+                    }
+                    None if record.asks && PERMISSION_OPTIONS.contains(&id.as_str()) => {
+                        let value = json!(value);
+                        return Err(Failure::Other(format!(
+                            "{name} has no {id} {value}.{again}"
+                        )));
+                    }
+                    None => continue,
+                },
+            };
+            if !option.offers(&value) {
+                if !option.permission {
+                    continue;
+                }
+                let label = match Some(&id) == mode.as_ref() {
+                    true => "mode",
+                    false => option.name.as_str(),
+                };
+                let offers = option.offered().join(", ");
+                let value = json!(value);
+                return Err(Failure::Other(format!(
+                    "{name} has no {label} {value}. It offers: {offers}.{again}"
+                )));
+            }
+            if option.current.as_ref() != Some(&value) {
+                let text = match &value {
+                    OptionValue::Bool(on) => on.to_string(),
+                    OptionValue::Text(text) => text.clone(),
+                };
+                let (method, params) = match config_params(live, &id, &text) {
+                    Some(params) => ("session/set_config_option", params),
+                    None if live.process.rpc.wire() == Wire::V2 => continue,
+                    None => (
+                        "session/set_mode",
+                        json!({"sessionId": live.acp_session_id, "modeId": text}),
+                    ),
+                };
+                if !self.set(live, method, params).await? {
+                    live.values.set_option(&id, &value);
+                }
+            }
+            self.manager
+                .option_taken(&session_id, &key, &id, &value)
+                .await;
+        }
         Ok(())
+    }
+
+    /// Sends one option change. True when the answer listed the options,
+    /// which then replace the session's: a new model can bring other effort
+    /// levels, so what comes next is checked against them.
+    async fn set(&mut self, live: &mut Live, method: &str, params: Value) -> Result<bool, Failure> {
+        let answer = self.call(&live.process, method, params).await?;
+        if !live.values.absorb_config_answer(&answer) {
+            return Ok(false);
+        }
+        self.manager
+            .update_cache(&self.entry.key, self.sign_ins, |c| {
+                c.keeping_currents(|c| {
+                    c.absorb_config_answer(&answer);
+                });
+            })
+            .await;
+        Ok(true)
     }
 
     /// A stopped turn sends `session/cancel` once, and stops the process
@@ -1365,9 +1449,17 @@ impl Turn {
                 self.usage(&update);
             }
             Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
+                let before = live.values.chat_options();
                 live.values.absorb_update(&update);
+                let (session_id, key) = (&self.req.session_id, &self.entry.key);
+                let after = live.values.chat_options();
+                (self.manager)
+                    .options_reported(session_id, key, &before, &after)
+                    .await;
                 self.manager
-                    .update_cache(&self.entry.key, self.sign_ins, |c| c.absorb_update(&update))
+                    .update_cache(key, self.sign_ins, |c| {
+                        c.keeping_currents(|c| c.absorb_update(&update));
+                    })
                     .await;
             }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {
@@ -1449,7 +1541,7 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        if self.manager.auto_allow()
+        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key)
             && let Some(allow) = permission::allow_option(&params)
         {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
@@ -1477,7 +1569,7 @@ impl Turn {
             .map(|title| format!(" to “{title}”"))
             .unwrap_or_default();
         let message = format!(
-            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode in the acp-client settings decides what it may do without asking.",
+            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking.",
             self.entry.name
         );
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
@@ -1861,6 +1953,19 @@ fn too_late(method: &str, limit: Duration) -> Failure {
     Failure::Other(format!(
         "The agent did not answer {method} within {} s.",
         limit.as_secs_f32()
+    ))
+}
+
+/// The params that set the session's config option `id`; `None` when it is none.
+fn config_params(live: &Live, id: &str, value: &str) -> Option<Value> {
+    let raw = live.values.config_options.iter().find(|o| o["id"] == id)?;
+    let (wire, session_id) = (live.process.rpc.wire(), &live.acp_session_id);
+    Some(wire::set_config_option(
+        wire,
+        session_id,
+        id,
+        raw["type"].as_str(),
+        value,
     ))
 }
 

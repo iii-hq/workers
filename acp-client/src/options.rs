@@ -50,6 +50,26 @@ pub struct AgentOption {
     pub current: Option<OptionValue>,
 }
 
+impl AgentOption {
+    pub fn offers(&self, value: &OptionValue) -> bool {
+        match (&self.kind, value) {
+            (Kind::Boolean, OptionValue::Bool(_)) => true,
+            (Kind::Select(choices), OptionValue::Text(text)) => {
+                choices.iter().any(|c| c.value == *text)
+            }
+            _ => false,
+        }
+    }
+
+    /// The values it offers, as the failure texts list them.
+    pub fn offered(&self) -> Vec<&str> {
+        match &self.kind {
+            Kind::Select(choices) => choices.iter().map(|c| c.value.as_str()).collect(),
+            Kind::Boolean => vec!["true", "false"],
+        }
+    }
+}
+
 /// One chat's options, under its session id.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChatRecord {
@@ -114,9 +134,13 @@ fn view(
     auto_allow: bool,
 ) -> Value {
     let options = cache.map(AgentCache::chat_options).unwrap_or_default();
+    let mode = cache.and_then(AgentCache::mode_id);
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
-            let default = entry.mode.clone().filter(|_| option.id == "mode");
+            let default = entry
+                .mode
+                .clone()
+                .filter(|_| Some(&option.id) == mode.as_ref());
             let value = (record.values.get(&option.id).cloned())
                 .or(default.map(OptionValue::Text))
                 .or_else(|| option.current.clone());
@@ -134,26 +158,18 @@ fn view(
 
 /// Refuses a value `option` does not offer.
 fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
-    match (&option.kind, value) {
-        (Kind::Boolean, OptionValue::Bool(_)) => Ok(()),
-        (Kind::Boolean, _) => Err(format!(
+    match &option.kind {
+        _ if option.offers(value) => Ok(()),
+        Kind::Boolean => Err(format!(
             "{agent}'s {} is on or off: send true or false.",
             option.name
         )),
-        (Kind::Select(choices), OptionValue::Text(text))
-            if choices.iter().any(|c| c.value == *text) =>
-        {
-            Ok(())
-        }
-        (Kind::Select(choices), _) => {
-            let offers: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
-            Err(format!(
-                "{agent}'s {} has no value {}. It offers: {}.",
-                option.name,
-                json!(value),
-                offers.join(", ")
-            ))
-        }
+        Kind::Select(_) => Err(format!(
+            "{agent}'s {} has no value {}. It offers: {}.",
+            option.name,
+            json!(value),
+            option.offered().join(", ")
+        )),
     }
 }
 
@@ -202,6 +218,86 @@ impl Manager {
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
+    }
+
+    /// `auto_allow` is on and nobody picked a mode in this chat.
+    pub(crate) fn allows_alone(&self, session_id: &str, key: &str) -> bool {
+        self.auto_allow() && !self.chat_record(session_id, key).asks
+    }
+
+    /// The agent's session took this value: a pick of it no longer waits.
+    pub(crate) async fn option_taken(
+        &self,
+        session_id: &str,
+        key: &str,
+        id: &str,
+        value: &OptionValue,
+    ) {
+        let taken = |r: &ChatRecord| r.waiting.contains(id) && r.values.get(id) == Some(value);
+        if !taken(&self.chat_record(session_id, key)) {
+            return;
+        }
+        let written = self.write_options(key, session_id, |record| {
+            if taken(record) {
+                record.waiting.remove(id);
+            }
+        });
+        if let Err(error) = written.await {
+            tracing::warn!(%session_id, %error, "could not store that the agent took a pick");
+        }
+    }
+
+    /// What the agent changed by itself between the two lists goes to the record.
+    pub(crate) async fn options_reported(
+        &self,
+        session_id: &str,
+        key: &str,
+        before: &[AgentOption],
+        after: &[AgentOption],
+    ) {
+        let moved = after.iter().filter_map(|option| {
+            let was = before.iter().find(|o| o.id == option.id)?;
+            let now = option
+                .current
+                .clone()
+                .filter(|now| was.current.as_ref() != Some(now))?;
+            Some((option.id.clone(), now))
+        });
+        let moved: Vec<(String, OptionValue)> = moved.collect();
+        if moved.is_empty() {
+            return;
+        }
+        let Ok((entry, cache)) = self.snapshot(key) else {
+            return;
+        };
+        let mode = cache.as_ref().and_then(AgentCache::mode_id);
+        let set_by_worker = entry.mode.clone().map(OptionValue::Text);
+        // A pick the session has not taken yet stays; the entry's own mode in
+        // a chat with no record was the worker's doing.
+        let keeps = |record: &ChatRecord, id: &String, now: &OptionValue| {
+            let worker = record.values.is_empty()
+                && Some(id) == mode.as_ref()
+                && Some(now) == set_by_worker.as_ref();
+            record.values.get(id) != Some(now) && !record.waiting.contains(id) && !worker
+        };
+        let record = self.chat_record(session_id, key);
+        if !moved.iter().any(|(id, now)| keeps(&record, id, now)) {
+            return;
+        }
+        let written = self.write_options(key, session_id, |record| {
+            let kept: Vec<_> = (moved.into_iter())
+                .filter(|(id, now)| keeps(record, id, now))
+                .collect();
+            record.values.extend(kept);
+        });
+        match written.await {
+            Ok(record) => {
+                self.changed(&entry, cache.as_ref(), &record);
+            }
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "could not store an option the agent changed");
+            }
+        }
     }
 
     /// Reads the stored record into memory, once per session.

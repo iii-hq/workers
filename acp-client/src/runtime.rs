@@ -369,6 +369,8 @@ pub(crate) struct Live {
     pub(crate) process: AgentProcess,
     pub(crate) inbound: UnboundedReceiver<Inbound>,
     pub(crate) acp_session_id: String,
+    /// The iii session's id.
+    pub(crate) session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.
@@ -532,7 +534,10 @@ impl Manager {
         }
         let host = self.host().as_ref();
         let saved = async {
-            let row = load_row(host, &session_id).await?.unwrap_or_default();
+            // Read before the turn runs, so its first request knows whether the chat asks.
+            let (row, ()) =
+                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
+            let row = row.unwrap_or_default();
             let row = if row.agent == key {
                 row
             } else {
