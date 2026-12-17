@@ -214,7 +214,7 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the check sub-agent's reply reaches the agent only on a harness whose spawned child wakes its parent.
         self.assertIn("# 1.11.9: a spawned child's end wakes its parent", self.manifest)
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.6", 'workflow: ">=0.3.18"', "harness: ^1.23.1", 'fp: ">=0.4.10"',
+                          ["version: 0.2.7", 'workflow: ">=0.3.18"', "harness: ^1.23.1", 'fp: ">=0.4.10"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -1568,15 +1568,18 @@ class ProfileContractTests(unittest.TestCase):
     def test_the_core_keeps_the_iii_base_and_stays_small(self):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
-        # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand. 0.2.6 shrank it.
-        self.assertLessEqual(len(body), 13868)
-        # 0.2.6: the whole file too, front matter included (16,681 bytes before this release's edits).
-        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 16679)
+        # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand. 0.2.6 shrank it
+        # to 13,868. 0.2.7 adds Search and the lines that name it: 3,720 characters.
+        self.assertLessEqual(len(body), 17588)
+        # 0.2.6: the whole file too, front matter included (16,681 bytes before 0.2.6's edits, 16,679 after). 0.2.7: Search,
+        # and the `runs` helps and the description that name a review's readers and fixers.
+        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 20604)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
         # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus the
         # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
-        # limit came down with the hard budget's file, taken out before release.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 415629)
+        # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
+        # and Search in the program's opening.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 419508)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -1587,7 +1590,8 @@ class ProfileContractTests(unittest.TestCase):
                        if line.startswith("- The program, "))
         self.assertHasAll(program, [
             "`harness::agent::extend {\"profile\":\"workflow-run\"}`, as the only call of its reply;",
-            "from your next reply it stands in place of Alone, Review, Runs, Turns and the module lines above.",
+            # 0.2.7: Search too, so once loaded the program's own rule (no sub-agents in a run) stands alone.
+            "from your next reply it stands in place of Alone, Search, Review, Runs, Turns and the module lines above.",
             # 0.2.1: a dispatched ticket that is no run ticket, and a change under finish=pr, have modules of their own.
             # 0.2.6: so does a ticket the goal names, without board=on; only new tickets, rounds or a plan load it.
             "Load it when the args (a profile's defaults too) carry `resume=`, `board=on` or `board=one`, or `project=` "
@@ -1622,7 +1626,7 @@ class ProfileContractTests(unittest.TestCase):
                         body[:60])
         opening = body.split("\n\n# Workflow\n\n", 1)[0]
         # Turns too: a program run's wake is labelled `workflow <run_id>`, as a lean run's is.
-        self.assertHasAll(opening, ["It stands in place of the core's Alone, Review, Runs, Turns and module lines; "
+        self.assertHasAll(opening, ["It stands in place of the core's Alone, Search, Review, Runs, Turns and module lines; "
                                     "its own Step 0 sizes the goal"])
         old_core = ["\n# Workflow\n\nYou size every goal first (Step 0).", "\n## Arguments\n", "\n## Autonomy\n",
                     "\n## Step 0: scout, brief, path (first turn, and every new goal)\n",
@@ -2326,12 +2330,18 @@ class ProfileContractTests(unittest.TestCase):
     def test_the_runs_option_comes_first_and_a_run_starts_only_on_opt_in(self):
         runs = frontmatter_options(self.core)[0]
         self.assertEqual(runs, {"key": "runs", "label": "Workflows",
-                                "default_help": "Offers a run when one would pay, and waits for your yes",
+                                # 0.2.7: a review's readers and fixers are no run: they start under the default and `on`
+                                # without asking, and only `off` holds them (Search).
+                                "default_help": "Offers a run when one would pay, and waits for your yes. A goal to "
+                                                "review or find what is wrong starts readers, and fixers when it asks "
+                                                "to fix, without asking",
                                 "choices": [{"value": "on", "label": "Use when it pays",
-                                             # 0.2.6: the check of finished work is no run, and not offered.
+                                             # 0.2.6: the check of finished work is no run, and not offered. 0.2.7: nor
+                                             # are a review's readers and fixers, so this help names only a run.
                                              "help": "Starts a run without asking when the goal needs one"},
                                             {"value": "off", "label": "Never",
-                                             "help": "Always works alone and says what was not checked independently"}]})
+                                             "help": "Always works alone, a review included, and says what was not "
+                                                     "checked independently"}]})
         self.assertIn("This prompt reads two args: `runs=ask|on|off` (default `ask`; Runs) and `approve=off`", self.core)
         self.assertIn(" runs=ask`", self.annex.split("Defaults:\n`", 1)[1].split("\n", 1)[0])
         section = self.section(self.core, "Runs")
@@ -2373,8 +2383,10 @@ class ProfileContractTests(unittest.TestCase):
             "session, a schedule or a board dispatch and not from a person",
             "Then offer no run and ask no card.",
             # 0.2.6: only a run waits for the person. Two unattended sessions read the line before this one as a ban on the
-            # check sub-agent too, and one of them shipped a defect in 13 of 40 modules.
-            "A run starts only under `runs=on`; the check sub-agent (Runs) is no run and still starts.",
+            # check sub-agent too, and one of them shipped a defect in 13 of 40 modules. 0.2.7: a review's readers and
+            # fixers are no run either, and start too (Search).
+            "A run starts only under `runs=on`; the readers and fixers of Search and the check sub-agent (Runs) are no "
+            "run and still start.",
             # 0.2.1: nobody to answer changes no load: a dispatched ticket loads its module, a `resume=` the program.
             "Each line of Modules still applies."])
         self.assertNotIn("work alone and say so on the Review line", nobody)
@@ -2397,8 +2409,9 @@ class ProfileContractTests(unittest.TestCase):
             "and only when your own words ask for it: when Review calls for that check and you did not ask, it starts "
             "one check sub-agent before its report, told to change nothing (not enforced for shell commands), with no "
             "question, unless `runs=off`.",
+            # 0.2.7: nor a review's readers and fixers (Search).
             "`on` starts one without asking when the goal needs one; `off` never starts one (the program loads only for "
-            "`resume=` or a run it already started) nor the check sub-agent:",
+            "`resume=` or a run it already started) nor the check sub-agent, nor the readers and fixers of a review goal:",
             # The program's direct path (README's list) has no sub-agent check: the sentence stays head's.
             "- A direct change is checked by one narrow command the agent picks and names in its report, not by an "
             "independent check node. Ask for a workflow run or an independent check in the goal to get one."])
@@ -2412,9 +2425,13 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("Review calls for a run", runs)
         self.assertNotIn("Runs allows a run", runs)
         self.assertNotIn("offer it as the report's last line", runs)
-        # One literal call, and no ceiling on the child: no turn or token cap.
-        self.assertEqual(self.core.count("harness::spawn"), 1)
-        self.assertNotRegex(runs, r"max_turns|max_total_tokens|max_output_tokens")
+        # One literal call, and no ceiling on the child: no turn or token cap. 0.2.7: Search gives two more, the reader
+        # and the fixer, and its closing line names the call: those four are every `harness::spawn` of the core.
+        self.assertEqual(runs.count("harness::spawn"), 1)
+        self.assertEqual(self.section(self.core, "Search").count("harness::spawn"), 2)
+        self.assertEqual(self.core.splitlines()[-1].count("harness::spawn"), 1)
+        self.assertEqual(self.core.count("harness::spawn"), 4)
+        self.assertNotRegex(self.core, r"max_turns|max_total_tokens|max_output_tokens")
         self.assertNotIn("under `runs=ask`, you offered", runs)
         self.assertNotIn("make no offer", runs)
         # 0.2.6: no check is offered, and nobody to answer no longer skips it, so neither is a reason on the Review
@@ -2447,6 +2464,264 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn(floor, section)
         self.assertNotIn("- The worker floors do not change.", section)
         self.assertLess(section.index("starts it itself.**"), section.index(floor))
+
+    # 0.2.7: the goals Search is for, in the words the opening paragraph, the section and the closing line share. The
+    # measured text also named an audit; the word keeps its 0.2.6 meaning, a run on the person's word (Runs).
+    REVIEW_GOAL = "to review or to find what is wrong"
+
+    def search_step(self, step):
+        """One numbered step of the core's Search section, as one line."""
+        return next(line for line in self.section(self.core, "Search").splitlines() if line.startswith(f"{step}. "))
+
+    @staticmethod
+    def spawn_args(text):
+        """The JSON of the first `harness::spawn` code span in a text."""
+        return json.loads(text.split("`harness::spawn ", 1)[1].split("`", 1)[0])
+
+    def test_a_review_goal_goes_by_search_before_anything_else(self):
+        # 0.2.7: on one hard review test (68 real defects), one agent that read and fixed it all fixed 7.5 of them on
+        # Sonnet and 6.5 on Haiku; readers and fixers it started fixed 16 and 17.
+        body = self.core.split("\n---\n", 1)[1]
+        self.assertEqual(re.findall(r"^## (.+)$", body, re.M)[:2], ["Search", "Arguments"])
+        search = self.section(self.core, "Search")
+        # Search names no audit: a goal that asks for one matches Runs, as in 0.2.6.
+        self.assertNotIn("audit", search)
+        # The text as measured but for the trigger and the gain, which read "about three times" where the measures say
+        # more than twice. Sonnet skipped the rule on cost ("cheaper") until the text answered that.
+        self.assertEqual(search.strip().split("\n\n", 1)[0],
+                         "When the goal asks " + self.REVIEW_GOAL + ", these steps stand in place of steps 1 to 3 of "
+                         "Alone. Readers you start do the reading and fixers the fixing, not you, also where doing it "
+                         "yourself looks cheaper: one agent that reads and fixes it all finds a part of what is wrong and "
+                         "fixes a part of that. Measured, readers and fixers fix more than twice as much. They are no "
+                         "workflow run: start them with no question, also when nobody can answer. Only `runs=off` holds "
+                         "them: then read the areas yourself, by the same steps.")
+        self.assertEqual(re.findall(r"^(\d)\. ", search, re.M), ["1", "2", "3", "4"])
+        # Step 1 lists the ground and the user's uncommitted work; step 2 starts every reader in one reply and reads
+        # nothing itself.
+        self.assertEqual(self.search_step(1), "1. First reply: `coder::tree` and `shell::exec {\"command\":\"git\","
+                                              "\"args\":[\"status\",\"--porcelain=v1\",\"-b\"]}`: a file it lists holds "
+                                              "the user's uncommitted work, as step 3 of Alone says. Name 4 to 8 areas "
+                                              "that together cover the ground, by source file (small ones joined, one "
+                                              "over about 500 lines in parts).")
+        # 0.2.7, after the measurement: Search stands in place of the scout, which ran `git status`, so step 1 runs the
+        # scout's own call, and a fixer's changes are told from the user's by the rule of Alone's step 3.
+        status = '`shell::exec {"command":"git","args":["status","--porcelain=v1","-b"]}`'
+        self.assertIn(status, self.search_step(1))
+        self.assertIn(status, next(line for line in self.section(self.core, "Alone").splitlines()
+                                   if line.startswith("1. **Scout**")))
+        self.assertIn("A file `git status` listed holds the user's uncommitted work: edit it the same guarded way, "
+                      "never revert it, and name it in the report.", self.section(self.core, "Alone"))
+        self.assertTrue(self.search_step(2).startswith("2. Second reply: this call once per area, and no read. Then end "
+                                                       "the turn; each reader's reply wakes you. `harness::spawn {"))
+
+    def test_search_readers_change_nothing_and_deny_what_the_check_denies(self):
+        reader = self.spawn_args(self.search_step(2))
+        check = self.spawn_args(SPAWN_CHECK)
+        self.assertEqual((reader["agent"], reader["display"]), ("iii", {"name": "read: <area>"}))
+        # Every write function the check sub-agent is denied, the reader is denied too; shell stays open to both.
+        self.assertHasAll(reader["options"]["functions"]["deny"], check["options"]["functions"]["deny"])
+        # The task as measured, word for word, but for a slot of problems already known that was always empty, and the
+        # "other" of its reply that went with it: what a reader follows, what counts as a problem, and its reply.
+        self.assertEqual(reader["task"],
+                         "Change nothing: no file, git, board, install, migration or rm. Goal of the work: <the goal, "
+                         "verbatim>. Your part: read <area> yourself, as it is now, and what it calls, and find what is "
+                         "wrong; start no agent. Follow each input, event, answer and failure through it to what its user "
+                         "then gets. A problem is where it goes against what its documents or the goal say, or loses, "
+                         "misplaces or misstates what its user did: how you would rather have it work is none. Reply with "
+                         "one line per problem its user would hit: <file>:<line>: <what shows it> → <what is wrong>, or "
+                         "none.")
+        self.assertNotIn("Already known", reader["task"])
+        self.assertNotIn("other problem", reader["task"])
+        # No ceiling on a reader, as on the check: no turn or token cap.
+        self.assertEqual(sorted(reader), ["agent", "display", "options", "task"])
+        self.assertEqual(sorted(reader["options"]), ["functions"])
+
+    def test_search_fixers_start_one_at_a_time_after_every_reader_replied(self):
+        search = self.section(self.core, "Search")
+        step = self.search_step(3)
+        self.assertTrue(step.startswith(
+            "3. When all have replied, a goal that asked only to find is answered with their lines, in the chat, and "
+            "nothing is changed. A goal that asked to fix makes every line they sent the work, not only the serious "
+            "ones. Fixers do it, not you, one file at a time, because two that write at once undo each other. For the "
+            "first file with lines, call `harness::spawn {"))
+        # 0.2.7, after the measurement: a goal that asked only to find gets no fixer; the answer comes before the call.
+        self.assertLess(step.index("a goal that asked only to find is answered with their lines, in the chat, and "
+                                   "nothing is changed."), step.index("A goal that asked to fix"))
+        self.assertLess(step.index("A goal that asked to fix"), step.index("harness::spawn"))
+        self.assertTrue(step.endswith("` and end the turn. Its reply wakes you: then the next file, until none is left."))
+        self.assertEqual(step.count("harness::spawn"), 1)
+        self.assertLess(search.index(self.search_step(2)), search.index(step))
+        fixer = self.spawn_args(step)
+        # A fixer writes, so nothing is denied; no ceiling either.
+        self.assertEqual(sorted(fixer), ["agent", "display", "task"])
+        self.assertEqual((fixer["agent"], fixer["display"]), ("iii", {"name": "fix: <file>"}))
+        # The task as measured, word for word, after a first sentence added since: no git but status and diff, the core's
+        # rules against the board and the like, and the folder's AGENTS.md and CLAUDE.md, in a task the agent writes in
+        # its own words (no function is denied). On Haiku the fixers broke behaviour that worked in 12 of 15 sessions:
+        # what is real, and what works stays.
+        self.assertEqual(fixer["task"],
+                         "No git but status and diff, no board, install, migration or rm: your changes stay uncommitted "
+                         "in the folder, and its AGENTS.md and CLAUDE.md bind you. Goal of the work: <the goal, "
+                         "verbatim>. Your part: the problems below were reported in <file>. "
+                         "Fix each one that is real, in place, and change another file only where a fix needs it; start "
+                         "no agent. Real means the code goes against what its documents or the goal say, or loses, "
+                         "misplaces or misstates what its user did. Where they say nothing, what works today stays as it "
+                         "is: do not change how a key, a call or a screen behaves on a reviewer's taste. Then run <the "
+                         "narrow check> and make it pass. Reply with one line per problem: fixed, not real, or left: "
+                         "<why>. The problems: <the readers' lines for this file, as they sent them>")
+        # 0.2.7, after the measurement: git reads the folder and nothing more, so no commit or push moves the fixes out
+        # of the user's sight.
+        self.assertTrue(fixer["task"].startswith("No git but status and diff, no board, "))
+        self.assertNotRegex(fixer["task"], r"\b(commit|push)\b")
+
+    def test_search_starts_with_no_question_and_only_runs_off_holds_it(self):
+        search = self.section(self.core, "Search")
+        self.assertIn("They are no workflow run: start them with no question, also when nobody can answer. Only "
+                      "`runs=off` holds them: then read the areas yourself, by the same steps.", search)
+        self.assertEqual(re.findall(r"runs=\w+", search), ["runs=off"])
+        # No offer and no card stands before the readers.
+        self.assertNotIn("offer", search)
+        self.assertNotIn("harness::ask", search)
+
+    def test_search_reports_what_it_named_fixed_and_left(self):
+        self.assertEqual(self.search_step(4), "4. Check and report (steps 4 and 5 of Alone), with `- **Search:** named, "
+                                              "fixed, not real, left: <62, 48, 9, 5>` and why each line left stays.")
+        # A fixer replies in the words the line counts.
+        self.assertIn("Reply with one line per problem: fixed, not real, or left: <why>.",
+                      self.spawn_args(self.search_step(3))["task"])
+        self.assertHasAll(self.section(self.core, "Alone"), ["\n4. **Check.**", "\n5. **Report**"])
+
+    def test_the_opening_nobody_and_closing_lines_agree_with_search(self):
+        opening = self.core.split("\n# Workflow\n\n", 1)[1].split("\n", 1)[0]
+        self.assertIn("One kind of goal starts otherwise: when it asks " + self.REVIEW_GOAL + ", other agents read "
+                      "first, and your first calls start them (Search).", opening)
+        # Search's readers and fixers start also when nobody can answer, and the Nobody line says so.
+        nobody = next(line for line in self.core.splitlines() if line.startswith("**Nobody to answer**"))
+        self.assertIn("the readers and fixers of Search and the check sub-agent (Runs) are no run and still start.",
+                      nobody)
+        # Once loaded, the program stands in place of Search too, in both files' replace lists: its own rule, never to
+        # spawn sub-agents in a run, then stands alone.
+        program = next(line for line in self.section(self.core, "Modules").splitlines()
+                       if line.startswith("- The program, "))
+        self.assertIn("stands in place of Alone, Search, Review, Runs, Turns and the module lines above.", program)
+        self.assertIn("It stands in place of the core's Alone, Search, Review, Runs, Turns and module lines;",
+                      self.annex.split("\n\n# Workflow\n\n", 1)[0])
+        # The last line of the core names the calls of steps 1 and 2, and, since 0.2.7's measurement, the two things it
+        # yields to: `runs=off` (Search's own exception) and a program to load (Modules), which stands in place of Search.
+        closing = self.core.splitlines()[-1]
+        self.assertEqual(closing,
+                         "**Before your first call:** does the goal ask " + self.REVIEW_GOAL + "? Then go by Search: "
+                         "`coder::tree`, then one `harness::spawn` per area in one reply. Reading the ground yourself "
+                         "first, or fixing it yourself after, is the mistake this rule is for. Two things come before it: "
+                         "`runs=off`, which keeps you alone, and a program to load (Modules).")
+        self.assertTrue(closing.endswith(" Two things come before it: `runs=off`, which keeps you alone, and a program "
+                                         "to load (Modules)."))
+        self.assertEqual(re.findall(r"runs=\w+", closing), ["runs=off"])
+        self.assertIn("\n## Modules\n", self.core)
+        self.assertIn("`coder::tree`", self.search_step(1))
+        self.assertIn("this call once per area", self.search_step(2))
+
+    def test_changelog_readme_and_manifest_describe_027(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith(
+            "# Changelog\n\n## 0.2.7\n\n- **A goal that asks " + self.REVIEW_GOAL + " is read by agents the Workflow "
+            "agent starts, and fixed by others when it asks to fix.**"))
+        section = changelog.split("\n## 0.2.7\n", 1)[1].split("\n## 0.2.6\n", 1)[0]
+        self.assertHasAll(section, [
+            # 0.2.7, after the measurement: the first reply runs `git status`, and a goal that only asks to find gets no
+            # fixer.
+            "In its first reply the agent lists the code and runs `git status`, so that the person's uncommitted work is "
+            "told from the agent's own, and names areas by source file; in its second it starts one reader per area.",
+            "When every reader has replied, a goal that only asks to find gets their lines as its answer, and nothing is "
+            "changed. A goal that asks to fix makes every line the work, not only the serious ones: the agent starts one "
+            "fixer per file with lines, one at a time,",
+            # The core names no audit in Search, nor which rule comes first for a goal that asks for both.
+            "It starts them also where doing the work itself looks cheaper: without that sentence, Sonnet skipped the "
+            "rule on cost. Every other goal is done as in 0.2.6. A goal that asks for an audit still matches the run "
+            "rule of 0.2.6 (Runs), and the text does not say which comes first when a goal asks for an audit and to find "
+            "what is wrong, which was not measured.",
+            "- **These agents start with no question.**", "they start also when nobody can answer.",
+            "`runs=off` keeps the agent alone: it then reads the areas itself", "The composer's Workflows setting says so.",
+            "Once the program has loaded (`board=on`, `resume=` and its other triggers), it stands in place of Search as "
+            "it does of the core's Alone, Review, Runs and Turns, and in a run it never spawns sub-agents.",
+            # The 37 checks of the limits are a part of the 105.
+            "68 real defects", "105 scripted checks, 37 of which test behaviour that already worked.", "the mean score went from 29 to 37, and the defects fixed from 7.5 to 16",
+            "(4 sessions with the rule, 4 of the default agent without it)",
+            "the mean score went from 24.5 to 30, and the defects fixed from 6.5 to 17",
+            "(15 sessions with the rule, 15 without it, where the default agent and 0.2.6 scored level)",
+            "in 12 of 15 sessions (1 to 5 of 37 checks)", "so the gain in score is not secure on Haiku",
+            "On Sonnet no fixer broke anything of its own fault.",
+            "The agent writes each fixer's task in its own words, so not every word the rule gives a fixer reaches it, and "
+            "the goal is not always passed on whole.", "One pass of readers runs, never a second.",
+            # The fixer's task carries the protected rules, but as text: no deny list, and the agent's own words.
+            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations and `rm`, and "
+            "binds the fixer to the folder's `AGENTS.md` and `CLAUDE.md`, but no function is denied to a fixer and its "
+            "task is in the agent's own words: this is a rule in the text, not a block.",
+            # What changed after the measurement is named, and not folded into the measured means.
+            "This text was changed after that measurement: the trigger no longer names an audit, the gain reads more "
+            "than twice where it read about three times, a goal that only asks to find gets no fixers, the first reply "
+            "also runs `git status`, the fixer's task gained its first sentence, the reader's task lost a slot that was "
+            "always empty, and the Nobody to answer line, the closing line and the two lines that say what the program "
+            "stands in place of were reworded.",
+            # The final text ran live after the measurement; those sessions stay out of the means.
+            "The final text then ran two full sessions on Sonnet that are not in the numbers above: they scored 43 and "
+            "42 with 17 and 16 defects fixed and nothing broken, and each of their 7 fixer tasks carried the fixer's "
+            "first sentence word for word.",
+            "In short tries of the final text on both models, `runs=off` started no agent in 6 of 6, and a goal that "
+            "only asked to find started readers and changed no file in 4 of 4.",
+            "On Haiku the final text ran no full session.",
+            "Not measured: other kinds of goals, a review asked for in other words, and the model of the "
+            "continuous-integration suite.",
+            # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
+            "- **It costs more tokens and minutes than one agent.**",
+            "73,000 to 127,000 output tokens against 15,000 to 32,000",
+            "201,000 to 923,000 output tokens against 49,000 to 99,000", "- **The worker floors do not change.**"])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
+        # 0.2.7 settled how the program meets Search: it stands in its place. A goal that asks for an audit and to find
+        # what is wrong is left open, and both files say so.
+        self.assertNotIn("does not say how Search meets", section + self.readme)
+        self.assertNotIn("an audit too", section)
+        self.assertNotIn("forbids commits", section + self.readme)
+        # Every number of the release note, in the order of its claims: the review test's measures, a version and a
+        # model's. A number moved to another claim fails too.
+        self.assertEqual(re.findall(r"\d+(?:[.,]\d+)*", section), [
+            "0.2.6", "0.2.6", "9,100", "68", "105", "37", "5.5", "29", "37", "7.5", "16", "4", "4", "5.5", "24.5", "30",
+            "6.5", "17", "15", "15", "0.2.6", "12", "15", "1", "5", "37", "43", "42", "17", "16", "7", "6", "6", "4", "4",
+            "73,000", "127,000", "15,000", "32,000", "14",
+            "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
+        self.assertIn("version: 0.2.7\n", self.manifest)
+        description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
+        self.assertIn("A goal to review or find what is wrong is read by agents it starts and, when it asks to fix, "
+                      "fixed by others, one file at a time, with no question unless runs=off.", description)
+        self.assertIn('description: "Use for any goal: does it itself, has a review read by agents it starts, and fixed '
+                      'by others when it asks to fix, and starts a workflow run only when the goal needs one and you opt '
+                      'in."', self.core)
+        self.assertHasAll(self.readme, [
+            "only where one pays and you opted in. A goal " + self.REVIEW_GOAL + " is read by other agents first "
+            "(Search).\n",
+            "- **Search.** When the goal asks " + self.REVIEW_GOAL + ", the agent lists the code and runs `git status`, "
+            "so that your uncommitted work is told from its own, names 4 to 8 areas",
+            "When every reader has replied, a goal that only asks to find gets their lines as its answer, and nothing is "
+            "changed. When the goal asks to fix, the agent starts one fixer per file",
+            "told to change nothing (its file-writing and board functions are denied, while shell commands are not)",
+            "one at a time, since two that write at once undo each other",
+            "with a `Search:` line that counts the problems named, fixed, not real and left.",
+            "These agents are no workflow run: they start with no question, also when nobody can answer. Only `runs=off` "
+            "holds them, and the agent then reads the areas itself.",
+            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations and `rm`, and "
+            "binds the fixer to the folder's `AGENTS.md` and `CLAUDE.md`; no function is denied to a fixer, and the agent "
+            "writes its task in its own words, so this is a rule in the text, not a block. A goal that asks for an audit "
+            "still matches the run rule (Runs); the core does not say which comes first when a goal asks for an audit and "
+            "to find what is wrong. Once the program has loaded, it stands in place of Search too, and in a run it never "
+            "spawns sub-agents.",
+            "They cost more tokens and minutes than one agent alone (the 0.2.7 release note has the numbers).",
+            # A narrowing function policy must let the agent start them.
+            "`harness::spawn` (with which it starts the check sub-agent and a review goal's readers and fixers), "
+            "`coder::tree` (with which it names a review goal's areas), ",
+            "(working alone, the search of a review goal, review, runs, the module index and the turn rules)",
+            "A run your own words ask for starts under `ask` and `on`; so do a review goal's readers and fixers, with no "
+            "question |"])
+        self.assertLess(self.readme.index("- **Search.**"), self.readme.index("- **Runs.**"))
 
     def test_review_names_its_triggers_and_the_self_line_states_the_stakes(self):
         review = self.section(self.core, "Review")
@@ -2674,7 +2949,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.6\n", self.manifest)
+        self.assertIn("version: 0.2.7\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertHasAll(description, ["Does a goal itself", "only where one pays and you opt in", "loads on demand"])
         self.assertHasAll(self.readme, [
@@ -3059,7 +3334,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.6\n", self.manifest)
+        self.assertIn("version: 0.2.7\n", self.manifest)
         self.assertHasAll(self.readme, [
             "| `agents/workflow-patterns.md` |", "before such a run's request, and before its result is read |",
             "Each is a lean run the agent writes itself (`agents/workflow-patterns.md`)",
