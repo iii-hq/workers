@@ -9,7 +9,7 @@ use crate::scrapling::{ops::common, require_str};
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
     let q = require_str(payload, "query")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     // Python is `kind.get("kind", "css") == "css"`: the "css" default applies
     // ONLY to a MISSING key. An explicit `null` (or any non-"css" value) is
     // not equal to "css", so it takes the xpath branch — match that.

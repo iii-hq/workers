@@ -107,7 +107,7 @@ where
         bytes: 0,
         capped: false,
     };
-    let stopped = walk.walk(&fetch, start).await;
+    let stopped = walk.walk(&fetch, start).await?;
     Ok(MapOutcome {
         urls: walk.urls,
         sitemaps: walk.sitemaps,
@@ -140,23 +140,23 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    async fn walk<F, Fut>(&mut self, fetch: &F, start: PageData) -> &'static str
+    async fn walk<F, Fut>(&mut self, fetch: &F, start: PageData) -> Result<&'static str, String>
     where
         F: Fn(String, bool) -> Fut,
         Fut: Future<Output = Result<PageData, String>>,
     {
         let site = start.url;
         if is_2xx(start.status) {
-            let links = crawl::extract_links(&start.html, &site);
+            let links = crawl::extract_links(&start.html, &site)?;
             for url in crawl::normalize_link(&site, &site).into_iter().chain(links) {
                 if let Some(stop) = self.offer(url) {
-                    return stop;
+                    return Ok(stop);
                 }
             }
         }
         if let Some(url) = crawl::normalize_link(&site, "/robots.txt") {
             match self.get_file(fetch, url).await {
-                Err(stop) => return stop,
+                Err(stop) => return Ok(stop),
                 Ok(Some(page)) if is_2xx(page.status) => {
                     for sitemap in robots::parse(&page.html).sitemaps() {
                         self.enqueue(crawl::normalize_link(&page.url, sitemap));
@@ -168,11 +168,11 @@ impl Walk<'_> {
         self.enqueue(crawl::normalize_link(&site, "/sitemap.xml"));
         while let Some(queued) = self.queue.pop_front() {
             if self.bytes >= MAX_SITEMAP_BYTES {
-                return "max_bytes";
+                return Ok("max_bytes");
             }
             self.files += 1;
             let page = match self.get_file(fetch, queued.clone()).await {
-                Err(stop) => return stop,
+                Err(stop) => return Ok(stop),
                 Ok(Some(page)) if is_2xx(page.status) => page,
                 Ok(_) => continue,
             };
@@ -197,14 +197,14 @@ impl Walk<'_> {
                         .filter_map(|loc| crawl::normalize_link(&base, loc))
                     {
                         if let Some(stop) = self.offer(url) {
-                            return stop;
+                            return Ok(stop);
                         }
                     }
                 }
                 None => {}
             }
         }
-        if self.capped { "max_sitemaps" } else { "done" }
+        Ok(if self.capped { "max_sitemaps" } else { "done" })
     }
 
     /// Spec rule 11.

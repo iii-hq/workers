@@ -1142,7 +1142,7 @@ impl RawPage {
                 .await
                 .map_err(|e| e.to_string())?;
             let body = decode_network_body(&body, charset(content_type).as_deref())?;
-            let document = crate::scrapling::dom::parse(&body);
+            let document = crate::scrapling::dom::parse(&body)?;
             crate::scrapling::dom::outer_html(document.root())
         };
         let mut captured_xhr = Vec::new();
@@ -2241,7 +2241,7 @@ fn cloudflare_challenge(html: &str) -> Option<&'static str> {
     if let Some(challenge) = cloudflare_challenge_type(html) {
         return Some(challenge);
     }
-    let document = crate::scrapling::dom::parse(html);
+    let document = crate::scrapling::dom::parse(html).ok()?;
     crate::scrapling::query::css_query(
         &document,
         None,

@@ -411,6 +411,13 @@ Non-adaptive parsing has no operator-tunable defaults. The fixed limit,
 at 100 items per call (`limit` clamps to `[0, 100]`), mirrors the python
 worker's hardcoded cap.
 
+Every function that parses HTML stops at 2,000,000 nodes and attributes. The
+HTML standard as one 16 MB page has 1.0 million. Past that limit the call fails
+with `HTML not parsed: more than 2000000 nodes and attributes`. In a bulk fetch
+only that URL's entry in `results` fails, and in a crawl only that item. A crawl
+that reads such a page only for its links goes on and says so once in
+`warnings`. `browser::map` fails when its start page is past the limit.
+
 ### Fetching, sessions and crawl
 
 Eleven more functions go out to the network (plus `browser::crawl::items`,

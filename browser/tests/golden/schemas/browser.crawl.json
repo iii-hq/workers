@@ -219,7 +219,7 @@
         "items": {
           "type": "string"
         },
-        "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists"
+        "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists, or when a page's links could not be read because its HTML was not parsed"
       }
     }
   }

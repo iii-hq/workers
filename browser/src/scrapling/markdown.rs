@@ -362,6 +362,7 @@ fn parse_start_tag(raw: &str) -> (String, Vec<(String, String)>, bool) {
             attrs.push((attr_name, value));
         }
     }
+    attrs.shrink_to_fit();
     (name, attrs, self_closing)
 }
 
@@ -1188,7 +1189,8 @@ mod tests {
 
     #[test]
     fn markdown_contains_heading_and_list() {
-        let d = dom::parse(r#"<html><body><h1>Hello</h1><ul><li>a</li></ul></body></html>"#);
+        let d =
+            dom::parse(r#"<html><body><h1>Hello</h1><ul><li>a</li></ul></body></html>"#).unwrap();
         let md = render(&d, "markdown", None, false).unwrap();
         assert!(md.contains("Hello"));
         assert!(md.contains("a"));
@@ -1199,7 +1201,8 @@ mod tests {
         let d = dom::parse(concat!(
             r#"<html><body><p>keep</p><p style="display:none">drop</p>"#,
             "<p>ze\u{200b}ro</p></body></html>"
-        ));
+        ))
+        .unwrap();
         let txt = render(&d, "text", None, true).unwrap();
         assert!(txt.contains("keep"));
         assert!(!txt.contains("drop"));
@@ -1208,7 +1211,7 @@ mod tests {
 
     #[test]
     fn bad_format_error_matches_python() {
-        let d = dom::parse("<p>x</p>");
+        let d = dom::parse("<p>x</p>").unwrap();
         assert_eq!(
             render(&d, "pdf", None, false).unwrap_err(),
             "unsupported format: pdf"
@@ -1220,7 +1223,8 @@ mod tests {
     /// itself. Oracle-confirmed: `{"content": "keep me"}`, not `""`.
     #[test]
     fn body_aria_hidden_does_not_drop_itself() {
-        let d = dom::parse(r#"<html><body aria-hidden="true"><p>keep me</p></body></html>"#);
+        let d =
+            dom::parse(r#"<html><body aria-hidden="true"><p>keep me</p></body></html>"#).unwrap();
         assert_eq!(render(&d, "text", None, true).unwrap(), "keep me");
     }
 
@@ -1229,7 +1233,8 @@ mod tests {
     /// `{"content": "keep me too"}`.
     #[test]
     fn body_style_hidden_does_not_drop_itself() {
-        let d = dom::parse(r#"<html><body style="display:none"><p>keep me too</p></body></html>"#);
+        let d = dom::parse(r#"<html><body style="display:none"><p>keep me too</p></body></html>"#)
+            .unwrap();
         assert_eq!(render(&d, "text", None, true).unwrap(), "keep me too");
     }
 }
