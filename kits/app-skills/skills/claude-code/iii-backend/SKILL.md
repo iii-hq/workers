@@ -65,7 +65,7 @@ workers, and the infrastructure ones are native Rust binaries.
 | Files (S3, GCS, R2, local disk), signed URLs | `storage` | aws-sdk, multer |
 | Durable queues, retries, dead letters, fan-out by topic | `queue` | bullmq, amqplib |
 | Schedules | `cron` (observe `cron::on-tick` with the expression) | node-cron |
-| Secrets and configuration, reloaded live | `secrets`, `configuration` | dotenv spread through the code |
+| Configuration, reloaded live | `configuration` | config files read all over the code |
 | The public door for browsers and apps, with auth and RBAC | `rbac-proxy` | your own WebSocket server, session middleware |
 | Email (SMTP, IMAP with push) | `email` | nodemailer |
 | Reading PDFs and office documents | `pdf`, `document` | pdf-parse, mammoth |
@@ -102,12 +102,15 @@ What you get:
 ## 3. Project layout
 
 ```
-worker-compose.yaml        # registry workers (with versions) and the project's worker
-worker-compose.lock        # committed
+worker-compose.yaml        # registry workers (with versions), the project's worker and the cloud: block
+worker-compose.lock        # committed (iii compose build writes it)
 worker-compose.dev.yaml    # optional: the dev namespace and dev-only workers
+.env.example               # committed: the name of every key the project's worker reads, values empty
+.env                       # never committed: the keys' values on this machine
 migrations/0001_init.sql   # plain SQL
 workers/
   shop/                    # the project's worker: all of its code, one module per business context
+    Cargo.lock             # committed: iii cloud installs from it
     src/orders.rs
     src/billing.rs
     src/auth.rs            # the authentication function and the rbac-proxy hooks
@@ -124,24 +127,42 @@ containers:
   http:       { worker: package://http,       version: "0.23.7" }
   queue:      { worker: package://queue,      version: "0.22.6" }
   cron:       { worker: package://cron,       version: "0.22.4" }
-  secrets:    { worker: package://secrets,    version: "0.2.4" }
   rbac-proxy: { worker: package://rbac-proxy, version: "1.1.11" }
   shop:
     worker: path://./workers/shop
     start_after: [database, state]
     scripts: { build: cargo build --release, run: ./target/release/shop }
+    env_file: [./.env]                                   # the keys (section 10)
+    environment:
+      PUBLIC_URL: ${IIICLOUD_URL:-http://localhost:3111} # links the app hands out: iii cloud's address there
     restart: on-failure
+
+cloud:                     # read by iii cloud only; iii compose ignores it (section 10)
+  web:
+    container: rbac-proxy  # the apps' and browsers' door, at /
+    port: 49200
+    api: { prefix: /api, strip: false }  # the http worker's routes, all under /api, same path here and there
+  healthcheck:
+    path: /api/health
 ```
 
 - **Configuration.** Each registry worker reads its own configuration from the `configuration` worker (the id is
   the worker's name) and reloads it without a restart. Change it with `configuration::set`, or seed it with
   `--config <file>` on first boot.
-- **Secrets.** Credential fields take `secret://NAME` (the `secrets` worker's local vault) or `env://NAME`. Never
-  write a literal password in configuration or code.
+- **Keys.** The project's worker reads its keys (an API key, a signing key, a webhook secret) from its environment,
+  once, when it starts, and stops with a message naming any key that is missing. Their names go in `.env.example`,
+  their values in `.env`, and the container takes `env_file: [./.env]` (section 10). Never write a literal key or
+  password in configuration or code. A registry worker's credential field on your machine may take `secret://NAME`
+  (the vault of the `secrets` worker) or `env://NAME`; the resources iii cloud runs need none (section 10).
 - **Migrations.** The `database` worker has no migration tool, and that does not call for a library. Keep
   `migrations/NNNN_description.sql` files and apply the pending ones with `database::transaction`, recording each in
-  a `schema_migrations` table. Run this in the project's worker's `scripts.pre_run`, or when it starts, before it
-  registers its functions. It is about 30 lines.
+  a `schema_migrations` table. Run this when the project's worker starts, before it registers its functions (not in
+  `scripts.pre_run`, which iii cloud does not run). It is about 30 lines.
+- **One connection per database.** The `database` worker's connections are named for their data (`primary`), one
+  per database, with one credential. Keep invariants (a table that only takes inserts, a balance that never goes
+  negative) in constraints and triggers that the migrations create, not in database roles: on iii cloud each
+  connection is a managed Postgres of its own with one owner credential, so a second connection to the same
+  database (a migrations role beside the app's) would become a second, empty database.
 
 ## 4. The project's worker
 
@@ -461,11 +482,55 @@ Memory care, in any language:
 - Watch calls live (0.28): `iii observe orders::set-status --once`.
 - A web console: the `ade` worker.
 - Commit `worker-compose.lock`. In CI, `iii compose build --frozen` requires the file and the lock to match.
-- Deploy: `iii cloud deploy --env <name>` (0.28), or the compose daemon as a service on your own server
-  (`--namespace prod`, systemd with `Restart=always`).
+- Deploy: iii cloud runs this same compose file (section 10); the first deploy is the `iii-cloud-deploy` skill, and
+  later ones are a push. From a CI of your own: `iii cloud deploy --env <name>`. Or the compose daemon as a service
+  on your own server (`--namespace prod`, systemd with `Restart=always`).
 - The engine's port (49134) is never exposed. Only `rbac-proxy`, behind TLS, faces the internet.
 
-## 10. Anti-patterns
+## 10. Ready for iii cloud
+
+A backend built by this skill deploys to iii cloud with no change when it follows these rules from the first commit.
+iii cloud reads the project's own `worker-compose.yaml`, connects the resource workers to managed services, builds
+the project's worker from its lockfile and serves it at an HTTPS address. Each rule below is one that a deploy would
+otherwise stop on, or fail on after it.
+
+- **One compose file, here and there.** `iii compose --up` runs it on your machine and iii cloud runs it as it is.
+  iii cloud ignores `engine:` and `namespace:`, and reads the top-level `cloud:` block that `iii compose` ignores.
+- **The `cloud:` block from the start** (the example in section 3):
+  - `web`: what answers at `/`. With apps or browsers, the `rbac-proxy` container and its port. The `http`
+    worker's routes then answer under a prefix: put every route under `/api` and set
+    `api: { prefix: /api, strip: false }`, so a route has the same path on your machine and on iii cloud. Without
+    `web`, the `http` worker answers the whole address.
+  - `healthcheck`: a `GET` route of the `http` worker that answers 200 when the worker is up (`/api/health`).
+    Without it a deploy is Ready even when nothing answers.
+  - `build`: only for a TypeScript or Python worker with a build step (`pnpm build`). iii cloud compiles a Rust or Go
+    worker itself, as `scripts.build` does here, and runs no `scripts.install`, `scripts.setup` or `scripts.pre_run`.
+    A compiled worker's `scripts.run` names its binary where that build leaves it (`./target/release/shop`), with no
+    `${VAR}` in it: the image is built without the environment, so `${CARGO_TARGET_DIR:-./target}` breaks the build.
+  - `release`: a command that runs once before each release, in one worker (`release: { worker: shop, command:
+    ... }`), for work that must not run in every replica.
+- **Locks committed:** `worker-compose.lock` (`iii compose build` writes it) and each worker's own lockfile
+  (`Cargo.lock`, `pnpm-lock.yaml` or `package-lock.json`, `uv.lock` or `requirements.txt`, `go.sum`). iii cloud
+  installs from them and refuses a worker without one.
+- **Keys from the environment** (section 3): every name in `.env.example`, committed with empty values; the values in
+  `.env`, never committed; `env_file: [./.env]` on the project's container. On your machine `iii compose` reads the
+  `.env`; iii cloud lists the names of `.env.example`, the person types each value on its page, and the container
+  gets them under the same names. The `secrets` worker's vault (`secret://NAME`) is on your machine only: iii cloud
+  has no copy of it, so a key the project's worker reads through it is missing there.
+- **The resources are iii cloud's.** It connects the `database` worker to a managed Postgres per connection, a
+  `storage` bucket with `provider: local` to a managed bucket, a `builtin` `queue` to RabbitMQ and `state` to Redis.
+  Their configuration here stays as it is (localhost, a local folder). So: one connection per database (section 3),
+  SQL that runs on Postgres, and no address of a local service in what the app hands out (a storage `public_url`
+  on localhost): links come from `storage::presignUrl`, and the app's own public address from `IIICLOUD_URL`
+  (`PUBLIC_URL: ${IIICLOUD_URL:-http://localhost:3111}`).
+- **Nothing kept on the worker's disk.** Each deploy starts the worker on a fresh disk: records go to the database,
+  files to storage.
+- **Wait for what you call.** On iii cloud the resource workers run in a pod of their own, so `start_after` does not
+  order them before the project's worker. When the worker starts, it retries its first call to `database::*` (the
+  migrations) for up to a minute before it gives up, instead of exiting on `function_not_found`.
+- **The repository on GitHub**, with the default branch pushed: iii cloud builds what is there.
+
+## 11. Anti-patterns
 
 - A driver, an ORM or a cloud SDK imported into the project's worker.
 - The project's code split into several workers: one per table, per entity or per business context. It is one
@@ -480,8 +545,10 @@ Memory care, in any language:
 - An observer for something that must not be lost.
 - Files in base64 through the engine.
 - Different versions across the engine, the SDKs and `iii-browser-sdk`.
+- A key read through the `secrets` worker's vault by the project's own code, two database connections to one
+  database, or files kept on the worker's disk (section 10).
 
-## 11. Checklist for a new backend
+## 12. Checklist for a new backend
 
 - [ ] List the business contexts. Each becomes a module and a function prefix in the project's one worker, owning its
       tables; none becomes a worker of its own.
@@ -489,11 +556,13 @@ Memory care, in any language:
       a generic worker that other projects can reuse (section 7).
 - [ ] Define each context's functions: reads, commands and the `x::on-changed` event, with closed schemas.
 - [ ] Write the migrations in plain SQL, and the step that applies them.
-- [ ] Set credentials with `secret://` or `env://`.
+- [ ] List the keys in `.env.example`, keep their values in `.env`, and check them when the worker starts.
 - [ ] Set up `rbac-proxy`: authentication, middleware, the observer hook and a minimal allowlist.
 - [ ] In the clients: observe, read, apply by revision and read again on reconnect.
 - [ ] Choose each worker's language (section 8).
 - [ ] Pin the versions, commit the lock and try every function with `iii call`.
+- [ ] Write the `cloud:` block (web, health route) and check every rule of section 10, so the first deploy to iii
+      cloud needs no change.
 
 ## Related skills
 
@@ -501,3 +570,5 @@ Memory care, in any language:
   write shown in the iii app's Database.
 - `iii-storage`: hand the user a file (an export, a report, a build) with a link that opens it in the iii app.
 - `iii-native-ui`: give a worker its own screen in the iii app.
+- `iii-cloud-deploy`: put the backend on iii cloud, from the account to the first deploy, with the person typing
+  every key.

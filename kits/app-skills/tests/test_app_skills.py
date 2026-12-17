@@ -16,9 +16,9 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1]
 SKILLS = KIT / "skills" / "claude-code"   # one Claude Code skill per folder (SHARED-SKILLS §1)
-SKILL_NAMES = ["iii-backend", "iii-storage", "iii-database", "iii-native-ui"]
+SKILL_NAMES = ["iii-backend", "iii-cloud-deploy", "iii-storage", "iii-database", "iii-native-ui"]
 # The skills that work with a running engine, and so find it first. iii-backend is a design guide: it runs nothing.
-ENGINE_SKILLS = ["iii-storage", "iii-database", "iii-native-ui"]
+ENGINE_SKILLS = ["iii-cloud-deploy", "iii-storage", "iii-database", "iii-native-ui"]
 SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 HAVE_TOOLS = all(shutil.which(tool) for tool in ("jq", "curl", "git"))
 
@@ -174,6 +174,50 @@ class SkillFileTests(unittest.TestCase):
         # A design guide: no block for the agent to run, so nothing for the discovery and shell checks to cover.
         self.assertEqual(blocks("iii-backend"), {})
 
+    def test_backend_says_how_to_be_ready_for_iii_cloud(self):
+        # A project built with 0.2.4 stopped on each of these at its first deploy.
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
+                       "`.env.example`", "env_file: [./.env]", "one connection per database", "IIICLOUD_URL",
+                       "`secret://NAME`) is on your machine only"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, section)
+        self.assertNotIn("scripts.pre_run`, or", text)
+        self.assertIn("`iii-cloud-deploy`", text.split("\n## Related skills\n", 1)[1])
+
+    def test_cloud_deploy_description_triggers_on_putting_it_online(self):
+        description = frontmatter((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text())["description"]
+        for word in ("iii cloud", "first deploy", "hosting", "production", "public URL", "VPS", "iii-cloud worker",
+                     "GitHub", "keys", "never sees a secret"):
+            self.assertIn(word, description)
+
+    def test_cloud_deploy_never_calls_the_pages_own_functions(self):
+        # The person deploys, merges, and writes values and settings; the worker denies these to an agent of the
+        # harness, but `iii call` from Claude Code reaches them, so the skill must never run one.
+        page_only = ("iii-cloud::deploy", "iii-cloud::values::save", "iii-cloud::secret::provide",
+                     "iii-cloud::api::write", "iii-cloud::project::create", "iii-cloud::promote",
+                     "iii-cloud::auto::fill", "iii-cloud::auto::deploy")
+        for title, body in blocks("iii-cloud-deploy").items():
+            for function in page_only:
+                with self.subTest(block=title, function=function):
+                    self.assertNotRegex(body, re.escape(function) + r"(?![\w:-])")
+        rules = " ".join((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text().split("\n## Rules\n", 1)[1]
+                         .split("\n## ", 1)[0].split())
+        for needed in ("Never ask for a secret value in the chat", "never read a `.env`", "Never call them",
+                       "Always pass `--engine`", "never in the project's compose file"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, rules)
+
+    def test_cloud_deploy_passes_the_engine_on_every_call(self):
+        # Inside the project's folder `iii call` reaches the project's own engine: compose::add there would put the
+        # iii-cloud worker in the project's compose file.
+        for title, body in blocks("iii-cloud-deploy").items():
+            for line in body.splitlines():
+                if re.search(r"\biii --no-update-check (call|trigger)\b", line):
+                    with self.subTest(block=title, line=line.strip()):
+                        self.assertIn("--engine", line)
+
     def test_storage_description_triggers_on_handing_over_a_file(self):
         description = frontmatter((SKILLS / "iii-storage" / "SKILL.md").read_text())["description"]
         for word in ("send", "share", "upload", "hand over", "iii://storage/", "iii app", "terminal", "chat"):
@@ -306,7 +350,7 @@ class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""
 
     # Home folders, and Portuguese words a copied personal setup would bring along. Addresses and ports are checked
-    # by pattern below (only 127.0.0.1 and iii's default port).
+    # by pattern below (only 127.0.0.1 and iii's default ports).
     FORBIDDEN = ["/home/", "/users/", "c:\\users", "arquivo", "pasta", "destino", "projeto", "geral", "chave",
                  "envio", "enviar", "conferência", "você", "não"]
 
@@ -326,7 +370,8 @@ class AgnosticTests(unittest.TestCase):
             text = path.read_text()
             with self.subTest(file=path.name):
                 self.assertEqual({ip for ip in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)} - {"127.0.0.1"}, set())
-                self.assertEqual(set(re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)", text)) - {"49134"}, set())
+                # iii's own defaults only: the engine's port and the http worker's.
+                self.assertEqual(set(re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)", text)) - {"49134", "3111"}, set())
 
 
 @unittest.skipUnless(HAVE_TOOLS, "needs jq, curl and git")

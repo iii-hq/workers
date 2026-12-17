@@ -2,12 +2,14 @@
 
 Claude Code skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
 profile that hands work to Claude Code, Codex and other harnesses as sub-agents. `iii-backend` teaches a Claude Code
-agent how to build a backend from the registry's workers; the other three teach an agent running on the engine's
-machine how to put what it made where the app shows it.
+agent how to build a backend from the registry's workers, and `iii-cloud-deploy` how to take it to iii cloud with the
+person; the other three teach an agent running on the engine's machine how to put what it made where the app shows
+it.
 
 | Skill | What the agent does with it |
 |---|---|
 | [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code in one worker (a worker of its own only for what other projects can reuse), live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. |
+| [`iii-cloud-deploy`](skills/claude-code/iii-cloud-deploy/SKILL.md) | Takes an iii backend to iii cloud for its first deploy: suggests it when the backend works or the person asks where to host it, installs the `iii-cloud` worker on the person's own engine, walks them through the account (GitHub first), the project, the keys and the deploy button, fixes what iii cloud's plan asks of the code, and follows the deploy to Ready. The person types every key and presses deploy. |
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
 | [`iii-native-ui`](skills/claude-code/iii-native-ui/SKILL.md) | Gives a worker its own native screen in the app: the app (TSX with the iii native UI SDK) and its tests, the `<ns>::native-ui` function that serves it, hot reload, and a check of the descriptor and the bundle exactly as the app reads them. |
@@ -34,6 +36,9 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
   alias).
 - `iii-backend` needs nothing: it guides the design and the code, and the project adds the workers it chooses with
   `compose::add`.
+- `iii-cloud-deploy` needs `iii`, `jq`, `git` and the GitHub CLI signed in (`gh auth login`), the project on GitHub,
+  and an engine of the person's own (the iii app's, which runs the harness): it installs the `iii-cloud` worker there
+  with the person's yes, never in the project's compose file. Docker only for the optional run on this machine.
 - The worker each other skill uses, already running on the engine: `storage`, with at least one bucket, for
   `iii-storage`; `database`, with a connection the user set up, for `iii-database`. `iii-native-ui` needs none: the
   worker is the user's own. The kit installs **no worker** (`workers: {}`): installing it never changes a project's
@@ -73,6 +78,27 @@ in this order:
   official SDK: a minimal client of the protocol, a Rust core over FFI, or a WebView.
 - **Rust:** the registry's infrastructure workers already are; the project's worker in Rust by default in production,
   TypeScript for the browser and prototypes, ported per worker without touching callers.
+- **Ready for iii cloud from the first commit:** one compose file for the machine and iii cloud, with a `cloud:`
+  block (`rbac-proxy` at `/`, the `http` routes under `/api` with the same path in both, a health route), the locks
+  committed, the project's keys from the environment (`.env.example` committed, `.env` not, `env_file` on the
+  container; never the `secrets` vault, which iii cloud has not), one database connection per database with
+  invariants in constraints and triggers, migrations when the worker starts, and nothing kept on the worker's disk.
+
+## `iii-cloud-deploy` in short
+
+- **When:** the project runs on iii and works on the person's machine, or they ask where or how to host it. It is
+  suggested once; another host the person chose is respected.
+- **The person's moments, and only those:** the account at cloud.iii.dev (**Continue with GitHub**, which also lets
+  iii cloud see the repository), the sign-in code at cloud.iii.dev/device, **Create** on the iii cloud page, the
+  keys typed on the page, and **Deploy**.
+- **The worker:** `iii-cloud`, found with the kit's engine discovery or installed with `compose::add` on the
+  person's own engine (the one that runs the harness); every call passes `--engine`, since inside the project's
+  folder `iii call` reaches the project's engine.
+- **The work:** `iii-cloud::check` on the copy the page prepares, the agent's problems fixed there (the worker's own
+  `iii-cloud/plan-codes` has each fix), the person's ones asked once, the values listed by name with where to get
+  each, an optional run like the cloud's, and the deployment followed to Ready and called at its health path.
+- **Never:** a secret in the chat, a file or a command; the page's own functions (`iii-cloud::deploy`,
+  `values::save`, `secret::provide`, `api::write`, `project::create`, `promote`), even when asked.
 
 ## `iii-storage` in short
 
@@ -166,7 +192,7 @@ python3 -m pytest kits/app-skills/tests -v
 
 They check the manifest, the `iii base` profile (frontmatter, the functions it preloads, the skill ids it names) and
 the skill files (frontmatter, Markdown only, nothing specific to one machine or person, `iii-backend` without command
-blocks) and run the other skills' own command blocks, under bash and zsh, against a
+blocks, `iii-cloud-deploy` calling none of the page's own functions) and run the other skills' own command blocks, under bash and zsh, against a
 stand-in `iii` that answers like the engine (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names
 and collisions, refused secrets, the size check and the `iii://` links (checked against the app's link table in
 `tests/storage-links-format.tsv`); the database blocks (connections, schema, reads and repeated column names,

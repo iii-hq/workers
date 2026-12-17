@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+- **`iii-cloud-deploy`**, a new skill: the first deploy of an iii backend to iii cloud, done by the agent with the
+  person acting at five moments only (the account at cloud.iii.dev with **Continue with GitHub**, the worker's
+  sign-in code, **Create** on the iii cloud page, the keys, **Deploy**). It suggests iii cloud once, when the backend
+  works or the person asks where to host it; installs the `iii-cloud` worker on the person's own engine (never in
+  the project's compose file, and always with `--engine`, since `iii call` in the project's folder reaches the
+  project's engine); checks iii cloud's plan on the copy the page prepares and fixes the agent's problems there;
+  lists the keys by name with where to get each, for the person to type on the page; follows the deployment and
+  calls the health path before it says the app works. It never sees a secret and never calls the page's own
+  functions.
+- **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
+  `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
+  route), the locks committed, the project's keys from the environment (`.env.example`, `.env`, `env_file`) instead of
+  the `secrets` vault, which iii cloud does not have, one database connection per database with invariants in
+  constraints and triggers (on iii cloud each connection is a managed Postgres of its own), migrations when the
+  worker starts (iii cloud runs no `scripts.pre_run`) after waiting for the `database` worker (on iii cloud it starts
+  in another pod), a compiled worker's binary path with no `${VAR}`, and nothing kept on the worker's disk. The layout, the
+  compose example, the anti-patterns and the checklist follow. A project built with 0.2.4 stopped on each of these at
+  its first deploy: two database roles became two databases, its keys lived in the vault, and it had no lockfile.
+- **`iii base`**: the skills index lists `iii-cloud-deploy`.
+
 ## 0.2.4
 
 - **`iii base`**: Claude Code's own sign-in is managed by iii (tmux's Claude Code accounts, signed in from the iii
