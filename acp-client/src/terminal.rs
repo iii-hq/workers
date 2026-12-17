@@ -44,8 +44,10 @@ impl Screen {
 
 #[cfg(unix)]
 mod pty {
-    use std::io::{Error, ErrorKind, Read, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, BorrowedFd};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -62,6 +64,8 @@ mod pty {
         master: Box<dyn MasterPty + Send>,
         /// With the part of the sign-in's budget it holds until it is written.
         input: std::sync::mpsc::Sender<(String, OwnedSemaphorePermit)>,
+        /// Tells the thread that writes to leave what the command did not read.
+        gone: Arc<AtomicBool>,
         /// The command leads a session and a group of its own, under this id.
         pid: libc::pid_t,
         /// Its exit code once it was reaped; `None` inside when a signal ended it.
@@ -77,6 +81,21 @@ mod pty {
         }
     }
 
+    /// Waits until `fd` can be read or written, at most about a second. Where
+    /// poll takes no terminal, a short sleep stands in for it.
+    fn until_ready(fd: &impl AsRawFd, events: libc::c_short) {
+        let mut ready = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        // SAFETY: one pollfd, on a descriptor the caller holds.
+        unsafe { libc::poll(&mut ready, 1, 1000) };
+        if ready.revents & events == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     impl Terminal {
         /// The receiver ends when no process holds the terminal any more.
         pub fn open(
@@ -88,13 +107,21 @@ mod pty {
             let pair = native_pty_system()
                 .openpty(size(cols, rows))
                 .map_err(failed)?;
-            let fd = pair.master.as_raw_fd().ok_or(DID_NOT_START)?;
-            // SAFETY: the master is open while `pair` lives; ours is a copy of it.
-            let mut reader = std::fs::File::from(
-                unsafe { BorrowedFd::borrow_raw(fd) }
-                    .try_clone_to_owned()
-                    .map_err(|_| DID_NOT_START)?,
-            );
+            let master = pair.master.as_raw_fd().ok_or(DID_NOT_START)?;
+            // SAFETY: the master is open while `pair` lives.
+            let master = unsafe { BorrowedFd::borrow_raw(master) };
+            // Every copy of the master shares this flag: no thread may hang in a call.
+            // SAFETY: two calls on an open descriptor, with no pointer.
+            let set = unsafe {
+                let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+            };
+            if set < 0 {
+                return Err(DID_NOT_START.into());
+            }
+            let copy = || master.try_clone_to_owned().map_err(|_| DID_NOT_START);
+            let mut reader = std::fs::File::from(copy()?);
+            let fd = copy()?;
             let mut writer = pair.master.take_writer().map_err(failed)?;
             let (printed, output) = mpsc::channel(16);
             std::thread::Builder::new()
@@ -102,26 +129,15 @@ mod pty {
                 .spawn(move || {
                     let mut chunk = [0u8; 8192];
                     // A quiet process that left the group may hold the terminal for
-                    // long: look at the receiver at least once a second. Not
-                    // O_NONBLOCK: the writer shares the flag.
+                    // long: look at the receiver at least once a second.
                     while !printed.is_closed() {
-                        let mut ready = libc::pollfd {
-                            fd: reader.as_raw_fd(),
-                            events: libc::POLLIN,
-                            revents: 0,
-                        };
-                        // SAFETY: one pollfd, on a descriptor this thread owns.
-                        let found = unsafe { libc::poll(&mut ready, 1, 1000) };
-                        let woken = || Error::last_os_error().kind() == ErrorKind::Interrupted;
-                        // Anything else reads, also where poll takes no terminal:
-                        // there the read waits as long as it must.
-                        if found == 0 || (found < 0 && woken()) {
-                            continue;
-                        }
                         match reader.read(&mut chunk) {
                             Ok(0) => break,
                             Ok(n) if printed.blocking_send(chunk[..n].to_vec()).is_err() => break,
                             Ok(_) => {}
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                until_ready(&reader, libc::POLLIN)
+                            }
                             Err(e) if e.kind() == ErrorKind::Interrupted => {}
                             Err(_) => break,
                         }
@@ -129,14 +145,27 @@ mod pty {
                 })
                 .map_err(|_| DID_NOT_START.to_string())?;
             let (input, typed) = std::sync::mpsc::channel::<(String, OwnedSemaphorePermit)>();
+            let gone = Arc::new(AtomicBool::new(false));
+            let over = gone.clone();
             std::thread::Builder::new()
                 .name("acp-sign-in-input".into())
                 .spawn(move || {
-                    // A thread: a write blocks while the program does not read.
+                    // A thread: the program may not read for long.
                     for (data, _permit) in typed {
-                        let wrote = writer.write_all(data.as_bytes());
-                        if wrote.and_then(|()| writer.flush()).is_err() {
-                            break;
+                        let mut left = data.as_bytes();
+                        while !left.is_empty() {
+                            if over.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            match writer.write(left) {
+                                Ok(0) => return,
+                                Ok(n) => left = &left[n..],
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                    until_ready(&fd, libc::POLLOUT)
+                                }
+                                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                                Err(_) => return,
+                            }
                         }
                     }
                 })
@@ -157,6 +186,7 @@ mod pty {
                 child,
                 master: pair.master,
                 input,
+                gone,
                 pid,
                 exit: None,
             };
@@ -218,6 +248,7 @@ mod pty {
     impl Drop for Terminal {
         fn drop(&mut self) {
             self.signal(libc::SIGKILL);
+            self.gone.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -244,11 +275,13 @@ mod tests {
     /// The only test in this binary that opens a terminal: it counts threads by name.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn the_output_thread_ends_when_nobody_listens() {
+    async fn the_threads_end_with_the_terminal() {
         let dir = tempfile::tempdir().unwrap();
         let away = dir.path().join("away");
         // A quiet process of its own session keeps the terminal; it writes its pid when it has one.
-        let script = r#"setsid sh -c 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 10' sh "$0" &
+        // Raw: else the kernel drops what does not fit.
+        let script = r#"stty raw -echo
+            setsid sh -c 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 10' sh "$0" &
             while [ ! -e "$0" ]; do sleep 0.01; done"#;
         let args = ["-c".to_string(), script.into(), away.display().to_string()];
         let spec = crate::process::SpawnSpec {
@@ -269,24 +302,34 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
+        // More than the kernel holds for a process that never reads.
+        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        for _ in 0..4 {
+            let permit = budget.clone().try_acquire_owned().unwrap();
+            terminal.write("x".repeat(64 * 1024), permit);
+        }
         // The kernel keeps 15 bytes of a thread's name.
-        let reading = || {
+        let running = |thread: &str| {
             std::fs::read_dir("/proc/self/task")
                 .unwrap()
                 .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-                .any(|name| name.trim() == "acp-sign-in-out")
+                .any(|name| name.trim() == thread)
         };
-        assert!(reading());
+        let threads = || [running("acp-sign-in-out"), running("acp-sign-in-inp")];
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(threads(), [true, true]);
         drop(output);
+        drop(terminal);
         let at = std::time::Instant::now();
-        while reading() && at.elapsed() < std::time::Duration::from_millis(2500) {
+        while threads() != [false, false] && at.elapsed() < std::time::Duration::from_millis(2500) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let gone = !reading();
+        let left = threads();
         // SAFETY: the quiet process outlives the test's few seconds, so the number is still its own.
         let still = unsafe { libc::kill(pid, 0) } == 0;
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        assert!(gone, "the thread still reads after {:?}", at.elapsed());
+        assert_eq!(left, [false, false], "after {:?}", at.elapsed());
+        assert_eq!(budget.available_permits(), 4);
         assert!(still, "the process that holds the terminal ended first");
     }
 }
