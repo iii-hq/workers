@@ -295,6 +295,15 @@ async fn drive(scenario: Scenario) -> Result<()> {
     // `$TMPDIR` (the unit's private tmpfs, `/run/r7`).
     let home = tempfile::tempdir()?;
     ensure!(!home.path().starts_with(&project));
+    // Rev 3.6d/3.6e: `mixed` runs as on a umask 002 host. The adapter makes its
+    // own folders under it, and its trust walks pass a group-writable HOME.
+    if scenario == Scenario::Mixed {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: umask only sets this process's creation mask; libtest runs
+        // this one case (`--exact`, one thread), and the manager inherits it.
+        unsafe { libc::umask(0o002) };
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o775))?;
+    }
     let token = uuid::Uuid::new_v4().to_string();
     let mut req = request(&workspace, &prep, &token)?;
     #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
