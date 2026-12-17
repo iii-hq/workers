@@ -688,6 +688,23 @@ fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
     assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
 }
 
+/// A group drop that failed at launch is S300 with the preflight's text.
+#[test]
+fn a_failed_group_drop_is_the_preflights_s300() {
+    use crate::cli::sealed_jail::groups::{DROP_REMEDY, REMEDY};
+    use crate::sandbox_daemon::errors::SandboxErrorCode;
+    use crate::sealed::{control, supervisor};
+    let failed = start_error(supervisor::Error::Control(control::Error::Startup(
+        control::StartupFailure::GroupsDrop,
+    )));
+    assert_eq!(failed.code(), SandboxErrorCode::S300);
+    assert!(
+        matches!(&failed, SandboxError::BootFailed(m)
+            if m.starts_with("the jail ") && m.ends_with(&format!("{REMEDY}; {DROP_REMEDY}"))),
+        "{failed}"
+    );
+}
+
 #[tokio::test]
 async fn reserved_boot_to_notices_and_one_start_per_key() {
     if !isolated("reserved_boot_to_notices_and_one_start_per_key") {

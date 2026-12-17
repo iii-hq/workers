@@ -13,6 +13,11 @@ pub const EXACT_V4: &str = "exact-files-v4";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
+/// A asks its parent to map A's group ids, before A's own namespaces; no
+/// descriptor. The parent maps only its own child A.
+pub const GIDMAP: &[u8] = b"iii-jail/gidmap/1";
+/// The parent's reply: the map is written and read back.
+pub const GIDMAP_DONE: &[u8] = b"iii-jail/gidmap-done/1";
 const MAX: usize = 2 * 1024 * 1024;
 
 pub struct Work {
@@ -152,6 +157,17 @@ pub fn install_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Each ctl tag is distinct and fits the receivers' 64-byte buffers.
+    #[test]
+    fn the_ctl_tags_are_distinct_and_short() {
+        let tags = [TAP, DEVICE, INIT_PID, UNMOUNTED, GIDMAP, GIDMAP_DONE];
+        for (i, a) in tags.iter().enumerate() {
+            assert!(a.len() < 64 && a.starts_with(b"iii-jail/"));
+            assert!(tags[i + 1..].iter().all(|b| a != b));
+        }
+        assert_eq!(GIDMAP, b"iii-jail/gidmap/1");
+        assert_eq!(GIDMAP_DONE, b"iii-jail/gidmap-done/1");
+    }
     #[test]
     fn the_view_tail_lists_folders_then_files() {
         assert!(view_args(0, 0).is_empty());

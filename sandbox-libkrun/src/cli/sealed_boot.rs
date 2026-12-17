@@ -126,6 +126,7 @@ fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     {
         Some(StartupFailure::ExactFilesNeedVm) => return StartupFailure::ExactFilesNeedVm,
         Some(StartupFailure::GuestCommandLine) => return StartupFailure::GuestCommandLine,
+        Some(StartupFailure::GroupsDrop) => return StartupFailure::GroupsDrop,
         _ => (),
     }
     match error.kind() {

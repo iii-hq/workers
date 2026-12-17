@@ -123,6 +123,10 @@ pub(crate) enum StartupFailure {
     /// Before the VMM starts: the computed guest command line is too long.
     #[error("{}", GUEST_COMMAND_LINE)]
     GuestCommandLine,
+    /// The jail could not drop the adapter's supplementary groups through
+    /// `newgidmap`. The manager names them (S300).
+    #[error("the jail could not drop the adapter's supplementary groups")]
+    GroupsDrop,
     #[error(
         "sealed network setup failed; check destination reachability and network prerequisites"
     )]
