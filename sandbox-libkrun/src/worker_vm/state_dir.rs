@@ -10,24 +10,30 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use nix::fcntl::{OFlag, open, openat};
-use nix::sys::stat::Mode;
+use nix::sys::stat::{Mode, mkdirat};
 
 use crate::sandbox_daemon::SandboxError;
 
-/// Makes `base` and the missing folders above it 0700. Then, through one
-/// descriptor walk from `/`, proves each folder above `root` held by this
-/// user or root and not writable by others without the sticky bit, and each
-/// folder from `root` down to `base` a directory (not a link) of this user
-/// with no group or other write. An owned one with group write only is set
-/// to 0700; one that others can write is refused, as content they planted
-/// (a `<vm_id>` link, a folder of theirs) would stay.
-pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
+/// Through one descriptor walk from `/`, proves each folder above `root`
+/// held by this user or root and not writable by others without the sticky
+/// bit, and each folder from `root` down to `base` a directory (not a link)
+/// of this user with no group or other write. An owned one with group write
+/// only is set to 0700; one that others can write is refused, as content
+/// they planted (a `<vm_id>` link, a folder of theirs) would stay. A missing
+/// adapter folder is made 0700 inside its proven parent. Returns `base`
+/// opened read-only, to lock and to name the folder by identity.
+pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
+    walk(root, base, true)
+}
+
+fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     let names = Names::of(root, base);
-    private_dirs(base).map_err(|e| io(names.state, base, "cannot be created", e))?;
     let host = root.parent().unwrap_or(Path::new("/"));
     let own = base
         .strip_prefix(host)
         .map_err(|_| refused(names.state, base, "is not under the adapter root".into()))?;
+    // The host's folders: the rule follows links there.
+    private_dirs(host).map_err(|e| io(names.nearest, host, "cannot be created", e))?;
     let host = host
         .canonicalize()
         .map_err(|e| io(names.nearest, host, "cannot be resolved", e))?;
@@ -45,7 +51,9 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
             names.above
         };
         let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
-        above(&next, name, &path, euid)?;
+        if rules {
+            above(&next, name, &path, euid)?;
+        }
         dir = Some(next);
     }
     let mut dir = dir.expect("`/` is a component");
@@ -60,7 +68,10 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
             return Err(refused(name, base, "is not a plain path".into()));
         };
         path.push(part);
-        dir = enter(Some((&dir, part)), name, &path, OWN)?;
+        dir = own_child(&dir, part, name, &path)?;
+        if !rules {
+            continue;
+        }
         let m = dir
             .metadata()
             .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
@@ -90,7 +101,7 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
             tracing::warn!(folder = name, "set a group-writable folder to 0700");
         }
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// Path-free names for the caller's errors: the fixed locations as a
@@ -186,6 +197,37 @@ fn enter(
             format!("is not a directory, is a link, or cannot be opened ({e})"),
         )
     })
+}
+
+/// A new open of the proven folder `dir`, for a lock of its own: an flock
+/// belongs to the open, so a copy of `dir` would share its lock.
+pub(super) fn reopen(dir: &File) -> std::io::Result<File> {
+    openat(
+        dir,
+        ".",
+        OWN | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(Into::into)
+}
+
+/// An adapter folder, made 0700 inside `parent` when missing: never through
+/// a link, as the parent is proven.
+fn own_child(
+    parent: &File,
+    part: &std::ffi::OsStr,
+    name: &str,
+    path: &Path,
+) -> Result<File, SandboxError> {
+    let flags = OWN | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    if let Err(nix::errno::Errno::ENOENT) = openat(parent, part, flags, Mode::empty()) {
+        match mkdirat(parent, part, Mode::S_IRWXU) {
+            Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
+            Err(e) => return Err(io(name, path, "cannot be created", e.into())),
+        }
+    }
+    enter(Some((parent, part)), name, path, OWN)
 }
 
 /// A 0700 temporary folder: an ancestor of a test's state folder, whatever

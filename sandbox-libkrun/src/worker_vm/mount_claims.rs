@@ -428,6 +428,7 @@ impl WorkerVms {
         };
         let marker = Marker::create(
             &self.base,
+            lock.as_ref(),
             Record::new(vm_id(key), None, scopes),
             vec![],
             seals.held.is_empty(),
@@ -525,6 +526,7 @@ impl WorkerVms {
         let control = if writes {
             Some(Witness::state(
                 &self.base.canonicalize().map_err(state_io)?,
+                &lock,
             )?)
         } else {
             None
@@ -652,6 +654,7 @@ impl WorkerVms {
             .map_err(state_io)?;
         let marker = Marker::create(
             &self.base,
+            Some(&lock),
             Record::new(vm.clone(), Some(start), Some(batch.held)).with_roots(roots.to_vec()),
             pins,
             false,

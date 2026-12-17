@@ -156,6 +156,8 @@ fn a_foreign_or_linked_own_folder_is_refused() {
     private_dirs(&home.join(".iii")).unwrap();
     std::os::unix::fs::symlink(home.join("real"), &root).unwrap();
     let refused = message(ensure(&root, &base).unwrap_err());
+    // Review L4: nothing is made through the link before the walk.
+    assert!(!home.join("real/workers").exists());
     assert!(
         refused.starts_with(
             "adapter folder `~/.iii/sandbox` is not a directory, is a link, or cannot be opened"
@@ -171,4 +173,23 @@ fn a_state_folder_refusal_is_s300() {
     let e = SandboxError::StateFolderRefused("x".into());
     assert_eq!(e.code().as_str(), "S300");
     assert_eq!(e.to_string(), "adapter state folder refused: x");
+}
+
+/// Review L4: the proven folder, opened again, takes a lock of its own; a
+/// copy of the descriptor would share the first lock and exclude nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reopened_state_folder_locks_on_its_own() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let dir = ensure(&root, &base).unwrap();
+    dir.lock().unwrap();
+    assert!(dir.try_clone().unwrap().try_lock().is_ok());
+    assert!(matches!(
+        reopen(&dir).unwrap().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let m = dir.metadata().unwrap();
+    let again = std::fs::metadata(&base).unwrap();
+    assert_eq!((m.dev(), m.ino()), (again.dev(), again.ino()));
 }

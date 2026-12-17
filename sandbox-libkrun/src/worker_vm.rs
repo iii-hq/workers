@@ -2770,28 +2770,28 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 }
 
 impl WorkerVmState {
-    /// The flock on the adapter state folder, after `state_dir::ensure`
-    /// proves it private (Rev 3.6d).
+    /// The flock on the adapter state folder that `state_dir::ensure` proved
+    /// private (Rev 3.6d), on the descriptor of that proof.
     fn lock_build_dirs(&self) -> Result<Option<File>, SandboxError> {
-        state_dir::ensure(&self.state_root, &self.base)?;
-        lock_dir(&self.base).map_err(SandboxError::FsIo)
+        lock_dir(state_dir::ensure(&self.state_root, &self.base)?)
     }
 }
 
-/// The flock alone: a release must not fail on a later host change.
-fn lock_dir(base: &Path) -> Result<Option<File>, String> {
+/// The flock on `dir`, a proven adapter state folder. Each call needs its own
+/// open of the folder: an flock belongs to the open, not to the descriptor.
+fn lock_dir(dir: File) -> Result<Option<File>, SandboxError> {
     static WARNED: AtomicBool = AtomicBool::new(false);
-    state_dir::private_dirs(base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let dir = File::open(base).map_err(|e| format!("open {}: {e}", base.display()))?;
     match dir.lock() {
         Ok(()) => Ok(Some(dir)),
         Err(e) if lock_unsupported(&e) => {
             if !WARNED.swap(true, Ordering::SeqCst) {
-                tracing::warn!(dir = %base.display(), error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
+                tracing::warn!(error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
             }
             Ok(None)
         }
-        Err(e) => Err(format!("lock {}: {e}", base.display())),
+        Err(e) => Err(SandboxError::FsIo(format!(
+            "the adapter state folder cannot be locked ({e})"
+        ))),
     }
 }
 
@@ -3364,11 +3364,12 @@ mod tests {
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         // A file where the base dir was: ENOTDIR, which root cannot bypass.
+        // The walk proves the folder before it makes one: a refusal (S300).
         let base = t.join("workers");
         std::fs::rename(&base, t.join("moved")).unwrap();
         std::fs::write(&base, "").unwrap();
 
-        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S216");
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert_eq!(status.exit_code, Some(7), "{status:?}");
     }

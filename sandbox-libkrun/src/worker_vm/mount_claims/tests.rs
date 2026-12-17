@@ -596,6 +596,7 @@ fn adapter_state_limits_are_typed() {
     for i in 0..128 {
         let marker = Marker::create(
             &vms.base,
+            None,
             Record::new(vm_id(&format!("k{i}")), Some(0), Some(vec![])),
             vec![],
             false,

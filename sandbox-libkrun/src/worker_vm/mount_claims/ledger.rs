@@ -222,6 +222,10 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
 #[derive(Debug)]
 pub(in crate::worker_vm) struct Marker {
     base: PathBuf,
+    /// Its own open of the state folder `lock_build_dirs` proved, for the
+    /// release lock (review L4, L7): no path walk, so no host rule and no
+    /// link. `None` where the folder cannot be locked.
+    dir: Option<File>,
     path: PathBuf,
     file: File,
     data: Vec<u8>,
@@ -235,11 +239,16 @@ impl Marker {
     // may leave a partial record; no other generation is allowed to discard that evidence.
     pub(super) fn create(
         base: &Path,
+        lock: Option<&File>,
         mut record: Record,
         pins: Vec<std::os::fd::OwnedFd>,
         allow_unknown: bool,
     ) -> Result<Self, SandboxError> {
         let path = record.path(base);
+        let dir = lock
+            .map(crate::worker_vm::state_dir::reopen)
+            .transpose()
+            .map_err(state_io)?;
         let sealed = record.start.is_some();
         if sealed {
             match std::fs::DirBuilder::new()
@@ -281,6 +290,7 @@ impl Marker {
         }
         Ok(Self {
             base: base.into(),
+            dir,
             path,
             file,
             data,
@@ -302,7 +312,10 @@ impl Marker {
         self.unlink.store(false, Ordering::Release);
     }
     pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
-        let lock = lock_dir(&self.base).map_err(SandboxError::FsIo)?;
+        let lock = match &self.dir {
+            Some(dir) => lock_dir(crate::worker_vm::state_dir::reopen(dir).map_err(state_io)?)?,
+            None => None,
+        };
         if self.path.parent() != Some(self.base.as_path()) && lock.is_none() {
             return Err(refused("cannot lock sealed generation for release"));
         }
