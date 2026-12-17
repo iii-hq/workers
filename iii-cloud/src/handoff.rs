@@ -1243,14 +1243,11 @@ fn problem_in(check: &Check, id: &str) -> bool {
                 .is_some_and(|r| r.status == RunStatus::Failed))
 }
 
-/// What a fix the person authorized in words is of: the failed deployment they are on, else the
-/// environment's newest check, only the item they are on (every item when none). `(kind, check,
-/// deployment, scope)`.
-fn fix_target(
-    ctx: &Ctx,
-    env: &str,
-    c: Option<&ChatContext>,
-) -> Res<(HandoffKind, Option<String>, Option<String>, Vec<String>)> {
+/// Handoff kind, check ID, deployment ID and selected problem IDs.
+type FixTarget = (HandoffKind, Option<String>, Option<String>, Vec<String>);
+
+/// Prefer the failed deployment in view, then the selected or latest check.
+fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
     ctx.store.read(|s| {
         let failed = c
             .and_then(|c| c.deployment_id.as_deref())
