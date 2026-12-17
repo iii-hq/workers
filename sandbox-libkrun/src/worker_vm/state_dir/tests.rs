@@ -356,7 +356,8 @@ fn group_writable_entries_are_made_private() {
 }
 
 /// Rev 3.6h: a destroy's walk (`reach`) refuses a linked claims folder too,
-/// before `launch_key` reads below it, and changes no mode.
+/// before `launch_key` reads below it, and changes no mode. Review L6: it
+/// refuses a claims folder or counter file that others could write.
 #[cfg(target_os = "linux")]
 #[test]
 fn reach_refuses_a_linked_claims_folder() {
@@ -377,6 +378,26 @@ fn reach_refuses_a_linked_claims_folder() {
     chmod(&base.join(claims), 0o770);
     reach(&root, &base).unwrap();
     assert_eq!(mode(&base.join(claims)), 0o770);
+    chmod(&base.join(claims), 0o707);
+    let refused = message(reach(&root, &base).unwrap_err());
+    assert!(
+        refused.contains(&format!("`{claims}` could be written by other users")),
+        "{refused}"
+    );
+    assert_eq!(mode(&base.join(claims)), 0o707);
+    chmod(&base.join(claims), 0o700);
+    let counter = crate::worker_vm::mount_claims::SEALED_INSTANCES;
+    std::fs::create_dir(base.join(counter)).unwrap();
+    std::fs::write(base.join(counter).join("state.json"), "{}").unwrap();
+    chmod(&base.join(counter).join("state.json"), 0o666);
+    let refused = message(reach(&root, &base).unwrap_err());
+    assert!(
+        refused.contains("could be written by other users"),
+        "{refused}"
+    );
+    // A start makes both private.
+    ensure(&root, &base).unwrap();
+    reach(&root, &base).unwrap();
 }
 
 #[cfg(target_os = "linux")]

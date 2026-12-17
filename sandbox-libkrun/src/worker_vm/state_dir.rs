@@ -54,8 +54,9 @@ fn state_entries(dir: &File, base: &Path, fix: bool) -> Result<(), SandboxError>
 /// (review L7): a destroy, like a marker release, never fails on a later
 /// change to the host's folders. The adapter's own folders still must be
 /// real folders of this user that others cannot write, and the state
-/// folder's own entries what `STATE_ENTRIES` says (Rev 3.6h; a destroy's
-/// `launch_key` reads the claims folder).
+/// folder's own entries what `STATE_ENTRIES` says, none that others could
+/// write (Rev 3.6h, review L6; a destroy's `launch_key` reads the claims
+/// folder).
 pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
     let dir = walk(root, base, false)?;
     state_entries(&dir, base, false)?;
@@ -487,6 +488,11 @@ fn check_entry(
         Entry::Disk => mode != 0o600,
         Entry::Guest => false,
     };
+    // Review L6: with no fix (`reach`), an entry others could write is not
+    // used; a start makes it private.
+    if !fix && lax && mode & 0o002 != 0 {
+        return Err(bad("could be written by other users".into()));
+    }
     if !fix || !lax {
         return Ok(true);
     }
