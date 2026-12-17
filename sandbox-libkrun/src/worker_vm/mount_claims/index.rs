@@ -184,6 +184,7 @@ impl FolderRoot {
         (1..=LEVELS).contains(&self.chain.len())
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn chain(&self) -> &[Id] {
         &self.chain
     }

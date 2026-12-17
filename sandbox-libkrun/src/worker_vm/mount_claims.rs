@@ -153,6 +153,7 @@ impl Exclusions {
     /// Rev 3.6 when only folder runs are live: a proved containment is the
     /// one refusal. No proof runs; a path whose chain cannot be read is no
     /// overlap.
+    #[cfg(target_os = "linux")]
     fn check_roots_only(&self, path: &Path, may_create: bool) -> Result<(), SandboxError> {
         let mut existing = path;
         while may_create && std::fs::symlink_metadata(existing).is_err() {
@@ -165,18 +166,15 @@ impl Exclusions {
         let Ok(existing) = existing.canonicalize() else {
             return Ok(());
         };
-        #[cfg(target_os = "linux")]
         if let Some(lineage) = FolderRoot::at(&existing) {
             return self.check_roots(lineage.chain(), &existing, rest);
         }
         // A file: in a folder when its directory is.
-        #[cfg(target_os = "linux")]
         if let (Some(dir), Some(name)) = (existing.parent(), existing.file_name())
             && let Some(lineage) = FolderRoot::at(dir)
         {
             return self.check_roots(lineage.chain(), dir, &Path::new(name).join(rest));
         }
-        let _ = rest;
         Ok(())
     }
     fn hold(&mut self, w: Witness) {
@@ -205,10 +203,13 @@ impl Exclusions {
         may_create: bool,
     ) -> Result<(), SandboxError> {
         if self.held.is_empty() {
-            if self.roots.is_empty() {
-                return Ok(());
+            // Live folder runs only: their roots by lineage, no proof. A
+            // root chain is read on Linux only.
+            #[cfg(target_os = "linux")]
+            if !self.roots.is_empty() {
+                return self.check_roots_only(path, may_create);
             }
-            return self.check_roots_only(path, may_create);
+            return Ok(());
         }
         let mut existing = path;
         if may_create {
