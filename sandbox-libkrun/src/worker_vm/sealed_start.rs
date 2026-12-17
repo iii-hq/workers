@@ -613,8 +613,8 @@ impl WorkerVms {
         let roots = vec![];
         // A refused write reservation is about the run's grants, not a
         // build directory: S501 with the same reason.
-        let reservation = self
-            .reserve_sealed_generation(
+        let reservation = blocking(|| {
+            self.reserve_sealed_generation(
                 &req.auth,
                 &req.state_key,
                 evidence,
@@ -622,10 +622,11 @@ impl WorkerVms {
                 &roots,
                 Some(process.clone()),
             )
-            .map_err(|e| match e {
-                SandboxError::BuildDirRefused(reason) => SandboxError::SourceRejected(reason),
-                e => e,
-            })?;
+        })
+        .map_err(|e| match e {
+            SandboxError::BuildDirRefused(reason) => SandboxError::SourceRejected(reason),
+            e => e,
+        })?;
         let finished = unallocated.take().expect("single preparation owner");
         reservation.marker().retain();
         let run = SealRun {
@@ -661,12 +662,14 @@ impl WorkerVms {
                 .as_ref()
                 .map(|build| {
                     attempting!(BuildAdmission);
-                    self.admit_build_for(
-                        &req.auth,
-                        &req.state_key,
-                        build,
-                        Some(reservation.marker()),
-                    )
+                    blocking(|| {
+                        self.admit_build_for(
+                            &req.auth,
+                            &req.state_key,
+                            build,
+                            Some(reservation.marker()),
+                        )
+                    })
                 })
                 .transpose()?;
             attempting!(Staging);
@@ -881,7 +884,7 @@ impl WorkerVms {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
         let roots =
             ProjectMountRoot::for_source(&self.roots, source, has_mounts).map_err(denied)?;
-        std::fs::create_dir_all(&self.base).map_err(boot_error)?;
+        super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;

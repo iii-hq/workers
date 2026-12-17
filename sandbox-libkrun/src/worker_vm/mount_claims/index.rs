@@ -310,6 +310,10 @@ fn identity(_: BorrowedFd<'_>) -> Result<Id, SandboxError> {
 }
 
 fn index_child(parent: &File, name: &std::ffi::OsStr) -> Result<File, SandboxError> {
+    open_child(parent, name).map_err(|_| unknown())
+}
+
+fn open_child(parent: &File, name: &std::ffi::OsStr) -> nix::Result<File> {
     use nix::fcntl::{OFlag, openat};
     #[cfg(target_os = "linux")]
     let walk = OFlag::O_PATH;
@@ -322,24 +326,34 @@ fn index_child(parent: &File, name: &std::ffi::OsStr) -> Result<File, SandboxErr
         nix::sys::stat::Mode::empty(),
     )
     .map(File::from)
-    .map_err(|_| unknown())
 }
 
 fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
-    let m = file.metadata().map_err(state_io)?;
-    // Kernel-managed sticky temp directories protect entries owned by this uid/root. A
-    // writable grant itself is never a shared sticky directory. No links or special files.
+    trusted_metadata(&file.metadata().map_err(state_io)?, ancestor)
+}
+
+fn trusted_metadata(m: &std::fs::Metadata, ancestor: bool) -> Result<(), SandboxError> {
     let uid = unsafe { libc::geteuid() };
-    if (m.uid() != uid && m.uid() != 0)
-        || (m.mode() & 0o022 != 0 && !(ancestor && m.is_dir() && m.mode() & 0o1000 != 0))
+    if fault(m.uid(), m.mode(), uid, ancestor && m.is_dir())
         || (!m.is_dir() && !(m.is_file() && m.nlink() == 1))
     {
         return Err(refused(
             "a writable scope or a folder above it is owned by another user, \
-             is writable by group or others, or is a link or special file",
+             is writable by others, or is a link or special file",
         ));
     }
     Ok(())
+}
+
+/// Rev 3.6e: group write is allowed. The boundary is what the worker can
+/// reach, and a run pins by identity: a replaced file gives ESTALE, and a
+/// folder op walks with openat2 and checks (dev, ino). A group member who can
+/// write the content does not widen that reach. Another owner than this user
+/// or root, or write by others, is refused. A sticky folder above the scope
+/// keeps others' entries out of it; a scope itself is never a shared sticky
+/// folder.
+fn fault(owner: u32, mode: u32, uid: u32, folder_above: bool) -> bool {
+    (owner != uid && owner != 0) || (mode & 0o002 != 0 && !(folder_above && mode & 0o1000 != 0))
 }
 
 impl Witness {
@@ -363,6 +377,12 @@ impl Witness {
     }
 
     pub(super) fn locate(path: &Path) -> Result<(Self, File), SandboxError> {
+        Self::walk(path, true)
+    }
+
+    /// `trust`: each folder above the leaf by `trusted`. The adapter state
+    /// folder has its own rule (`state_dir::ensure`).
+    fn walk(path: &Path, trust: bool) -> Result<(Self, File), SandboxError> {
         if !path.is_absolute() || path.as_os_str().len() >= libc::PATH_MAX as usize {
             return Err(unknown());
         }
@@ -376,7 +396,9 @@ impl Witness {
             if chain.len() >= LEVELS {
                 return Err(unknown());
             }
-            trusted(&file, true)?;
+            if trust {
+                trusted(&file, true)?;
+            }
             file = index_child(&file, name)?;
             label.push(name);
             chain.push(identity(file.as_fd())?);
@@ -398,6 +420,16 @@ impl Witness {
     pub(super) fn directory(path: &Path) -> Result<Self, SandboxError> {
         let (w, fd) = Self::locate(path)?;
         trusted(&fd, false)?;
+        if !fd.metadata().map_err(state_io)?.is_dir() {
+            return Err(unknown());
+        }
+        Ok(w)
+    }
+
+    /// Rev 3.6d: the adapter state folder, which `lock_build_dirs` proved
+    /// private (`state_dir`) before this walk.
+    pub(super) fn state(path: &Path) -> Result<Self, SandboxError> {
+        let (w, fd) = Self::walk(path, false)?;
         if !fd.metadata().map_err(state_io)?.is_dir() {
             return Err(unknown());
         }
@@ -596,7 +628,12 @@ fn audit(fd: &File, root: Id, depth: usize) -> Result<(), SandboxError> {
             stack.pop();
             continue;
         };
-        let child = index_child(dir, OsStr::from_bytes(&name))?;
+        // Removed since the listing: nothing of it is left to check.
+        let child = match open_child(dir, OsStr::from_bytes(&name)) {
+            Ok(child) => child,
+            Err(nix::errno::Errno::ENOENT) => continue,
+            Err(_) => return Err(unknown()),
+        };
         if depth + stack.len() > LEVELS {
             return Err(unknown());
         }
@@ -613,12 +650,17 @@ fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
     use nix::fcntl::{OFlag, openat};
     use std::ffi::CStr;
     use std::os::fd::IntoRawFd;
-    trusted(fd, false)?;
+    let m = fd.metadata().map_err(state_io)?;
+    // A file unlinked since it was opened is gone from the tree.
+    if m.is_file() && m.nlink() == 0 {
+        return Ok(None);
+    }
+    trusted_metadata(&m, false)?;
     let here = identity(fd.as_fd())?;
     if here.dev != root.dev || here.mount != root.mount {
         return Err(unknown());
     }
-    if !fd.metadata().map_err(state_io)?.is_dir() {
+    if !m.is_dir() {
         return Ok(None);
     }
     // Independent stream for metadata enumeration, relative to the verified directory FD;
@@ -659,6 +701,39 @@ fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
         let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
             names.push(name.to_vec());
+        }
+    }
+}
+
+/// Rev 3.6e, by owner and mode alone (synthetic stat values: a test cannot
+/// chown).
+#[cfg(test)]
+mod trust_tests {
+    use super::fault;
+
+    #[test]
+    fn group_write_is_allowed_another_owner_and_other_write_are_not() {
+        let me = 1000;
+        for (owner, mode, above) in [
+            (me, 0o100664, false),
+            (me, 0o40775, false),
+            (me, 0o40775, true),
+            (0, 0o40775, true),
+            (0, 0o41777, true),
+            (me, 0o100600, false),
+        ] {
+            assert!(!fault(owner, mode, me, above), "{owner} {mode:o} {above}");
+        }
+        for (owner, mode, above) in [
+            (1001, 0o100600, false),
+            (1001, 0o40755, true),
+            (me, 0o100666, false),
+            (me, 0o40777, true),
+            (0, 0o40777, true),
+            // A scope itself is never a shared sticky folder.
+            (me, 0o41777, false),
+        ] {
+            assert!(fault(owner, mode, me, above), "{owner} {mode:o} {above}");
         }
     }
 }
@@ -934,5 +1009,44 @@ mod host_tests {
                 "{magic:#x}"
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod audit_tests {
+    use super::*;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// An entry removed between the listing and its open is skipped, not
+    /// refused: the audit of a folder whose files come and go passes.
+    #[test]
+    fn an_entry_removed_during_the_audit_is_skipped() {
+        let area = super::super::fixture::area();
+        let dir = area.path().canonicalize().unwrap().join("busy");
+        super::super::fixture::directory(&dir);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Relaxed) {
+                    let path = dir.join(format!("f{}", i % 64));
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&path);
+                    let _ = std::fs::remove_file(&path);
+                    i += 1;
+                }
+            });
+            let result = (0..2000).try_for_each(|_| {
+                let (w, fd) = Witness::locate(&dir)?;
+                audit(&fd, *w.chain.last().ok_or_else(unknown)?, w.chain.len())
+            });
+            stop.store(true, Relaxed);
+            result.unwrap();
+        });
     }
 }

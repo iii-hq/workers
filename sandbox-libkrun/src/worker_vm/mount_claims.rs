@@ -239,6 +239,31 @@ impl Exclusions {
     }
 }
 
+/// The key's slot while a reservation runs: on an error it is put back as
+/// it was (an ended run keeps its final page). `prev: None` once reserved.
+struct Placeholder<'a> {
+    owner: &'a WorkerVms,
+    vm: String,
+    start: u64,
+    prev: Option<Option<Slot>>,
+}
+impl Drop for Placeholder<'_> {
+    fn drop(&mut self) {
+        let Some(prev) = self.prev.take() else {
+            return;
+        };
+        let mut slots = self.owner.slots();
+        if matches!(slots.get(&self.vm), Some(Slot::Preparing(_, s, _)) if *s == self.start) {
+            match prev {
+                Some(prev) => slots.insert(self.vm.clone(), prev),
+                None => slots.remove(&self.vm),
+            };
+        }
+        drop(slots);
+        self.owner.unreserved.notify_waiters();
+    }
+}
+
 struct Pending<'a> {
     owner: &'a WorkerVms,
     key: String,
@@ -360,7 +385,7 @@ impl WorkerVms {
     ) -> Result<(PathBuf, Arc<Marker>), SandboxError> {
         self.authorize(auth, Some(key))?;
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        let lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        let lock = self.lock_build_dirs()?;
         let seals = self.build_exclusions(lock.as_ref(), key)?;
         if !seals.held.is_empty() && !ledger::has_room(&ledger::writers(&self.base)?) {
             return Err(ledger::full(
@@ -455,19 +480,37 @@ impl WorkerVms {
             return Err(refused("missing or excessive sealed mount evidence"));
         }
         let vm = vm_id(state_key);
-        let mut slots = self.slots();
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(refused("manager is shutting down"));
-        }
-        refuse_busy(&vm, slots.get(&vm))?;
+        // The key is reserved first, with `slots` held only for that: the
+        // audits below walk whole trees.
+        let (start, floor, mut placeholder) = {
+            let mut slots = self.slots();
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(refused("manager is shutting down"));
+            }
+            refuse_busy(&vm, slots.get(&vm))?;
+            let start = self.starts.fetch_add(1, Ordering::SeqCst);
+            let floor = self.next_instance(&vm)?;
+            let prev = slots.insert(vm.clone(), Slot::Preparing(floor, start, false));
+            (
+                start,
+                floor,
+                Placeholder {
+                    owner: self,
+                    vm: vm.clone(),
+                    start,
+                    prev: Some(prev),
+                },
+            )
+        };
+        // Lock order: `slots` before the flock, as in spawn and destroy, so
+        // `slots` is taken again only after the flock is released.
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lock = lock_build_dirs(&self.base)
-            .map_err(SandboxError::FsIo)?
+        let lock = self
+            .lock_build_dirs()?
             .ok_or_else(|| refused("sealed writes require cross-process directory locks"))?;
         if self.builds().contains(&vm) {
-            return Err(SandboxError::BuildInProgress(vm));
+            return Err(SandboxError::BuildInProgress(vm.clone()));
         }
-        let start = self.starts.fetch_add(1, Ordering::SeqCst);
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
             return Err(ledger::full("sealed generations with a write claim"));
@@ -475,7 +518,7 @@ impl WorkerVms {
         let mut batch = Exclusions::new();
         let mut pins = Vec::new();
         let control = if writes {
-            Some(Witness::directory(
+            Some(Witness::state(
                 &self.base.canonicalize().map_err(state_io)?,
             )?)
         } else {
@@ -585,11 +628,11 @@ impl WorkerVms {
         // One durable high-water mark outside prunable VM state: even a destroy plus
         // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.
         let counter = self.base.join(".sealed-instances-v1");
-        std::fs::create_dir_all(&counter).map_err(state_io)?;
+        super::state_dir::private_dirs(&counter).map_err(state_io)?;
         let next = stored_instance(&counter)?
             .checked_add(1)
             .ok_or_else(|| refused("sealed instance exhausted"))?
-            .max(self.next_instance(&vm)?);
+            .max(floor);
         let instance =
             std::num::NonZeroU64::new(next).ok_or_else(|| refused("invalid sealed instance"))?;
         store_instance(&counter, next)
@@ -599,7 +642,7 @@ impl WorkerVms {
         // A scoped stop must authorize the Preparing slot before spawn writes its
         // control files. No write generation exists yet on these fallible operations.
         let dir = self.base.join(&vm);
-        std::fs::create_dir_all(&dir)
+        super::state_dir::private_dirs(&dir)
             .and_then(|()| store_state_key(&dir, state_key))
             .map_err(state_io)?;
         let marker = Marker::create(
@@ -608,13 +651,22 @@ impl WorkerVms {
             pins,
             false,
         )?;
+        drop(lock);
+        let mut slots = self.slots();
         if let Some(process) = process {
             self.preparations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(vm.clone(), (instance.get(), process));
         }
-        slots.insert(vm.clone(), Slot::Preparing(instance.get(), start, false));
+        // The busy key kept every other start, stop's cancel aside.
+        let cancelled = matches!(slots.get(&vm), Some(Slot::Preparing(_, s, true)) if *s == start);
+        slots.insert(
+            vm.clone(),
+            Slot::Preparing(instance.get(), start, cancelled),
+        );
+        drop(slots);
+        placeholder.prev = None;
         Ok(SealedWriteReservation {
             pending: Pending {
                 owner: self,

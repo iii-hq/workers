@@ -880,6 +880,46 @@ fn run<'a>(
     )
 }
 
+/// Rev 3.6e: the umask 002 layout (files 0664, folders 0775), set on
+/// purpose, is admitted: a writable host file and a writable folder
+/// reserve. A folder above the file that others can write without the
+/// sticky bit, or a file others can write, is refused; with the sticky bit
+/// the folder passes.
+#[test]
+fn group_writable_grants_are_admitted() {
+    use crate::worker_vm::mount_claims::fixture;
+    use std::os::unix::fs::PermissionsExt;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let shared = p.roots.join("shared");
+    fixture::directory(&shared);
+    let file = shared.join("h");
+    owner_only(&file);
+    let chmod = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for dir in [&p.roots, &notes, &shared] {
+        chmod(dir, 0o775);
+    }
+    chmod(&file, 0o664);
+    drop(run(&p, "a", &[(&file, false)], &[&notes]).unwrap());
+    let refused = |e: SandboxError| {
+        assert!(
+            matches!(&e, SandboxError::BuildDirRefused(m) if m == "a writable scope or a \
+                folder above it is owned by another user, is writable by others, or is a link \
+                or special file"),
+            "{e}"
+        );
+    };
+    chmod(&shared, 0o777);
+    refused(run(&p, "a", &[(&file, false)], &[]).err().unwrap());
+    chmod(&shared, 0o1777);
+    drop(run(&p, "a", &[(&file, false)], &[]).unwrap());
+    chmod(&shared, 0o775);
+    chmod(&file, 0o666);
+    refused(run(&p, "a", &[(&file, false)], &[]).err().unwrap());
+}
+
 /// The one Rev 3.6 refusal: it names no path of either run.
 fn live_overlap<T>(result: Result<T, SandboxError>, host: &Path) {
     let Err(error) = result else {
