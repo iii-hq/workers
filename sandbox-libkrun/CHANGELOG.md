@@ -290,6 +290,16 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   "already has a write generation" after a restart. The boot owner now
   writes it when no stage helper started, the launcher was reaped and the
   run's cgroup was retired; once a helper started, the key stays held.
+- **Shells, CPython and musl threads run in the managed jail.** Its syscall
+  filter refused `getpgrp` on x86_64 (bash exited 1: "initialize_job_control:
+  getpgrp failed"), the `FIOCLEX` and `FIONCLEX` ioctls (CPython exited 2: it
+  could not open its script), and the `CLONE_DETACHED` flag that musl's
+  `pthread_create` passes to `clone` (a static musl worker could not start a
+  thread). The filter now allows these three, and nothing more: each is the
+  same as a call it already allowed (`getpgid(0)`, `fcntl(F_SETFD)`, and a
+  thread `clone`, which ignores the flag). Tests sweep the clone flags, the
+  ioctl requests and the syscall numbers against fixed sets, and run bash,
+  Python and a musl thread under the real filter.
 - **A writable mount must not hold `.iii` or the adapter's state.** Only a
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a
