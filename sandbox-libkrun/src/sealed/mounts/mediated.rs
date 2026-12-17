@@ -1,6 +1,8 @@
 //! Linux trusted-host profile. The provisioner (not the requester) creates a fresh
 //! 0700 project directly under the system sticky tmpfs /dev/shm and retains its FD.
-//! Only direct, host-created 0600 leaves are eligible. The service UID, root, mount
+//! Only direct, host-created leaves are eligible: regular files of the service UID
+//! with owner rw and one link, without exec, set-ID, sticky or o+w bits (group rw is
+//! allowed, Rev 3.6e: the 0700 placement keeps the group out). The service UID, root, mount
 //! namespace administrator and state allocator are trusted: they do not delegate
 //! these FDs, introduce bind views, create links outside the placement, put state
 //! on this tmpfs, or migrate state there during the generation. All provisioner
@@ -67,14 +69,15 @@ fn tmpfs(fd: &File) -> bool {
 
 /// Rev 3.6e: a pin in the placement may have group rw (a umask 002 user's
 /// file); the 0700 placement keeps the group out. It is a regular file of
-/// this euid with owner rw and one link, without set-ID, sticky or o+w bits.
+/// this euid with owner rw and one link, without exec, set-ID, sticky or o+w
+/// bits.
 fn placement_pin(m: &std::fs::Metadata, uid: u32) -> bool {
     let mode = m.mode() & 0o7777;
     m.file_type().is_file()
         && m.uid() == uid
         && m.nlink() == 1
         && mode & 0o600 == 0o600
-        && mode & 0o7002 == 0
+        && mode & 0o7113 == 0
 }
 
 fn view(fd: &File) -> Result<u64> {
@@ -376,8 +379,8 @@ pub(crate) mod tests {
     }
 
     /// Rev 3.6e: a pin may have group rw, as a umask 002 user makes it (the
-    /// R7 `mixed` lane's 0660 B). o+w, set-ID or sticky bits and a second
-    /// link are refused.
+    /// R7 `mixed` lane's 0660 B). o+w, exec, set-ID or sticky bits and a
+    /// second link are refused.
     #[test]
     fn a_placement_pin_may_have_group_rw_but_not_o_w() {
         for (mode, admitted) in [
@@ -390,6 +393,9 @@ pub(crate) mod tests {
             (0o4660, false),
             (0o2660, false),
             (0o1660, false),
+            (0o760, false),
+            (0o670, false),
+            (0o661, false),
         ] {
             let (project, state, mounts) = placement(mode);
             let got = block(admit_held(&project, &state, &mounts));
@@ -405,7 +411,24 @@ pub(crate) mod tests {
         }
         let (project, state, mounts) = placement(0o660);
         std::fs::hard_link(project.path().join("b"), project.path().join("b2")).unwrap();
-        assert!(block(admit_held(&project, &state, &mounts)).is_err());
+        let got = block(admit_held(&project, &state, &mounts));
+        assert!(
+            matches!(got.as_ref().err(), Some(MountError::Reserved)),
+            "{:?}",
+            got.err()
+        );
+        // The pin step refuses a second link first; the rule holds on its own.
+        let uid = unsafe { libc::geteuid() };
+        let b = std::fs::metadata(project.path().join("b")).unwrap();
+        assert!(!placement_pin(&b, uid), "two links");
+        std::fs::remove_file(project.path().join("b2")).unwrap();
+        let b = std::fs::metadata(project.path().join("b")).unwrap();
+        assert!(placement_pin(&b, uid));
+        assert!(!placement_pin(&b, uid.wrapping_add(1)), "another owner");
+        assert!(
+            !placement_pin(&project.path().metadata().unwrap(), uid),
+            "a folder"
+        );
     }
 
     async fn admit_held(
