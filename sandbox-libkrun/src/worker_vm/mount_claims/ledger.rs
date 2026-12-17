@@ -154,10 +154,11 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
 /// `read_record`, with an error that names the entry (review L3).
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     read_record(base, path).map_err(|e| match e {
-        SandboxError::FsIo(m) => {
-            let name = path.strip_prefix(base).unwrap_or(path).display();
-            SandboxError::FsIo(format!("{m}: `{name}` in the adapter state folder"))
-        }
+        SandboxError::FsIo(m) => SandboxError::FsIo(match path.strip_prefix(base) {
+            Ok(name) => format!("{m}: `{}` in the adapter state folder", name.display()),
+            // Review L7: never a host path.
+            Err(_) => format!("{m}: an entry of the adapter state folder"),
+        }),
         e => e,
     })
 }
