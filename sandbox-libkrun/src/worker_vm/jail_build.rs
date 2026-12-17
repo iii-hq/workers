@@ -11,7 +11,8 @@
 //! KVM + init ─────────────────────────> VM
 //! else: jail usable, delegated cgroup,
 //!       not root ─────────────────────> jail (leaf iii-build-<uuid>)
-//! else ───────────────────────────────> VM (fails as before)
+//! else, KVM ─────────────────────────> VM
+//! else ───────────────────────────────> none: S305 at the build's start
 //! ```
 
 use std::path::PathBuf;
@@ -22,6 +23,26 @@ pub(super) enum BuildBoundary {
     Vm,
     /// The `iii-jail` launcher to run.
     Jail(PathBuf),
+    /// No KVM and no jail build: why the jail is out.
+    Unavailable(String),
+}
+
+/// Why a host with a jail still has no jail build.
+#[cfg(target_os = "linux")]
+pub(super) const NEEDS_CGROUP: &str =
+    "worker::build needs a delegated cgroup v2 parent the adapter can write (cgroup.kill)";
+
+/// S305 at the start of a build with no boundary.
+pub(super) fn no_boundary(reason: &str) -> crate::sandbox_daemon::SandboxError {
+    crate::sandbox_daemon::SandboxError::BoundaryUnavailable(format!(
+        "this host has no KVM and no jail build: {reason}"
+    ))
+}
+
+/// S305 for a jail build whose leaf the host refused after the probe.
+#[cfg(target_os = "linux")]
+pub(super) fn no_leaf(e: std::io::Error) -> crate::sandbox_daemon::SandboxError {
+    crate::sandbox_daemon::SandboxError::BoundaryUnavailable(format!("{NEEDS_CGROUP}: {e}"))
 }
 
 /// The choice, given what the host has.
@@ -35,10 +56,11 @@ pub(super) fn choose(
     }
     match jail() {
         Ok(launcher) => BuildBoundary::Jail(launcher),
-        Err(reason) => {
+        Err(reason) if vm => {
             tracing::debug!(%reason, "no jail build on this host");
             BuildBoundary::Vm
         }
+        Err(reason) => BuildBoundary::Unavailable(reason),
     }
 }
 
@@ -72,17 +94,17 @@ fn jail_ready() -> Result<PathBuf, String> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("the adapter runs as root".into());
     }
-    let parent =
-        crate::sealed::cgroup::delegated().map_err(|e| format!("no delegated cgroup: {e}"))?;
-    if !parent.join("cgroup.kill").exists() {
-        return Err("the kernel has no cgroup.kill".into());
-    }
-    nix::unistd::access(
-        &parent,
-        nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
-    )
-    .map_err(|e| format!("cannot make a cgroup in {}: {e}", parent.display()))?;
+    cgroup_ready(crate::sealed::cgroup::delegated())?;
     crate::sandbox_daemon::jail::usable()
+}
+
+/// The parent where a build leaf can be made now: proved by an empty probe
+/// leaf, as a parent can look delegated and still refuse a mkdir.
+#[cfg(target_os = "linux")]
+fn cgroup_ready(parent: std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+    parent
+        .and_then(|p| leaf::probe(&p).map(|()| p))
+        .map_err(|e| format!("{NEEDS_CGROUP}: {e}"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -106,6 +128,21 @@ mod leaf {
     use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    /// Make and remove an empty leaf under `parent`; it must have `cgroup.kill`.
+    pub(super) fn probe(parent: &Path) -> io::Result<()> {
+        let path = parent.join(format!("iii-build-probe-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir(&path)?;
+        let kill = path.join("cgroup.kill").exists();
+        fs::remove_dir(&path)?;
+        if !kill {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the kernel has no cgroup.kill",
+            ));
+        }
+        Ok(())
+    }
 
     /// The processes a build may have at once.
     const PIDS_MAX: u32 = 4096;
@@ -290,8 +327,45 @@ mod tests {
                 BuildBoundary::Jail(launcher.clone()),
                 "kvm {vm} init {init}"
             );
-            // No jail either: the VM path, which fails as it did.
-            assert_eq!(choose(vm, init, || Err("no".into())), BuildBoundary::Vm);
+            // No jail either: the VM where KVM is, else no boundary.
+            let none = choose(vm, init, || Err("no".into()));
+            let want = if vm {
+                BuildBoundary::Vm
+            } else {
+                BuildBoundary::Unavailable("no".into())
+            };
+            assert_eq!(none, want, "kvm {vm} init {init}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_parent_that_refuses_a_probe_leaf_has_no_jail_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        // A plain folder takes the mkdir but has no cgroup.kill; the probe
+        // goes away all the same.
+        let err = cgroup_ready(Ok(t.path().to_path_buf())).unwrap_err();
+        assert!(err.starts_with(NEEDS_CGROUP), "{err}");
+        assert!(err.ends_with("the kernel has no cgroup.kill"), "{err}");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
+        let err = cgroup_ready(Err(std::io::Error::other("not delegated"))).unwrap_err();
+        assert_eq!(err, format!("{NEEDS_CGROUP}: not delegated"));
+        // Both build-time refusals are S305 and name the reason.
+        let none = no_boundary(&err);
+        assert_eq!(none.code().as_str(), "S305");
+        assert!(none.to_string().contains(&err), "{none}");
+        let leaf = no_leaf(std::io::Error::from_raw_os_error(libc::EACCES));
+        assert_eq!(leaf.code().as_str(), "S305");
+        assert!(leaf.to_string().contains(NEEDS_CGROUP), "{leaf}");
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let err = cgroup_ready(Ok(t.path().to_path_buf())).unwrap_err();
+            assert!(
+                err.starts_with(NEEDS_CGROUP) && err.contains("ermission denied"),
+                "{err}"
+            );
         }
     }
 
@@ -312,9 +386,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_leaf_holds_its_command_and_kills_it_when_dropped() {
-        let Ok(parent) = crate::sealed::cgroup::delegated() else {
-            eprintln!("skip: no delegated cgroup here");
-            return;
+        let parent = match cgroup_ready(crate::sealed::cgroup::delegated()) {
+            Ok(parent) => parent,
+            Err(reason) => {
+                eprintln!("[skip] {reason}");
+                return;
+            }
         };
         let leaf = BuildLeaf::create_in(&parent, 64, 1).unwrap();
         let path = leaf.path().to_path_buf();
