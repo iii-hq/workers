@@ -178,6 +178,7 @@ impl Helper for Child {
 
 /// The helper's exit status within `deadline`. On a timeout or a wait
 /// error it is killed and reaped before the error returns: none leaks.
+/// ECHILD: another waiter reaped it, and its pid may be reused: no kill.
 fn settle(helper: &mut impl Helper, deadline: Duration) -> io::Result<ExitStatus> {
     let start = Instant::now();
     let error = loop {
@@ -192,6 +193,7 @@ fn settle(helper: &mut impl Helper, deadline: Duration) -> io::Result<ExitStatus
                     deadline.as_secs()
                 ));
             }
+            Err(e) if e.raw_os_error() == Some(libc::ECHILD) => return Err(e),
             Err(e) => break e,
         }
     };
@@ -496,11 +498,19 @@ mod tests {
         assert_eq!(done.calls, ["try_wait", "try_wait"]);
         let mut broken = fake(vec![
             Ok(None),
-            Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            Err(io::Error::from_raw_os_error(libc::EINVAL)),
         ]);
         let e = settle(&mut broken, DEADLINE).unwrap_err();
-        assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
         assert_eq!(broken.calls, ["try_wait", "try_wait", "kill", "wait"]);
+        // Already reaped by another waiter: its pid may be reused, so no kill.
+        let mut gone = fake(vec![
+            Ok(None),
+            Err(io::Error::from_raw_os_error(libc::ECHILD)),
+        ]);
+        let e = settle(&mut gone, DEADLINE).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(gone.calls, ["try_wait", "try_wait"]);
         let mut slow = fake(vec![Ok(None)]);
         assert!(settle(&mut slow, Duration::ZERO).is_err());
         assert_eq!(slow.calls, ["try_wait", "kill", "wait"]);
