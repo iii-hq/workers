@@ -71,6 +71,16 @@ pub fn net_activity_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
     shell_sock.with_file_name("net-activity")
 }
 
+/// Path of a sandbox's network events file, beside its beacon.
+pub fn net_events_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-events.jsonl")
+}
+
+/// Path of a sandbox's network policy file, beside its beacon.
+pub fn net_policy_path(shell_sock: &std::path::Path) -> std::path::PathBuf {
+    shell_sock.with_file_name("net-policy")
+}
+
 #[derive(Clone)]
 pub struct SandboxRegistry {
     inner: Arc<Mutex<HashMap<Uuid, SandboxState>>>,
