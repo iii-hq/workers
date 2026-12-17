@@ -18,7 +18,9 @@ use crate::sandbox_daemon::SandboxError;
 /// descriptor walk from `/`, proves each folder above `root` held by this
 /// user or root and not writable by others without the sticky bit, and each
 /// folder from `root` down to `base` a directory (not a link) of this user
-/// with no group or other write: an owned one with it is set to 0700.
+/// with no group or other write. An owned one with group write only is set
+/// to 0700; one that others can write is refused, as content they planted
+/// (a `<vm_id>` link, a folder of theirs) would stay.
 pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
     // An I/O fault, as before this rule: S216, not a refusal.
     let io =
@@ -52,7 +54,13 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
                 format!("is owned by another user; remove it, or make uid {euid} its owner"),
             ));
         }
-        if m.mode() & 0o022 != 0 {
+        if m.mode() & 0o002 != 0 {
+            return Err(refused(
+                &path,
+                "is writable by others; check its contents, then chmod o-w".into(),
+            ));
+        }
+        if m.mode() & 0o020 != 0 {
             dir.set_permissions(Permissions::from_mode(0o700))
                 .map_err(|e| refused(&path, format!("cannot be set to 0700: {e}")))?;
             let folder = if i + 1 == depth {
@@ -60,7 +68,7 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
             } else {
                 "adapter folder above the state folder"
             };
-            tracing::warn!(folder, "set a group- or other-writable folder to 0700");
+            tracing::warn!(folder, "set a group-writable folder to 0700");
         }
     }
     Ok(())

@@ -63,7 +63,7 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
 }
 
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
-/// 0775 end 0700, and a missing one is made 0700.
+/// 0775 or 0770 end 0700, and a missing one is made 0700.
 #[cfg(target_os = "linux")]
 #[test]
 fn lax_own_folders_are_set_private_and_a_group_writable_home_iii_passes() {
@@ -77,9 +77,29 @@ fn lax_own_folders_are_set_private_and_a_group_writable_home_iii_passes() {
     assert_eq!(mode(&home.join(".iii")), 0o775);
     assert_eq!(mode(&root), 0o700);
     assert_eq!(mode(&base), 0o700);
-    chmod(&base, 0o777);
+    chmod(&base, 0o770);
     ensure(&root, &base).unwrap();
     assert_eq!(mode(&base), 0o700);
+}
+
+/// Review M2: an own folder that others can write is refused, never
+/// changed: what they planted in it would stay.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_own_folder_others_can_write_is_refused() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    private_dirs(&base).unwrap();
+    for dir in [&root, &base] {
+        chmod(dir, 0o777);
+        let refused = message(ensure(&root, &base).unwrap_err());
+        assert!(
+            refused.ends_with("is writable by others; check its contents, then chmod o-w"),
+            "{refused}"
+        );
+        assert_eq!(mode(dir), 0o777);
+        chmod(dir, 0o700);
+    }
 }
 
 /// A folder above the adapter's own that others can write without the
