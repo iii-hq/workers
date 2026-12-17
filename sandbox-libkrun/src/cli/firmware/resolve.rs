@@ -37,7 +37,9 @@ pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
 /// may be (or is missing). It must be a folder of this user with no group or
 /// other write, and so must every entry in it (a link: this user's). The
 /// `__vm-boot` child loads libkrunfw from it, with it first in its library
-/// search path: who can write an entry chooses code that child runs.
+/// search path: who can write an entry chooses code that child runs. Round
+/// 4: `~/.iii` and the folders above it take the 3.6d rule
+/// (`home_folders`), or one who can write there could swap the folder.
 pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
     use crate::cli::rootfs_cache::strict;
     use std::os::unix::fs::MetadataExt;
@@ -45,6 +47,11 @@ pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         m => m,
     };
+    if let Some(iii) = dir.parent()
+        && let Err(e) = crate::worker_vm::home_folders(iii)
+    {
+        return Some(format!("cannot be used: {e}"));
+    }
     if !m
         .as_ref()
         .is_ok_and(|m| m.is_dir() && strict(m.uid(), m.mode()))
@@ -219,7 +226,11 @@ mod tests {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let chmod = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
         let filename = libkrunfw_filename();
-        let tmp = TempDir::new().unwrap();
+        // 0700 under any umask: the folders above `lib` take the host rule.
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let lib = tmp.path().join("lib");
         std::fs::DirBuilder::new().mode(0o700).create(&lib).unwrap();
         let file = lib.join(&filename);

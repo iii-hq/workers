@@ -432,11 +432,7 @@ mod tests {
     /// default one boots, and the reply names it.
     #[test]
     fn create_refuses_a_boundary_the_host_does_not_make() {
-        let _g = crate::cli::test_support::lock_home();
-        let home = tempfile::tempdir().unwrap();
-        let prior = std::env::var_os("HOME");
-        // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-        unsafe { std::env::set_var("HOME", home.path()) };
+        let _home = crate::cli::test_support::TempHome::new();
         let oci_ref = "ghcr.io/acme/jail-app:1";
         rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
@@ -481,11 +477,6 @@ mod tests {
         assert_eq!(listed[0].boundary, "jail");
         for state in listed {
             let _ = OverlayLayout::for_sandbox(state.id).cleanup();
-        }
-        match prior {
-            // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
         }
     }
 
@@ -566,11 +557,7 @@ mod tests {
     /// create dropped mid-boot remove it.
     #[test]
     fn only_a_finished_create_keeps_its_sandbox_dir() {
-        let _g = crate::cli::test_support::lock_home();
-        let home = tempfile::tempdir().unwrap();
-        let prior = std::env::var_os("HOME");
-        // SAFETY: TEST_HOME_LOCK serializes all env mutation.
-        unsafe { std::env::set_var("HOME", home.path()) };
+        let home = crate::cli::test_support::TempHome::new();
         let oci_ref = "ghcr.io/acme/my-app:1";
         rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
@@ -611,10 +598,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(base);
             }
         }
-        match prior {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
+        drop(home);
         assert_eq!(
             kept,
             [Some(false), Some(false), Some(true)],

@@ -56,12 +56,6 @@ fn digest(s: &str) -> bool {
     })
 }
 
-/// Rev 3.6d: a folder the adapter did not make, held by this user or root
-/// and not writable by others without the sticky bit.
-fn host_folder(m: &std::fs::Metadata, uid: u32) -> bool {
-    (m.uid() == uid || m.uid() == 0) && (m.mode() & 0o002 == 0 || m.mode() & 0o1000 != 0)
-}
-
 /// Rev 3.6f: a cache entry is this user's, with no group or other write. A
 /// sealed start cannot fetch or extract it again, so a group-writable one is
 /// set to `private` with a warning that names no path (the shared-group
@@ -97,13 +91,9 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
         return Err(unsupported());
     }
     let cache = home.join(".iii/cache");
-    let uid = super::linux::effective_uid();
-    // Rev 3.6d: `$HOME` and `~/.iii` are the host's; group write is allowed.
-    for dir in [home, &home.join(".iii")] {
-        if !pin(dir, true).is_ok_and(|d| d.metadata().is_ok_and(|m| host_folder(&m, uid))) {
-            return Err(unsupported());
-        }
-    }
+    // Rev 3.6d: `~/.iii`, `$HOME` and the folders above them are the host's
+    // (`home_folders`, the one walk of that rule); group write is allowed.
+    crate::worker_vm::home_folders(&home.join(".iii")).map_err(|_| unsupported())?;
     if !pin(&cache, true).is_ok_and(|d| cache_entry(&d, "image cache folder", 0o700)) {
         return Err(unsupported());
     }

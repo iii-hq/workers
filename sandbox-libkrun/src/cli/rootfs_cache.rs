@@ -47,7 +47,8 @@ pub(crate) fn strict(uid: u32, mode: u32) -> bool {
 /// again without every image, so an existing one of this user with group
 /// write is set to 0700 with a warning (the shared-group known limit). One
 /// of another user, or one others can write, is refused: what they put in
-/// it would stay.
+/// it would stay. Round 4: `~/.iii` and the folders above it take the 3.6d
+/// rule (`home_folders`), or one who can write there could swap the folder.
 pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
     private_folder(root, "the image cache folder `~/.iii/cache`")
 }
@@ -59,6 +60,9 @@ pub(crate) fn private_folder(root: &Path, shown: &str) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(root)?;
+    if let Some(iii) = root.parent() {
+        crate::worker_vm::home_folders(iii)?;
+    }
     let dir = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -402,6 +406,44 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    /// Round 4: the cache holds `~/.iii` and every folder above it to the
+    /// 3.6d rule: group write and a sticky folder pass; write by others
+    /// without the sticky bit, or another owner, refuse with no path.
+    #[test]
+    fn the_cache_holds_home_iii_to_the_host_rule() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let root = cache_root();
+        let iii = root.parent().unwrap().to_path_buf();
+        let home = dirs::home_dir().unwrap();
+        private_cache_root(&root).unwrap();
+        for (lax, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+            chmod(&iii, lax);
+            match private_cache_root(&root) {
+                Ok(()) => assert!(ok, "{lax:o}"),
+                Err(e) => {
+                    let text = e.to_string();
+                    assert!(!ok, "{lax:o}: {text}");
+                    assert_eq!(
+                        text,
+                        "`~/.iii` is writable by others without the sticky bit; check its \
+                         contents, then chmod o-w"
+                    );
+                }
+            }
+        }
+        if euid() != 0 {
+            crate::worker_vm::WALK_EUID.set(Some(euid() + 1));
+            let foreign = private_cache_root(&root);
+            crate::worker_vm::WALK_EUID.set(None);
+            let text = foreign.unwrap_err().to_string();
+            assert!(
+                text.starts_with("a folder above `~/.iii` is owned by another user"),
+                "{text}"
+            );
+            assert!(!text.contains(home.to_str().unwrap()), "{text}");
+        }
     }
 
     fn chmod(path: &Path, mode: u32) {

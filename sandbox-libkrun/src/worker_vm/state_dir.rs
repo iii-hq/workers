@@ -69,31 +69,9 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     let own = base
         .strip_prefix(host)
         .map_err(|_| refused(names.state, base, "is not under the adapter root".into()))?;
-    // The host's folders: the rule follows links there.
     private_dirs(host).map_err(|e| io(names.nearest, host, "cannot be created", e))?;
-    let host = host
-        .canonicalize()
-        .map_err(|e| io(names.nearest, host, "cannot be resolved", e))?;
+    let (mut dir, mut path) = host_walk(host, names.nearest, names.above, rules)?;
     let euid = unsafe { libc::geteuid() };
-    let levels = host.components().count();
-    let mut path = PathBuf::from("/");
-    let mut dir = None;
-    for (i, c) in host.components().enumerate() {
-        if i > 0 {
-            path.push(c);
-        }
-        let name = if i + 1 == levels {
-            names.nearest
-        } else {
-            names.above
-        };
-        let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
-        if rules {
-            above(&next, name, &path, euid)?;
-        }
-        dir = Some(next);
-    }
-    let mut dir = dir.expect("`/` is a component");
     let depth = own.components().count();
     for (i, c) in own.components().enumerate() {
         let name = if i + 1 == depth {
@@ -110,6 +88,70 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
         own_rules(&dir, name, &path, euid, rules)?;
     }
     Ok(dir)
+}
+
+/// Rev 3.6d: the host's folders, `/` down to `host`, each opened from its
+/// parent's descriptor (the rule follows links in `host`, resolved first)
+/// and, with `rules`, held by this user or root and not writable by others
+/// unless sticky (`above`). The one walk of that rule: the adapter state
+/// folder, the image cache, the sealed image cache and `~/.iii/lib` take it.
+/// `nearest` names `host` in a refusal, `above_name` the others.
+fn host_walk(
+    host: &Path,
+    nearest: &str,
+    above_name: &str,
+    rules: bool,
+) -> Result<(File, PathBuf), SandboxError> {
+    let host = host
+        .canonicalize()
+        .map_err(|e| io(nearest, host, "cannot be resolved", e))?;
+    let euid = walk_euid();
+    let levels = host.components().count();
+    let mut path = PathBuf::from("/");
+    let mut dir = None;
+    for (i, c) in host.components().enumerate() {
+        if i > 0 {
+            path.push(c);
+        }
+        let name = if i + 1 == levels { nearest } else { above_name };
+        let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
+        if rules {
+            above(&next, name, &path, euid)?;
+        }
+        dir = Some(next);
+    }
+    Ok((dir.expect("`/` is a component"), path))
+}
+
+/// Round 4: the 3.6d rule for `~/.iii` (`iii`, which exists) and every
+/// folder above it, `$HOME` among them, for the image cache, the sealed
+/// image cache and `~/.iii/lib`. The error text names no path.
+pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
+    host_walk(iii, "`~/.iii`", "a folder above `~/.iii`", true)
+        .map(|(dir, _)| dir)
+        .map_err(|e| match e {
+            SandboxError::StateFolderRefused(m) => {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)
+            }
+            SandboxError::FsIo(m) => std::io::Error::other(m),
+            e => std::io::Error::other(e.to_string()),
+        })
+}
+
+/// The euid the host rule holds folders to; a test may name another.
+fn walk_euid() -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = WALK_EUID.get() {
+        return uid;
+    }
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the euid `host_walk` holds folders to on this thread.
+    pub(crate) static WALK_EUID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// How `refused` names `<vm_id>`.

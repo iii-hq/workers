@@ -521,7 +521,7 @@ fn a_cancelled_copy_returns_before_writing_the_next_chunk() {
 #[tokio::test]
 async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     // Do not change HOME or depend on the runner's cache, umask, or other tests.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = private_tmp();
     let home = tmp.path().join("service-home");
     super::linux::directory(&home).unwrap();
     let (src, run) = dirs(&home);
@@ -627,6 +627,15 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     assert!(command.contains("setup-fixture") && command.contains("install-fixture"));
 }
 
+/// A temporary folder 0700 under any umask: a home in it takes the host
+/// rule (`home_folders`), which refuses a folder above that others can write.
+fn private_tmp() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 /// A warm local cache of `reference` under `home`, as the provisioner leaves it.
 fn warm_cache(home: &Path, reference: &str) {
     let cache = home.join(".iii/cache");
@@ -668,7 +677,7 @@ fn tree(root: &Path) -> Vec<String> {
 async fn a_sealed_local_worker_copies_in_with_busybox() {
     let reference = "docker.io/library/fixture:local";
     for built in [true, false] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tmp();
         let t = tmp.path().canonicalize().unwrap();
         // The paths go into the script as they are.
         let plain = t.to_str().unwrap();
@@ -958,6 +967,31 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
     assert_eq!(env["III_URL"], gateway);
     assert_eq!(env["III_ENGINE_URL"], gateway);
     assert_eq!(env["III_WORKER_NAME"], "orders");
+}
+
+/// Rev 3.6d, round 4: the sealed cache holds `~/.iii` and every folder above
+/// it to the host rule (`home_folders`): group write and a sticky folder
+/// pass; write by others without the sticky bit, or another owner, refuse.
+#[test]
+fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
+    let tmp = private_tmp();
+    let home = tmp.path().join("home");
+    super::linux::directory(&home).unwrap();
+    let reference = "docker.io/library/fixture:local";
+    warm_cache(&home, reference);
+    let cached = || super::artifact::cached(&home, "node", Some(reference)).is_ok();
+    let iii = home.join(".iii");
+    for (mode, found) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+        fs::set_permissions(&iii, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(cached(), found, "{mode:o}");
+    }
+    let me = super::linux::effective_uid();
+    if me != 0 {
+        crate::worker_vm::WALK_EUID.set(Some(me + 1));
+        let foreign = cached();
+        crate::worker_vm::WALK_EUID.set(None);
+        assert!(!foreign);
+    }
 }
 
 /// Rev 3.6f: a cache entry of another user is refused, never set private.

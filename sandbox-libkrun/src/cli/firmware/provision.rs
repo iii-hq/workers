@@ -141,17 +141,15 @@ pub async fn ensure_init_binary() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::test_support::lock_home;
 
-    /// Run `f` with an empty `HOME` and both override vars unset, restoring them after.
-    /// The caller must hold `lock_home()`.
+    /// Run `f` under a private temporary `HOME` (`TempHome`, which holds the
+    /// HOME lock) with both override vars unset, restoring them after.
     fn with_clean_env<T>(f: impl FnOnce() -> T) -> T {
-        let home = tempfile::tempdir().unwrap();
-        let keys = ["HOME", "III_LIBKRUNFW_PATH", "III_INIT_PATH"];
+        let _home = crate::cli::test_support::TempHome::new();
+        let keys = ["III_LIBKRUNFW_PATH", "III_INIT_PATH"];
         let prior: Vec<_> = keys.iter().map(std::env::var_os).collect();
-        // SAFETY: the caller holds TEST_HOME_LOCK, which serializes all env mutation.
+        // SAFETY: `TempHome` holds TEST_HOME_LOCK, which serializes all env mutation.
         unsafe {
-            std::env::set_var("HOME", home.path());
             std::env::remove_var("III_LIBKRUNFW_PATH");
             std::env::remove_var("III_INIT_PATH");
         }
@@ -198,7 +196,6 @@ mod tests {
     #[test]
     fn ensure_libkrunfw_replaces_a_copy_extracted_by_another_build() {
         use std::os::unix::fs::MetadataExt;
-        let _g = lock_home();
         with_clean_env(|| {
             let lib = lib_dir();
             let file = lib.join(libkrunfw_filename());
@@ -222,7 +219,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn concurrent_ensure_libkrunfw_calls_all_succeed() {
-        let _g = lock_home();
         with_clean_env(|| {
             // Seeded, so a system-wide libkrunfw cannot satisfy the lookup instead.
             let lib = lib_dir();
@@ -263,7 +259,6 @@ mod tests {
     #[test]
     fn a_lib_copy_that_others_could_write_is_never_loaded() {
         use std::os::unix::fs::MetadataExt;
-        let _g = lock_home();
         with_clean_env(|| {
             let lib = lib_dir();
             let file = lib.join(libkrunfw_filename());
@@ -310,7 +305,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lib_folder_of_others_is_refused() {
-        let _g = lock_home();
         with_clean_env(|| {
             let lib = lib_dir();
             chmod(&lib, 0o777);
@@ -338,10 +332,40 @@ mod tests {
         }
     }
 
+    /// Round 4: `~/.iii` and every folder above it take the 3.6d rule on the
+    /// lib path too. Group write and a sticky `~/.iii` pass; one that others
+    /// can write, or another owner above, and no copy there is loaded or made.
+    #[cfg(unix)]
+    #[test]
+    fn the_lib_path_holds_home_iii_to_the_host_rule() {
+        with_clean_env(|| {
+            let lib = lib_dir();
+            let file = lib.join(libkrunfw_filename());
+            std::fs::write(&file, b"new firmware").unwrap();
+            chmod(&file, 0o755);
+            let iii = lib.parent().unwrap().to_path_buf();
+            let check = |ok: bool, why: &str| {
+                assert_eq!(lib_dir_fault(&lib).is_none(), ok, "{why}");
+                assert_eq!(resolve_libkrunfw_dir() == Some(lib.clone()), ok, "{why}");
+                let made = block_on(ensure_libkrunfw_from(b"new firmware"));
+                assert_eq!(made.is_ok(), ok, "{why}: {made:?}");
+            };
+            for (lax, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+                chmod(&iii, lax);
+                check(ok, &format!("{lax:o}"));
+            }
+            let me = unsafe { libc::geteuid() };
+            if me != 0 {
+                crate::worker_vm::WALK_EUID.set(Some(me + 1));
+                check(false, "another owner");
+                crate::worker_vm::WALK_EUID.set(None);
+            }
+        });
+    }
+
     #[cfg(not(has_libkrunfw))]
     #[test]
     fn ensure_libkrunfw_fails_closed_without_an_embed() {
-        let _g = lock_home();
         let (found, result) = with_clean_env(|| {
             (
                 resolve_libkrunfw_dir().is_some(),
@@ -357,7 +381,6 @@ mod tests {
     #[cfg(not(feature = "embed-init"))]
     #[test]
     fn ensure_init_binary_fails_closed_without_an_embed() {
-        let _g = lock_home();
         let result = with_clean_env(|| block_on(ensure_init_binary()));
         let err = result.unwrap_err().to_string();
         assert!(err.contains("not embedded") && err.contains("BUILD_TARGET="));
