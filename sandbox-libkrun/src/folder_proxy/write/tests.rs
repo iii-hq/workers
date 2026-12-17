@@ -226,17 +226,21 @@ fn mkdir_makes_a_directory_with_the_exact_mode_and_no_set_id() {
     let a = entry(mkdir(&e.t, RW, b"d", 0o777));
     assert_eq!(mode(&e.rw.join("d")), 0o777);
     assert_eq!(a.mode, libc::S_IFDIR | 0o777);
-    // Sticky stays; set-ID goes.
+    // Sticky stays; the asked set-ID bits go.
     let sub = lookup(&e.t, RW, b"d").unwrap();
     entry(mkdir(&e.t, sub, b"s", 0o7777));
     assert_eq!(mode(&e.rw.join("d/s")), 0o1777);
-    // A set-group-ID parent does not pass its bit on.
+    entry(mkdir(&e.t, sub, b"asked", 0o2755));
+    assert_eq!(mode(&e.rw.join("d/asked")), 0o755);
+    // A set-group-ID parent passes its bit on (host inheritance, rev 3.5d).
     fs::set_permissions(e.rw.join("d"), fs::Permissions::from_mode(0o2777)).unwrap();
-    entry(mkdir(&e.t, sub, b"g", 0o755));
-    assert_eq!(mode(&e.rw.join("d/g")), 0o755);
-    // A mode with no owner bits still works (the fd is O_PATH).
+    let a = entry(mkdir(&e.t, sub, b"g", 0o755));
+    assert_eq!(mode(&e.rw.join("d/g")), 0o2755);
+    assert_eq!(a.mode, libc::S_IFDIR | 0o2755);
+    // A mode with no owner bits still works (the fd is O_PATH); g+s is
+    // the parent's.
     entry(mkdir(&e.t, sub, b"none", 0));
-    assert_eq!(mode(&e.rw.join("d/none")), 0);
+    assert_eq!(mode(&e.rw.join("d/none")), 0o2000);
     assert_eq!(err(mkdir(&e.t, RW, b"d", 0o755)), libc::EEXIST);
 }
 
@@ -402,8 +406,9 @@ fn setattr_sets_size_mode_and_times() {
     assert_eq!(err(setattr(&e.t, node, 64, 0, 0, NOW, NOW)), libc::EINVAL);
 }
 
-/// Rev 3.5: a MODE may keep or clear the object's own set-ID bits (the
-/// attributes show them, and chmod tools send them back), never add one.
+/// Rev 3.5d: a directory's MODE may keep or clear its own set-ID bits (the
+/// attributes show them, and chmod tools send them back), never add one. A
+/// file's MODE with any set-ID bit is EPERM; clearing works.
 #[test]
 fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     let e = env();
@@ -432,11 +437,24 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     assert_eq!(mode(&e.rw.join("f")), 0o755);
     assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"data");
 
-    // A set-user-ID file keeps its bit; one more bit is EPERM.
+    // A set-user-ID file: keeping the bit is EPERM (`chmod u+x` too), and
+    // so is SIZE with it; nothing changes. Clearing works.
     fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o4755)).unwrap();
-    assert_eq!(perm(attr(chmod_node(&e.t, f, 0o4700))), 0o4700);
-    assert_eq!(err(chmod_node(&e.t, f, 0o6700)), libc::EPERM);
-    assert_eq!(mode(&e.rw.join("f")), 0o4700);
+    for keep in [0o4755 | 0o100, 0o4700, 0o6700] {
+        assert_eq!(err(chmod_node(&e.t, f, keep)), libc::EPERM, "{keep:o}");
+        let both = set::MODE | set::SIZE;
+        assert_eq!(err(setattr(&e.t, f, both, keep, 1, NOW, NOW)), libc::EPERM);
+        assert_eq!(mode(&e.rw.join("f")), 0o4755);
+        assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"data");
+    }
+    assert_eq!(perm(attr(chmod_node(&e.t, f, 0o700))), 0o700);
+    assert_eq!(mode(&e.rw.join("f")), 0o700);
+    // A set-group-ID file: keeping is EPERM, clearing works.
+    fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o2755)).unwrap();
+    assert_eq!(err(chmod_node(&e.t, f, 0o2755)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("f")), 0o2755);
+    assert_eq!(perm(attr(chmod_node(&e.t, f, 0o755))), 0o755);
+    assert_eq!(mode(&e.rw.join("f")), 0o755);
 
     // A plain directory: adding g+s is EPERM.
     let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;

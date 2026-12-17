@@ -367,10 +367,11 @@ fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
     }
 }
 
-/// Rev 3.5 set-ID rule through a real kernel. The view reports the test
-/// user as the owner, so the kernel passes each chmod on to the proxy: a
-/// chmod may keep or clear the object's own set-ID bits, never add one.
-/// CREATE strips them.
+/// Rev 3.5d set-ID rule through a real kernel. The view reports the test
+/// user as the owner, so the kernel passes each chmod on to the proxy. A
+/// file's chmod with a set-ID bit is EPERM, clearing works; a directory's
+/// may keep or clear its own bits, never add one. CREATE strips them; a
+/// new directory under a g+s parent inherits g+s.
 #[test]
 #[ignore]
 fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
@@ -402,7 +403,7 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         ))
     };
 
-    // Adding a bit: EPERM, nothing changes.
+    // Adding a set-ID bit is EPERM; nothing changes.
     assert_eq!(chmod("plain", 0o4755), Some(libc::EPERM));
     assert_eq!(host("plain"), 0o755);
     assert_eq!(fs::read(rw.join("plain")).unwrap(), b"data");
@@ -414,13 +415,22 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
     );
     assert_eq!(chmod("shared", 0o2775), None);
     assert_eq!(host("shared"), 0o2775);
+    // A new directory inherits g+s from the host; an asked one is not set.
+    fs::create_dir(top.join("shared/sub")).unwrap();
+    assert_ne!(host("shared/sub") & 0o2000, 0);
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o2755)
+        .create(top.join("asked"))
+        .unwrap();
+    assert_eq!(host("asked") & 0o7000, 0);
     assert_eq!(chmod("shared", 0o755), None);
     assert_eq!(host("shared"), 0o755);
     assert_eq!(chmod("shared", 0o2755), Some(libc::EPERM));
     assert_eq!(host("shared"), 0o755);
-    // A set-user-ID file keeps its bit.
-    assert_eq!(chmod("suid", 0o4700), None);
-    assert_eq!(host("suid"), 0o4700);
+    // A set-user-ID file cannot keep its bit; clearing works.
+    assert_eq!(chmod("suid", 0o4700), Some(libc::EPERM));
+    assert_eq!(host("suid"), 0o4755);
+    assert_eq!(chmod("suid", 0o700), None);
+    assert_eq!(host("suid"), 0o700);
     // CREATE strips the bits.
     OpenOptions::new()
         .write(true)
@@ -428,7 +438,7 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         .mode(0o4755)
         .open(top.join("new"))
         .unwrap();
-    assert_eq!(host("new"), 0o755);
+    assert_eq!(host("new") & 0o7000, 0);
 
     mount.unmount();
     kernel.join().unwrap().unwrap();
