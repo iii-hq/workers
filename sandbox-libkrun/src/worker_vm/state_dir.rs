@@ -375,23 +375,21 @@ enum Entry {
     /// on it (`root_proven`), and a `root` that others could write is not
     /// used again (review H1).
     Guest,
-    /// A large file, the data disk: exactly 0600 by `fchmod` (review M4),
-    /// and it stays in use. A descriptor opened before stays open (a known
-    /// limit).
+    /// A large file kept in place, the data disk or a rotated log: exactly
+    /// 0600 by `fchmod` (review M4). A descriptor opened before stays open
+    /// (a known limit).
     Disk,
     /// A file of at most this many bytes. One with any group or other bit
     /// is made again (read, written to a new 0600 file, renamed over it), so
     /// no descriptor opened before the lock-down reads or writes the file at
     /// the name (review M4).
     Small(u64),
-    /// A log: as `Small`, but a larger one keeps its last whole lines up to
-    /// the bound (review L7: an older adapter's log could pass it).
-    Log(u64),
+    /// The current log, `console.log`. One with any group or other bit is
+    /// rotated (`rotated`): nothing is copied or lost, whatever its size.
+    Log,
 }
 
 const SMALL: u64 = 64 * 1024;
-/// `console.log` rotates past `CONSOLE_LOG_CAP`; a line can pass it a little.
-const LOG: u64 = 2 * super::CONSOLE_LOG_CAP;
 
 /// Rev 3.6h: the entries of `<vm_id>/` the adapter itself uses. Others are
 /// the VM's data (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) or
@@ -404,8 +402,8 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
     (super::STATE_KEY_FILE, Entry::Small(SMALL)),
     (super::BUILD_MODE_SEAL, Entry::Small(SMALL)),
     (super::BUILD_DIR_RECORD, Entry::Small(SMALL)),
-    (super::CONSOLE_LOG, Entry::Log(LOG)),
-    (super::CONSOLE_LOG_OLD, Entry::Log(LOG)),
+    (super::CONSOLE_LOG, Entry::Log),
+    (super::CONSOLE_LOG_OLD, Entry::Disk),
 ];
 
 /// Rev 3.6h: the entries of the state folder the adapter itself uses. The
@@ -489,7 +487,7 @@ fn check_entry(
     let mode = u32::from(st.st_mode) & 0o7777;
     // Review M4: exact modes. Only a lost group or other write is told.
     let lax = match entry {
-        Entry::Folder | Entry::Small(_) | Entry::Log(_) => mode & 0o077 != 0,
+        Entry::Folder | Entry::Small(_) | Entry::Log => mode & 0o077 != 0,
         Entry::Disk => mode != 0o600,
         Entry::Guest => false,
     };
@@ -506,12 +504,11 @@ fn check_entry(
             .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
         Entry::Disk => super::at::regular_file(dir, name.as_ref())
             .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
-        Entry::Small(bound) | Entry::Log(bound) => {
-            match remade(dir, name, bound, matches!(entry, Entry::Log(_))) {
-                Ok(false) => return Ok(false),
-                done => done.map(drop),
-            }
-        }
+        Entry::Small(bound) => match remade(dir, name, bound) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
+        Entry::Log => rotated(dir, name),
         Entry::Guest => return Ok(true),
     };
     fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
@@ -530,30 +527,17 @@ fn check_entry(
 /// and it goes over `name` only while `name` is still the file read: a
 /// writer that replaced it meanwhile wins, and `false` says to check again.
 /// A writer between that check and the rename is a known window.
-fn remade(dir: &File, name: &str, bound: u64, tail: bool) -> std::io::Result<bool> {
+fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
     use nix::fcntl::AtFlags;
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let mut file = super::at::regular_file(dir, name.as_ref())?;
+    let file = super::at::regular_file(dir, name.as_ref())?;
     let read = nix::sys::stat::fstat(&file)?;
     let mut data = Vec::new();
-    let skip = (read.st_size as u64).saturating_sub(bound);
-    if tail && skip > 0 {
-        // From the byte before the last `bound`: a newline there starts them.
-        file.seek(SeekFrom::Start(skip - 1))?;
-    }
     file.take(bound + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > bound && !tail {
+    if data.len() as u64 > bound {
         return Err(std::io::Error::other(format!("larger than {bound} bytes")));
-    }
-    if tail && (skip > 0 || data.len() as u64 > bound) {
-        // The whole lines in the last `bound` bytes.
-        let cut = data
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(data.len(), |n| n + 1);
-        data.drain(..cut);
     }
     let tmp = format!(
         "{name}.{}-{}.private",
@@ -582,6 +566,31 @@ fn remade(dir: &File, name: &str, bound: u64, tail: bool) -> std::io::Result<boo
     nix::fcntl::renameat(dir, tmp.as_str(), dir, name)?;
     dir.sync_all()?;
     Ok(true)
+}
+
+/// Review L7: a lax `console.log` (an older adapter's) rotates as a full one
+/// does: renamed over `console.log.1`, set 0600 on its descriptor, and a new
+/// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
+/// lost. A descriptor opened before writes only the rotated file, which the
+/// adapter never writes again.
+fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
+    use nix::fcntl::{OFlag, openat, renameat};
+    let file = super::at::regular_file(dir, name.as_ref())?;
+    renameat(dir, name, dir, super::CONSOLE_LOG_OLD)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    let flags =
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    match openat(
+        dir,
+        name,
+        flags,
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    ) {
+        // A start made it meanwhile, as new (`at::fresh_file`).
+        Ok(_) | Err(nix::errno::Errno::EEXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    dir.sync_all()
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, it is

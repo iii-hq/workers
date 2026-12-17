@@ -317,7 +317,8 @@ fn planted_structural_entries_are_refused_and_their_targets_untouched() {
 /// Rev 3.6h: structural entries others or the group could write are made
 /// private: `root` loses that write, `upper.ext4` too (the same file), and
 /// a small file is made again with the same bytes, so a descriptor opened
-/// for write before no longer writes the file at the name.
+/// for write before no longer writes the file at the name, and the log
+/// rotates.
 #[cfg(target_os = "linux")]
 #[test]
 fn group_writable_entries_are_made_private() {
@@ -352,30 +353,53 @@ fn group_writable_entries_are_made_private() {
     }
     held.write_all(b"forged").unwrap();
     assert_eq!(std::fs::read(vm.join("state_key")).unwrap(), b"key");
-    assert_eq!(std::fs::read(vm.join("console.log")).unwrap(), b"log");
+    // The log rotates whole (review L7).
+    assert_eq!(std::fs::read(vm.join("console.log.1")).unwrap(), b"log");
+    assert_eq!(mode(&vm.join("console.log.1")), 0o600);
+    assert!(std::fs::read(vm.join("console.log")).unwrap().is_empty());
 }
 
-/// Review L7: a lax log of an older adapter larger than its bound keeps its
-/// last whole lines, made 0600, and no start fails on it. The refusal of a
-/// VM folder names the VM.
+/// Review L7: a lax log of an older adapter, of any size, rotates whole:
+/// every byte in `console.log.1` (0600, the same file), a new empty 0600
+/// `console.log`, and a descriptor opened before writes only the rotated
+/// file. A lax `console.log.1` alone is set 0600. The refusal of a VM
+/// folder names the VM.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_large_lax_log_keeps_its_tail() {
+fn a_lax_log_rotates_whole() {
+    use std::io::Write;
     let (_t, home) = home();
     let (root, base) = layout(&home);
     let state = ensure(&root, &base).unwrap();
     let vm = base.join("v");
     std::fs::create_dir(&vm).unwrap();
-    let lines = (LOG / 16 + 1000) as usize;
-    let log: String = (0..lines).map(|i| format!("line {i:010}\n")).collect();
-    assert!(log.len() as u64 > LOG);
+    let log: Vec<u8> = (0..25 * 1024 * 1024 / 16)
+        .flat_map(|i: u32| format!("line {i:010}\n").into_bytes())
+        .collect();
     std::fs::write(vm.join("console.log"), &log).unwrap();
+    std::fs::write(vm.join("console.log.1"), b"older").unwrap();
     chmod(&vm.join("console.log"), 0o644);
+    let ino = std::fs::metadata(vm.join("console.log")).unwrap().ino();
+    let mut held = std::fs::OpenOptions::new()
+        .append(true)
+        .open(vm.join("console.log"))
+        .unwrap();
     vm_dir_proven(&state, &base, "v").unwrap();
-    let kept = std::fs::read_to_string(vm.join("console.log")).unwrap();
+    let old = vm.join("console.log.1");
+    assert_eq!(std::fs::metadata(&old).unwrap().ino(), ino);
+    assert_eq!(mode(&old), 0o600);
+    assert!(std::fs::read(&old).unwrap() == log);
     assert_eq!(mode(&vm.join("console.log")), 0o600);
-    assert!(kept.len() as u64 <= LOG && kept.len() as u64 > LOG - 16);
-    assert!(log.ends_with(&kept) && kept.starts_with("line "));
+    assert_eq!(std::fs::metadata(vm.join("console.log")).unwrap().len(), 0);
+    held.write_all(b"late\n").unwrap();
+    assert_eq!(std::fs::metadata(vm.join("console.log")).unwrap().len(), 0);
+
+    chmod(&old, 0o640);
+    std::fs::remove_file(vm.join("console.log")).unwrap();
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(mode(&old), 0o600);
+    assert_eq!(std::fs::metadata(&old).unwrap().ino(), ino);
+    assert!(!vm.join("console.log").exists());
 
     std::fs::remove_dir_all(&vm).unwrap();
     std::os::unix::fs::symlink(&home, &vm).unwrap();
