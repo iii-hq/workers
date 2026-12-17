@@ -307,6 +307,22 @@ pub fn plan_fix(code: &str, issue: &Value, plan: &Value) -> Option<String> {
 /// cause names, that a log line says is not set, and that the environment's names do not have.
 /// Such a variable is the person's alone to set: the agent is never handed it. Mirrored by
 /// `missingVariable` in the page's model.ts.
+fn variable_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| {
+            word.len() >= 3
+                && word.contains('_')
+                && word.starts_with(|c: char| c.is_ascii_uppercase())
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && !word.starts_with("ERR_")
+                && !word.starts_with("HTTP_")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn missing_variable(cause: &str, log_lines: &[String], names: &[String]) -> Option<String> {
     const SAYS: [&str; 6] = [
         "not set",
@@ -316,33 +332,33 @@ pub fn missing_variable(cause: &str, log_lines: &[String], names: &[String]) -> 
         "required",
         "empty",
     ];
-    let is_name = |w: &str| {
-        w.len() >= 3
-            && w.contains('_')
-            && w.starts_with(|c: char| c.is_ascii_uppercase())
-            && w.chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            && !w.starts_with("ERR_")
-            && !w.starts_with("HTTP_")
-    };
-    let words = |t: &str| {
-        t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|w| is_name(w))
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    words(cause).into_iter().find(|n| {
+    variable_words(cause).into_iter().find(|n| {
         !names.contains(n)
             && log_lines.iter().any(|l| {
                 let low = l.to_lowercase();
-                words(l).contains(n) && SAYS.iter().any(|s| low.contains(s))
+                variable_words(l).contains(n) && SAYS.iter().any(|s| low.contains(s))
             })
     })
 }
 
+/// A variable whose value fails a requirement while a process starts. Returns only its name: a
+/// secret's value remains write-only and only the person can replace it.
+pub fn invalid_variable(cause: &str, log_lines: &[String]) -> Option<String> {
+    std::iter::once(cause)
+        .chain(log_lines.iter().map(String::as_str))
+        .find_map(|line| {
+            let low = line.to_lowercase();
+            ["must contain at least", "must be at least", "is too short"]
+                .iter()
+                .any(|phrase| low.contains(phrase))
+                .then(|| variable_words(line).into_iter().next())
+                .flatten()
+        })
+}
+
 #[cfg(test)]
-mod missing_variable_tests {
-    use super::missing_variable;
+mod variable_failure_tests {
+    use super::{invalid_variable, missing_variable};
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -366,6 +382,32 @@ mod missing_variable_tests {
                 &[]
             ),
             None
+        );
+    }
+
+    #[test]
+    fn a_secret_that_fails_a_length_rule_is_the_persons_without_its_value() {
+        let log = s(&[
+            "Traceback (most recent call last)",
+            "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters",
+        ]);
+        assert_eq!(
+            invalid_variable("The worker exited while starting.", &log).as_deref(),
+            Some("EXAMPLE_SESSION_SECRET")
+        );
+        assert_eq!(
+            invalid_variable("SESSION_SECRET must be at least 32 characters", &[]).as_deref(),
+            Some("SESSION_SECRET")
+        );
+        assert_eq!(
+            invalid_variable("HTTP_500 is too short", &[]),
+            None,
+            "an error or status token is no variable"
+        );
+        assert_eq!(
+            invalid_variable("SESSION_SECRET is configured", &[]),
+            None,
+            "a name alone proves no invalid value"
         );
     }
 }
