@@ -253,6 +253,148 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
     drop(reserve(&vms, &root, "other", &output).unwrap());
 }
 
+/// Review C14: on the writes route the record of an earlier session (another
+/// token) reserves its folder as a record of this session does. A recorded
+/// folder that is gone refuses only a run with a writable folder at or above
+/// its path, with a message that names no host path; never S216.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_earlier_sessions_build_folder_stays_reserved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let record = |key: &str, dir: &Path| {
+        let vm = vms.base.join(vm_id(key));
+        crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+        crate::worker_vm::store_build_dir(
+            &File::open(&vm).unwrap(),
+            key,
+            dir,
+            "an-earlier-session",
+        )
+        .unwrap();
+    };
+    let file = |path: &Path| {
+        std::fs::write(path, b"fixture").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let out = root.join("out");
+    fixture::directory(&out);
+    file(&out.join("f"));
+    let elsewhere = root.join("elsewhere");
+    file(&elsewhere);
+    record("old", &out);
+    let refused = reserve(&vms, &root, "in", &out.join("f")).err().unwrap();
+    assert!(refused.to_string().contains("overlapping"), "{refused}");
+    drop(reserve(&vms, &root, "out", &elsewhere).unwrap());
+
+    let tree = root.join("tree");
+    let side = root.join("side");
+    fixture::directory(&tree);
+    fixture::directory(&side);
+    record("gone", &tree.join("build/out"));
+    let labels = [elsewhere.clone()];
+    let pins = admit(&root, &labels);
+    let folder = |dir: &Path| writable_root(&File::open(dir).unwrap()).unwrap();
+    let start = |roots: &[FolderRoot]| {
+        vms.reserve_sealed_generation(
+            "project",
+            "w",
+            ReservationPins::Direct(&pins),
+            &labels,
+            roots,
+            None,
+        )
+    };
+    // A writable folder of the run above the gone folder.
+    let above = start(&[folder(&tree)]).err().unwrap();
+    assert_eq!(above.code().as_str(), "S505", "{above}");
+    let text = above.to_string();
+    assert!(
+        text.contains("`<host root>/tree/build/out`") && text.contains("does not exist"),
+        "{text}"
+    );
+    assert!(!text.contains(root.to_str().unwrap()), "{text}");
+    // A writable folder elsewhere.
+    drop(start(&[folder(&side)]).unwrap());
+    // A read-only folder is no writable root of the run
+    // (`writable_roots`), so one above the gone folder is none here.
+    drop(start(&[]).unwrap());
+}
+
+/// Review C14, after review: an unproven record's folder is not audited (it
+/// may be another project's): one outside the host roots, or with a link
+/// in it, refuses no writes start whose grants are elsewhere. A gone folder
+/// refuses a run with only writable folders too, when one is at or above
+/// it, also when a part above it is now a file; never the run's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_earlier_sessions_build_folder_refuses_only_near_its_grants() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let record = |key: &str, dir: &Path| {
+        let vm = vms.base.join(vm_id(key));
+        crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+        crate::worker_vm::store_build_dir(
+            &File::open(&vm).unwrap(),
+            key,
+            dir,
+            "an-earlier-session",
+        )
+        .unwrap();
+    };
+    let elsewhere = root.join("elsewhere");
+    std::fs::write(&elsewhere, b"fixture").unwrap();
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // Another project's build folder, outside the host roots.
+    let other = fixture::area();
+    let foreign = other.path().join("out");
+    fixture::directory(&foreign);
+    record("foreign", &foreign);
+    // An old build folder with a link in it.
+    let linked = root.join("linked");
+    fixture::directory(&linked);
+    std::os::unix::fs::symlink("/etc", linked.join("link")).unwrap();
+    record("linked", &linked);
+    drop(reserve(&vms, &root, "files", &elsewhere).unwrap());
+
+    let tree = root.join("tree");
+    let side = root.join("side");
+    fixture::directory(&tree);
+    fixture::directory(&side);
+    std::fs::write(tree.join("file"), b"fixture").unwrap();
+    record("gone", &tree.join("build/out"));
+    record("under-a-file", &tree.join("file/out"));
+    // The run's own build folder, gone, in its own writable folder.
+    record("own", &side.join("own/out"));
+    drop(reserve(&vms, &root, "files", &elsewhere).unwrap());
+    let none = admit(&root, &[]);
+    let folder = |dir: &Path| writable_root(&File::open(dir).unwrap()).unwrap();
+    let folders = |key: &str, roots: &[FolderRoot]| {
+        vms.reserve_sealed_generation(
+            "project",
+            key,
+            ReservationPins::Direct(&none),
+            &[],
+            roots,
+            None,
+        )
+    };
+    let above = folders("folders", &[folder(&tree)]).err().unwrap();
+    assert_eq!(above.code().as_str(), "S505", "{above}");
+    drop(folders("own", &[folder(&side)]).unwrap());
+    std::fs::remove_dir_all(vms.base.join(vm_id("gone"))).unwrap();
+    // Only the record under the file is left above `tree`.
+    let file = folders("folders", &[folder(&tree)]).err().unwrap();
+    assert!(
+        file.to_string().contains("`<host root>/tree/file/out`"),
+        "{file}"
+    );
+    std::fs::remove_dir_all(vms.base.join(vm_id("under-a-file"))).unwrap();
+    drop(folders("folders", &[folder(&tree)]).unwrap());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn unknown_topologies_and_records_remain_exclusions() {

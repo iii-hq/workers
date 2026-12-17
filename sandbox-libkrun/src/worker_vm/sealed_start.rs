@@ -967,8 +967,18 @@ impl WorkerVms {
                 }
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
-            for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
-                other.push(File::open(dir).map_err(boot_error)?);
+            // Review C14: a record of an earlier session reserves its folder
+            // too; a folder that is gone holds no pinned file. O_PATH: no
+            // FIFO blocks, and a link at the folder's name is refused.
+            for (_, dir, _) in reserved_build_dirs(&state, token)? {
+                use nix::fcntl::OFlag;
+                let flags =
+                    OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+                match nix::fcntl::open(&dir, flags, nix::sys::stat::Mode::empty()) {
+                    Ok(fd) => other.push(File::from(fd)),
+                    Err(_) if mount_claims::gone(&dir) => (),
+                    Err(e) => return Err(boot_error(e)),
+                }
             }
             other.extend(package);
             // R2: the host is the limit. A pin and an owner copy per file.

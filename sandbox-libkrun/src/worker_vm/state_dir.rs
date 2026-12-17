@@ -230,8 +230,11 @@ fn root_proven_with(
         return replace_root(vm, shown, id, overlay).map(Some);
     }
     // Group write of this user's private group (USERGROUPS_ENAB, umask 002):
-    // no other user is in it, so `root` stays. Once it is 0755, the kernel
-    // refuses a create through a descriptor opened before too.
+    // no other user is in it, so `root` stays. An older adapter made only
+    // this top folder 0775 there: `cp -a` keeps the image's modes below it,
+    // so a deeper plant needs a group-writable subfolder, and the check of
+    // the top-level owners below covers this folder. Once it is 0755, the
+    // kernel refuses a create through a descriptor opened before too.
     if mode & 0o020 != 0 {
         root.set_permissions(Permissions::from_mode(mode & !0o022))
             .map_err(|e| io(&who, &path, "cannot be made private", e))?;
@@ -272,8 +275,9 @@ struct Account {
 }
 
 /// Whether `gid` is this user's private group: the effective group, with
-/// the user's number and name, and no member but the user. A failed lookup
-/// is not private.
+/// the user's number and name, no member but the user, and the primary
+/// group of no other account (review M1: `gr_mem` never lists those). Any
+/// failed lookup is not private. It runs only for a lax `root/`.
 fn private_group(gid: u32) -> bool {
     use nix::unistd::{Gid, Group, Uid, User};
     let euid = unsafe { libc::geteuid() };
@@ -290,14 +294,75 @@ fn private_group(gid: u32) -> bool {
             .flatten()
             .map(|g| (g.name, g.mem)),
     };
-    private_group_of(gid, &account)
+    private_group_of(gid, &account, || others_primary(gid, euid))
 }
 
-fn private_group_of(gid: u32, account: &Account) -> bool {
+/// `others_primary`: whether another account has `gid` as its primary
+/// group, `None` when that cannot be told. It is asked last, so the scan
+/// of every account runs only for a group that passes the rest.
+fn private_group_of(
+    gid: u32,
+    account: &Account,
+    others_primary: impl FnOnce() -> Option<bool>,
+) -> bool {
     let (Some(user), Some((group, members))) = (&account.user, &account.group) else {
         return false;
     };
-    gid == account.egid && gid == account.euid && group == user && members.iter().all(|m| m == user)
+    gid == account.egid
+        && gid == account.euid
+        && group == user
+        && members.iter().all(|m| m == user)
+        && others_primary() == Some(false)
+}
+
+/// Whether an account other than `euid` has `gid` as its primary group:
+/// every passwd entry, through `getpwent_r`. `None` on any error.
+///
+/// Residual: with NSS enumeration off (sssd's default), only local
+/// accounts are seen; the rule that the group's name is the user's still
+/// applies to the others.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn others_primary(gid: u32, euid: u32) -> Option<bool> {
+    // The enumeration cursor is one for the whole process.
+    static CURSOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = CURSOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut buf: Vec<libc::c_char> = vec![0; 4096];
+    let mut found = Some(false);
+    // SAFETY: the cursor is held; each entry is read into `pwd` and `buf`,
+    // which outlive the call, and only its numbers are read.
+    unsafe { libc::setpwent() };
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut entry: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe { libc::getpwent_r(&mut pwd, buf.as_mut_ptr(), buf.len(), &mut entry) };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            // The same entry again, into a larger buffer.
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if entry.is_null() {
+            // The end of the entries, or an error.
+            if rc != 0 && rc != libc::ENOENT {
+                found = None;
+            }
+            break;
+        }
+        if pwd.pw_gid == gid && pwd.pw_uid != euid {
+            found = Some(true);
+            break;
+        }
+    }
+    unsafe { libc::endpwent() };
+    found
+}
+
+/// Not glibc: no `getpwent_r`, so no group is private. On macOS a user's
+/// primary group is the shared `staff`.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn others_primary(_gid: u32, _euid: u32) -> Option<bool> {
+    None
 }
 
 /// A `root` that group or others could write, and so could hold entries of
@@ -508,7 +573,10 @@ fn check_entry(
             Ok(false) => return Ok(false),
             done => done.map(drop),
         },
-        Entry::Log => rotated(dir, name),
+        Entry::Log => match rotated(dir, name) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
         Entry::Guest => return Ok(true),
     };
     fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
@@ -573,9 +641,24 @@ fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
 /// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
 /// lost. A descriptor opened before writes only the rotated file, which the
 /// adapter never writes again.
-fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
-    use nix::fcntl::{OFlag, openat, renameat};
+///
+/// Review M2: as `remade`, this runs without the flock. Only the file that
+/// was opened is moved: when `name` is another file now (a proof that
+/// raced, or a new instance's log), `false` says to check again. A writer
+/// between that check and the rename is a known window.
+fn rotated(dir: &File, name: &str) -> std::io::Result<bool> {
+    use nix::fcntl::{AtFlags, OFlag, openat, renameat};
     let file = super::at::regular_file(dir, name.as_ref())?;
+    let read = nix::sys::stat::fstat(&file)?;
+    #[cfg(test)]
+    if let Some(writer) = tests::BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        writer();
+    }
+    let same = nix::sys::stat::fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|now| now.st_dev == read.st_dev && now.st_ino == read.st_ino);
+    if !same {
+        return Ok(false);
+    }
     renameat(dir, name, dir, super::CONSOLE_LOG_OLD)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     let flags =
@@ -590,7 +673,8 @@ fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
         Ok(_) | Err(nix::errno::Errno::EEXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    dir.sync_all()
+    dir.sync_all()?;
+    Ok(true)
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, it is

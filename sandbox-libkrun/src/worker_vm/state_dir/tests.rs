@@ -656,9 +656,42 @@ fn a_fix_never_undoes_a_writer() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// Review M2: a log that another proof or a new instance put at
+/// `console.log` between the open and the rename is never rotated in the
+/// place of the lax one: it stays, and so does `console.log.1`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rotation_moves_only_the_file_it_opened() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(&vm).unwrap();
+    std::fs::write(vm.join("console.log"), "lax").unwrap();
+    std::fs::write(vm.join("console.log.1"), "older").unwrap();
+    chmod(&vm.join("console.log"), 0o644);
+    chmod(&vm.join("console.log.1"), 0o600);
+    let writer = std::fs::File::open(&vm).unwrap();
+    BEFORE_SWAP.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            let mut log = crate::worker_vm::at::fresh_file(&writer, "console.log", 0o600).unwrap();
+            std::io::Write::write_all(&mut log, b"new instance").unwrap();
+        }));
+    });
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(
+        std::fs::read(vm.join("console.log")).unwrap(),
+        b"new instance"
+    );
+    assert_eq!(std::fs::read(vm.join("console.log.1")).unwrap(), b"older");
+    assert_eq!(mode(&vm.join("console.log")), 0o600);
+}
+
 /// Review H1 amendment: a `root` with group write of this user's private
 /// group stays, set to 0755, the same folder; of a shared group, or after a
-/// failed lookup, it moves aside. Other write always moves it aside.
+/// failed lookup, it moves aside. Other write always moves it aside. Review
+/// M1: so does a group that is another account's primary group, or one
+/// whose accounts cannot be read.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_private_group_root_stays_and_others_move_aside() {
@@ -667,22 +700,25 @@ fn a_private_group_root_stays_and_others_move_aside() {
     let state = ensure(&root, &base).unwrap();
     let vm = base.join("v");
     let made = vm.join("root");
-    let failed = |gid| {
-        private_group_of(
-            gid,
-            &Account {
-                euid: gid,
-                egid: gid,
-                user: None,
-                group: Some(("u".into(), vec![])),
-            },
-        )
+    let account = |gid, user: Option<&str>| Account {
+        euid: gid,
+        egid: gid,
+        user: user.map(Into::into),
+        group: Some(("u".into(), vec![])),
     };
+    let failed = |gid| private_group_of(gid, &account(gid, None), || Some(false));
+    // `useradd -g u bob`: bob is in no `gr_mem`.
+    let primary = |gid| private_group_of(gid, &account(gid, Some("u")), || Some(true));
+    let unread = |gid| private_group_of(gid, &account(gid, Some("u")), || None);
+    let own = |gid| private_group_of(gid, &account(gid, Some("u")), || Some(false));
     type Lookup<'a> = &'a dyn Fn(u32) -> bool;
-    let cases: [(u32, Lookup, bool); 5] = [
+    let cases: [(u32, Lookup, bool); 8] = [
         (0o775, &|_| true, true),
         (0o775, &SHARED, false),
         (0o775, &failed, false),
+        (0o775, &primary, false),
+        (0o775, &unread, false),
+        (0o775, &own, true),
         (0o757, &|_| true, false),
         (0o777, &|_| true, false),
     ];
@@ -703,13 +739,16 @@ fn a_private_group_root_stays_and_others_move_aside() {
         .into_iter()
         .filter(|n| n.starts_with("root.replaced"))
         .collect();
-    assert_eq!(replaced.len(), 4, "{replaced:?}");
+    assert_eq!(replaced.len(), 6, "{replaced:?}");
 }
 
 /// Review H1 amendment: a private group is the effective group, with the
 /// user's number and name, and no other member; a failed lookup is not one.
+/// Review M1: nor is the primary group of another account, or a group
+/// whose accounts cannot be read; they are read only when the rest holds.
 #[test]
 fn a_private_group_is_the_users_own() {
+    let none = || Some(false);
     let account = |euid, egid, user: Option<&str>, group: Option<(&str, &[&str])>| Account {
         euid,
         egid,
@@ -717,11 +756,14 @@ fn a_private_group_is_the_users_own() {
         group: group.map(|(n, m)| (n.into(), m.iter().map(|m| m.to_string()).collect())),
     };
     let ok = account(1000, 1000, Some("u"), Some(("u", &[])));
-    assert!(private_group_of(1000, &ok));
+    assert!(private_group_of(1000, &ok, none));
     assert!(private_group_of(
         1000,
-        &account(1000, 1000, Some("u"), Some(("u", &["u"])))
+        &account(1000, 1000, Some("u"), Some(("u", &["u"]))),
+        none
     ));
+    assert!(!private_group_of(1000, &ok, || Some(true)));
+    assert!(!private_group_of(1000, &ok, || None));
     for (gid, a) in [
         (
             1000,
@@ -734,6 +776,10 @@ fn a_private_group_is_the_users_own() {
         (1000, account(1000, 1000, None, Some(("u", &[])))),
         (1000, account(1000, 1000, Some("u"), None)),
     ] {
-        assert!(!private_group_of(gid, &a), "{gid}");
+        let read = |gid| -> Option<bool> { panic!("accounts read for {gid}") };
+        assert!(!private_group_of(gid, &a, || read(gid)), "{gid}");
     }
+    // This host's accounts can be read, and the scan ends.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    assert!(others_primary(u32::MAX - 1, 0).is_some());
 }

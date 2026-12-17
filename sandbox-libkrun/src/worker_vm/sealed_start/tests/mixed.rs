@@ -254,6 +254,52 @@ async fn folders_alone_start_one_proxy_and_reach_the_boot_child() {
     }
 }
 
+/// Review C14: a recorded build folder that is gone refuses a writable
+/// folder at or above it. A read-only folder there is no writable root
+/// (`writable_roots`): that start reaches the boot child.
+#[tokio::test]
+async fn a_gone_build_folder_refuses_only_a_writable_folder_above_it() {
+    if !isolated("mixed::a_gone_build_folder_refuses_only_a_writable_folder_above_it") {
+        return;
+    }
+    let f = Fixture::new();
+    let vms = f.manager();
+    let notes = f.root.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    // An earlier session's VM recorded `notes/build/out`, since removed.
+    let vm = vms.base.join(vm_id("old"));
+    crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+    let out = notes.join("build/out");
+    crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), "old", &out, "an-earlier-session")
+        .unwrap();
+    for read_only in [true, false] {
+        let mut req = f.req("mixed", None, false);
+        req.seal.mounts = vec![SealMount {
+            host_path: notes.to_str().unwrap().into(),
+            guest_path: "/notas".into(),
+            kind: SealMountKind::Directory,
+            read_only,
+        }];
+        let reached = Arc::new(AtomicUsize::new(0));
+        let counted = reached.clone();
+        let error = vms
+            .start_sealed_with(
+                req,
+                || Ok(SealBoundary::Vm),
+                move |_| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Err(io::Error::other("no boot child in this test"))
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(reached.load(Ordering::SeqCst) == 1, read_only, "{error}");
+        if !read_only {
+            assert!(error.to_string().contains("does not exist"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn every_directory_is_a_folder_in_its_own_mode() {
     let f = Fixture::new();

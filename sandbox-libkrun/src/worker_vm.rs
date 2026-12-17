@@ -833,10 +833,10 @@ impl WorkerVms {
         // descriptor; proven before the claim creates anything.
         let base = state_dir::ensure(&self.state_root, &self.base)?;
         let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
-        let mut own = self.recorded_owner(token, &id, dir, field)?;
+        let mut own = self.recorded_owner(&base, token, &id, dir, field)?;
         let dir = made()?;
         if create.is_some() {
-            own = self.recorded_owner(token, &id, &dir, field)?;
+            own = self.recorded_owner(&base, token, &id, &dir, field)?;
         }
         if own.as_deref() == Some(dir.as_path()) {
             return Ok(dir);
@@ -854,6 +854,7 @@ impl WorkerVms {
     /// another VM names it (see `claim_build_dir`). Under the claims' lock.
     fn recorded_owner(
         &self,
+        state: &File,
         token: &str,
         id: &str,
         dir: &Path,
@@ -861,7 +862,7 @@ impl WorkerVms {
     ) -> Result<Option<PathBuf>, SandboxError> {
         let here = dir_identity(dir);
         let mut own = None;
-        for (vm, recorded) in recorded_build_dirs(&self.base, token, false)? {
+        for (vm, recorded) in recorded_build_dirs(state, token)? {
             if recorded != dir && (here.is_none() || dir_identity(&recorded) != here) {
                 continue;
             }
@@ -2002,7 +2003,6 @@ fn sweep_image_partials(out: &Path) {
     }
 }
 
-/// The pid of a `<pid>-<seq>` build tag.
 /// Whether no process `pid` runs (ESRCH); a pid out of range is gone.
 fn pid_gone(pid: &str) -> bool {
     pid.parse::<i32>().map_or(true, |pid| {
@@ -2012,6 +2012,7 @@ fn pid_gone(pid: &str) -> bool {
     })
 }
 
+/// The pid of a `<pid>-<seq>` build tag.
 fn pid_seq(tag: &str) -> Option<&str> {
     let (pid, seq) = tag.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -2973,13 +2974,17 @@ fn build_dir_mac(token: &str, state_key: &str, dir: &Path) -> Hmac<Sha256> {
 fn read_build_dir(base: &Path, id: &str, token: &str) -> Option<PathBuf> {
     let base = at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok()?;
     let vm = at::folder(&base, id.as_ref()).ok()?;
-    read_build_dir_at(&vm, id, token).ok().flatten()
+    match build_dir_record_at(&vm, id, token) {
+        Ok(Some((dir, true))) => Some(dir),
+        _ => None,
+    }
 }
 
-/// `read_build_dir` in `vm`, the open `<id>` folder: `None` for a missing
-/// record, an error for one that is no regular file of at most 64 KiB, and
-/// `Some` only for a record that `id` and `token` prove.
-fn read_build_dir_at(vm: &File, id: &str, token: &str) -> io::Result<Option<PathBuf>> {
+/// The `build-dir` record in `vm`, the open `<id>` folder: the directory it
+/// names, and whether `id` and `token` prove it. `None` for a missing
+/// record; an error for one that cannot be read (no regular file of at most
+/// 64 KiB, or no record), as then no directory is known.
+fn build_dir_record_at(vm: &File, id: &str, token: &str) -> io::Result<Option<(PathBuf, bool)>> {
     let file = match at::regular_file(vm, BUILD_DIR_RECORD.as_ref()) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
@@ -2987,21 +2992,18 @@ fn read_build_dir_at(vm: &File, id: &str, token: &str) -> io::Result<Option<Path
     if file.metadata()?.len() > 64 * 1024 {
         return Err(io::Error::other("an oversized record"));
     }
-    let proven = || -> Option<PathBuf> {
-        if token.is_empty() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024)).ok()?;
-        let tag = hex::decode(&record.mac).ok()?;
-        (vm_id(&record.state_key) == id
-            && build_dir_mac(token, &record.state_key, &record.dir)
+    let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024))
+        .map_err(|_| io::Error::other("an unreadable record"))?;
+    let proven = !token.is_empty()
+        && id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && vm_id(&record.state_key) == id
+        && hex::decode(&record.mac).is_ok_and(|tag| {
+            build_dir_mac(token, &record.state_key, &record.dir)
                 .verify_slice(&tag)
-                .is_ok())
-        .then_some(record.dir)
-    };
-    proven()
-        .map(Some)
-        .ok_or_else(|| io::Error::other("an unproven record"))
+                .is_ok()
+        });
+    Ok(Some((record.dir, proven)))
 }
 
 /// Record `dir` as the build directory of `state_key`'s VM in `build-dir` of
@@ -3020,25 +3022,55 @@ fn store_build_dir(vm: &File, state_key: &str, dir: &Path, token: &str) -> io::R
 }
 
 /// Every build directory a VM of `token`'s project recorded under `base`, with
-/// its VM: the records `read_build_dir_at` proves.
-fn recorded_build_dirs(
-    base: &Path,
+/// its VM: the records `token` proves. A record that cannot be read or
+/// proven is skipped.
+fn recorded_build_dirs(state: &File, token: &str) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+    Ok(build_dir_records(state, token, false)?
+        .into_iter()
+        .filter_map(|(id, dir, proven)| proven.then_some((id, dir)))
+        .collect())
+}
+
+/// Review C14: every build directory recorded under `base`, to reserve, with
+/// its VM and whether `token` proves its record. A record of an earlier
+/// session (Compose mints a token per session) or a forged one still
+/// reserves its directory: a reservation only refuses more. A record that
+/// cannot be read, or an unproven one that names no absolute path, is S216:
+/// no directory is known.
+fn reserved_build_dirs(
+    state: &File,
     token: &str,
-    require_evidence: bool,
-) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
+    let dirs = build_dir_records(state, token, true)?;
+    if dirs
+        .iter()
+        .any(|(_, dir, proven)| !proven && !dir.is_absolute())
+    {
+        return Err(SandboxError::FsIo(
+            "cannot verify build directory records".into(),
+        ));
+    }
+    Ok(dirs)
+}
+
+/// Every `build-dir` record in `state`, the proven adapter state folder,
+/// that can be read, with its VM and whether `token` proves it. `strict`: a
+/// listing or a record that cannot be read fails (S216), and the entries
+/// are bounded; else it is skipped.
+fn build_dir_records(
+    state: &File,
+    token: &str,
+    strict: bool,
+) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
     let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
     // Review L3: every `<id>` and record by descriptor from the state folder.
-    let open = || at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok();
-    let Some(state) = open() else {
-        return Err(unavailable());
-    };
     let flags =
         nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_CLOEXEC;
-    let mut listing = nix::dir::Dir::openat(&state, ".", flags, nix::sys::stat::Mode::empty())
+    let mut listing = nix::dir::Dir::openat(state, ".", flags, nix::sys::stat::Mode::empty())
         .map_err(|_| unavailable())?;
     let mut dirs = Vec::new();
     for (index, entry) in listing.iter().enumerate() {
-        if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
+        if strict && index >= mount_claims::STATE_ENTRY_LIMIT {
             return Err(mount_claims::state_limit(
                 "entries in the adapter state directory",
                 "STATE_ENTRY_LIMIT",
@@ -3056,13 +3088,13 @@ fn recorded_build_dirs(
         };
         // No link, no file: a folder, or nothing proven.
         let found =
-            at::folder(&state, id.as_ref()).and_then(|vm| read_build_dir_at(&vm, id, token));
+            at::folder(state, id.as_ref()).and_then(|vm| build_dir_record_at(&vm, id, token));
         match found {
-            Ok(Some(dir)) => dirs.push((id.to_owned(), dir)),
+            Ok(Some((dir, proven))) => dirs.push((id.to_owned(), dir, proven)),
             // A `<id>` removed since the listing holds no record.
             Ok(None) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(_) if require_evidence => return Err(unavailable()),
+            Err(_) if strict => return Err(unavailable()),
             Err(_) => (),
         }
     }
@@ -6030,12 +6062,15 @@ mod tests {
         let base = t.join("workers");
         record_build_dir(&base, &vm_id("e"), "e", &dir_e, "t");
         let own = vec![(vm_id("e"), dir_e.clone())];
-        assert_eq!(recorded_build_dirs(&base, "t", true).unwrap(), own);
+        let state = File::open(&base).unwrap();
+        assert_eq!(recorded_build_dirs(&state, "t").unwrap(), own);
+        let reserved = vec![(vm_id("e"), dir_e.clone(), true)];
+        assert_eq!(reserved_build_dirs(&state, "t").unwrap(), reserved);
         let aside = t.join("aside");
         std::fs::rename(base.join(vm_id("e")), &aside).unwrap();
         std::os::unix::fs::symlink(&aside, base.join(vm_id("e"))).unwrap();
-        assert!(recorded_build_dirs(&base, "t", false).unwrap().is_empty());
-        assert!(recorded_build_dirs(&base, "t", true).is_err());
+        assert!(recorded_build_dirs(&state, "t").unwrap().is_empty());
+        assert!(reserved_build_dirs(&state, "t").is_err());
         assert_eq!(read_build_dir(&base, &vm_id("e"), "t"), None);
     }
 
@@ -6362,6 +6397,13 @@ mod tests {
     /// top folder the umask left 0775 or 0777.
     #[test]
     fn a_started_root_is_kept_by_the_next_start_under_any_umask() {
+        // The umask is the whole process's: no other test may run meanwhile.
+        if !crate::cli::test_support::alone(&format!(
+            "{}::a_started_root_is_kept_by_the_next_start_under_any_umask",
+            module_path!()
+        )) {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         struct Umask(libc::mode_t);
         impl Drop for Umask {
