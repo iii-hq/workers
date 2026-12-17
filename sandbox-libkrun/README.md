@@ -117,8 +117,9 @@ process starts.
   the VM a folder chmod may keep or clear an existing bit, in the jail a
   folder chmod that keeps one is EPERM too (guest filter). A writable folder
   grant lets the worker change the mode and times of every object in it,
-  its root included, within these set-ID rules; owner changes are refused. A file with more than one hard link reads,
-  but an open for write or an attribute change of it is EPERM. Writes are
+  its root included, within these set-ID rules; owner changes are refused.
+  A file with more than one hard link reads, but an open for write or an
+  attribute change of it is EPERM. Writes are
   write-through: a `write()` returns after the host file has the bytes, and
   `fsync` reaches the host's `fsync`. Data the worker has not written back
   (for example dirty pages of a shared mapping) when a run stops is lost.
