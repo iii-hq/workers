@@ -3,6 +3,12 @@
 
 use super::*;
 
+thread_local! {
+    /// Runs once in `remade`, between its read and its rename.
+    pub(super) static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
 #[cfg(target_os = "linux")]
 fn mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
@@ -521,4 +527,39 @@ fn readable_entries_get_exact_modes() {
     let mut seen = String::new();
     held.read_to_string(&mut seen).unwrap();
     assert_eq!(seen, "key");
+}
+
+/// Review L1: the fix of a small file runs without the flock. Its temporary
+/// file has a name of its own (none is left), and a writer that replaces
+/// the file between the read and the rename wins: its bytes stay.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fix_never_undoes_a_writer() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(&vm).unwrap();
+    std::fs::write(vm.join("state.json"), br#"{"instance":3}"#).unwrap();
+    chmod(&vm.join("state.json"), 0o644);
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let writer = dir.try_clone().unwrap();
+    chmod(&vm.join("state.json"), 0o644);
+    BEFORE_SWAP.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            crate::worker_vm::at::replace_file(&writer, "state.json", br#"{"instance":4}"#)
+                .unwrap();
+        }));
+    });
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(
+        std::fs::read(vm.join("state.json")).unwrap(),
+        br#"{"instance":4}"#
+    );
+    assert_eq!(mode(&vm.join("state.json")), 0o600);
+    let left: Vec<_> = names(&vm)
+        .into_iter()
+        .filter(|n| n.ends_with(".private"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

@@ -360,76 +360,140 @@ fn check_entries(
     list: &[(&str, Entry)],
     fix: bool,
 ) -> Result<(), SandboxError> {
-    use nix::sys::stat::{SFlag, fstatat};
-    let euid = unsafe { libc::geteuid() };
     for &(shown, entry) in list {
-        // `root/upper.ext4` is named so in texts.
-        let name = shown.rsplit('/').next().unwrap_or(shown);
-        let at = path.join(name);
-        let bad = |why: String| {
-            let text = format!("{who} `{shown}` {why}; check and remove it");
-            tracing::warn!(path = %at.display(), "{text}");
-            SandboxError::StateFolderRefused(text)
-        };
-        let st = match fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Err(nix::errno::Errno::ENOENT) => continue,
-            Err(e) => return Err(io(who, &at, "cannot be read", e.into())),
-            Ok(st) => st,
-        };
-        let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
-        let folder = matches!(entry, Entry::Folder | Entry::Guest);
-        match (folder, kind) {
-            (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
-            (true, _) => return Err(bad("is not a folder".into())),
-            (false, _) => return Err(bad("is not a regular file".into())),
-        }
-        if st.st_uid != euid {
-            return Err(bad(format!("is owned by another user (uid {})", st.st_uid)));
-        }
-        if !folder && st.st_nlink as u64 != 1 {
-            return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
-        }
-        // `st_mode` is a u16 on macOS.
-        #[allow(clippy::useless_conversion)]
-        let mode = u32::from(st.st_mode) & 0o7777;
-        // Review M4: exact modes. Only a lost group or other write is told.
-        let lax = match entry {
-            Entry::Folder | Entry::Small(_) => mode & 0o077 != 0,
-            Entry::Disk => mode != 0o600,
-            Entry::Guest => false,
-        };
-        if !fix || !lax {
-            continue;
-        }
-        let fixed = match entry {
-            Entry::Folder => super::at::folder(dir, name.as_ref())
-                .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
-            Entry::Disk => super::at::regular_file(dir, name.as_ref())
-                .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
-            Entry::Small(bound) => remade(dir, name, bound),
-            Entry::Guest => continue,
-        };
-        fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
-        if mode & 0o022 != 0 {
-            tracing::warn!(entry = shown, "{who} set off group and other write");
+        // Review L1: a small file that a writer replaced while it was made
+        // private is checked again.
+        let mut tries = 0;
+        while !check_entry(dir, path, who, shown, entry, fix)? {
+            tries += 1;
+            if tries == FIX_TRIES {
+                let text = format!("{who} `{shown}` keeps changing while it is made private");
+                tracing::warn!(path = %path.join(shown).display(), "{text}");
+                return Err(SandboxError::StateFolderRefused(text));
+            }
         }
     }
     Ok(())
 }
 
+/// How many times `check_entries` checks one entry that keeps changing.
+const FIX_TRIES: u32 = 3;
+
+/// One entry of `check_entries`; `false` when it changed while it was fixed.
+fn check_entry(
+    dir: &File,
+    path: &Path,
+    who: &str,
+    shown: &str,
+    entry: Entry,
+    fix: bool,
+) -> Result<bool, SandboxError> {
+    use nix::sys::stat::{SFlag, fstatat};
+    let euid = unsafe { libc::geteuid() };
+    // `root/upper.ext4` is named so in texts.
+    let name = shown.rsplit('/').next().unwrap_or(shown);
+    let at = path.join(name);
+    let bad = |why: String| {
+        let text = format!("{who} `{shown}` {why}; check and remove it");
+        tracing::warn!(path = %at.display(), "{text}");
+        SandboxError::StateFolderRefused(text)
+    };
+    let st = match fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(nix::errno::Errno::ENOENT) => return Ok(true),
+        Err(e) => return Err(io(who, &at, "cannot be read", e.into())),
+        Ok(st) => st,
+    };
+    let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
+    let folder = matches!(entry, Entry::Folder | Entry::Guest);
+    match (folder, kind) {
+        (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
+        (true, _) => return Err(bad("is not a folder".into())),
+        (false, _) => return Err(bad("is not a regular file".into())),
+    }
+    if st.st_uid != euid {
+        return Err(bad(format!("is owned by another user (uid {})", st.st_uid)));
+    }
+    if !folder && st.st_nlink as u64 != 1 {
+        return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
+    }
+    // `st_mode` is a u16 on macOS.
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode) & 0o7777;
+    // Review M4: exact modes. Only a lost group or other write is told.
+    let lax = match entry {
+        Entry::Folder | Entry::Small(_) => mode & 0o077 != 0,
+        Entry::Disk => mode != 0o600,
+        Entry::Guest => false,
+    };
+    if !fix || !lax {
+        return Ok(true);
+    }
+    let fixed = match entry {
+        Entry::Folder => super::at::folder(dir, name.as_ref())
+            .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
+        Entry::Disk => super::at::regular_file(dir, name.as_ref())
+            .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
+        Entry::Small(bound) => match remade(dir, name, bound) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
+        Entry::Guest => return Ok(true),
+    };
+    fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
+    if mode & 0o022 != 0 {
+        tracing::warn!(entry = shown, "{who} set off group and other write");
+    }
+    Ok(true)
+}
+
 /// `name` in `dir` made again as a 0600 file with the same bytes, at most
-/// `bound`: a descriptor opened on the old file no longer writes the file
-/// at the name.
-fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<()> {
-    use std::io::Read;
+/// `bound`: a descriptor opened on the old file no longer reads or writes
+/// the file at the name.
+///
+/// Review L1: this runs without the flock, next to writers that hold it
+/// (`at::replace_file`, always 0600). The new file has a name of its own,
+/// and it goes over `name` only while `name` is still the file read: a
+/// writer that replaced it meanwhile wins, and `false` says to check again.
+/// A writer between that check and the rename is a known window.
+fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
+    use nix::fcntl::AtFlags;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let file = super::at::regular_file(dir, name.as_ref())?;
+    let read = nix::sys::stat::fstat(&file)?;
     let mut data = Vec::new();
-    super::at::regular_file(dir, name.as_ref())?
-        .take(bound + 1)
-        .read_to_end(&mut data)?;
+    file.take(bound + 1).read_to_end(&mut data)?;
     if data.len() as u64 > bound {
         return Err(std::io::Error::other(format!("larger than {bound} bytes")));
     }
-    super::at::replace_file(dir, name, &data)
+    let tmp = format!(
+        "{name}.{}-{}.private",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let written = super::at::fresh_file(dir, &tmp, 0o600).and_then(|mut out| {
+        out.write_all(&data)?;
+        out.sync_all()
+    });
+    let gone = || nix::unistd::unlinkat(dir, tmp.as_str(), nix::unistd::UnlinkatFlags::NoRemoveDir);
+    if let Err(e) = written {
+        let _ = gone();
+        return Err(e);
+    }
+    #[cfg(test)]
+    if let Some(writer) = tests::BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        writer();
+    }
+    let same = nix::sys::stat::fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|now| now.st_dev == read.st_dev && now.st_ino == read.st_ino);
+    if !same {
+        let _ = gone();
+        return Ok(false);
+    }
+    nix::fcntl::renameat(dir, tmp.as_str(), dir, name)?;
+    dir.sync_all()?;
+    Ok(true)
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, it is
