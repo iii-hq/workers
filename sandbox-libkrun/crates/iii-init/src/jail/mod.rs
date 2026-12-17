@@ -259,21 +259,6 @@ fn init(args: &RunArgs) -> ! {
         die(e)
     }
     raise_nofile();
-    // A child that never exits, so the reap loop below always has one to
-    // wait for (the VM's has the `sleep infinity` worker). Forked before any
-    // thread.
-    // SAFETY: single-threaded here; the child only calls pause().
-    match unsafe { libc::fork() } {
-        0 => loop {
-            // SAFETY: async-signal-safe.
-            unsafe { libc::pause() };
-        },
-        pid if pid < 0 => die(sys::fail(
-            "fork (the holder)",
-            std::io::Error::last_os_error(),
-        )),
-        _ => {}
-    }
     if let Err(e) = drop_capabilities() {
         die(e)
     }
@@ -290,6 +275,10 @@ fn init(args: &RunArgs) -> ! {
     // inherits it.
     if let Err(e) = tty_filter::install() {
         die(sys::fail("install the jail's syscall filter", e))
+    }
+    // After the filter, so the holder has it too; before any thread.
+    if let Err(e) = fork_holder() {
+        die(e)
     }
     let _ = send_msg(args.ctl_fd, b"ready");
     // SAFETY: closing an fd this process owns.
@@ -309,6 +298,41 @@ fn init(args: &RunArgs) -> ! {
         })
         .unwrap_or_else(|e| die(sys::fail("spawn the dispatcher", e)));
     reap()
+}
+
+/// A child that never exits, so the reap loop always has one to wait for
+/// (the VM's has the `sleep infinity` worker). It closes every descriptor,
+/// and it inherits the caller's capability drop, `no_new_privs`, dumpable
+/// flag and filter.
+fn fork_holder() -> Res<libc::pid_t> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out pointer.
+    check(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
+        "getrlimit(RLIMIT_NOFILE)",
+    )?;
+    let below = lim.rlim_cur.min(1 << 20) as libc::c_int;
+    // SAFETY: the child makes raw syscalls only.
+    let pid = check(unsafe { libc::fork() }, "fork (the holder)")?;
+    if pid == 0 {
+        // SAFETY: closes fds only; then waits for a signal.
+        unsafe {
+            if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0 {
+                // Before Linux 5.9. No fd is above the soft limit: it was
+                // only raised.
+                for fd in 0..below {
+                    libc::close(fd);
+                }
+            }
+            loop {
+                libc::pause();
+            }
+        }
+    }
+    Ok(pid)
 }
 
 /// PID 1's loop, as iii-init's: hand each exit to its exec session.
@@ -586,5 +610,28 @@ mod tests {
     fn main_without_a_command_is_a_usage_error() {
         assert_eq!(main(args(&["iii-jail"])), 2);
         assert_eq!(main(args(&["iii-jail", "probe"])), 2);
+    }
+
+    /// The holder keeps none of its parent's descriptors.
+    #[test]
+    fn the_holder_holds_no_descriptor() {
+        let pid = fork_holder().expect("fork the holder");
+        let dir = format!("/proc/{pid}/fd");
+        let open = || {
+            std::fs::read_dir(&dir)
+                .map(|d| d.count())
+                .unwrap_or(usize::MAX)
+        };
+        let start = std::time::Instant::now();
+        while open() != 0 && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let left = open();
+        // SAFETY: our own child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(left, 0, "fds left in the holder");
     }
 }
