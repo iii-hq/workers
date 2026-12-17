@@ -326,7 +326,9 @@ impl WorkerVms {
         // Under the reservation: no destroy runs while the claim writes the
         // VM's build-dir record, so none leaves it behind.
         let image = match &req.build {
-            Some(build) => Some(self.admit_build(&req.auth, &req.state_key, build)?),
+            Some(build) => Some(blocking(|| {
+                self.admit_build(&req.auth, &req.state_key, build)
+            })?),
             None => None,
         };
         // A build's image is made: its base image no longer matters.
@@ -469,13 +471,15 @@ impl WorkerVms {
         // Under the hold, so no `destroy` removes the claim while this build
         // writes; the claim creates the directory, so a refused token creates
         // nothing and two claims never both create one directory.
-        let (out, writer_claim) = self.claim_build_output(
-            &req.auth,
-            &req.state_key,
-            &planned,
-            &req.output_dir,
-            &mounts,
-        )?;
+        let (out, writer_claim) = blocking(|| {
+            self.claim_build_output(
+                &req.auth,
+                &req.state_key,
+                &planned,
+                &req.output_dir,
+                &mounts,
+            )
+        })?;
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
         let vm_dir = self.base.join(&id);
@@ -2682,6 +2686,18 @@ fn dir_identity(path: &Path) -> Option<(u64, u64)> {
 /// exits. `None` where the filesystem cannot lock a directory
 /// ([`lock_unsupported`], NFS among them): a warning, once, and the claims are
 /// then serialized within this adapter process only, by its mutex.
+/// Runs `f`, which may block on file system walks (the write-claim audits).
+/// On a multi-thread runtime the worker first hands its other tasks to
+/// another thread. On a current-thread runtime (the private manager), where
+/// `block_in_place` cannot run, or with no runtime, `f` runs inline.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
 fn lock_build_dirs(base: &Path) -> Result<Option<File>, String> {
     static WARNED: AtomicBool = AtomicBool::new(false);
     std::fs::create_dir_all(base).map_err(|e| format!("{}: {e}", base.display()))?;
@@ -5959,6 +5975,38 @@ mod tests {
         for failed in [libc::EIO, libc::ENOSPC, libc::EACCES] {
             assert!(!flush_unsupported(&io::Error::from_raw_os_error(failed)));
         }
+    }
+
+    /// The claims' file system walks leave the runtime: on a multi-thread
+    /// runtime with one worker, a ticker task keeps running while `blocking`
+    /// sleeps; on a current-thread runtime it runs inline, with no panic.
+    #[test]
+    fn blocking_work_hands_off_the_runtime_worker() {
+        use std::sync::atomic::AtomicUsize;
+        let multi = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counted = ticks.clone();
+        multi.block_on(async move {
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            tokio::spawn(async { blocking(|| std::thread::sleep(Duration::from_millis(300))) })
+                .await
+                .unwrap();
+        });
+        assert!(ticks.load(Ordering::SeqCst) >= 5, "{ticks:?}");
+        let current = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(current.block_on(async { blocking(|| 7) }), 7);
+        assert_eq!(blocking(|| 8), 8);
     }
 
     /// A filesystem that cannot lock a directory (NFS) leaves the claims to the
