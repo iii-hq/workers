@@ -42,8 +42,11 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
             roots.push(other.path().into());
         }
         let manager = WorkerVms::new(f.root.join("manager"), Some(TOKEN.into()), roots);
+        // Rev 3.4: the managed route admits the files before selection, so
+        // the source case has an existing file.
+        let file = if extra_root { "a" } else { "absent" };
         let (p, start) = manager.tracked_start(
-            f.req("notes", Some(("absent", true)), false),
+            f.req("notes", Some((file, true)), false),
             || Ok(SealBoundary::Vm),
             |_| panic!("pin refusal must precede spawn"),
         );
