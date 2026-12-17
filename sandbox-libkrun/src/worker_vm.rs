@@ -2363,12 +2363,8 @@ fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Path
         at::Kind::Missing => {
             let (kept, root_moved) = keep_pre_build(dir, vm_dir, worker)?;
             if root_moved {
-                // The guest's share: no group or other write (Rev 3.6h).
-                nix::sys::stat::mkdirat(
-                    dir,
-                    "root",
-                    nix::sys::stat::Mode::from_bits_truncate(0o755),
-                )?;
+                // The guest's share: 0755 under any umask (Rev 3.6h, review H1).
+                at::new_folder(dir, "root", 0o755)?;
             }
             notes = kept;
             let seal: File = nix::fcntl::openat(
@@ -6141,6 +6137,47 @@ mod tests {
         assert!(!reply.destroyed);
         assert_eq!(reply.kept.len(), 4, "{:?}", reply.kept);
         assert!(vm.join("upper.ext4").is_file());
+    }
+
+    /// Review H1: a start makes a `root` that the next start keeps, under
+    /// umask 002 and 000: the trampoline `root_proven` makes, and a legacy
+    /// clone (`clone_root`, as the start makes it) of a base rootfs whose
+    /// top folder the umask left 0775 or 0777.
+    #[test]
+    fn a_started_root_is_kept_by_the_next_start_under_any_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Umask(libc::mode_t);
+        impl Drop for Umask {
+            fn drop(&mut self) {
+                unsafe { libc::umask(self.0) };
+            }
+        }
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        for mask in [0o002, 0o000] {
+            let _prior = Umask(unsafe { libc::umask(mask) });
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let base_rootfs = t.path().join("base");
+            std::fs::create_dir_all(base_rootfs.join("bin")).unwrap();
+            std::fs::write(base_rootfs.join("bin/sh"), "sh").unwrap();
+            assert_eq!(mode(&base_rootfs), 0o777 & !mask);
+            let id = vm_id("k");
+            let start = || {
+                let base = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+                let vm = state_dir::vm_dir_proven(&base, &vms.base, &id).unwrap();
+                state_dir::root_proven(&vm, &vms.base, &id).unwrap()
+            };
+            assert_eq!(start(), None);
+            let root = vms.base.join(&id).join("root");
+            assert_eq!(mode(&root), 0o755, "umask {mask:o}");
+            assert_eq!(start(), None, "umask {mask:o}");
+            // The legacy start removes the empty `root` and clones over it.
+            std::fs::remove_dir_all(&root).unwrap();
+            crate::cli::rootfs::clone_root(&base_rootfs, &root).unwrap();
+            assert_eq!(mode(&root), 0o755, "umask {mask:o}");
+            assert_eq!(start(), None, "umask {mask:o}");
+            assert!(root.join("bin/sh").is_file());
+        }
     }
 
     /// Review H1: a replaced root is the VM's data: a destroy without `prune`

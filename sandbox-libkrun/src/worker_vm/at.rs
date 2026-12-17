@@ -44,6 +44,17 @@ pub(super) fn folder(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(openat(parent, name, flags, Mode::empty())?.into())
 }
 
+/// A new folder `name` in `dir` with exactly `mode`, whatever the umask: made
+/// 0700, then set by its own descriptor, so it is never laxer on the way.
+/// EEXIST when the name is taken.
+pub(super) fn new_folder(dir: &File, name: &str, mode: u32) -> io::Result<File> {
+    use std::os::unix::fs::PermissionsExt;
+    nix::sys::stat::mkdirat(dir, name, Mode::S_IRWXU)?;
+    let made = folder(dir, name.as_ref())?;
+    made.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    Ok(made)
+}
+
 /// The names in `dir`, without `.` and `..`.
 pub(super) fn names(dir: &File) -> io::Result<Vec<OsString>> {
     // Its own open of the folder: a copy of `dir` would share its offset.

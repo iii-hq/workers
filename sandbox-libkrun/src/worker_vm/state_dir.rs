@@ -182,7 +182,7 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
 }
 
 /// Review H1: the guest's `root/` in the proven `vm`, before a start uses it.
-/// A missing one is made (0755: it is the guest's `/`). One that group or
+/// A missing one is made 0755 (the guest's `/`) under any umask. One that group or
 /// others could write is not used again (`replace_root`). A kept one holds
 /// only entries of this user at its top level; nothing deeper is read.
 /// Returns, for a replaced `root`, the line that says where it went.
@@ -196,9 +196,9 @@ pub(super) fn root_proven(
     let who = format!("VM {id}:");
     let st = match fstatat(vm, "root", nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
         Err(nix::errno::Errno::ENOENT) => {
-            return match mkdirat(vm, "root", Mode::from_bits_truncate(0o755)) {
-                Ok(()) | Err(nix::errno::Errno::EEXIST) => Ok(None),
-                Err(e) => Err(io(&who, &path, "cannot be created", e.into())),
+            return match super::at::new_folder(vm, "root", 0o755) {
+                Ok(_) => Ok(None),
+                Err(e) => Err(io(&who, &path, "cannot be created", e)),
             };
         }
         Err(e) => return Err(io(&who, &path, "cannot be read", e.into())),
@@ -250,10 +250,8 @@ fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxErro
     let old = super::at::folder(vm, "root".as_ref()).map_err(|e| fault("cannot be opened", e))?;
     let kept = super::at::move_to_unused(vm, "root".as_ref(), vm, super::ROOT_REPLACED)
         .map_err(|e| fault("cannot be moved aside", e))?;
-    match mkdirat(vm, "root", Mode::from_bits_truncate(0o755)) {
-        Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
-        Err(e) => return Err(fault("cannot be made again", e.into())),
-    }
+    let new =
+        super::at::new_folder(vm, "root", 0o755).map_err(|e| fault("cannot be made again", e))?;
     let euid = unsafe { libc::geteuid() };
     let ours = |st: &nix::sys::stat::FileStat| {
         SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits()) == SFlag::S_IFREG
@@ -264,8 +262,6 @@ fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxErro
     let found = fstatat(&old, disk, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).ok();
     let carried = found.as_ref().is_some_and(ours);
     if carried {
-        let new =
-            super::at::folder(vm, "root".as_ref()).map_err(|e| fault("cannot be opened", e))?;
         super::at::move_new(&old, disk, &new, UPPER_NAME)
             .map_err(|e| fault("cannot take its data disk", e))?;
         // Checked again on the moved file: `old` could still be written.

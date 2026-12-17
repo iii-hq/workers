@@ -27,6 +27,28 @@ pub fn clone_rootfs(base: &std::path::Path, dest: &std::path::Path) -> Result<()
     Ok(())
 }
 
+/// [`clone_rootfs`] of `base` to `dest`, the guest's `/` of a legacy VM, with
+/// its top folder then set to the base's mode without group or other write,
+/// on its own descriptor. `cp -a` keeps the base's mode, and a base folder
+/// made under umask 002 or 000 is 0775 or 0777: a start replaces a `root`
+/// that others could write (review H1), so it would replace every clone.
+pub fn clone_root(base: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    clone_rootfs(base, dest)?;
+    let mode = std::fs::metadata(base)
+        .map_err(|e| format!("cannot read {}: {e}", base.display()))?
+        .permissions()
+        .mode()
+        & 0o7777
+        & !0o022;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dest)
+        .and_then(|top| top.set_permissions(std::fs::Permissions::from_mode(mode)))
+        .map_err(|e| format!("cannot set the mode of {}: {e}", dest.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
