@@ -1734,3 +1734,110 @@ fn a_failed_copy_leaves_no_file() {
     assert!(ops::copy_file(&dir.path().join("from"), &to).is_err());
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
 }
+
+fn mkfifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// `op`'s result, or a failure when it still waits after 5 s; a writer
+/// then opens `fifo`, so a blocked open of it ends.
+fn without_a_writer<T: Send + 'static>(
+    fifo: &std::path::Path,
+    op: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(op());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => {
+            let _writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            panic!("blocked on a FIFO without a writer");
+        }
+    }
+}
+
+/// A FIFO does not hold the open, and the file reads blocking after it.
+#[test]
+fn open_read_does_not_wait_for_a_fifo_writer() {
+    use std::os::fd::AsRawFd;
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.clone();
+    let f = without_a_writer(&fifo, move || ops::open_read(&path)).unwrap();
+    // SAFETY: fcntl on an open fd.
+    let fl = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+    assert_eq!(fl & libc::O_NONBLOCK, 0);
+}
+
+/// sed, grep and mv read regular files only: a FIFO or a device is refused
+/// on the open file.
+#[test]
+fn open_regular_refuses_a_fifo_and_a_device() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.clone();
+    let err = without_a_writer(&fifo, move || ops::open_regular(&path, 0)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    let err = ops::open_regular(std::path::Path::new("/dev/null"), 0).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    write_file(dir.path(), "f", "x");
+    assert!(ops::open_regular(&dir.path().join("f"), 0).is_ok());
+}
+
+/// mv's copy does not follow a link: mv recreates links itself.
+#[test]
+fn the_copy_refuses_a_link() {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", "x");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path().join("f"), &link).unwrap();
+    let to = dir.path().join("to");
+    let err = ops::copy_file(&link, &to).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    assert!(!to.exists());
+}
+
+#[test]
+fn read_text_refuses_more_than_its_limit() {
+    let dir = tmpdir();
+    write_file(dir.path(), "four", "abcd");
+    write_file(dir.path(), "five", "abcde");
+    let open = |name| std::fs::File::open(dir.path().join(name)).unwrap();
+    assert_eq!(ops::read_text(open("four"), 4).unwrap(), "abcd");
+    let err = ops::read_text(open("five"), 4).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A line longer than one reply frame is skipped; the lines after it keep
+/// their numbers.
+#[test]
+fn grep_skips_a_line_longer_than_a_frame() {
+    let dir = tmpdir();
+    let mut body = "needle".to_string();
+    body.push_str(&"a".repeat(ops::GREP_MAX_LINE));
+    body.push_str("\nneedle\r\n");
+    write_file(dir.path(), "f", &body);
+    let path = dir.path().join("f").to_string_lossy().into_owned();
+    let Ok(FsResult::Grep { matches, truncated }) =
+        ops::grep(path, "needle".into(), false, false, vec![], vec![], 0, 0)
+    else {
+        panic!("grep failed");
+    };
+    assert!(!truncated);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(
+        (matches[0].line, matches[0].content.as_str()),
+        (2, "needle")
+    );
+}
