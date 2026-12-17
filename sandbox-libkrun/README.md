@@ -748,10 +748,13 @@ folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
 there, while it was group-writable stays after the adapter makes the folder
-0700. A destroy never follows it: it removes the link, not its target. A start
-refuses a link at the VM folder, at its `build-mode` and at its data disk
-(S300, or an error that names the VM file), but can still follow some other
-planted entries, for example a link at the VM's `root`. Remove such links.
+0700. A destroy removes or moves nothing through such a symbolic link: it
+removes the link, or keeps it under its data name, never its target. Every start
+refuses a symbolic link at the VM folder, and a start with `build` also one at
+its `build-mode` and its data disk (S300; the text names the folder or the VM
+file). Other planted entries can still be followed: a symbolic link at the VM's
+`root`, a hard link at its data disk, and a symbolic link at the VM folder when
+`worker::prepare` writes the VM's `state_key`. Remove such links.
 
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
