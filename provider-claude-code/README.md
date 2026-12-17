@@ -399,8 +399,12 @@ without asking (claude-code-skip-permissions). The harness worker resolves
 the setting for each turn (the conversation's project when it is set to Skip
 or Ask, else the global switch on the Claude Code screen) and names it in the
 turn, `skip_permissions {on, source}`; a turn without that key (an older
-harness) changes nothing: Claude Code keeps what it ran with, also when it
-starts again with every flag (as a turn with no model keeps the model).
+harness) changes nothing: Claude Code keeps the flag it ran with, also when
+it starts again with every flag (as a turn with no model keeps the model),
+but only where its warning is accepted already and nothing refuses the
+flag (elsewhere it starts without it, as before). Such a turn is nobody's
+consent: the worker accepts no warning for it and writes no setting, so a
+flag that only `harness.claude_args` add never leads to either.
 
 - **The flag.** A conversation whose turn says `on: true` starts Claude Code
   with `--dangerously-skip-permissions` after `--settings <file>` and
@@ -430,8 +434,12 @@ starts again with every flag (as a turn with no model keeps the model).
   `claude agents --json --all` that already says whether the session runs
   (no other call, no other wait). A row about it that lookup cannot read
   changes nothing (it resumes as before), and a lookup that fails fails
-  the turn, as before. A restart on its sign-in looks only at running
-  sessions (within its wait), so it does not see this.
+  the turn, as before. A restart on its sign-in reads it too, from its
+  one listing (with ended sessions, within its wait): a row there that
+  may be the session's, of a running process, that cannot be read holds
+  the restart, as before; an unreadable row of one that ended holds
+  nothing. A row of another session (another id) never makes the listing
+  unreadable.
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
   turn (`claude agents` lists it `busy`), waits on the person (a permission,
@@ -514,9 +522,10 @@ starts again with every flag (as a turn with no model keeps the model).
   Ask) sends it. A remote managed policy that turns bypass off cannot be read
   here: Claude Code then keeps asking, with cards. A refusal of a flag that
   only `harness.claude_args` add is no `harness.skip_permissions_refused`: the
-  start fails as before, and says to accept the warning once in that folder
-  (`claude --dangerously-skip-permissions` in a terminal, with its
-  `CLAUDE_CONFIG_DIR`) or to remove the flag from `claude_args`.
+  start fails as before; for a warning never accepted it says to turn Skip
+  permission prompts on (which accepts the warning for the person: the
+  worker never does for `claude_args` alone) or to remove the flag from
+  `claude_args`, never to run anything in a terminal.
 - **The rules screen** (`claude-code::permissions::list`) reports
   `mode: "bypassPermissions"` for a conversation whose Claude Code started
   with the flag. For one started before the setting (nothing recorded), only
@@ -796,7 +805,11 @@ its end, and one that fails after the Stop does not fail the turn) and
 starts nothing. The session is left as those steps left it: running when
 the Stop came before Claude Code was stopped, or when its `claude stop`
 failed; stopped once that stop went through, and the next turn starts
-Claude Code again as any. The turn is checked again before anything of
+Claude Code again as any. A Stop after the daemon forgot the stopped
+session (`claude rm`, to change its permission flags) leaves no Claude Code
+running and no daemon keeping its old options: the next message starts it
+with every flag (`launch.version` 0, above); nothing waits on the old
+options after a Stop. The turn is checked again before anything of
 the session changes, right before the conversation moves (last, after
 tmux said where the account's sign-in is) and right before Claude Code
 starts. Where a pinned account runs is asked of tmux only then, under
@@ -1004,8 +1017,8 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
 | a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, or set the project's permission prompts to Ask; in a container, run the worker with `IS_SANDBOX=1` |
 | a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
-| a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | run the command the message gives in a terminal once and choose "Yes, I accept", or remove the flag from `claude_args` |
-| a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | open the terminal with the `claude attach` command the message gives, answer it there, and send the message again |
+| a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
+| a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | send the message again, or turn Skip permission prompts off |
 | the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
 | the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |

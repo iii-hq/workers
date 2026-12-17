@@ -20,9 +20,14 @@
   whose payload says `skip_permissions: {on: true}` runs the conversation's
   Claude Code with `--dangerously-skip-permissions`, after `--settings` and
   `harness.claude_args` (never twice; a flag in `claude_args` applies
-  whatever the turn says; no key, from an older harness, keeps what the
-  conversation's Claude Code ran with, as a turn with no model keeps its
-  model, even when Claude Code starts again with every flag).
+  whatever the turn says; no key, from an older harness, keeps the flag
+  the conversation's Claude Code ran with, as a turn with no model keeps
+  its model, even when Claude Code starts again with every flag, where its
+  warning is accepted already and nothing refuses it (elsewhere it starts
+  without, as before); no key is never a consent: no warning accepted, no
+  setting written, so a flag from `harness.claude_args` alone never leads
+  to either, and a turn typed in Claude Code's terminal that runs again
+  after a sign-in error no longer takes the recorded flag for one).
   An agent's sub-agent never gets it. The session saves what it started with
   (`launch.skip_permissions` in `sessions.json`, absent in older files); a
   turn that types into Claude Code and wants the other value restarts it at
@@ -45,8 +50,14 @@
   settings), the turn fails with `harness.skip_permissions_refused` before
   anything of the running session stops; when Claude Code refuses the flag
   as it starts, with the same code, and the next turn starts it again. A
-  refusal of a flag only `harness.claude_args` add fails the start as before,
-  saying how to accept the warning once in that folder. The payload's
+  refusal of a flag only `harness.claude_args` add fails the start as before;
+  for a warning never accepted it says to turn Skip permission prompts on
+  (which accepts it for the person: the worker never does for
+  `claude_args` alone) or to remove the flag from `claude_args`, and no
+  longer to run `claude` in a terminal with `CLAUDE_CONFIG_DIR`; a warning
+  that stays after "Yes, I accept" was chosen twice says to send the
+  message again or turn the setting off, no longer to accept it in the
+  terminal with `claude attach`. The payload's
   `source` is free text (the harness sends `unresolved` when it cannot read
   the project's setting): only `on` decides. The rules screen reports
   `mode: "bypassPermissions"` for a conversation started with the flag, and
@@ -182,9 +193,14 @@
   too, as the launch's one lookup of the session reads it (`claude agents
   --json --all`, the call that already said whether it runs: no other
   call, no other wait); a row about it the lookup cannot read changes
-  nothing, and a lookup that fails fails the turn, as before. A restart on
-  its sign-in looks only at running sessions, and does not see this (PR
-  #2313 review).
+  nothing, and a lookup that fails fails the turn, as before (PR
+  #2313 review). So does a restart on its sign-in, which reads it from
+  its own one listing (`--all` now, bounded by its wait): there a row that
+  may be the session's, of a running process, that cannot be read holds
+  the restart as before, and an unreadable row of one that ended holds
+  nothing.
+  A row of another session (another id) that cannot be read no longer
+  hides, for every session, whether the daemon lists it.
 
 - **No Claude Code conversation asks for `/login`: the worker recovers from a
   sign-in error by itself.** The sign-ins are tmux's Claude Code accounts,
@@ -330,7 +346,11 @@
   the turn), and starts nothing. The session is left as those steps left
   it: running when the Stop came before Claude Code was stopped, or when
   its `claude stop` failed; stopped once that stop went through, and the
-  next turn starts Claude Code again as any. The turn is checked again
+  next turn starts Claude Code again as any. A Stop after the daemon forgot
+  the stopped session (to change its permission flags) leaves no Claude
+  Code running and no daemon keeping the old options (the version 0.9.1
+  went on to its flagged start): the next message starts it with every
+  flag; nothing waits on the old options after a Stop. The turn is checked again
   before anything of the session changes, right before the conversation
   moves (after the old folder's daemon said the session ended and tmux
   said where the account's sign-in is, last) and right before Claude Code

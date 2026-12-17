@@ -1859,7 +1859,7 @@ mod tests {
     /// `hold` holds the next listing (it writes `held`) until `go` exists;
     /// `slow` makes every listing take 30 seconds; `unlisted` lists no
     /// session. A session stopped (`stopped`) is not listed until the next
-    /// one starts. `hold_stop` holds the next `claude stop` (it writes
+    /// one starts (with `ended_listed`, `--all` lists it ended). `hold_stop` holds the next `claude stop` (it writes
     /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail. What `draw` holds is drawn in the
     /// attached terminal (then removed).
     fn fake_claude(root: &Path) {
@@ -1897,7 +1897,9 @@ case "$1" in
     fi
     status=$(cat "$OUT/status" 2>/dev/null || echo idle)
     waiting=$(cat "$OUT/waiting" 2>/dev/null || true)
-    if [ -e "$OUT/unlisted" ] || [ -e "$OUT/stopped" ]; then
+    if [ -e "$OUT/stopped" ] && [ -e "$OUT/ended_listed" ] && [ "$3" = --all ]; then
+      echo "[{{\"id\":\"fake1234\",\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"state\":\"done\"}}]"
+    elif [ -e "$OUT/unlisted" ] || [ -e "$OUT/stopped" ]; then
       echo '[]'
     else
       echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]"
@@ -4555,6 +4557,100 @@ esac
             "{last}"
         );
         assert!(!last.contains("--dangerously-skip-permissions"), "{last}");
+    }
+
+    // Prevents: a turn with no Chat setting of its own (a prompt typed in
+    // Claude Code's terminal) that runs again after a sign-in error taking
+    // the flag its Claude Code ran with for the person's consent: Claude
+    // Code's warning accepted for them in the folder it restarts in (PR
+    // #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_prompt_run_again_consents_to_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed().ends_with(&pasted(RETRY_PROMPT))
+        })
+        .await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code runs without permission prompts, as its start
+        // recorded (`harness.claude_args`, say); a prompt typed in its
+        // terminal has its sign-in refused.
+        live.w.with("c1", |s| {
+            s.launch.as_mut().unwrap().skip_permissions = Some(true);
+            s.external.push_back("k1".into());
+        });
+        let mut typed_there = live.turn("c1", "t2", "Ship it.");
+        typed_there["user_entry_id"] = json!("e_idem_cc_k1");
+        assert_eq!(
+            live.w.on_turn(typed_there).await,
+            json!({ "accepted": true })
+        );
+        live.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        let starts = live.starts();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code starts again", || live.starts() == starts + 1).await;
+        let settings = live.w.config.config_dir.join("settings.json");
+        assert!(
+            !read(&settings).contains(crate::cli::skip::ACCEPTED_KEY),
+            "{}",
+            read(&settings)
+        );
+    }
+
+    // Prevents: a restart on its sign-in of a Claude Code that ended, whose
+    // daemon no longer lists the session at all (the person ran `claude
+    // rm`, or the daemon lost it), resuming it with no flag: no daemon
+    // keeps its options, and Claude Code would run without the worker's
+    // settings. One its daemon lists ended resumes as it was (PR #2313
+    // review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_of_a_session_its_daemon_no_longer_lists_starts_with_every_flag() {
+        for (ended_listed, flagged) in [(true, false), (false, true)] {
+            let live = Live::new();
+            live.w
+                .stream_on
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            live.refused_on(
+                pinned_turn(&live, "t1", "Fix the login page."),
+                "Fix the login page.",
+            )
+            .await;
+            let uuid = live
+                .w
+                .with("c1", |s| s.claude_session_id.clone())
+                .flatten()
+                .unwrap();
+            let transcript = live
+                .root
+                .join("accounts/personal/projects")
+                .join(crate::cli::worker::slug_for(
+                    &live.root.join("work").to_string_lossy(),
+                ))
+                .join(format!("{uuid}.jsonl"));
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "{}\n").unwrap();
+            // Claude Code ended by itself as the turn ended; its daemon
+            // lists it ended, or not at all.
+            live.w.set_pane("c1", None);
+            live.set("stopped", "");
+            if ended_listed {
+                live.set("ended_listed", "");
+            }
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("Claude Code starts again", || live.starts() == 2).await;
+            let starts = read(&live.root.join("out/starts"));
+            let last = starts.lines().last().unwrap();
+            if flagged {
+                assert!(
+                    last.starts_with(&format!("--bg --resume {uuid} --settings ")),
+                    "{last}"
+                );
+            } else {
+                assert_eq!(last, format!("--bg --resume {uuid}"));
+            }
+        }
     }
 
     fn pinned_turn(live: &Live, turn_id: &str, text: &str) -> Value {

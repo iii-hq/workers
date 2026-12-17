@@ -406,8 +406,8 @@ impl Worker {
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         // Whether the daemon still lists the session, running or ended, as
-        // the ordinary lookup below read it (None: not asked, or a row about
-        // it it could not read).
+        // the lookup below read it (None: not asked, or a row that may be
+        // about it it could not read).
         let mut listed: Option<bool> = None;
         let running = match (&bg_id, self.pane(id)) {
             (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
@@ -420,14 +420,17 @@ impl Worker {
                         .watching_stop(
                             id,
                             asking.as_deref(),
-                            bg::find_strict_within(&config, bg_id, restart.left()),
+                            bg::find_known_within(&config, bg_id, restart.left()),
                         )
                         .await;
                     if ended {
                         return Err(EnsureError::Stopped);
                     }
                     match found {
-                        Ok(row) => row.is_some(),
+                        Ok((row, known)) => {
+                            listed = known;
+                            row.is_some()
+                        }
                         Err(error) => {
                             tracing::info!(session = %id, turn = %restart.turn_id, %error, "Claude Code's daemon could not say in time whether the session runs: nothing restarts");
                             return Err(EnsureError::SignInHeld(Held::Unseen));
@@ -489,16 +492,19 @@ impl Worker {
         // folder's sign-in changed under it keeps the one it read at start.
         let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
         // The person asked for it in the Chat (never for an agent's
-        // sub-agent). A turn that does not say (an older harness) keeps what
-        // the conversation's Claude Code ran with, as it keeps its model and
-        // effort: a start with every flag passes it again.
-        let skipping = !delegated
-            && want
-                .skip_permissions
-                .unwrap_or_else(|| crate::cli::skip::runs_skipping(launch.as_ref(), delegated));
+        // sub-agent): the only consent the worker acts on for them (Claude
+        // Code's warning accepted, the refusal told as theirs).
+        let asked = want.skip_permissions == Some(true) && !delegated;
+        // A turn that does not say (an older harness) keeps the flag the
+        // conversation's Claude Code ran with, as it keeps its model and
+        // effort, in a start with every flag too; never as a consent, so
+        // only where Claude Code takes the flag as it is (below).
+        let mut skipping = asked
+            || (want.skip_permissions.is_none()
+                && crate::cli::skip::runs_skipping(launch.as_ref(), delegated));
         // What the turn wants of the flag, for what shows before the prompt.
         let expect = crate::cli::skip::Expect {
-            asked: skipping,
+            asked,
             flag: skipping || (!delegated && crate::cli::skip::in_args(claude_args)),
         };
         // Restarting (for another folder, model, effort, setup or skip
@@ -679,7 +685,23 @@ impl Worker {
         if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
         }
-        if skipping {
+        if skipping && !asked {
+            // Kept from what Claude Code ran with: where its warning is not
+            // accepted in the folder it starts in (a move to another
+            // account's), or something refuses the flag there, it starts
+            // without it, as such a turn did before; nothing is accepted for
+            // anyone.
+            let target = self.config.on(wanted.as_deref());
+            let why = crate::cli::skip::refusal(&target, Path::new(&cwd)).or_else(|| {
+                (!crate::cli::skip::warning_accepted(&target.config_dir))
+                    .then(|| "its Bypass Permissions warning is not accepted in that folder".into())
+            });
+            if let Some(why) = why {
+                tracing::info!(session = %id, %why, "the turn does not say whether to skip permission prompts, and Claude Code would not take the flag it ran with as it is: it starts without");
+                skipping = false;
+            }
+        }
+        if asked {
             // Where Claude Code would not run without questions, the turn
             // fails before anything of the running session stops.
             let target = self.config.on(wanted.as_deref());
@@ -961,9 +983,8 @@ impl Worker {
                 if skip_now && crate::cli::skip::refused_text(&printed) {
                     return Err(crate::cli::skip::refusal_error(
                         &printed,
-                        skipping,
+                        asked,
                         claude_args,
-                        target.config_dir_env.as_deref(),
                     ));
                 }
                 return Err(EnsureError::Failed(error.to_string()));
@@ -1075,7 +1096,7 @@ impl Worker {
             .await
             .map_err(EnsureError::Failed)?;
         let expect = crate::cli::skip::Expect {
-            asked: skipping,
+            asked,
             flag: skip_now,
         };
         self.wait_ready(id, &pane, expect, asking.as_deref())
@@ -2199,10 +2220,10 @@ impl Worker {
                 if let SignInEnd::RunAgain { label, .. } = &end {
                     turn.sign_in_label = Some(label.clone());
                 }
-                let want = turn.want.clone().unwrap_or_else(|| Want {
-                    skip_permissions: s.launch.as_ref().and_then(|l| l.skip_permissions),
-                    ..Want::default()
-                });
+                // A turn with no Chat setting of its own (typed in the
+                // terminal) asks nothing: what Claude Code ran with is kept,
+                // never taken for the person's consent.
+                let want = turn.want.clone().unwrap_or_default();
                 let entry = turn.entry.clone().filter(|_| s.unsent.is_some());
                 s.failure = None;
                 Commit::Again {
@@ -2965,7 +2986,6 @@ impl Worker {
                         &last,
                         expect.asked,
                         &self.config.claude_args,
-                        self.claude_config(id).config_dir_env.as_deref(),
                     ));
                 }
                 return Err(EnsureError::Failed(
@@ -2975,10 +2995,8 @@ impl Worker {
             let screen = pane.screen();
             if expect.asked && crate::cli::skip::bypass_warning(&screen).is_some() {
                 if accepted >= crate::cli::skip::ACCEPTS {
-                    let attach =
-                        attach_command(self.claude_config(id).config_dir_env.as_deref(), &pane.id);
                     return Err(EnsureError::Refused(format!(
-                        "Claude Code kept showing its Bypass Permissions warning after \"Yes, I accept\" was chosen {accepted} times in its terminal. Accept it there ({attach}), then send the message again."
+                        "Claude Code kept showing its Bypass Permissions warning after \"Yes, I accept\" was chosen {accepted} times for you, so the message was not typed. Send it again, or turn off Skip permission prompts."
                     )));
                 }
                 accepted += 1;

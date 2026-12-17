@@ -544,36 +544,100 @@ pub struct SavedChild {
 mod tests {
     use super::*;
 
-    /// [`Launch`] as the providers before [`Launch::forget`] read it
-    /// (1c3e03b06, released as 0.9.1): a field they do not know is
-    /// ignored.
-    #[derive(Deserialize)]
-    #[allow(dead_code)]
-    struct LaunchBefore {
-        version: u32,
-        hooks: bool,
-        stream: bool,
-        model: Option<String>,
-        effort: Option<String>,
-        #[serde(default)]
-        config_dir: Option<PathBuf>,
-        #[serde(default)]
-        skip_permissions: Option<bool>,
-        #[serde(default)]
-        skip_seen: Option<bool>,
-        #[serde(default)]
-        mode_reset: bool,
-    }
+    /// provider-claude-code as of 1c3e03b06 (released as 0.9.1): its launch
+    /// record and its decision to resume a session with no flag, copied as
+    /// they were (`sess.rs`; `skip.rs`; `turns.rs`, `ensure_claude_for`),
+    /// with what they read of the turn passed in. Frozen: never changed with
+    /// the code above.
+    mod at_1c3e03b06 {
+        use std::path::PathBuf;
 
-    /// Whether such a provider resumes the session with no flag, for a turn
-    /// that asks nothing new (no model, effort or skip setting of its own)
-    /// in the folder the launch recorded: its `resume_as_it_was`
-    /// (`turns.rs`), whose other parts hold for such a turn.
-    fn resumes_with_no_flag_before(launch: &LaunchBefore) -> bool {
-        // Its `LAUNCH_VERSION`.
-        let fits_flags = launch.version == 1;
-        let fits_mode = !launch.mode_reset;
-        fits_flags && fits_mode
+        use serde::Deserialize;
+
+        pub const LAUNCH_VERSION: u32 = 1;
+        const FLAG: &str = "--dangerously-skip-permissions";
+
+        #[derive(Debug, Clone, PartialEq, Deserialize)]
+        pub struct Launch {
+            pub version: u32,
+            pub hooks: bool,
+            pub stream: bool,
+            pub model: Option<String>,
+            pub effort: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub config_dir: Option<PathBuf>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skip_permissions: Option<bool>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skip_seen: Option<bool>,
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            pub mode_reset: bool,
+        }
+
+        /// What `ensure_claude_for` read of the turn: `Want`'s fields.
+        pub struct Want {
+            pub model: Option<String>,
+            pub effort: Option<String>,
+            pub skip_permissions: Option<bool>,
+        }
+
+        fn in_args(claude_args: &[String]) -> bool {
+            claude_args.iter().any(|a| a == FLAG)
+        }
+
+        fn runs_skipping(launch: Option<&Launch>, delegated: bool) -> bool {
+            !delegated
+                && launch.is_some_and(|l| l.skip_permissions.or(l.skip_seen).unwrap_or(false))
+        }
+
+        fn wanted(on: bool, delegated: bool, claude_args: &[String]) -> bool {
+            !delegated && (on || in_args(claude_args))
+        }
+
+        fn fits(
+            want: Option<bool>,
+            launch: Option<&Launch>,
+            delegated: bool,
+            claude_args: &[String],
+        ) -> bool {
+            want.is_none_or(|on| {
+                launch.is_none()
+                    || wanted(on, delegated, claude_args) == runs_skipping(launch, delegated)
+            })
+        }
+
+        /// `resume_as_it_was`: true, it ran `bg::start(.., Some(uuid), &[])`
+        /// for a session with a transcript, no flag at all.
+        pub fn resume_as_it_was(
+            launch: Option<Launch>,
+            want: &Want,
+            folder: Option<PathBuf>,
+            wanted: Option<PathBuf>,
+            delegated: bool,
+            claude_args: &[String],
+        ) -> bool {
+            let moving = folder != wanted;
+            let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
+            let fits_flags = launch.as_ref().is_some_and(|l| {
+                l.version == LAUNCH_VERSION
+                    && want
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| Some(m) == l.model.as_ref())
+                    && want
+                        .effort
+                        .as_ref()
+                        .is_none_or(|e| Some(e) == l.effort.as_ref())
+            });
+            let fits_skip = fits(
+                want.skip_permissions,
+                launch.as_ref(),
+                delegated,
+                claude_args,
+            );
+            let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+            fits_flags && fits_folder && fits_skip && fits_mode
+        }
     }
 
     // Prevents: a provider rolled back to one from before the mark (0.9.1)
@@ -582,41 +646,78 @@ mod tests {
     // settings or the recorded permission flags (PR #2313 review).
     #[test]
     fn a_forgotten_launch_starts_with_every_flag_in_a_provider_from_before_the_mark() {
+        let folder = Some(PathBuf::from("/home/dev/.claude-accounts/work"));
         let mut launch = Launch {
             version: LAUNCH_VERSION,
             hooks: true,
             stream: true,
             model: Some("opus".into()),
             effort: Some("high".into()),
-            config_dir: Some(PathBuf::from("/home/dev/.claude-accounts/work")),
+            config_dir: folder.clone(),
             skip_permissions: Some(true),
             skip_seen: None,
             mode_reset: false,
         };
-        let read_before = |launch: &Launch| -> LaunchBefore {
-            serde_json::from_value(serde_json::to_value(launch).unwrap()).unwrap()
+        // What sessions.json holds, read by that provider.
+        let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {
+            serde_json::from_slice(&serde_json::to_vec(launch).unwrap()).unwrap()
         };
-        // One a daemon holds: resumed with no flag.
-        assert_eq!(
-            resumes_with_no_flag_before(&read_before(&launch)),
-            LAUNCH_VERSION == 1
-        );
+        // Every turn in the same folder: asking nothing, or what the start
+        // recorded.
+        let turns = [
+            (None, None, None),
+            (None, None, Some(true)),
+            (Some("opus"), Some("high"), None),
+            (Some("opus"), Some("high"), Some(true)),
+        ];
+        let resumes_with_no_flag = |launch: &at_1c3e03b06::Launch| -> Vec<bool> {
+            turns
+                .iter()
+                .map(|(model, effort, skip)| {
+                    let want = at_1c3e03b06::Want {
+                        model: model.map(str::to_string),
+                        effort: effort.map(str::to_string),
+                        skip_permissions: *skip,
+                    };
+                    at_1c3e03b06::resume_as_it_was(
+                        Some(launch.clone()),
+                        &want,
+                        folder.clone(),
+                        folder.clone(),
+                        false,
+                        &[],
+                    )
+                })
+                .collect()
+        };
+        // One a daemon holds: resumed with no flag, by every such turn.
+        if LAUNCH_VERSION == at_1c3e03b06::LAUNCH_VERSION {
+            assert!(
+                resumes_with_no_flag(&read_there(&launch))
+                    .iter()
+                    .all(|plain| *plain)
+            );
+        }
         launch.forget();
         assert!(launch.forgotten());
-        let before = read_before(&launch);
-        assert!(!resumes_with_no_flag_before(&before));
+        let bytes = serde_json::to_vec(&launch).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#""version":0"#), "{text}");
+        assert!(!text.contains("forgotten"), "{text}");
+        let there: at_1c3e03b06::Launch = serde_json::from_slice(&bytes).unwrap();
+        assert!(resumes_with_no_flag(&there).iter().all(|plain| !plain));
         // The rest as it was, for the start with every flag.
         assert_eq!(
             (
-                before.model.as_deref(),
-                before.effort.as_deref(),
-                before.skip_permissions
+                there.model.as_deref(),
+                there.effort.as_deref(),
+                there.skip_permissions,
+                there.config_dir.as_ref()
             ),
-            (Some("opus"), Some("high"), Some(true))
+            (Some("opus"), Some("high"), Some(true), folder.as_ref())
         );
         // This provider reads the mark back.
-        let again: Launch = serde_json::from_value(serde_json::to_value(&launch).unwrap()).unwrap();
+        let again: Launch = serde_json::from_slice(&bytes).unwrap();
         assert!(again.forgotten());
-        assert_ne!(again.version, LAUNCH_VERSION);
     }
 }

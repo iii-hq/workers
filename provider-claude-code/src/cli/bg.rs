@@ -205,13 +205,13 @@ pub async fn find_strict_within(
     id: &str,
     limit: Duration,
 ) -> Result<Option<AgentRow>> {
-    Ok(pick_strict(agent_rows(config, false, limit).await?, id)?.filter(AgentRow::running))
+    Ok(pick_strict(&agent_rows(config, false, limit).await?, id)?.filter(AgentRow::running))
 }
 
 /// [`find_strict`], also for a session that ended and the daemon still
 /// lists (`claude agents --all`): its row as the daemon keeps it.
 pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    pick_strict(agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
+    pick_strict(&agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
 }
 
 /// [`find`], read from every row the daemon keeps (`claude agents --all`,
@@ -221,45 +221,116 @@ pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRo
 /// about it cannot be read.
 pub async fn find_known(config: &Config, id: &str) -> Result<(Option<AgentRow>, Option<bool>)> {
     let rows = agent_rows(config, true, AGENTS_TIMEOUT).await?;
-    let known = pick_strict(rows.clone(), id).ok().map(|row| row.is_some());
+    let known = pick_strict(&rows, id).ok().map(|row| row.is_some());
     let running = rows
-        .into_iter()
-        .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
+        .iter()
+        .filter_map(|r| AgentRow::deserialize(r).ok())
         .filter(|r| r.kind.as_deref() != Some("interactive"))
         .find(|r| r.id == id && r.running());
     Ok((running, known))
 }
 
+/// [`find_known`] for a restart on its sign-in, answered within `limit`
+/// (past it, an error), its running row read as strictly as
+/// [`find_strict_within`] reads it: a row that may be about the session and
+/// of a running process, that cannot be read, is an error. Whether the
+/// daemon lists the session: None when only a row that may be about it, of
+/// a process that ended, cannot be read (an old row the daemon keeps holds
+/// no restart).
+pub async fn find_known_within(
+    config: &Config,
+    id: &str,
+    limit: Duration,
+) -> Result<(Option<AgentRow>, Option<bool>)> {
+    running_and_listed(&agent_rows(config, true, limit).await?, id)
+}
+
+/// What [`find_known_within`] reads in `rows`.
+fn running_and_listed(
+    rows: &[serde_json::Value],
+    id: &str,
+) -> Result<(Option<AgentRow>, Option<bool>)> {
+    let reading = read_rows(rows, id);
+    if let Some(why) = reading.unreadable_running {
+        bail!(why);
+    }
+    let listed = match (&reading.row, &reading.unreadable) {
+        (Some(_), _) => Some(true),
+        (None, Some(_)) => None,
+        (None, None) => Some(false),
+    };
+    Ok((reading.row.filter(AgentRow::running), listed))
+}
+
 /// The background row of `id` (running ones first), every row that may be
-/// about it read; an error for one that cannot be. A row of another kind
+/// about it read ([`read_rows`]); an error for one that cannot be.
+fn pick_strict(rows: &[serde_json::Value], id: &str) -> Result<Option<AgentRow>> {
+    let reading = read_rows(rows, id);
+    match reading.unreadable {
+        Some(why) => Err(anyhow!(why)),
+        None => Ok(reading.row),
+    }
+}
+
+/// What the rows a daemon lists say of the background session `id`.
+#[derive(Default)]
+struct Reading {
+    /// Its row, a running one first.
+    row: Option<AgentRow>,
+    /// Why a row that may be about it cannot be read (the first one).
+    unreadable: Option<String>,
+    /// The same, for such a row that may be of a running process: it names
+    /// a pid or a status, as [`AgentRow::running`] reads a row (or it is no
+    /// object at all).
+    unreadable_running: Option<String>,
+}
+
+/// Reads `rows` for the background session `id`. A row with another id is
+/// another session's, whatever else it says, and so is one of another kind
 /// (an interactive `claude` in a terminal: Claude Code 2.1.348 lists those
-/// with no `id`, only a `sessionId`) is never a background session, so it
-/// is passed over; a background row (or one with no kind) without an id
-/// cannot be read.
-fn pick_strict(rows: Vec<serde_json::Value>, id: &str) -> Result<Option<AgentRow>> {
-    let mut found: Option<AgentRow> = None;
+/// with no `id`, only a `sessionId`). Any other row may be the session's:
+/// one without an id (or with one that is no text), of a kind that is no
+/// text, or that does not read as a row, is unreadable.
+fn read_rows(rows: &[serde_json::Value], id: &str) -> Reading {
+    use serde_json::Value;
+    let mut reading = Reading::default();
     for row in rows {
-        match row.get("kind") {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(kind)) if kind == "background" => {}
-            Some(serde_json::Value::String(_)) => continue,
-            Some(_) => {
-                bail!("claude agents --json listed a session of a kind it cannot read: {row}")
+        if let Some(Value::String(other)) = row.get("id")
+            && other != id
+        {
+            continue;
+        }
+        let read = match (row.get("kind"), row.get("id")) {
+            (Some(Value::String(kind)), _) if kind != "background" => continue,
+            (Some(kind), _) if !kind.is_string() && !kind.is_null() => Err(format!(
+                "claude agents --json listed a session of a kind it cannot read: {row}"
+            )),
+            (_, Some(Value::String(_))) => AgentRow::deserialize(row).map_err(|error| {
+                format!("claude agents --json listed {id} in a row it cannot read ({error}): {row}")
+            }),
+            _ => Err(format!(
+                "claude agents --json listed a background session without an id: {row}"
+            )),
+        };
+        match read {
+            Ok(found) => {
+                if reading.row.as_ref().is_none_or(|f| !f.running()) {
+                    reading.row = Some(found);
+                }
+            }
+            Err(why) => {
+                let may_run = !row.is_object()
+                    || ["pid", "status"]
+                        .iter()
+                        .any(|key| row.get(key).is_some_and(|v| !v.is_null()));
+                if may_run && reading.unreadable_running.is_none() {
+                    reading.unreadable_running = Some(why.clone());
+                }
+                reading.unreadable.get_or_insert(why);
             }
         }
-        match row.get("id").and_then(serde_json::Value::as_str) {
-            Some(other) if other != id => continue,
-            Some(_) => {}
-            None => bail!("claude agents --json listed a background session without an id: {row}"),
-        }
-        let row: AgentRow = serde_json::from_value(row.clone()).with_context(|| {
-            format!("claude agents --json listed {id} in a row it cannot read: {row}")
-        })?;
-        if found.as_ref().is_none_or(|f| !f.running()) {
-            found = Some(row);
-        }
     }
-    Ok(found)
+    reading
 }
 
 /// What [`rm_safely`] did with a background session.
@@ -763,17 +834,17 @@ mod tests {
             { "id": "other", "pid": 3, "kind": "background" },
             { "id": "ab12cd34", "pid": "7", "kind": "background" },
         ]));
-        assert!(pick_strict(unreadable, "ab12cd34").is_err());
+        assert!(pick_strict(&unreadable, "ab12cd34").is_err());
         let no_id = rows(serde_json::json!([{ "pid": 7, "kind": "background" }]));
-        assert!(pick_strict(no_id, "ab12cd34").is_err());
+        assert!(pick_strict(&no_id, "ab12cd34").is_err());
         // Another session's odd row says nothing about this one.
         let gone = rows(serde_json::json!([{ "id": "other", "pid": "x" }]));
-        assert!(pick_strict(gone, "ab12cd34").unwrap().is_none());
+        assert!(pick_strict(&gone, "ab12cd34").unwrap().is_none());
         // An ended row is the session's as the daemon keeps it (`--all`);
         // `find_strict` keeps only a running one.
         let ended = rows(serde_json::json!([{ "id": "ab12cd34", "kind": "background" }]));
         assert!(
-            pick_strict(ended, "ab12cd34")
+            pick_strict(&ended, "ab12cd34")
                 .unwrap()
                 .is_some_and(|r| !r.running())
         );
@@ -782,7 +853,7 @@ mod tests {
             { "id": "ab12cd34", "kind": "background", "state": "stopped" },
         ]));
         assert_eq!(
-            pick_strict(running, "ab12cd34").unwrap().unwrap().pid,
+            pick_strict(&running, "ab12cd34").unwrap().unwrap().pid,
             Some(7)
         );
     }
@@ -814,13 +885,13 @@ mod tests {
                 "name": "ended", "sessionId": "u2", "startedAt": 1765800000002u64, "state": "done",
             },
         ]));
-        let found = pick_strict(listing.clone(), "ab12cd34").unwrap().unwrap();
+        let found = pick_strict(&listing, "ab12cd34").unwrap().unwrap();
         assert!(found.running() && !found.busy());
-        assert!(pick_strict(listing.clone(), "0f9e8d7c").unwrap().is_some());
-        assert!(pick_strict(listing.clone(), "11112222").unwrap().is_none());
+        assert!(pick_strict(&listing, "0f9e8d7c").unwrap().is_some());
+        assert!(pick_strict(&listing, "11112222").unwrap().is_none());
         // Only interactive rows: the session is not listed.
         assert!(
-            pick_strict(rows(serde_json::json!([interactive("idle")])), "ab12cd34")
+            pick_strict(&rows(serde_json::json!([interactive("idle")])), "ab12cd34")
                 .unwrap()
                 .is_none()
         );
@@ -828,10 +899,76 @@ mod tests {
         // stays unreadable.
         let mut odd = listing.clone();
         odd.push(serde_json::json!({ "kind": "background", "pid": 9, "status": "idle" }));
-        assert!(pick_strict(odd, "ab12cd34").is_err());
+        assert!(pick_strict(&odd, "ab12cd34").is_err());
         let mut odd = listing;
         odd.push(serde_json::json!({ "kind": 3, "pid": 9 }));
-        assert!(pick_strict(odd, "ab12cd34").is_err());
+        assert!(pick_strict(&odd, "ab12cd34").is_err());
+    }
+
+    // Prevents: one row the worker cannot read anywhere in a daemon's list
+    // (another session's, kept with its ended ones) taken as one that may be
+    // this session's: no session would read as not listed any more (PR
+    // #2313 review).
+    #[test]
+    fn another_sessions_odd_row_says_nothing_about_this_one() {
+        let rows = |v: serde_json::Value| v.as_array().unwrap().clone();
+        let odd = rows(serde_json::json!([
+            { "id": "0f9e8d7c", "kind": 7, "pid": 3 },
+            { "id": "11112222", "kind": "background", "pid": "x", "state": [] },
+        ]));
+        assert!(pick_strict(&odd, "ab12cd34").unwrap().is_none());
+        let mut with_it = odd.clone();
+        with_it
+            .push(serde_json::json!({ "id": "ab12cd34", "kind": "background", "state": "done" }));
+        assert!(pick_strict(&with_it, "ab12cd34").unwrap().is_some());
+        // Its own odd row still cannot be read.
+        let mut its_own = odd;
+        its_own.push(serde_json::json!({ "id": "ab12cd34", "kind": 7 }));
+        assert!(pick_strict(&its_own, "ab12cd34").is_err());
+    }
+
+    // Prevents: a restart on its sign-in that cannot tell a session its
+    // daemon no longer lists, which it would resume with no flag; and one
+    // held for good by an old row the daemon keeps and the worker cannot
+    // read (PR #2313 review).
+    #[test]
+    fn a_restarts_lookup_says_whether_the_daemon_lists_the_session() {
+        let rows = |v: serde_json::Value| v.as_array().unwrap().clone();
+        let id = "ab12cd34";
+        let read = |v: serde_json::Value| {
+            running_and_listed(&rows(v), id).map(|(row, listed)| (row.map(|r| r.running()), listed))
+        };
+        // Running, ended, not listed.
+        assert_eq!(
+            read(
+                serde_json::json!([{ "id": id, "kind": "background", "pid": 7, "status": "idle" }])
+            )
+            .unwrap(),
+            (Some(true), Some(true))
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "id": id, "kind": "background", "state": "done" }])).unwrap(),
+            (None, Some(true))
+        );
+        assert_eq!(read(serde_json::json!([])).unwrap(), (None, Some(false)));
+        // A row that may be the session's, of a process that ended, that
+        // cannot be read: not known, nothing held.
+        assert_eq!(
+            read(serde_json::json!([{ "kind": "background", "state": "stopped" }])).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            read(serde_json::json!([
+                { "kind": "background", "state": "stopped" },
+                { "id": id, "kind": "background", "state": "done" },
+            ]))
+            .unwrap(),
+            (None, Some(true))
+        );
+        // One that may be of a running process: as strict as ever.
+        assert!(read(serde_json::json!([{ "kind": "background", "pid": 7 }])).is_err());
+        assert!(read(serde_json::json!([{ "id": id, "pid": "7" }])).is_err());
+        assert!(read(serde_json::json!(["?"])).is_err());
     }
 
     fn row(v: serde_json::Value) -> AgentRow {
