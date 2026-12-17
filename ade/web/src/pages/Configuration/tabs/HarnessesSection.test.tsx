@@ -60,13 +60,16 @@ vi.mock('@/components/chat/AcpSignInDialog', () => ({
     target: { agent: string; name: string } | null
     open: boolean
     onOpenChange: (open: boolean) => void
-    onEnded: () => void
+    onEnded: (done: boolean) => void
   }) =>
     target ? (
       <div data-sign-in-dialog={target.agent} data-open={String(open)}>
         {target.name}
-        <button type="button" onClick={onEnded}>
+        <button type="button" onClick={() => onEnded(true)}>
           ended
+        </button>
+        <button type="button" onClick={() => onEnded(false)}>
+          failed
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           close
@@ -240,6 +243,40 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     await flush()
     expect(count('acp-client::agents::list')).toBe(lists + 1)
     expect(count('harness::harnesses::list')).toBe(catalogs + 1)
+  })
+
+  it('after an end that is not done, reads the row again once the probe after it is over', async () => {
+    await render({ agentSignIn: true })
+    act(() => labelled('Sign in to Codex')?.click())
+    const dialog = () => document.querySelector('[data-sign-in-dialog]')
+    act(() => button(dialog(), 'ended')?.click())
+    await flush()
+    expect(count('acp-client::agents::probe')).toBe(0)
+
+    engine.hold.add('acp-client::agents::probe')
+    const lists = count('acp-client::agents::list')
+    act(() => button(dialog(), 'failed')?.click())
+    await flush()
+    expect(count('acp-client::agents::list')).toBe(lists + 1)
+    expect(
+      engine.calls.find(([f]) => f === 'acp-client::agents::probe')?.[1],
+    ).toEqual({ agent: 'codex' })
+    // The command signed in before it failed: the worker's probe finds it.
+    engine.agents = [
+      { ...AGENTS[0], state: 'ready', can_sign_in: false, can_sign_out: true },
+      ...AGENTS.slice(1),
+    ]
+    await act(async () => engine.parked[0]?.[1].resolve(AGENTS[0]))
+    await flush()
+    expect(count('acp-client::agents::list')).toBe(lists + 2)
+    expect(labelled('Sign out of Codex')).toBeInstanceOf(HTMLButtonElement)
+
+    // A failed probe call changes nothing.
+    act(() => button(dialog(), 'failed')?.click())
+    await flush()
+    await act(async () => engine.parked[1]?.[1].reject(new Error('timeout')))
+    await flush()
+    expect(count('acp-client::agents::list')).toBe(lists + 3)
   })
 
   it('keeps a closed dialog reading, and opens it again on Sign in', async () => {

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::sign_in::{OVER, Phase, Secret, SignInState, SignInTimings};
+#[cfg(unix)]
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use support::agent_running;
@@ -101,7 +103,7 @@ async fn until(
         assert!(Instant::now() < deadline, "timed out at {state:?}");
         state = s
             .manager
-            .sign_in_status(&state.id, state.version)
+            .sign_in_status(&state.id, state.version, None)
             .await
             .unwrap();
     }
@@ -113,7 +115,7 @@ fn ended(state: &SignInState) -> bool {
 }
 
 async fn run_to_end(s: &Started) -> SignInState {
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     until(s, started, ended).await
 }
 
@@ -154,7 +156,7 @@ fn answer_to(s: &Started, id: &str) -> Option<Value> {
 async fn one_method_starts_at_once_and_ends_signed_in() {
     for v2 in [false, true] {
         let OnAccount { s, account, _dir } = signed_out(json!({}), v2).await;
-        let started = s.manager.sign_in_start("fake").await.unwrap();
+        let started = s.manager.sign_in_start("fake", None).await.unwrap();
         assert_eq!((started.agent.as_str(), started.version), ("fake", 1));
         assert_eq!(s.manager.sign_in_count("fake"), 0);
         let end = until(&s, started, ended).await;
@@ -173,7 +175,7 @@ async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
     let held = gate.path().join("answer");
     let script = json!({"link_methods": [device], "wait_for": {"authenticate": held}});
     let OnAccount { s, _dir, .. } = signed_out(script, false).await;
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     let choose = until(&s, started, |st| st.state != Phase::Starting).await;
     assert_eq!(choose.state, Phase::Choose, "{choose:?}");
     let ids: Vec<&str> = choose.methods.iter().map(|m| m.id.as_str()).collect();
@@ -181,14 +183,14 @@ async fn several_methods_wait_for_a_choice_and_a_link_only_one_comes_first() {
     assert_eq!(choose.methods[0].name, "Device code");
     assert_eq!(choose.methods[0].description, "Open a page");
 
-    let wrong = s.manager.sign_in_choose(&choose.id, "nope").await;
+    let wrong = s.manager.sign_in_choose(&choose.id, "nope", None).await;
     assert_eq!(wrong.unwrap_err(), "The agent has no such sign-in method.");
-    let still = s.manager.sign_in_status(&choose.id, 0).await.unwrap();
+    let still = s.manager.sign_in_status(&choose.id, 0, None).await.unwrap();
     assert_eq!(still, choose);
 
     let chosen = s
         .manager
-        .sign_in_choose(&choose.id, "device")
+        .sign_in_choose(&choose.id, "device", None)
         .await
         .unwrap();
     assert!(chosen.version > choose.version);
@@ -208,7 +210,7 @@ async fn a_link_shows_with_its_message_and_code_and_is_accepted() {
             "answers": {login(v2): {"hang": true}},
         });
         let OnAccount { s, _dir, .. } = signed_out(script, v2).await;
-        let started = s.manager.sign_in_start("fake").await.unwrap();
+        let started = s.manager.sign_in_start("fake", None).await.unwrap();
         let waiting = until(&s, started, |st| st.secret.is_some()).await;
         assert_eq!(waiting.state, Phase::Waiting, "v2 {v2}");
         assert_eq!(
@@ -217,6 +219,7 @@ async fn a_link_shows_with_its_message_and_code_and_is_accepted() {
                 url: Some(LINK.into()),
                 message: Some(MESSAGE.into()),
                 code: Some("ABCD-EFGH".into()),
+                ..Secret::default()
             })
         );
         assert!(!waiting.other_ways);
@@ -246,7 +249,7 @@ async fn a_second_link_replaces_the_first() {
         "answers": {"authenticate": {"hang": true}},
     });
     let OnAccount { s, _dir, .. } = signed_out(script, false).await;
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     let waiting = until(&s, started, |st| {
         st.secret.as_ref().and_then(|x| x.url.as_deref()) == Some(second)
     })
@@ -268,7 +271,7 @@ async fn a_long_message_keeps_its_code() {
         "answers": {"authenticate": {"hang": true}},
     });
     let OnAccount { s, _dir, .. } = signed_out(script, false).await;
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     let waiting = until(&s, started, |st| st.secret.is_some()).await;
     let secret = waiting.secret.unwrap();
     assert_eq!(secret.code.as_deref(), Some("WXYZ-2345"));
@@ -307,10 +310,7 @@ async fn success_the_probe_contradicts_is_a_failure() {
 
 #[tokio::test]
 async fn an_agent_with_nothing_to_offer_says_so() {
-    let methods = json!([
-        {"id": "k", "name": "Key", "_meta": {"api-key": {}}},
-        {"id": "t", "name": "Terminal", "type": "terminal", "args": ["login"]},
-    ]);
+    let methods = json!([{"id": "k", "name": "Key", "_meta": {"api-key": {}}}]);
     let OnAccount { s, _dir, .. } = signed_out(json!({"auth_methods": methods}), false).await;
     let detail = s.manager.cache("fake").await.unwrap().detail.unwrap();
     let end = run_to_end(&s).await;
@@ -385,7 +385,7 @@ fn hanging() -> Value {
 }
 
 async fn waiting(s: &Started) -> SignInState {
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     until(s, started, |st| st.state == Phase::Waiting).await
 }
 
@@ -400,7 +400,7 @@ async fn cancel_ends_it_and_a_start_after_it_begins_anew() {
     eventually("the agent stopped", || async { !agent_running(&s.agent) }).await;
     let again = s.manager.sign_in_cancel(&first.id).await.unwrap();
     assert_eq!(again, cancelled);
-    let next = s.manager.sign_in_start("fake").await.unwrap();
+    let next = s.manager.sign_in_start("fake", None).await.unwrap();
     assert_ne!(next.id, first.id);
     s.manager.sign_in_cancel(&next.id).await.unwrap();
 }
@@ -436,7 +436,7 @@ async fn a_cancel_while_checking_waits_for_the_probe() {
     // Outlives its input's end too: `checking` lasts the whole stop grace.
     let script = json!({"account": dir.path().join("account"), "ignore_cancel": true});
     let s = boot_deaf(script).await;
-    let started = s.manager.sign_in_start("fake").await.unwrap();
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
     let checking = until(&s, started, |st| st.state == Phase::Checking).await;
     let end = s.manager.sign_in_cancel(&checking.id).await.unwrap();
     assert_eq!(end.state, Phase::Done, "{end:?}");
@@ -482,7 +482,7 @@ async fn a_cancel_while_the_login_is_unanswered_still_counts_and_probes() {
 async fn a_second_start_returns_the_running_one() {
     let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
-    let second = s.manager.sign_in_start("fake").await.unwrap();
+    let second = s.manager.sign_in_start("fake", None).await.unwrap();
     assert_eq!(second, first);
     s.manager.sign_in_cancel(&first.id).await.unwrap();
 }
@@ -509,10 +509,16 @@ async fn an_ended_one_is_gone_after_a_while() {
     };
     let OnAccount { s, _dir, .. } = signed_out_with(json!({}), false, short).await;
     let end = run_to_end(&s).await;
-    assert_eq!(s.manager.sign_in_status(&end.id, 0).await.unwrap(), end);
+    assert_eq!(
+        s.manager.sign_in_status(&end.id, 0, None).await.unwrap(),
+        end
+    );
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(
-        s.manager.sign_in_status(&end.id, 0).await.unwrap_err(),
+        s.manager
+            .sign_in_status(&end.id, 0, None)
+            .await
+            .unwrap_err(),
         OVER
     );
     assert_eq!(s.manager.sign_in_cancel(&end.id).await.unwrap_err(), OVER);
@@ -525,7 +531,7 @@ async fn status_waits_for_something_new_and_then_answers_the_same() {
     let at = Instant::now();
     let same = s
         .manager
-        .sign_in_status(&first.id, first.version)
+        .sign_in_status(&first.id, first.version, None)
         .await
         .unwrap();
     assert!(
@@ -535,7 +541,7 @@ async fn status_waits_for_something_new_and_then_answers_the_same() {
     );
     assert_eq!(same, first);
     let at = Instant::now();
-    let older = s.manager.sign_in_status(&first.id, 0).await.unwrap();
+    let older = s.manager.sign_in_status(&first.id, 0, None).await.unwrap();
     assert!(at.elapsed() < Duration::from_millis(200));
     assert_eq!(older, first);
     s.manager.sign_in_cancel(&first.id).await.unwrap();
@@ -570,12 +576,12 @@ async fn shutdown_ends_it() {
     let OnAccount { s, _dir, .. } = signed_out(hanging(), false).await;
     let first = waiting(&s).await;
     s.manager.shutdown().await;
-    let end = s.manager.sign_in_status(&first.id, 0).await.unwrap();
+    let end = s.manager.sign_in_status(&first.id, 0, None).await.unwrap();
     // Not cancelled: nobody cancelled it.
     assert_eq!(failure(&end), "acp-client stopped.");
     #[cfg(target_os = "linux")]
     assert!(!agent_running(&s.agent));
-    assert!(s.manager.sign_in_start("fake").await.is_err());
+    assert!(s.manager.sign_in_start("fake", None).await.is_err());
 }
 
 #[tokio::test]
@@ -680,11 +686,551 @@ async fn nothing_secret_is_logged() {
     let end = run_to_end(&s).await;
     assert_eq!(end.state, Phase::Done, "{end:?}");
 
+    // The command prints one, and the person types the other.
+    #[cfg(unix)]
+    {
+        let command = r#"echo Unlogged output; read -r x; : > "$ACCOUNT""#;
+        let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+        let terminal = terminal(&s).await;
+        printed(&s, &terminal.id, |t| t.contains("Unlogged output")).await;
+        let typed = Some("unlogged-input\r".to_string());
+        s.manager
+            .sign_in_input(&terminal.id, typed, None, None)
+            .await
+            .unwrap();
+        let end = until(&s, terminal, ended).await;
+        assert_eq!(end.state, Phase::Done, "{end:?}");
+    }
+
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("device-code-only-here"), "{text}");
-    for secret in ["unlogged.example", "QWER-TYUI", "Unlogged words"] {
+    for secret in [
+        "unlogged.example",
+        "QWER-TYUI",
+        "Unlogged words",
+        "Unlogged output",
+        "unlogged-input",
+    ] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+}
+
+/// The fake agent, and `login` as the command of its `terminal` method.
+#[cfg(unix)]
+async fn boot_login(login: &str, mut script: Value, v2: bool, sign_in: SignInTimings) -> OnAccount {
+    let dir = tempfile::tempdir().unwrap();
+    let account = dir.path().join("account");
+    script["account"] = json!(account);
+    let (id, env) = if v2 {
+        ("methodId", json!([{"name": "GREETING", "value": "hello"}]))
+    } else {
+        ("id", json!({"GREETING": "hello"}))
+    };
+    let mut tty = json!({"name": "Terminal", "type": "terminal", "args": ["--login"], "env": env});
+    tty[id] = json!("tty");
+    script["auth_methods"] = json!([tty]);
+    let mut entry = json!({});
+    if v2 {
+        script["protocol"] = json!(2);
+        entry = wants_v2();
+    }
+    // Deaf to SIGTERM, so that it reads its input's end and logs it, as `boot_deaf` does.
+    let run = format!(
+        "case \" $* \" in *' --login '*) {login} ;; *) trap '' TERM; exec {} ;; esac",
+        sh_quoted(fake_agent::BIN)
+    );
+    entry["command"] = json!("/bin/sh");
+    entry["args"] = json!(["-c", run, "sh"]);
+    entry["env"] = json!({"ACCOUNT": account});
+    let mut options = options(fast_run(), None);
+    options.sign_in = sign_in;
+    let s = boot_with_options(script, entry, json!({}), options).await;
+    assert_eq!(row_state(&s).await, "sign_in");
+    OnAccount {
+        s,
+        account,
+        _dir: dir,
+    }
+}
+
+/// A new sign-in, past `starting`.
+#[cfg(unix)]
+async fn terminal(s: &Started) -> SignInState {
+    let started = s.manager.sign_in_start("fake", None).await.unwrap();
+    until(s, started, |st| st.state != Phase::Starting).await
+}
+
+/// Everything printed from position 0, read until `done` says so or 10 s passed.
+#[cfg(unix)]
+async fn printed(s: &Started, id: &str, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut bytes = Vec::new();
+    loop {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if done(&text) || Instant::now() > deadline {
+            return text;
+        }
+        let offset = bytes.len() as u64;
+        // No version is newer: only output, or the wait's end, answers.
+        let state = s
+            .manager
+            .sign_in_status(id, u64::MAX, Some(offset))
+            .await
+            .unwrap();
+        let over = ended(&state);
+        match state.secret.and_then(|x| x.output.zip(x.output_start)) {
+            Some((output, start)) => {
+                assert_eq!(start, offset, "nothing was dropped");
+                bytes.extend(STANDARD.decode(output).unwrap());
+            }
+            None if over => return text,
+            None => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn type_in(s: &Started, id: &str, text: &str) {
+    let data = Some(text.to_string());
+    s.manager.sign_in_input(id, data, None, None).await.unwrap();
+}
+
+#[cfg(unix)]
+async fn resize(s: &Started, id: &str, cols: u16, rows: u16) {
+    let size = Some((cols, rows));
+    s.manager.sign_in_input(id, None, size, None).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_in_a_terminal_signs_in() {
+    let command = r#"stty size; tail -n1 "$FAKE_ACP_LOG"; printf 'Name? '; read -r name; echo "hi $name $GREETING $TERM"; : > "$ACCOUNT""#;
+    for v2 in [false, true] {
+        let script = json!({"eof_note": true});
+        let OnAccount { s, account, _dir } = boot_login(command, script, v2, timings()).await;
+        let terminal = terminal(&s).await;
+        assert_eq!(terminal.state, Phase::Terminal, "v2 {v2}: {terminal:?}");
+        assert_eq!((terminal.cols, terminal.rows), (Some(80), Some(24)));
+        let text = printed(&s, &terminal.id, |t| t.contains("Name? ")).await;
+        assert!(text.contains("24 80"), "{text}");
+        // The last line of the agent's log: its ACP process ended first.
+        assert!(text.contains("\"eof\""), "{text}");
+        type_in(&s, &terminal.id, "ada\r").await;
+        let text = printed(&s, &terminal.id, |t| t.contains("hi ada")).await;
+        assert!(text.contains("hi ada hello xterm-256color"), "{text}");
+        let end = until(&s, terminal, ended).await;
+        assert_eq!(end.state, Phase::Done, "v2 {v2}: {end:?}");
+        assert_eq!((end.cols, end.rows), (Some(80), Some(24)));
+        assert!(logged(&s, "authenticate").is_empty());
+        assert!(logged(&s, "auth/login").is_empty());
+        assert!(account.exists());
+        assert_eq!(row_state(&s).await, "ready");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unread_output_is_answered_at_once() {
+    let command = "printf 'Name? '; read -r name";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let text = printed(&s, &terminal.id, |t| t.contains("Name? ")).await;
+    let (id, version) = (&terminal.id, terminal.version);
+
+    let at = Instant::now();
+    let all = s.manager.sign_in_status(id, version, Some(0)).await;
+    assert!(
+        at.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        at.elapsed()
+    );
+    let all = all.unwrap();
+    assert_eq!(all.version, version);
+    let secret = all.secret.unwrap();
+    assert_eq!(secret.output_start, Some(0));
+    assert_eq!(
+        STANDARD.decode(secret.output.unwrap()).unwrap(),
+        text.as_bytes()
+    );
+
+    for offset in [Some(text.len() as u64), None] {
+        let at = Instant::now();
+        let same = s.manager.sign_in_status(id, version, offset).await.unwrap();
+        assert!(at.elapsed() >= Duration::from_millis(450), "{offset:?}");
+        assert_eq!(same.secret, None, "{offset:?}");
+        assert_eq!(same.version, version);
+    }
+    s.manager.sign_in_cancel(id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_size_is_kept_and_the_same_size_repaints() {
+    let command = "trap 'stty size' WINCH; echo up; while :; do sleep 0.01; done";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("up")).await;
+    let count = |t: &str| t.matches("30 100").count();
+
+    resize(&s, id, 100, 30).await;
+    let text = printed(&s, id, |t| count(t) == 1).await;
+    assert_eq!(count(&text), 1, "{text}");
+    let sized = s
+        .manager
+        .sign_in_status(id, terminal.version, None)
+        .await
+        .unwrap();
+    assert_eq!((sized.cols, sized.rows), (Some(100), Some(30)));
+    assert_eq!(sized.version, terminal.version + 1);
+    assert_eq!(sized.other_ways, terminal.other_ways);
+
+    // At least one more `30 100`, not always `29 100` too: the shell may join the two
+    // signals, and dash runs its trap once more for a signal that came during the trap.
+    resize(&s, id, 100, 30).await;
+    let text = printed(&s, id, |t| count(t) >= 2).await;
+    assert!(count(&text) >= 2, "{text}");
+    let same = s.manager.sign_in_status(id, 0, None).await.unwrap();
+    assert_eq!(
+        (same.cols, same.rows, same.version),
+        (Some(100), Some(30), sized.version)
+    );
+
+    resize(&s, id, 9999, 1).await;
+    let clamped = s
+        .manager
+        .sign_in_status(id, sized.version, None)
+        .await
+        .unwrap();
+    assert_eq!((clamped.cols, clamped.rows), (Some(500), Some(2)));
+    s.manager.sign_in_cancel(id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_same_size_again_and_again_does_not_hold_the_repaint() {
+    let command = "trap 'stty size' WINCH; echo up; while :; do sleep 0.01; done";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("up")).await;
+    // Closer together than the repaint takes: the size must still come back.
+    let again = async {
+        loop {
+            resize(&s, id, 80, 24).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let text = tokio::select! {
+        () = again => unreachable!(),
+        text = printed(&s, id, |t| t.contains("24 80")) => text,
+    };
+    assert!(text.contains("24 80"), "{text}");
+    s.manager.sign_in_cancel(id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_window_that_asks_owns_the_terminal_to_the_end() {
+    let OnAccount { s, _dir, .. } =
+        boot_login("echo up; sleep 30", json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let (id, version) = (&terminal.id, terminal.version);
+    assert_eq!(terminal.owner, None);
+    let input = |data: Option<&str>, size, owner: Option<&str>| {
+        let (data, owner) = (data.map(str::to_string), owner.map(str::to_string));
+        s.manager.sign_in_input(id, data, size, owner)
+    };
+    let newer = |version| s.manager.sign_in_status(id, version, None);
+
+    input(None, None, Some("a")).await.unwrap();
+    let owned = newer(version).await.unwrap();
+    assert_eq!(owned.owner.as_deref(), Some("a"));
+    assert_eq!(owned.version, version + 1);
+    assert_eq!((owned.cols, owned.rows), (Some(80), Some(24)));
+
+    // A window that asks later keeps it, though the size asked before comes after.
+    input(None, Some((100, 30)), Some("b")).await.unwrap();
+    let given = s.manager.sign_in_start("fake", Some("c".into())).await;
+    let given = given.unwrap();
+    assert_eq!(
+        (given.owner.as_deref(), given.cols, given.version),
+        (Some("c"), Some(80), version + 3)
+    );
+    let sized = newer(given.version).await.unwrap();
+    assert_eq!(sized.owner.as_deref(), Some("c"));
+    assert_eq!((sized.cols, sized.rows), (Some(100), Some(30)));
+    let version = sized.version;
+
+    // The same owner again, and an input without one, change nothing.
+    input(None, None, Some("c")).await.unwrap();
+    input(Some("x"), None, None).await.unwrap();
+    let same = newer(version).await.unwrap();
+    assert_eq!((same.owner.as_deref(), same.version), (Some("c"), version));
+
+    for wrong in ["", &"x".repeat(65)] {
+        let refused = input(None, None, Some(wrong)).await.unwrap_err();
+        assert_eq!(refused, "An owner is 1 to 64 bytes.");
+    }
+    input(None, None, Some(&"x".repeat(64))).await.unwrap();
+    let end = s.manager.sign_in_cancel(id).await.unwrap();
+    assert_eq!(end.state, Phase::Cancelled);
+    assert_eq!(end.owner, Some("x".repeat(64)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_fails_says_so_and_keeps_its_output() {
+    let command = r#": > "$ACCOUNT"; echo no luck; exit 3"#;
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let end = run_to_end(&s).await;
+    let answer = s
+        .manager
+        .sign_in_status(&end.id, end.version, Some(0))
+        .await
+        .unwrap();
+    assert_eq!(failure(&answer), "The sign-in command ended with code 3.");
+    let output = answer.secret.unwrap().output.unwrap();
+    let output = String::from_utf8(STANDARD.decode(output).unwrap()).unwrap();
+    assert!(output.contains("no luck"), "{output}");
+    assert_eq!((answer.cols, answer.rows), (Some(80), Some(24)));
+    // It signed in before it failed: the probe after it tells.
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+    eventually("the probe ran", || async { row_state(&s).await == "ready" }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exit_0_without_a_sign_in_is_a_failure() {
+    let OnAccount { s, _dir, .. } = boot_login("exit 0", json!({}), false, timings()).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(failure(&end), "The agent still asks for a sign-in.");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_stops_a_command_that_ignores_sigterm() {
+    // It signed in before the cancel: the probe after it tells.
+    let command = r#"trap '' TERM; : > "$ACCOUNT"; echo up; sleep 30"#;
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    printed(&s, &terminal.id, |t| t.contains("up")).await;
+    let at = Instant::now();
+    let cancelled = s.manager.sign_in_cancel(&terminal.id).await.unwrap();
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+    assert_eq!(cancelled.state, Phase::Cancelled);
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+    eventually("the probe ran", || async { row_state(&s).await == "ready" }).await;
+    // Once the probe that follows it is done too.
+    #[cfg(target_os = "linux")]
+    eventually("the command stopped", || async { !agent_running(&s.agent) }).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_left_on_the_terminal_does_not_hold_the_end() {
+    // It waits until that process has its own session: before that the shell's end takes it along.
+    let command = r#"setsid sh -c ': > "$ACCOUNT.away"; exec sleep 5' & while [ ! -e "$ACCOUNT.away" ]; do sleep 0.01; done; : > "$ACCOUNT""#;
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let at = Instant::now();
+    let end = run_to_end(&s).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+    assert!(at.elapsed() < Duration::from_secs(4), "{:?}", at.elapsed());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn input_after_the_command_exited_is_refused() {
+    // As above: a process of its own session holds the terminal, so the drain lasts.
+    let command = r#"setsid sh -c ': > "$ACCOUNT.away"; exec sleep 5' & while [ ! -e "$ACCOUNT.away" ]; do sleep 0.01; done; echo bye"#;
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("bye")).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let refused = loop {
+        assert!(Instant::now() < deadline, "input was still taken");
+        let typed = s
+            .manager
+            .sign_in_input(id, Some("x".into()), None, None)
+            .await;
+        if let Err(refused) = typed {
+            break refused;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(refused, "This sign-in has no terminal open.");
+    let state = s.manager.sign_in_status(id, 0, None).await.unwrap();
+    assert_eq!(state.state, Phase::Terminal, "{state:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_time_limit_ends_a_terminal() {
+    let short = SignInTimings {
+        whole: Duration::from_secs(1),
+        ..timings()
+    };
+    let OnAccount { s, _dir, .. } = boot_login("sleep 30", json!({}), false, short).await;
+    let end = run_to_end(&s).await;
+    assert_eq!(failure(&end), "The sign-in took longer than 1 second.");
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+    #[cfg(target_os = "linux")]
+    eventually("the command stopped", || async { !agent_running(&s.agent) }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_command_prints_as_it_is_stopped_is_kept() {
+    let command = "trap 'echo stopped by TERM; exit 1' TERM; echo up; sleep 30 & wait";
+    for cancel in [false, true] {
+        let whole = if cancel { 30 } else { 1 };
+        let sign_in = SignInTimings {
+            whole: Duration::from_secs(whole),
+            ..timings()
+        };
+        let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, sign_in).await;
+        let terminal = terminal(&s).await;
+        printed(&s, &terminal.id, |t| t.contains("up")).await;
+        let end = if cancel {
+            s.manager.sign_in_cancel(&terminal.id).await.unwrap()
+        } else {
+            until(&s, terminal, ended).await
+        };
+        let answer = s
+            .manager
+            .sign_in_status(&end.id, end.version, Some(0))
+            .await
+            .unwrap();
+        let output = answer.secret.unwrap().output.unwrap();
+        let output = String::from_utf8(STANDARD.decode(output).unwrap()).unwrap();
+        assert!(
+            output.contains("stopped by TERM"),
+            "cancel {cancel}: {output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn input_a_command_does_not_read_waits_up_to_a_bound() {
+    // Raw and quiet: what is typed fills the kernel's buffer and stays there.
+    let command = "stty raw -echo; echo up; sleep 30";
+    let OnAccount { s, _dir, .. } = boot_login(command, json!({}), false, timings()).await;
+    let terminal = terminal(&s).await;
+    let id = &terminal.id;
+    printed(&s, id, |t| t.contains("up")).await;
+    let chunk = "x".repeat(64 * 1024);
+    let mut taken = 0;
+    let refused = loop {
+        assert!(taken < 64, "4 MiB were taken");
+        match s
+            .manager
+            .sign_in_input(id, Some(chunk.clone()), None, None)
+            .await
+        {
+            Ok(_) => taken += 1,
+            Err(refused) => break refused,
+        }
+        // The worker passes it on to the terminal, where the write blocks.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // 1 MiB always waits; the kernel holds some more.
+    assert!(taken >= 16, "{taken}");
+    assert_eq!(refused, "The command has not read what was typed before.");
+    let at = Instant::now();
+    let cancelled = s.manager.sign_in_cancel(id).await.unwrap();
+    assert_eq!(cancelled.state, Phase::Cancelled);
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+}
+
+/// Else two windows answer the command's first query, or none does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_belongs_to_the_window_that_came_last() {
+    let window = |name: &str| Some(name.to_string());
+    let OnAccount { s, _dir, .. } = two_ways().await;
+    let started = s.manager.sign_in_start("fake", window("a")).await.unwrap();
+    assert_eq!(started.owner, window("a"));
+    let choose = until(&s, started, |st| st.state == Phase::Choose).await;
+    // The same window, opened again: the one that watches hears of it.
+    let again = s.manager.sign_in_start("fake", window("b")).await.unwrap();
+    assert_eq!(
+        (&again.id, again.owner.clone(), again.version),
+        (&choose.id, window("b"), choose.version + 1)
+    );
+    // A refused choice, no owner, the same one, or a wrong one changes nothing.
+    let nope = s.manager.sign_in_choose(&choose.id, "nope", window("c"));
+    assert!(nope.await.is_err());
+    for same in [None, window("b")] {
+        let same = s.manager.sign_in_start("fake", same).await.unwrap();
+        assert_eq!((same.owner, same.version), (window("b"), again.version));
+    }
+    let wrong = [
+        s.manager.sign_in_start("fake", window("")).await,
+        s.manager
+            .sign_in_choose(&choose.id, "tty", window(""))
+            .await,
+    ];
+    for wrong in wrong {
+        assert_eq!(wrong.unwrap_err(), "An owner is 1 to 64 bytes.");
+    }
+    // Two windows choose at once: the first choice counts, and the last one owns it.
+    let (one, two) = tokio::join!(
+        s.manager.sign_in_choose(&choose.id, "tty", window("c")),
+        s.manager.sign_in_choose(&choose.id, "login", window("d")),
+    );
+    for chosen in [one.unwrap(), two.unwrap()] {
+        assert_eq!((chosen.state, chosen.owner), (Phase::Terminal, window("d")));
+    }
+    let joined = s.manager.sign_in_start("fake", window("e")).await.unwrap();
+    assert_eq!((joined.state, joined.owner), (Phase::Terminal, window("e")));
+    s.manager.sign_in_cancel(&choose.id).await.unwrap();
+}
+
+/// The fake agent's `login` method beside the terminal, in the sign-in only.
+#[cfg(unix)]
+async fn two_ways() -> OnAccount {
+    let script = json!({"link_methods": [{"id": "login", "name": "Log in"}]});
+    boot_login("sleep 30", script, false, timings()).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_is_one_of_several_ways() {
+    let OnAccount { s, _dir, .. } = two_ways().await;
+    let choose = terminal(&s).await;
+    assert_eq!(choose.state, Phase::Choose, "{choose:?}");
+    let chosen = s
+        .manager
+        .sign_in_choose(&choose.id, "tty", None)
+        .await
+        .unwrap();
+    assert_eq!(chosen.state, Phase::Terminal, "{chosen:?}");
+    assert!(chosen.other_ways, "{chosen:?}");
+    s.manager.sign_in_cancel(&chosen.id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn input_needs_a_terminal_and_a_bound() {
+    let OnAccount { s, _dir, .. } = two_ways().await;
+    let choose = terminal(&s).await;
+    let typed = |text: String| s.manager.sign_in_input(&choose.id, Some(text), None, None);
+    assert_eq!(
+        typed("x".into()).await.unwrap_err(),
+        "This sign-in has no terminal open."
+    );
+    s.manager
+        .sign_in_choose(&choose.id, "tty", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        typed("x".repeat(64 * 1024 + 1)).await.unwrap_err(),
+        "That is too much to send at once."
+    );
+    s.manager.sign_in_cancel(&choose.id).await.unwrap();
+    assert_eq!(typed("x".into()).await.unwrap_err(), OVER);
 }
 
 fn logout(v2: bool) -> &'static str {
@@ -733,11 +1279,11 @@ async fn a_sign_in_is_refused_while_a_sign_out_runs() {
     })
     .await;
     assert_eq!(
-        s.manager.sign_in_start("fake").await.unwrap_err(),
+        s.manager.sign_in_start("fake", None).await.unwrap_err(),
         format!("{NAME} is signing out. Try again in a moment.")
     );
     assert!(out.await.unwrap().is_err());
-    assert!(s.manager.sign_in_start("fake").await.is_ok());
+    assert!(s.manager.sign_in_start("fake", None).await.is_ok());
 }
 
 #[tokio::test]

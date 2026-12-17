@@ -72,6 +72,9 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let candidate_compose_files = candidate_choices(ctx);
     Ok(ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
+        let handoff = env
+            .as_deref()
+            .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e));
         let mut open: Vec<SecretRequest> = vec![];
         let mut done: Vec<SecretRequest> = vec![];
         for r in s
@@ -161,16 +164,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             })
             .collect(),
             // The selected environment's own deploys.
-            handoff_brief: env
-                .as_deref()
-                .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e))
-                .map(|h| crate::handoff::brief(s, h, &secrets)),
-            agent: env.as_deref().and_then(|e| {
-                s.handoffs
-                    .iter()
-                    .find(|h| h.environment_id == e)
-                    .map(|h| agent_of(s, h))
-            }),
+            handoff_brief: handoff.map(|h| crate::handoff::brief(s, h, &secrets)),
+            check_baseline: handoff
+                .map(|h| crate::handoff::check_baseline(s, h, &secrets))
+                .unwrap_or_default(),
+            agent: handoff.map(|h| agent_of(s, h)),
             agents: {
                 let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
                 let mut open: Vec<&Handoff> = s

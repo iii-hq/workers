@@ -43,7 +43,7 @@ use crate::functions::get_message::{GetMessageRequest, GetMessageResponse};
 use crate::functions::list::{ListOrder, ListRequest, ListResponse, ListTotals, ListedSession};
 use crate::functions::list_attachments::{ListAttachmentsRequest, ListAttachmentsResponse};
 use crate::functions::messages::{
-    ContentProjection, MessageItem, MessagesRequest, MessagesResponse,
+    ContentProjection, MessageItem, MessagesRequest, MessagesResponse, PathStart,
 };
 use crate::functions::messages_range::{MessagesRangeRequest, MessagesRangeResponse};
 use crate::functions::messages_tail::{MessagesTailRequest, MessagesTailResponse, TailItem};
@@ -1593,19 +1593,29 @@ impl SessionService {
             None => self.store.get_active_leaf(&req.session_id).await?,
         };
 
+        // `start_at` places only a first page: a cursor or a watermark
+        // already carries the position.
+        let start_at = req
+            .start_at
+            .as_ref()
+            .filter(|_| req.cursor.is_none() && req.after_entry_id.is_none());
+
         let Some(leaf) = leaf else {
             return Ok(Some(MessagesResponse {
                 messages: vec![],
                 next_cursor: None,
+                start_offset: start_at.map(|_| 0),
             }));
         };
 
         let path = active_path(&by_id, &leaf)?;
+        let start_offset = start_at.map(|start| path_start(&path, start));
 
         let include_custom = req.include_custom.unwrap_or(false);
-        let filtered: Vec<&EntrySummary> = path
+        let (positions, filtered): (Vec<usize>, Vec<&EntrySummary>) = path
             .into_iter()
-            .filter(|entry| match (&entry.role, &entry.custom_type) {
+            .enumerate()
+            .filter(|(_, entry)| match (&entry.role, &entry.custom_type) {
                 (Some(role), _) => match &req.roles {
                     Some(roles) => roles.contains(role),
                     None => true,
@@ -1620,14 +1630,17 @@ impl SessionService {
                         })
                 }
             })
-            .collect();
+            .unzip();
 
         let start = match &req.cursor {
             // `after_entry_id` is a caller-held watermark: resume
             // strictly after it, with the same not-on-path error the
             // cursor path uses so callers share one fallback.
             None => match &req.after_entry_id {
-                None => 0,
+                // The first entry the filters keep at or after the start.
+                None => start_offset.map_or(0, |offset| {
+                    positions.partition_point(|position| *position < offset)
+                }),
                 Some(after) => {
                     let position =
                         filtered
@@ -1722,6 +1735,7 @@ impl SessionService {
         Ok(Some(MessagesResponse {
             messages: items,
             next_cursor,
+            start_offset,
         }))
     }
 
@@ -2371,6 +2385,26 @@ impl PathNode for EntrySummary {
     }
     fn node_parent(&self) -> Option<&str> {
         self.parent_id.as_deref()
+    }
+}
+
+/// Where a `session::messages` `start_at` opens `path`: the index of its
+/// entry, over summaries only. A custom type with no entry on the path
+/// starts at the root, and so does an entry id off the path: a reader
+/// probing a boundary it holds (a compaction's kept tail) gets the path it
+/// falls back to, not an error, and tells by the first entry's id.
+fn path_start(path: &[&EntrySummary], start: &PathStart) -> usize {
+    fn of_type(entry: &&EntrySummary, wanted: &str) -> bool {
+        entry.custom_type.as_deref() == Some(wanted)
+    }
+    match start {
+        PathStart::LatestCustomType(wanted) => {
+            path.iter().rposition(|e| of_type(e, wanted)).unwrap_or(0)
+        }
+        PathStart::FirstCustomType(wanted) => {
+            path.iter().position(|e| of_type(e, wanted)).unwrap_or(0)
+        }
+        PathStart::EntryId(id) => path.iter().position(|entry| *entry.id == **id).unwrap_or(0),
     }
 }
 
@@ -4763,5 +4797,207 @@ mod tests {
         assert_eq!(decoded.u, None);
         let again = encode_cursor(&decoded);
         assert_eq!(again, old);
+    }
+
+    /// Reads every page of `request` (its `start_at` on the first only, as
+    /// the cursor then carries the position): the entry ids, the bytes of
+    /// the items as sent, and the first page's `start_offset`.
+    async fn read_all(
+        service: &SessionService,
+        request: serde_json::Value,
+    ) -> (Vec<String>, usize, Option<usize>) {
+        let mut ids = Vec::new();
+        let mut bytes = 0;
+        let mut cursor: Option<String> = None;
+        let mut offset = None;
+        loop {
+            let mut page_request = request.clone();
+            if let Some(cursor) = &cursor {
+                page_request["cursor"] = serde_json::json!(cursor);
+            }
+            let (page, _) = service
+                .messages(serde_json::from_value(page_request).unwrap())
+                .await
+                .expect("messages");
+            if cursor.is_none() {
+                offset = page.start_offset;
+            }
+            for item in &page.messages {
+                bytes += serde_json::to_vec(item).unwrap().len();
+                ids.push(item.entry_id.clone());
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return (ids, bytes, offset),
+            }
+        }
+    }
+
+    async fn fs_session(service: &SessionService) -> String {
+        let (created, _) = service
+            .create(serde_json::from_value(serde_json::json!({})).unwrap())
+            .await
+            .expect("create");
+        created.session_id
+    }
+
+    async fn append_json(service: &SessionService, session_id: &str, entry: serde_json::Value) {
+        let mut request = entry;
+        request["session_id"] = serde_json::json!(session_id);
+        service
+            .append(serde_json::from_value(request).unwrap(), false)
+            .await
+            .expect("append");
+    }
+
+    fn user_entry(id: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({ "entry_id": id, "message": {
+            "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": text }] } })
+    }
+
+    fn custom_entry(id: &str, custom_type: &str, data: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "entry_id": id, "custom": { "custom_type": custom_type, "data": data } })
+    }
+
+    /// `start_at` opens the first page at the latest / first entry of a
+    /// custom type or at an entry, skips what the filters drop, falls back
+    /// to the root when no entry has the type, rejects an entry off the
+    /// path, and leaves a cursor's or a watermark's position alone.
+    #[tokio::test]
+    async fn start_at_opens_the_path_where_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let id = fs_session(&service).await;
+        for entry in [
+            user_entry("u1", "one"),
+            custom_entry("rc", "runtime_context", serde_json::json!({ "aid": "a" })),
+            user_entry("u2", "two"),
+            custom_entry("c1", "compaction", serde_json::json!({ "summary": "s1" })),
+            user_entry("u3", "three"),
+            custom_entry("c2", "compaction", serde_json::json!({ "summary": "s2" })),
+            user_entry("u4", "four"),
+        ] {
+            append_json(&service, &id, entry).await;
+        }
+        let read = |start_at: serde_json::Value, include_custom: bool| {
+            read_all(
+                &service,
+                serde_json::json!({ "session_id": id, "include_custom": include_custom,
+                    "limit": 2, "start_at": start_at }),
+            )
+        };
+        let (ids, _, offset) = read(
+            serde_json::json!({ "latest_custom_type": "compaction" }),
+            true,
+        )
+        .await;
+        assert_eq!((ids, offset), (vec!["c2".into(), "u4".into()], Some(5)));
+        // Without custom entries the read opens at the first message after it.
+        let (ids, _, offset) = read(
+            serde_json::json!({ "latest_custom_type": "compaction" }),
+            false,
+        )
+        .await;
+        assert_eq!((ids, offset), (vec!["u4".to_string()], Some(5)));
+        let (ids, _, offset) = read(
+            serde_json::json!({ "first_custom_type": "compaction" }),
+            true,
+        )
+        .await;
+        assert_eq!(ids, ["c1", "u3", "c2", "u4"]);
+        assert_eq!(offset, Some(3));
+        let (ids, _, _) = read(serde_json::json!({ "entry_id": "u2" }), true).await;
+        assert_eq!(ids, ["u2", "c1", "u3", "c2", "u4"]);
+        // No entry of the type: the whole path, from the root.
+        let (ids, _, offset) =
+            read(serde_json::json!({ "latest_custom_type": "missing" }), true).await;
+        assert_eq!((ids.len(), offset), (7, Some(0)));
+        // An entry off the path opens at the root too, with no error: the
+        // first entry is not the one asked for.
+        let (ids, _, offset) = read(serde_json::json!({ "entry_id": "ghost" }), true).await;
+        assert_eq!((ids.len(), ids[0].as_str(), offset), (7, "u1", Some(0)));
+        // A watermark keeps its own position and reports no start.
+        let (watermarked, _) = service
+            .messages(
+                serde_json::from_value(serde_json::json!({ "session_id": id,
+                    "include_custom": true, "after_entry_id": "u1",
+                    "start_at": { "latest_custom_type": "compaction" } }))
+                .unwrap(),
+            )
+            .await
+            .expect("messages");
+        assert_eq!(watermarked.messages[0].entry_id, "rc");
+        assert_eq!(watermarked.start_offset, None);
+        // Two keys are not one start.
+        assert!(
+            serde_json::from_value::<MessagesRequest>(serde_json::json!({ "session_id": id,
+                "start_at": { "entry_id": "u1", "latest_custom_type": "compaction" } }))
+            .is_err()
+        );
+    }
+
+    /// What a turn's context read costs on a long compacted chat: every page
+    /// of the active path, against the path from the latest compaction
+    /// record (and from a kept tail that starts before it).
+    #[tokio::test]
+    async fn reading_from_the_latest_compaction_skips_the_history_before_it() {
+        const TURNS: usize = 600;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let id = fs_session(&service).await;
+        let body = "lorem ipsum dolor sit amet ".repeat(40);
+        append_json(&service, &id, user_entry("u0", "hello")).await;
+        append_json(
+            &service,
+            &id,
+            custom_entry("rc", "runtime_context", serde_json::json!({ "aid": body })),
+        )
+        .await;
+        for turn in 1..=TURNS {
+            append_json(&service, &id, user_entry(&format!("u{turn}"), &body)).await;
+            append_json(
+                &service,
+                &id,
+                serde_json::json!({ "entry_id": format!("a{turn}"), "message": {
+                "role": "assistant", "timestamp": 1, "provider": "p", "model": "m",
+                "stop_reason": "end", "content": [{ "type": "text", "text": body.repeat(2) }] } }),
+            )
+            .await;
+            // An earlier compaction, and the latest one keeping the last
+            // 20 turns before it.
+            if turn == TURNS / 2 || turn == TURNS - 20 {
+                append_json(&service, &id, custom_entry(&format!("c{turn}"), "compaction",
+                    serde_json::json!({ "summary": body, "tail_start_entry_id": format!("u{}", turn - 19) }))).await;
+            }
+        }
+        let base = serde_json::json!({ "session_id": id, "include_custom": true, "limit": 500 });
+        let (full, full_bytes, offset) = read_all(&service, base.clone()).await;
+        assert_eq!(offset, None);
+        let mut from_marker = base.clone();
+        from_marker["start_at"] = serde_json::json!({ "latest_custom_type": "compaction" });
+        let (marker, marker_bytes, marker_offset) = read_all(&service, from_marker).await;
+        let mut from_tail = base;
+        from_tail["start_at"] = serde_json::json!({ "entry_id": format!("u{}", TURNS - 39) });
+        let (tail, tail_bytes, _) = read_all(&service, from_tail).await;
+        eprintln!(
+            "context read on a {}-entry compacted chat: whole path {} entries / {} bytes; \
+             from the latest compaction {} entries / {} bytes; from its kept tail {} entries / {} bytes",
+            full.len(),
+            full.len(),
+            full_bytes,
+            marker.len(),
+            marker_bytes,
+            tail.len(),
+            tail_bytes
+        );
+        // The path from the marker is exactly the whole path's suffix.
+        assert_eq!(marker_offset, Some(full.len() - marker.len()));
+        assert_eq!(full[full.len() - marker.len()..], marker[..]);
+        assert_eq!(full[full.len() - tail.len()..], tail[..]);
+        assert_eq!(marker.len(), 1 + 2 * 20);
+        assert_eq!(tail.len(), 1 + 2 * 40);
+        assert!(tail_bytes * 10 < full_bytes);
     }
 }

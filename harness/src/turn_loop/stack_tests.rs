@@ -539,6 +539,78 @@ async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
 
 /// The reply's writes that carry content, split into the streamed revisions
 /// and the final write.
+/// The fake engine's active path: the base user message, then `stored`.
+fn base_path(stored: &Value) -> Vec<Value> {
+    let mut path = vec![json!({"entry_id": "e_user", "message": {
+        "role": "user", "timestamp": 1,
+        "content": [{"type": "text", "text": "hold"}]}})];
+    path.extend(stored.as_array().unwrap().iter().cloned());
+    path
+}
+
+/// `session::messages` over `path` as a session-manager serving `start_at`:
+/// `roles`, `include_custom`, `custom_types`, `limit`, `cursor` and
+/// `after_entry_id` too. As there, a cursor wins over a watermark, and
+/// `start_at` places only a first page that has neither.
+fn serve_path(path: &[Value], data: &Value) -> Value {
+    let roles = data["roles"].as_array();
+    let types = data["custom_types"].as_array();
+    let filtered: Vec<(usize, &Value)> = path
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| match e.get("custom") {
+            None => roles.is_none_or(|r| r.contains(&e["message"]["role"])),
+            Some(c) => {
+                roles.is_none()
+                    && data["include_custom"] == true
+                    && types.is_none_or(|t| t.contains(&c["custom_type"]))
+            }
+        })
+        .collect();
+    let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
+    let offset = data
+        .get("start_at")
+        .filter(|s| s.is_object() && data["cursor"].is_null() && data["after_entry_id"].is_null())
+        .map(|s| {
+            if let Some(t) = s.get("latest_custom_type") {
+                path.iter().rposition(|e| of_type(e, t)).unwrap_or(0)
+            } else if let Some(t) = s.get("first_custom_type") {
+                path.iter().position(|e| of_type(e, t)).unwrap_or(0)
+            } else {
+                path.iter()
+                    .position(|e| e["entry_id"] == s["entry_id"])
+                    .unwrap_or(0)
+            }
+        });
+    // Just after `id` among the entries the filters keep; a test that asks
+    // past an entry the path lacks fails here.
+    let after = |id: &Value| {
+        filtered
+            .iter()
+            .position(|(_, e)| e["entry_id"] == *id)
+            .unwrap()
+            + 1
+    };
+    let start = match data["cursor"].as_str() {
+        Some(cursor) => after(&json!(cursor)),
+        None if !data["after_entry_id"].is_null() => after(&data["after_entry_id"]),
+        None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
+    };
+    let end = (start + data["limit"].as_u64().unwrap_or(50) as usize).min(filtered.len());
+    let page: Vec<Value> = filtered[start..end]
+        .iter()
+        .map(|(_, e)| (*e).clone())
+        .collect();
+    let mut response = json!({ "messages": page });
+    if end < filtered.len() {
+        response["next_cursor"] = page.last().unwrap()["entry_id"].clone();
+    }
+    if let Some(offset) = offset {
+        response["start_offset"] = json!(offset);
+    }
+    response
+}
+
 fn reply_writes(calls: &[(String, Value)]) -> (Vec<&Value>, &Value) {
     let mut writes: Vec<&Value> = calls
         .iter()
@@ -901,9 +973,49 @@ async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
     assert_eq!(todo_notices(&calls), 0, "{calls:?}");
 
     // (d) Every item completed: one read, no notice.
-    let (result, calls, _) = run(compacted, stored_list("completed")).await;
+    let (result, calls, _) = run(compacted.clone(), stored_list("completed")).await;
     result.unwrap();
     assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 0, "{calls:?}");
+
+    // A session-manager serving `start_at`: the step reads from the record,
+    // which leaves the todo result out; the log is checked once the open
+    // list would be told back.
+    let result_lookups = |calls: &[(String, Value)]| {
+        calls
+            .iter()
+            .filter(|(f, data)| {
+                f == "session::messages" && data["roles"] == json!(["function_result"])
+            })
+            .count()
+    };
+    let mut serving = open.clone();
+    serving["serves_start_at"] = json!(true);
+    // (e) The result before the record: the same read and notice.
+    let (result, calls, _) = run(compacted.clone(), serving.clone()).await;
+    // Nothing follows the watermark, so the step completes the turn.
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::messages"
+            && data["start_at"]["latest_custom_type"] == "compaction"),
+        "{calls:?}"
+    );
+    assert_eq!(result_lookups(&calls), 1, "{calls:?}");
+    // On the path the step read, not whatever branch is active by now.
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::messages"
+            && data["roles"] == json!(["function_result"])
+            && data["from_entry_id"] == "e_u2"),
+        "{calls:?}"
+    );
+    assert_eq!(list_reads(&calls), 1, "{calls:?}");
+    assert_eq!(todo_notices(&calls), 1, "{calls:?}");
+    // (f) No todo result on the path at all: no notice, as on the whole path.
+    let mut no_result = compacted.as_array().unwrap().clone();
+    no_result.remove(1);
+    let (result, calls, _) = run(json!(no_result), serving).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(result_lookups(&calls), 1, "{calls:?}");
     assert_eq!(todo_notices(&calls), 0, "{calls:?}");
 }
 
@@ -3878,6 +3990,18 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),
                 "state::list_keys" => json!({"keys": []}),
                 "session::get" => json!({"meta": {"session_id": "s", "metadata": {}}}),
+                // A session-manager that serves `start_at` (opt-in).
+                "session::messages" if hooks["serves_start_at"] == true => {
+                    serve_path(&base_path(&stored), &data)
+                }
+                "session::get-message"
+                    if hooks["serves_start_at"] == true
+                        && !base_path(&stored)
+                            .iter()
+                            .any(|e| e["entry_id"] == data["entry_id"]) =>
+                {
+                    json!({ "entry": null })
+                }
                 // The stored entries come after the base user message.
                 "session::messages" if data["after_entry_id"] == "e_user" => {
                     json!({ "messages": stored.clone() })

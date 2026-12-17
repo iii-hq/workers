@@ -10,7 +10,7 @@ use crate::scrapling::{dom, markdown};
 
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let format = payload
         .get("format")
         .and_then(Value::as_str)

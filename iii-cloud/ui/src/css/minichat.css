@@ -486,6 +486,91 @@
   border-color: var(--color-ink);
 }
 
+/* What the person talks about now, under the head: what "this" is in what they ask. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-about {
+  margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-about > span {
+  margin-right: 4px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-mood {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-mood > p {
+  flex: 1 1 200px;
+}
+/* A grouped ask: one set of choices per question; the picked ones pressed. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-q {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-q > legend {
+  padding: 0 0 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-choice[aria-pressed='true'] {
+  border-color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-choice > small.iii-cloud-mini-rec {
+  font-weight: var(--font-weight-medium);
+  opacity: 1;
+  color: var(--color-ink-faint);
+}
+
+/* Docked beside the Check on a desktop: the page leaves the window a column of its own (`--iii-cloud-dock`), the
+   window fills it, and its left edge resizes it. Minimize makes it the pill again. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-dock] {
+  padding-right: var(--iii-cloud-dock);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-dock] .iii-cloud-mini-slot {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--iii-cloud-dock);
+  height: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-dock] .iii-cloud-mini {
+  inset: 0;
+  width: auto;
+  max-height: none;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 1;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-edge:hover {
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-edge:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
 /* A phone: the window is a bottom sheet across the pane, its controls 44 px; the pill is at the bottom edge, and
    above the bar with the page's action where there is one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot {

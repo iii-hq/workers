@@ -34,7 +34,7 @@ pub enum Escalation {
 
 /// Spec rule 9: non-whitespace characters of the `main_content_only` text render, `None` over `PARSE_MAX`.
 pub fn visible_chars(html: &str) -> Option<usize> {
-    (html.len() <= PARSE_MAX).then(|| doc_visible_chars(dom::parse(html)))
+    (html.len() <= PARSE_MAX).then(|| dom::parse(html).map_or(0, doc_visible_chars))
 }
 
 /// Markup as Chromium serializes it: every attribute value is in double quotes and every tag is closed.
@@ -98,7 +98,7 @@ pub fn escalation(page: &PageData) -> Option<Escalation> {
     if !(200..400).contains(&status) || page.html.len() > PARSE_MAX {
         return None;
     }
-    let doc = dom::parse(&page.html);
+    let doc = dom::parse(&page.html).ok()?;
     doc.first_by_tag("script")?;
     let (v, b) = (doc_visible_chars(doc), page.html.len());
     (v < SHELL_EMPTY

@@ -1127,10 +1127,15 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
 /// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
 /// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
 /// waits gets the commits with the check that wakes it).
-pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
-    let Some((path, env, ws, cp)) = ctx.store.read(|s| {
-        let p = s.project.as_ref()?;
-        let env = p.environment.clone().filter(|e| !e.production)?;
+pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&str>) -> Res<()> {
+    let (environment_id, follow) = ctx.store.read(|s| {
+        let Some(p) = s.project.as_ref() else {
+            return (None, None);
+        };
+        let environment_id = p.environment.as_ref().map(|e| e.id.clone());
+        let Some(env) = p.environment.clone().filter(|e| !e.production) else {
+            return (environment_id, None);
+        };
         let busy = s.handoffs.iter().any(|h| {
             h.environment_id == env.id
                 && h.agent.session_id.is_some()
@@ -1140,19 +1145,30 @@ pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
                 )
         });
         if busy {
-            return None;
+            return (environment_id, None);
         }
-        let ws = p
+        let Some(ws) = p
             .workspace
             .clone()
-            .filter(|w| w.mode == WorkspaceMode::Worktree)?;
-        Some((
+            .filter(|w| w.mode == WorkspaceMode::Worktree)
+        else {
+            return (environment_id, None);
+        };
+        let follow = (
             p.path.clone(),
             env,
             ws,
             p.cloud_project.as_ref().map(|c| c.id.clone()),
-        ))
-    }) else {
+        );
+        (environment_id, Some(follow))
+    });
+    if expected_environment_id.is_some_and(|expected| environment_id.as_deref() != Some(expected)) {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read it again.",
+        ));
+    }
+    let Some((path, env, ws, cp)) = follow else {
         return Ok(());
     };
     // A local run uses the copy's files: never changed under one (the check then waits for it or says it's busy).

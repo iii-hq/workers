@@ -282,6 +282,10 @@ pub struct CheckRequest {
     /// An agent works on its own hand-off: use that one's environment and worktree.
     #[serde(default)]
     pub handoff_id: Option<String>,
+    /// The selected environment the caller read. When set, refuse a different
+    /// selection before the check changes or contacts anything.
+    #[serde(default)]
+    pub expected_environment_id: Option<String>,
     /// Default: the workspace's `HEAD`.
     #[serde(default)]
     pub commit: Option<String>,
@@ -491,6 +495,72 @@ pub struct HandoffRequest {
     /// (get it production-ready).
     #[serde(default)]
     pub mode: Option<AutoMode>,
+    /// For `ask`: `ask` (explain, the default) or `investigate` (read the code, logs and evidence).
+    /// The worker classifies `text` when absent; any other kind is a fix.
+    #[serde(default)]
+    pub intent: Option<Intent>,
+    /// Where the person is on the page: the worker resolves it into the agent's context line.
+    #[serde(default)]
+    pub context: Option<ChatContext>,
+}
+
+/// What the person authorized the agent to do now. The worker enforces it: the function policy of
+/// every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    /// Explain from what is known: read nothing new, change nothing.
+    Ask,
+    /// Read the code, the logs and the evidence; change nothing, run nothing with side effects.
+    Investigate,
+    /// Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.
+    #[default]
+    Fix,
+}
+
+/// The place of the page the person talks from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatPlace {
+    #[default]
+    Overview,
+    Check,
+    Deployment,
+    Logs,
+    Settings,
+    Secrets,
+}
+
+/// Where the person is when they talk to the agent: references the worker resolves from its own
+/// records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatContext {
+    #[serde(default)]
+    pub place: ChatPlace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
+    /// A problem of that check (`Problem.id`), or `local_run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_id: Option<String>,
+    /// A stage of the check's local run (`install` … `healthcheck`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    /// Logs: the worker the lines are of, and the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excerpt: Vec<String>,
+    /// Settings: the setting. Secrets & variables: the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -504,6 +574,9 @@ pub enum HandoffKind {
     /// The whole way: import (the person's click), readiness, the local run, and the deploy
     /// of a non-production environment.
     Auto,
+    /// The person asks about the environment (`intent` ask or investigate): the agent explains and
+    /// changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -591,7 +664,11 @@ pub struct HandoffStopRequest {
 /// `iii-cloud::agent::feed` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AgentFeedRequest {}
+pub struct AgentFeedRequest {
+    /// The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+}
 
 /// Who a line of the agent's chat is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -628,11 +705,15 @@ pub struct FeedChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FeedAsk {
     pub question_id: String,
+    /// The first question's header: its answer names it.
+    #[serde(default)]
+    pub header: String,
     pub question: String,
     pub choices: Vec<FeedChoice>,
-    /// One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.
-    pub answerable: bool,
-    /// The ask's other questions, for the page to show read-only: an ask with more than one is answered in the chat.
+    /// The first question takes several picks.
+    #[serde(default)]
+    pub multi_select: bool,
+    /// The ask's other questions, answered together with the first in one `answers` list.
     #[serde(default)]
     pub more: Vec<FeedQuestion>,
 }
@@ -640,8 +721,12 @@ pub struct FeedAsk {
 /// A further question of a several-question ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FeedQuestion {
+    #[serde(default)]
+    pub header: String,
     pub question: String,
     pub choices: Vec<FeedChoice>,
+    #[serde(default)]
+    pub multi_select: bool,
 }
 
 /// `iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.
@@ -659,9 +744,19 @@ pub struct AgentFeed {
 pub struct AgentSendRequest {
     /// What the person says to the agent, in its chat.
     pub text: String,
+    /// The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+    /// A button's explicit intent. Absent: the worker reads it from the text, and a doubt never widens it.
+    #[serde(default)]
+    pub intent: Option<Intent>,
+    /// Where the person is on the page now.
+    #[serde(default)]
+    pub context: Option<ChatContext>,
 }
 
-/// `iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).
+/// `iii-cloud::agent::answer` input: `answers` (one per question, as `harness::ask::answer` takes
+/// them), or for a one-question ask one of `choice` (an option's label) or `text` (own words).
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentAnswerRequest {
@@ -670,11 +765,43 @@ pub struct AgentAnswerRequest {
     pub choice: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub answers: Option<Vec<AskAnswer>>,
+    /// The hand-off the page shows: another one is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+}
+
+/// One question's answer: `choice` (single pick), `choices` (several picks, with `other` too), `other`
+/// alone (own words), or `skipped`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskAnswer {
+    pub header: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
 }
 
 /// `iii-cloud::agent::send` and `::answer` output.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSent {
+    pub session_id: String,
+    /// `send`: what the turn may do, as the worker decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+}
+
+/// `iii-cloud::handoff::bind` input: the chat the page opened for a hand-off, by the id the console gave it.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffBindRequest {
+    pub handoff_id: String,
     pub session_id: String,
 }
 
@@ -788,6 +915,13 @@ pub struct AgentState {
     /// The iii cloud project the hand-off is for (in `Status.agents`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_project_id: Option<String>,
+    /// What the person authorized now. `ask` or `investigate` on a fix kind: the fix waits (no check,
+    /// no continue of the worker's) until the person says to go on.
+    #[serde(default)]
+    pub intent: Intent,
+    /// Where the person was when they last talked to it (no log line is kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ChatContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -885,6 +1019,9 @@ pub struct Handoff {
     /// (told without a send: the agent was working, the cap was reached, a wake was armed).
     #[serde(default)]
     pub person_check_sent: Option<String>,
+    /// The chat the page opened for this hand-off (`handoff::bind`): the session it is, once it exists.
+    #[serde(default)]
+    pub bound_session: Option<String>,
 }
 
 impl Handoff {
@@ -909,7 +1046,7 @@ pub struct RunFailure {
     pub stage: StageName,
     pub code: String,
     pub message: String,
-    /// The run's last lines, oldest first, redacted.
+    /// Up to 40 diagnostic lines, oldest first and redacted.
     pub log_tail: Vec<String>,
 }
 
@@ -971,7 +1108,7 @@ pub struct DeployFailure {
     /// Plain, per code: "The release command failed: `pnpm migrate`".
     pub title: String,
     pub hint: String,
-    /// The last ~40 lines of the failing stage's log, oldest first, redacted.
+    /// Up to 40 diagnostic lines from the failing stage, oldest first and redacted.
     pub log_tail: Vec<String>,
     /// The log shows an exit status but no error text.
     #[serde(default)]
@@ -1049,6 +1186,12 @@ pub struct HandoffBrief {
     /// What an automatic hand-off may do; absent for the other kinds.
     #[serde(default)]
     pub auto: Option<AutoBrief>,
+    /// What the person authorized now: only `fix` lets you change, check or deploy anything.
+    #[serde(default)]
+    pub intent: Intent,
+    /// Where the person was on the page, in the worker's words (ids, titles, names; never a value).
+    #[serde(default)]
+    pub context: Option<String>,
     pub next_step: String,
 }
 
@@ -1598,7 +1741,7 @@ pub struct Run {
     /// when it ended (at most 500).
     #[serde(default)]
     pub moved: Vec<String>,
-    /// The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).
+    /// The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).
     #[serde(default)]
     pub log_path: Option<String>,
     /// The copies under this run's `left/` were written with the run's secret values replaced.
@@ -1982,6 +2125,9 @@ pub struct Status {
     pub agents: Vec<AgentState>,
     /// What the agent needs for the open hand-off, in one place.
     pub handoff_brief: Option<HandoffBrief>,
+    /// The original scoped agent problems of the selected environment's Ready hand-off.
+    #[serde(default)]
+    pub check_baseline: Vec<BriefProblem>,
     /// When iii cloud last answered a refresh (not when one was tried).
     pub refreshed_at: Option<String>,
     /// The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered.

@@ -4,11 +4,12 @@ import { Bot, Clock, Copy, Download, Workflow, WrapText } from '@iii-workers/ico
 import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { type Cloud, useCloud } from './api'
 import { clock } from './asked'
+import { useChatPick } from './chatContext'
 import * as cl from './cloud'
 import { useLogFacets } from './cloudData'
 import { servingOf, useDeployments } from './EnvOverview'
 import { ENDED, follow, type LogEvent, type LogLine } from './follow'
-import { canOpenChat, handOff, handoffTarget } from './handoff'
+import { askAgent, canOpenChat } from './handoff'
 import { useStale } from './hub'
 import { kindsOf, LogsChart } from './LogsChart'
 import { LogsExplore, referenceOf } from './LogsExplore'
@@ -220,6 +221,18 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const limit = trace ? rows.length : cap.key === query ? cap.n : PAGE
   const shownRows = rows.slice(0, limit)
   const shownLines = shownRows.filter((r) => r.line).length
+  // The open line is what "this" is for the agent: its worker, its deployment and its words, quoted.
+  const picked = rows.find((r) => r.key === open)?.line
+  useChatPick(
+    picked
+      ? {
+          place: 'logs',
+          worker: picked.worker ?? undefined,
+          deployment_id: picked.deployment_id ?? undefined,
+          excerpt: [plain(picked.message)],
+        }
+      : null,
+  )
   const lastPushed = kept.find((i) => i.line?.time)?.line?.time
 
   const [wrap, setWrap] = useState(false)
@@ -749,16 +762,19 @@ function Peek({
   const hit = restart?.events
     ?.filter((e) => e.type === 'engine_restart' && Date.parse(e.at) <= at && at - Date.parse(e.at) <= 60_000)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
-  const target = handoffTarget(status)
+  // A question about the line: read-only, with the line as quoted data (never a fix of some other deployment).
   const ask = () =>
-    handOff(
+    askAgent(
       host,
       status,
-      target.kind,
-      target.deploy,
-      undefined,
-      `About this ${line.level ?? 'log'} line${line.worker ? ` from ${line.worker}` : ''}${line.time ? ` at ${stamp(line.time, true)}` : ''}: ${plain(line.message).slice(0, 500)}\n\nWhat does it mean, and what should I change?`,
-      target.more,
+      `What does this ${line.level ?? 'log'} line${line.worker ? ` from ${line.worker}` : ''}${line.time ? ` at ${stamp(line.time, true)}` : ''} mean, and what should I change?`,
+      'ask',
+      {
+        place: 'logs',
+        worker: line.worker ?? undefined,
+        deployment_id: line.deployment_id ?? undefined,
+        excerpt: [plain(line.message)],
+      },
     )
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: it only keeps a click inside it from closing the row

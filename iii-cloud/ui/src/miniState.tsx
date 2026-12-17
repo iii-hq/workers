@@ -28,7 +28,11 @@ export function OnItButton({ status }: { status: Status }) {
         ? 'Your agent stopped'
         : state === 'waiting'
           ? 'Your agent waits'
-          : 'Your agent is on it'
+          : status.agent?.intent === 'investigate'
+            ? 'Investigating'
+            : status.agent?.intent === 'ask'
+              ? 'Questions only'
+              : 'Your agent is on it'
   return (
     <Button variant="secondary" className="iii-cloud-onit" aria-pressed={open} onClick={show}>
       <MarkIcon mark={asks ? 'warn' : 'work'} size="sm" decorative />

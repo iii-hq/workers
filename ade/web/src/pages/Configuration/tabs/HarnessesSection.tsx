@@ -8,6 +8,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import {
   type AcpAgentRow,
   listAcpAgents,
+  probeAcpAgent,
   signOutAcpAgent,
 } from '@/lib/backend/acp-sign-in'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -229,9 +230,16 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           target={target}
           open={signInShown === target.agent}
           onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
-          onEnded={() => {
+          onEnded={(done) => {
             setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
             reload(true)
+            // Not done: the worker probes the agent now, and the read above
+            // may come first. The probe call waits for that one.
+            if (!done)
+              probeAcpAgent(target.agent).then(
+                () => reload(true),
+                () => {},
+              )
           }}
         />
       ))}
