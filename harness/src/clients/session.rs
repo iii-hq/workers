@@ -925,10 +925,14 @@ impl SessionClient {
     /// Whether the active path holds a non-error result of `function_id`:
     /// only function results, without their content (`content: "usage"`
     /// keeps `function_id` and `is_error`).
+    /// `from_entry_id` reads the path that ends there (the entries the step
+    /// read) instead of the active path, which a branch switch may have
+    /// moved since.
     pub async fn path_holds_successful_result(
         &self,
         session_id: &str,
         function_id: &str,
+        from_entry_id: Option<&str>,
     ) -> Result<bool, HarnessError> {
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
@@ -939,6 +943,9 @@ impl SessionClient {
                 "content": "usage",
                 "limit": 500,
             });
+            if let Some(from) = from_entry_id {
+                payload["from_entry_id"] = json!(from);
+            }
             if let Some(cursor) = &cursor {
                 payload["cursor"] = json!(cursor);
             }

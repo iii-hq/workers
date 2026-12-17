@@ -1001,6 +1001,13 @@ async fn a_compacted_window_with_an_open_list_gets_it_back_once() {
         "{calls:?}"
     );
     assert_eq!(result_lookups(&calls), 1, "{calls:?}");
+    // On the path the step read, not whatever branch is active by now.
+    assert!(
+        calls.iter().any(|(f, data)| f == "session::messages"
+            && data["roles"] == json!(["function_result"])
+            && data["from_entry_id"] == "e_u2"),
+        "{calls:?}"
+    );
     assert_eq!(list_reads(&calls), 1, "{calls:?}");
     assert_eq!(todo_notices(&calls), 1, "{calls:?}");
     // (f) No todo result on the path at all: no notice, as on the whole path.

@@ -21,6 +21,9 @@ struct Fake {
     /// Appended to `path` once the probe for the latest record is served:
     /// a write that lands while the read runs.
     late: Vec<Value>,
+    /// When not empty, the active path once the probe is served: a branch
+    /// switch while the read runs.
+    switched: Vec<Value>,
     served: Mutex<Served>,
 }
 
@@ -57,7 +60,28 @@ impl Fake {
         served
             .calls
             .push((function_id.to_string(), payload.clone()));
-        let path = self.path_now(served.probed);
+        let path = match payload["from_entry_id"].as_str() {
+            // The path that ends there, on whichever branch holds it.
+            Some(from) => {
+                let branches = [
+                    self.path_now(false),
+                    self.path_now(true),
+                    self.switched.clone(),
+                ];
+                let Some(mut branch) = branches
+                    .into_iter()
+                    .find(|b| b.iter().any(|e| e["entry_id"] == from))
+                else {
+                    return Err(HarnessError::Dependency(format!(
+                        "session::messages: session/entry_not_found: {from}"
+                    )));
+                };
+                let end = branch.iter().position(|e| e["entry_id"] == from).unwrap();
+                branch.truncate(end + 1);
+                branch
+            }
+            None => self.path_now(served.probed),
+        };
         let path = &path;
         if function_id == "session::get-message" {
             let id = &payload["entry_id"];
@@ -93,16 +117,19 @@ impl Fake {
                     .unwrap_or(0)
             }
         });
-        let start = match payload["cursor"].as_str() {
-            Some(cursor) => {
-                filtered
+        let start =
+            match payload["cursor"].as_str() {
+                Some(cursor) => filtered
                     .iter()
                     .position(|(_, e)| e["entry_id"] == cursor)
-                    .unwrap()
-                    + 1
-            }
-            None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
-        };
+                    .ok_or_else(|| {
+                        HarnessError::Dependency(format!(
+                            "session::messages: session/invalid_cursor: {cursor} is not on the path"
+                        ))
+                    })?
+                    + 1,
+                None => offset.map_or(0, |o| filtered.partition_point(|(i, _)| *i < o)),
+            };
         let limit = payload["limit"].as_u64().unwrap_or(50) as usize;
         let end = (start + limit).min(filtered.len());
         let page: Vec<Value> = filtered[start..end]
@@ -125,6 +152,9 @@ impl Fake {
     }
 
     fn path_now(&self, probed: bool) -> Vec<Value> {
+        if probed && !self.switched.is_empty() {
+            return self.switched.clone();
+        }
         let late = if probed { &self.late[..] } else { &[] };
         self.path.iter().chain(late).cloned().collect()
     }
@@ -235,6 +265,8 @@ async fn a_chat_never_compacted_is_read_whole() {
     let context = read_and_compare(&fake, None).await;
     assert!(!context.partial);
     assert_eq!(context.entries.len(), 7);
+    // One call, as a plain read of a one-page chat.
+    assert_eq!(fake.served.lock().unwrap().calls.len(), 1);
 }
 
 #[tokio::test]
@@ -290,10 +322,11 @@ async fn a_missing_unusable_or_off_path_boundary_reads_the_whole_path() {
         assert!(!context.partial, "{data}");
         assert_eq!(context.entries.len(), 14, "{data}");
         // The off-path boundary's read succeeds from the root (no error
-        // span on the turn's trace) and is the whole path: never read twice.
+        // span on the turn's trace) and joins the probe's page into the
+        // whole path: never a third read.
         let served = fake.served.lock().unwrap();
         if data["tail_start_entry_id"] == "gone" {
-            assert_eq!(served.entries, 1 + 14, "{data}: {:?}", served.calls);
+            assert_eq!(served.calls.len(), 2, "{data}: {:?}", served.calls);
         }
     }
 }
@@ -314,10 +347,12 @@ async fn a_record_appended_during_the_read_is_checked_like_the_probed_one() {
         (compaction("c2", json!("gone")), false),
         (custom("c2", "compaction", json!({ "summary": "s" })), false),
     ] {
+        // More than a page after the record, so the late write lands
+        // between the read's pages.
         let mut path = vec![runtime_context()];
         path.extend(turns(1, 4));
         path.push(compaction("c1", Value::Null));
-        path.extend(turns(5, 6));
+        path.extend(turns(5, 300));
         let fake = Fake {
             late: vec![late.clone(), user("u7")],
             ..Fake::new(path)
@@ -325,6 +360,60 @@ async fn a_record_appended_during_the_read_is_checked_like_the_probed_one() {
         let context = read_and_compare(&fake, None).await;
         assert_eq!(context.partial, partial, "{late}");
     }
+}
+
+/// A slice read from the path `original`, while the chat switches to
+/// `switched` right after the probe.
+fn switching(original: Vec<Value>, switched: Vec<Value>) -> Fake {
+    Fake {
+        switched,
+        ..Fake::new(original)
+    }
+}
+
+#[tokio::test]
+async fn a_branch_switch_keeps_the_frozen_aid_of_the_slices_branch() {
+    let mut original = vec![runtime_context()];
+    original.extend(turns(1, 4));
+    original.push(compaction("c1", Value::Null));
+    original.extend(turns(5, 6));
+    let other_aid = custom(
+        "rc_other",
+        crate::window::RUNTIME_CONTEXT,
+        json!({ "aid": "other branch" }),
+    );
+    let fake = switching(original.clone(), vec![other_aid, user("x1")]);
+    let context = read(&fake, "s", &step(Some("u6"))).await.unwrap();
+    assert!(context.partial);
+    let original: Vec<LoadedEntry> = original
+        .into_iter()
+        .map(|e| serde_json::from_value(e).unwrap())
+        .collect();
+    assert_eq!(
+        view(&context.entries, Some("u6")),
+        view(&original, Some("u6"))
+    );
+    assert_eq!(context.entries[0].entry_id, "rc");
+}
+
+#[tokio::test]
+async fn a_branch_switch_between_pages_reads_the_new_path_whole() {
+    let mut original = vec![runtime_context()];
+    original.extend(turns(1, 4));
+    original.push(compaction("c1", Value::Null));
+    original.extend(turns(5, 300));
+    let mut switched = vec![runtime_context()];
+    switched.extend(turns(1, 4));
+    switched.push(user("x1"));
+    let fake = switching(original, switched.clone());
+    // The second page's cursor left the path: no error, a whole read.
+    let context = read(&fake, "s", &step(None)).await.unwrap();
+    assert!(!context.partial);
+    let switched_ids: Vec<&str> = switched
+        .iter()
+        .map(|e| e["entry_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids(&context), switched_ids);
 }
 
 #[tokio::test]

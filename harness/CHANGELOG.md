@@ -261,8 +261,10 @@
   without one, a reply or notice this step wrote) lies before it, when Memory's pre_generate
   hook is bound, and with a session-manager that predates `start_at`. A compacted window
   without the todo call checks the log for a `harness::todo` result only when an open list
-  would be told back. Compaction, titles, hand-off and the other readers still read the whole
-  path.
+  would be told back. That lookup and the `runtime_context` one read the branch the step read,
+  and a branch switch between the read's pages reads the new path whole. A chat never
+  compacted takes one call per page, as before. Compaction, titles, hand-off and the other
+  readers still read the whole path.
 
 - `/compact` sent to a foreign harness whose capabilities name `compact` goes to its worker
   as the turn's message, and its agent compacts its own conversation. A harness that does

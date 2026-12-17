@@ -15,20 +15,29 @@
 //!   A record appended while the read runs is held to the same test, since
 //!   the window opens from the latest one;
 //! - the session's first `runtime_context` entry (the frozen system-prompt
-//!   aid) is fetched on its own and put first when the slice lacks it;
+//!   aid) is fetched on its own and put first when the slice lacks it. The
+//!   lookup reads the path that ends at the slice's last entry, so a branch
+//!   switch since cannot pair the slice with another branch's aid; a last
+//!   entry deleted since reads the whole path;
 //! - a `message_order` in the slice naming an entry outside it (it could move
 //!   a message across the window start), the previous step's watermark
 //!   outside it (the window moves what arrived after it), or, with no
 //!   watermark, a reply or notice this step already wrote outside it: the
 //!   whole path;
 //! - an older session-manager ignores `start_at` and answers no
-//!   `start_offset`: its pages are the whole path from the root.
+//!   `start_offset`: its pages are the whole path from the root;
+//! - a branch switch while the read follows its pages makes the next page's
+//!   cursor stale: the read starts over and reads the whole path.
+//!
+//! The probe for the record asks for a full page, so a chat never compacted
+//! is read in as many calls as a plain read; a kept tail is read up to the
+//! record and joined to the probe's page.
 //!
 //! A `harness::todo` result before the slice is not in it: the caller checks
 //! the log for one only when it would tell the list back
-//! ([`crate::clients::SessionClient::path_holds_successful_result`]). Memory's
-//! recall reads history of any age, so a step that calls it reads the whole
-//! path.
+//! ([`crate::clients::SessionClient::path_holds_successful_result`], on the
+//! path that ends at the read's last entry). Memory's recall reads history
+//! of any age, so a step that calls it reads the whole path.
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
@@ -43,6 +52,14 @@ use crate::window::{MESSAGE_ORDER, RUNTIME_CONTEXT};
 pub(crate) const COMPACTION: &str = "compaction";
 const MESSAGES: &str = "session::messages";
 const PAGE_LIMIT: u64 = 500;
+/// The error codes session-manager answers for a cursor whose entry left
+/// the path, and for a `from_entry_id` that no longer exists.
+const INVALID_CURSOR: &str = "session/invalid_cursor";
+const ENTRY_NOT_FOUND: &str = "session/entry_not_found";
+
+fn is_code(error: &HarnessError, code: &str) -> bool {
+    matches!(error, HarnessError::Dependency(message) if message.contains(code))
+}
 
 /// Where the read calls session-manager ([`crate::clients::SessionClient`]).
 pub(crate) trait PathSource {
@@ -83,33 +100,58 @@ pub(crate) async fn read<S: PathSource + Sync>(
     session_id: &str,
     step: &StepView<'_>,
 ) -> Result<ContextPath, HarnessError> {
+    match from_slice(source, session_id, step).await {
+        Ok(Some(context)) => Ok(context),
+        Ok(None) => whole(source, session_id).await,
+        // A branch switch moved the path the read was following.
+        Err(e) if is_code(&e, INVALID_CURSOR) => {
+            tracing::debug!(session_id, "context read restarted after a branch switch");
+            whole(source, session_id).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The read from the latest record; `None` when the step needs the whole
+/// path.
+async fn from_slice<S: PathSource + Sync>(
+    source: &S,
+    session_id: &str,
+    step: &StepView<'_>,
+) -> Result<Option<ContextPath>, HarnessError> {
     let slice = match from_compaction(source, session_id).await? {
         Read::Whole(entries) => {
-            return Ok(ContextPath {
+            return Ok(Some(ContextPath {
                 entries,
                 partial: false,
-            });
+            }));
         }
         Read::Slice(entries) => entries,
-        Read::Fallback => return whole(source, session_id).await,
+        Read::Fallback => return Ok(None),
     };
     let Some(mut slice) = complete(source, session_id, step, slice).await? else {
-        return whole(source, session_id).await;
+        return Ok(None);
     };
-    if let Some(first) = first_runtime_context(source, session_id).await?
-        && !slice.iter().any(|e| e.entry_id == first.entry_id)
-    {
-        slice.insert(0, first);
+    let Some(last) = slice.last().map(|e| e.entry_id.clone()) else {
+        return Ok(None);
+    };
+    match first_runtime_context(source, session_id, &last).await {
+        Ok(Some(first)) if !slice.iter().any(|e| e.entry_id == first.entry_id) => {
+            slice.insert(0, first);
+        }
+        Ok(_) => {}
+        Err(e) if is_code(&e, ENTRY_NOT_FOUND) => return Ok(None),
+        Err(e) => return Err(e),
     }
     tracing::debug!(
         session_id,
         entries = slice.len(),
         "context read from the latest compaction record"
     );
-    Ok(ContextPath {
+    Ok(Some(ContextPath {
         entries: slice,
         partial: true,
-    })
+    }))
 }
 
 async fn whole<S: PathSource + Sync>(
@@ -133,9 +175,9 @@ async fn from_compaction<S: PathSource + Sync>(
     source: &S,
     session_id: &str,
 ) -> Result<Read, HarnessError> {
-    // One entry first: the record decides where the slice starts.
+    // A full page from the record: a chat with none gets its first page
+    // from the root, which is the plain read's first page.
     let mut payload = page_payload(session_id, None);
-    payload["limit"] = json!(1);
     payload["start_at"] = json!({ "latest_custom_type": COMPACTION });
     let first = source.call(MESSAGES, payload).await?;
     let mut entries = Vec::new();
@@ -164,37 +206,77 @@ async fn from_compaction<S: PathSource + Sync>(
         return Ok(Read::Fallback);
     }
     match data.get("tail_start_entry_id") {
-        Some(Value::Null) => {
-            rest(source, session_id, &first, &mut entries).await?;
-        }
+        Some(Value::Null) => {}
         Some(Value::String(tail)) => {
-            let mut payload = page_payload(session_id, None);
-            payload["start_at"] = json!({ "entry_id": tail });
-            // A tail off the path opens the read at the root, never as an
-            // error (a failed call errors the turn's trace even when it
-            // recovers): that read is the whole path the window falls back to.
-            let Ok(page) = source.call(MESSAGES, payload).await else {
+            let Some((mut head, from_root)) =
+                head_before(source, session_id, tail, &record_id).await?
+            else {
                 return Ok(Read::Fallback);
             };
-            entries.clear();
-            push_page(session_id, &page, &mut entries);
-            rest(source, session_id, &page, &mut entries).await?;
-            if entries.first().is_none_or(|first| first.entry_id != *tail) {
+            head.append(&mut entries);
+            entries = head;
+            rest(source, session_id, &first, &mut entries).await?;
+            if from_root {
                 return Ok(Read::Whole(entries));
             }
-            // A tail after the record would leave the record out.
-            if !entries.iter().any(|e| e.entry_id == record_id) {
-                return Ok(Read::Fallback);
-            }
+            return Ok(checked(entries));
         }
         _ => return Ok(Read::Fallback),
     }
-    // A record appended while this read ran sits later in the slice, and
-    // the window opens from it: it has to open inside the slice too.
-    if !latest_record_opens_inside(&entries) {
-        return Ok(Read::Fallback);
+    rest(source, session_id, &first, &mut entries).await?;
+    Ok(checked(entries))
+}
+
+/// The entries from the kept tail `tail` up to the record (left out: the
+/// probe's page starts there), and whether the read began at the root
+/// instead: session-manager opens a tail off the path there, and that
+/// read is the whole path the window falls back to. `None` when the record
+/// does not follow the tail.
+async fn head_before<S: PathSource + Sync>(
+    source: &S,
+    session_id: &str,
+    tail: &str,
+    record_id: &str,
+) -> Result<Option<(Vec<LoadedEntry>, bool)>, HarnessError> {
+    let mut payload = page_payload(session_id, None);
+    payload["start_at"] = json!({ "entry_id": tail });
+    // Never an error for a tail off the path (a failed call errors the
+    // turn's trace even when it recovers).
+    let Ok(mut page) = source.call(MESSAGES, payload).await else {
+        return Ok(None);
+    };
+    let mut head = Vec::new();
+    push_page(session_id, &page, &mut head);
+    let from_root = head.first().is_none_or(|first| first.entry_id != tail);
+    let mut seen = BTreeSet::new();
+    loop {
+        if let Some(at) = head.iter().position(|e| e.entry_id == record_id) {
+            head.truncate(at);
+            return Ok(Some((head, from_root)));
+        }
+        let Some(cursor) = next_cursor(&page).map(str::to_string) else {
+            return Ok(None);
+        };
+        if !seen.insert(cursor.clone()) {
+            return Err(HarnessError::Dependency(format!(
+                "session::messages repeated cursor while loading {session_id}"
+            )));
+        }
+        page = source
+            .call(MESSAGES, page_payload(session_id, Some(&cursor)))
+            .await?;
+        push_page(session_id, &page, &mut head);
     }
-    Ok(Read::Slice(entries))
+}
+
+/// A record appended while this read ran sits later in the slice, and the
+/// window opens from it: it has to open inside the slice too.
+fn checked(entries: Vec<LoadedEntry>) -> Read {
+    if latest_record_opens_inside(&entries) {
+        Read::Slice(entries)
+    } else {
+        Read::Fallback
+    }
 }
 
 /// Whether the latest `compaction` record in `entries` opens the window
@@ -262,12 +344,15 @@ async fn complete<S: PathSource + Sync>(
     Ok(Some(slice))
 }
 
-/// The first `runtime_context` entry on the path, if any.
+/// The first `runtime_context` entry on the path that ends at `last`, if
+/// any.
 async fn first_runtime_context<S: PathSource + Sync>(
     source: &S,
     session_id: &str,
+    last: &str,
 ) -> Result<Option<LoadedEntry>, HarnessError> {
     let mut payload = page_payload(session_id, None);
+    payload["from_entry_id"] = json!(last);
     payload["limit"] = json!(1);
     payload["custom_types"] = json!([RUNTIME_CONTEXT]);
     payload["start_at"] = json!({ "first_custom_type": RUNTIME_CONTEXT });

@@ -1099,7 +1099,11 @@ async fn generate_step(
         {
             Ok(list) => match list.as_ref().and_then(crate::todo::notice_text) {
                 Some(text) if !todo_in_slice => session
-                    .path_holds_successful_result(&record.session_id, crate::todo::TODO_ID)
+                    .path_holds_successful_result(
+                        &record.session_id,
+                        crate::todo::TODO_ID,
+                        entries.last().map(|e| e.entry_id.as_str()),
+                    )
                     .await
                     .unwrap_or_else(|e| {
                         tracing::warn!(session_id = %record.session_id, error = %e, "todo result lookup failed; no list notice this step");
