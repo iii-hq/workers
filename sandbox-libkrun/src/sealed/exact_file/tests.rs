@@ -307,7 +307,11 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
         let (mut data, d) = UnixStream::pair()?;
         ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
         c.set_read_timeout(Some(Duration::from_secs(5)))?;
+        data.set_read_timeout(Some(Duration::from_secs(5)))?;
         ctrl.write_all(&hello(G, &[0, 0]))?;
+        // Another copy of the client's lanes (the boot owner's) never hides
+        // a broken client from the owner.
+        let _held = (c.try_clone()?, d.try_clone()?);
         let client = Client::new(G, (c, d), vec![GrantMode::ReadOnly; 2])?;
         let peer = std::thread::spawn(move || -> io::Result<()> {
             let mut req = [0; 88];
@@ -334,6 +338,7 @@ fn terminal_read_errno_preserves_only_unambiguous_wire() -> io::Result<()> {
                 record(&mut ctrl, 2, 0, 6)?;
             } else {
                 assert_eq!(ctrl.read(&mut req)?, 0);
+                assert_eq!(data.read(&mut req)?, 0);
             }
             Ok(())
         });
@@ -408,8 +413,35 @@ fn the_owner_states_every_slots_mode_before_any_request() -> io::Result<()> {
 /// No count cap: an owner of 50 000 slots states them all. It holds one
 /// descriptor per slot; a host that cannot hold them skips this (the
 /// refusal is `reserve_descriptors`'s own test).
+/// Runs `name` alone in a fresh test process, so its descriptors do not
+/// push another test's above the VMM's bound (2048). True in that process.
+fn alone(name: &str) -> bool {
+    if std::env::var("EXACT_FILE_CASE").as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("EXACT_FILE_CASE", name)
+        .args([
+            "--exact",
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[test]
 fn an_owner_of_50k_slots_states_every_mode() -> io::Result<()> {
+    if !alone("an_owner_of_50k_slots_states_every_mode") {
+        return Ok(());
+    }
     if super::reserve_descriptors(50_000).is_err() {
         return Ok(());
     }
@@ -432,4 +464,27 @@ fn an_owner_of_50k_slots_states_every_mode() -> io::Result<()> {
     ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
     skip_hello(&mut ctrl, &access)?;
     owner.drain()
+}
+
+/// The VMM's client takes the owner's hello and nothing more: a byte queued
+/// after it, or an owner that hung up, is no lane.
+#[test]
+fn the_vmms_client_needs_a_quiet_live_owner_after_the_hello() -> io::Result<()> {
+    for case in ["quiet", "more", "gone"] {
+        let (mut ctrl, c) = UnixStream::pair()?;
+        let (data, d) = UnixStream::pair()?;
+        ctrl.write_all(&hello(G, &[0]))?;
+        match case {
+            "more" => ctrl.write_all(b"x")?,
+            "gone" => drop(
+                ctrl.try_clone()
+                    .map(|s| s.shutdown(std::net::Shutdown::Both))?,
+            ),
+            _ => (),
+        }
+        let opened = Client::new(G, (c, d), vec![GrantMode::ReadOnly]);
+        assert_eq!(opened.is_ok(), case == "quiet", "{case}");
+        drop((ctrl, data));
+    }
+    Ok(())
 }

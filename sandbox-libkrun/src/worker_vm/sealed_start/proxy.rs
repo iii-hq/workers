@@ -12,13 +12,18 @@
 //!                 <── fd 0 ────   READY
 //!   TreeFs end <==== fd 1 ====>   serve
 //!   REVOKE or EOF ─ fd 0 ──────>  finish ops in flight, close every handle
-//!   drain: exit 0 within 5 s      else SIGKILL the group: "not drained"
+//!   drain: exit 0 or 3 within 5 s else SIGKILL the group: "not drained"
 //! ```
 //!
-//! Exit 0 is also the proxy's end proof (rev 3.3): it exits 0 only after
-//! the view closed the stream or after a revoke. The view holds the stream
-//! for the whole run (the VMM, or the jail's view helper), so a run that
-//! ends by itself ends its proxy with 0: no provider loss. Any other exit is.
+//! Rev 3.5 exit codes. 0: the view closed the stream (since rev 3.6b, also a
+//! reply write that fails with EPIPE or ECONNRESET), or a revoke drained.
+//! 3: the proxy ended the stream itself (a bad frame, any other reply write
+//! error, or the view's ABORT) and drained. Only 0 is the end proof: the
+//! view holds the stream for the whole run (the VMM, or the jail's view
+//! helper), so a run that ends by itself ends its proxy with 0, and that is
+//! no provider loss. Exit 3, or any other end while the run lives, is one. A
+//! drain accepts 0 and 3: in both, every operation is done and every handle
+//! closed.
 
 use super::folder::{AdmittedFolder, Health};
 use super::*;
@@ -30,11 +35,13 @@ use std::net::Shutdown;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use tokio::io::unix::AsyncFd;
 
 /// The bound of the ready byte, and of the drain after a revoke.
 const PROXY_LIMIT: Duration = Duration::from_secs(5);
+/// Rev 3.5: the proxy ended the stream itself, then drained.
+const ENDED_THE_STREAM: i32 = 3;
 
 fn not_drained(why: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("folder proxy not drained: {why}"))
@@ -52,7 +59,9 @@ pub(super) struct FolderProxy {
 }
 
 /// The run's folder lease: lost when the proxy exits without its end proof
-/// (exit 0). Not ownership or authority.
+/// (exit 0). Not ownership or authority. The proof lives with the lease: a
+/// `Process` holds it weakly, so once the proxy's owner drops it (after
+/// the drain), the run reads as lost. Read it only while the grants live.
 pub(super) struct Lease {
     /// Readable once the proxy exited. Only the pidfd: the control end
     /// hangs up before the exit status can be read.
@@ -79,26 +88,34 @@ impl Lease {
         if let Some(proof) = self.in_order.get() {
             return *proof;
         }
-        // SAFETY: an all-zero siginfo_t is a valid output buffer.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: a live pidfd of our own child and a live output buffer.
-        // WNOWAIT leaves the child for its owner to reap.
-        let waited = unsafe {
-            libc::waitid(
-                libc::P_PIDFD,
-                self.pidfd.as_raw_fd() as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
+        let Some((code, status)) = peek_exit(&self.pidfd) else {
+            // Reaped since the first read: by the drain, after its settle.
+            return self.in_order.get().copied().unwrap_or(false);
         };
-        // SAFETY: waitid filled `info` for a child state change (si_pid != 0).
-        if waited != 0 || unsafe { info.si_pid() } == 0 {
-            return false;
-        }
-        // SAFETY: as above; si_status is valid for CLD_* codes.
-        let proof = info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0;
+        let proof = code == libc::CLD_EXITED && status == 0;
         *self.in_order.get_or_init(|| proof)
     }
+}
+
+/// How the child behind `pidfd` ended (`si_code`, `si_status`), read without
+/// a reap. `None` while it runs, or once it is reaped.
+fn peek_exit(pidfd: &OwnedFd) -> Option<(i32, i32)> {
+    // SAFETY: an all-zero siginfo_t is a valid output buffer.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a live pidfd of our own child and a live output buffer.
+    // WNOWAIT leaves the child for its owner to reap.
+    let waited = unsafe {
+        libc::waitid(
+            libc::P_PIDFD,
+            pidfd.as_raw_fd() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: waitid filled `info` for a child state change (si_pid != 0);
+    // si_status is valid for CLD_* codes.
+    (waited == 0 && unsafe { info.si_pid() } != 0)
+        .then(|| (info.si_code, unsafe { info.si_status() }))
 }
 
 /// The run's folders after R10 admission, pinned in mount order, and the
@@ -401,67 +418,86 @@ impl FolderProxy {
         Ok(())
     }
 
-    /// Waits (bounded) for exit 0 after `revoke`: every operation done,
-    /// every handle closed. Anything else is not drained.
+    /// Waits (bounded) for exit 0 or 3 after `revoke`: every operation
+    /// done, every handle closed. Anything else is not drained.
     pub(super) async fn drain(self) -> io::Result<()> {
         self.drain_within(PROXY_LIMIT).await
     }
 
-    async fn drain_within(mut self, limit: Duration) -> io::Result<()> {
-        // EOF also revokes: a drain without `revoke` still ends.
-        let _ = self.control.shutdown(Shutdown::Write);
-        let exited = async {
-            let pidfd = self.pidfd.try_clone()?;
+    async fn drain_within(self, limit: Duration) -> io::Result<()> {
+        let pidfd = self.pidfd.try_clone();
+        let exited = async move {
             // SAFETY: the AsyncFd owns this duplicate until it drops.
-            unsafe { AsyncFd::register_with_interest(pidfd, tokio::io::Interest::READABLE) }
+            unsafe { AsyncFd::register_with_interest(pidfd?, tokio::io::Interest::READABLE) }
                 .map_err(|e| io::Error::other(e.to_string()))?
                 .readable()
                 .await
                 .map(|_| ())
         };
-        let exited = tokio::time::timeout(limit, exited).await;
-        // The end proof first: the reap below takes the exit status.
-        self.settle();
-        let status = match exited {
-            Ok(Ok(())) => self
-                .child
-                .as_mut()
-                .map(Child::try_wait)
-                .transpose()?
-                .flatten(),
-            Ok(Err(e)) => return Err(not_drained(e)),
-            Err(_) => None,
-        };
+        self.drain_after(exited, limit).await
+    }
+
+    /// Waits up to `limit` for `exited`, then reads how the proxy ended.
+    async fn drain_after(
+        mut self,
+        exited: impl Future<Output = io::Result<()>>,
+        limit: Duration,
+    ) -> io::Result<()> {
+        // EOF also revokes: a drain without `revoke` still ends.
+        let _ = self.control.shutdown(Shutdown::Write);
+        if let Ok(Err(e)) = tokio::time::timeout(limit, exited).await {
+            return Err(not_drained(e));
+        }
+        // Also past the bound: an exit just after it is an exit, not a kill.
+        let exited = peek_exit(&self.pidfd).is_some();
+        let status = if exited { self.reap()? } else { self.kill() };
         match status {
-            Some(status) => {
-                self.child = None;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(not_drained(status))
-                }
-            }
-            None => {
-                self.kill();
-                Err(not_drained(format!(
-                    "no exit within {} ms; killed",
-                    limit.as_millis()
-                )))
-            }
+            Some(status) if drained(status) => Ok(()),
+            Some(status) if exited => Err(not_drained(status)),
+            _ => Err(not_drained(format!(
+                "no exit within {} ms; killed",
+                limit.as_millis()
+            ))),
         }
     }
 
-    /// Kills the proxy's process group and reaps it off this thread.
-    fn kill(&mut self) {
+    /// The exit status of a proxy that exited. The end proof first: the
+    /// reap takes the exit status.
+    fn reap(&mut self) -> io::Result<Option<ExitStatus>> {
         self.settle();
-        if let Some(mut child) = self.child.take() {
-            // SAFETY: the group leader is our unreaped child: its pid is not reused.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-            if !matches!(child.try_wait(), Ok(Some(_))) {
+        let status = self
+            .child
+            .as_mut()
+            .map(Child::try_wait)
+            .transpose()?
+            .flatten();
+        if status.is_some() {
+            self.child = None;
+        }
+        Ok(status)
+    }
+
+    /// Kills the proxy's process group and reaps it off this thread. The
+    /// status when the reap is at once: an exit before the signal is still
+    /// an exit.
+    fn kill(&mut self) -> Option<ExitStatus> {
+        self.settle();
+        let mut child = self.child.take()?;
+        // SAFETY: the group leader is our unreaped child: its pid is not reused.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+        match child.try_wait() {
+            Ok(Some(status)) => Some(status),
+            _ => {
                 std::thread::spawn(move || child.wait());
+                None
             }
         }
     }
+}
+
+/// Rev 3.5: exit 0 or 3 is drained; a signal or any other code is not.
+fn drained(status: ExitStatus) -> bool {
+    matches!(status.code(), Some(0 | ENDED_THE_STREAM))
 }
 
 impl Drop for FolderProxy {

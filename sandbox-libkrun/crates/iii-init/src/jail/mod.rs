@@ -5,20 +5,26 @@
 //! ```text
 //! __jail-boot ── exec ─> iii-jail run (A): unshare, one mapped id, TAP eth0
 //!                         │  ctl socket: "tap" + fd, then "ready"
-//!                         └─ fork ─> B, PID 1: overlay root, pivot_root,
-//!                                    drop capabilities, shell dispatcher
-//!                                    on the shell socket, reap children
+//!                         └─ fork ─> B, PID 1: new session, overlay root,
+//!                                    pivot_root, drop capabilities, syscall
+//!                                    filter, shell dispatcher on the shell
+//!                                    socket, reap children
 //! ```
 //!
 //! The jail has its own user, mount, network, PID, IPC and UTS namespaces.
 //! One id is mapped: the host user is uid 0 inside, a label only. There is no
-//! cgroup limit (`memory_mb` caps only the tmpfs mounts).
+//! cgroup limit (`memory_mb` caps only the tmpfs mounts). PID 1 leads a new
+//! session without a controlling tty and opens no tty as one; each TTY
+//! session gets its own pty. The syscall filter refuses only terminal input
+//! injection and console control ([`tty_filter`]).
 
+pub mod build;
 pub mod install;
 mod managed;
 pub mod net;
 pub mod root;
 pub mod sys;
+mod tty_filter;
 pub mod vmm_ns;
 
 use std::os::fd::{FromRawFd, RawFd};
@@ -84,6 +90,9 @@ impl RunArgs {
 
 const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --state DIR \
                      [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
+                     iii-jail build --ctl-fd N --rootfs DIR --state DIR --exec PATH \
+                     [--arg A]... [--bind-ro|--bind-rw HOST:GUEST]... [--workdir DIR] \
+                     [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
                      iii-jail probe --dir DIR\n       \
                      sudo iii-jail install | uninstall";
 
@@ -115,6 +124,10 @@ pub fn main(args: Vec<String>) -> i32 {
         },
         Some("run") => match RunArgs::parse(rest) {
             Ok(run_args) => run(&run_args),
+            Err(e) => usage_error(&e),
+        },
+        Some("build") => match build::BuildArgs::parse(rest) {
+            Ok(build_args) => build::run(&build_args),
             Err(e) => usage_error(&e),
         },
         Some("probe") => match rest {
@@ -222,6 +235,13 @@ fn run(args: &RunArgs) -> i32 {
 /// Process B: PID 1 of the jail. It never returns.
 fn init(args: &RunArgs) -> ! {
     set_pdeathsig();
+    // A new session: the adapter's terminal is no controlling tty here, and
+    // no command joins the adapter's session. Every exec mode makes its own
+    // (a process group, or a session on the jail's own pty).
+    // SAFETY: plain syscall; B is not a group leader.
+    if let Err(e) = check(unsafe { libc::setsid() }, "setsid") {
+        die(e)
+    }
     let name = "jail";
     // SAFETY: valid buffer.
     if let Err(e) = check(
@@ -239,21 +259,6 @@ fn init(args: &RunArgs) -> ! {
         die(e)
     }
     raise_nofile();
-    // A child that never exits, so the reap loop below always has one to
-    // wait for (the VM's has the `sleep infinity` worker). Forked before any
-    // thread.
-    // SAFETY: single-threaded here; the child only calls pause().
-    match unsafe { libc::fork() } {
-        0 => loop {
-            // SAFETY: async-signal-safe.
-            unsafe { libc::pause() };
-        },
-        pid if pid < 0 => die(sys::fail(
-            "fork (the holder)",
-            std::io::Error::last_os_error(),
-        )),
-        _ => {}
-    }
     if let Err(e) = drop_capabilities() {
         die(e)
     }
@@ -264,6 +269,15 @@ fn init(args: &RunArgs) -> ! {
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) },
         "prctl(PR_SET_DUMPABLE)",
     ) {
+        die(e)
+    }
+    // After `no_new_privs`, before the dispatcher's thread: every command
+    // inherits it.
+    if let Err(e) = tty_filter::install() {
+        die(sys::fail("install the jail's syscall filter", e))
+    }
+    // After the filter, so the holder has it too; before any thread.
+    if let Err(e) = fork_holder() {
         die(e)
     }
     let _ = send_msg(args.ctl_fd, b"ready");
@@ -284,6 +298,44 @@ fn init(args: &RunArgs) -> ! {
         })
         .unwrap_or_else(|e| die(sys::fail("spawn the dispatcher", e)));
     reap()
+}
+
+/// A child that never exits, so the reap loop always has one to wait for
+/// (the VM's has the `sleep infinity` worker). It closes every descriptor,
+/// and it inherits the caller's capability drop, `no_new_privs`, dumpable
+/// flag and filter.
+fn fork_holder() -> Res<libc::pid_t> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out pointer.
+    check(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
+        "getrlimit(RLIMIT_NOFILE)",
+    )?;
+    // The soft limit is at most `fs.nr_open`, 1 << 20 unless the host
+    // raised it; the cap keeps the loop below short when the limit reads as
+    // RLIM_INFINITY.
+    let below = lim.rlim_cur.min(1 << 20) as libc::c_int;
+    // SAFETY: the child makes raw syscalls only.
+    let pid = check(unsafe { libc::fork() }, "fork (the holder)")?;
+    if pid == 0 {
+        // SAFETY: closes fds only; then waits for a signal.
+        unsafe {
+            if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0 {
+                // Before Linux 5.9. No fd is above the soft limit: it was
+                // only raised.
+                for fd in 0..below {
+                    libc::close(fd);
+                }
+            }
+            loop {
+                libc::pause();
+            }
+        }
+    }
+    Ok(pid)
 }
 
 /// PID 1's loop, as iii-init's: hand each exit to its exec session.
@@ -525,6 +577,7 @@ mod tests {
             None,
             Some("run"),
             Some("probe"),
+            Some("build"),
             Some("install"),
             Some("__managed-v1"),
         ] {
@@ -560,5 +613,102 @@ mod tests {
     fn main_without_a_command_is_a_usage_error() {
         assert_eq!(main(args(&["iii-jail"])), 2);
         assert_eq!(main(args(&["iii-jail", "probe"])), 2);
+    }
+
+    /// The holder keeps none of its parent's descriptors.
+    #[test]
+    fn the_holder_holds_no_descriptor() {
+        let pid = fork_holder().expect("fork the holder");
+        let dir = format!("/proc/{pid}/fd");
+        let open = || {
+            std::fs::read_dir(&dir)
+                .map(|d| d.count())
+                .unwrap_or(usize::MAX)
+        };
+        let start = std::time::Instant::now();
+        while open() != 0 && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let left = open();
+        // SAFETY: our own child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(left, 0, "fds left in the holder");
+    }
+
+    /// The holder has PID 1's limits: init forks it after the capability
+    /// drop, `no_new_privs` and the filter, and the holder keeps them.
+    #[test]
+    fn the_holder_has_no_capability_and_the_filter() {
+        let src = include_str!("mod.rs");
+        let init = &src[src.find("fn init(args").unwrap()..src.find("\nfn fork_holder").unwrap()];
+        let at = |step: &str| init.find(step).unwrap_or_else(|| panic!("{step}"));
+        assert!(at("drop_capabilities()") < at("PR_SET_DUMPABLE"));
+        assert!(at("PR_SET_DUMPABLE") < at("tty_filter::install()"));
+        assert!(at("tty_filter::install()") < at("fork_holder()"));
+        assert!(at("fork_holder()") < at("thread::Builder"));
+
+        // The same steps in a child (no securebits: they need privilege).
+        let mut p = tty_filter::policy();
+        let prog = libc::sock_fprog {
+            len: p.len() as u16,
+            filter: p.as_mut_ptr(),
+        };
+        let header = CapHeader {
+            version: LINUX_CAPABILITY_VERSION_3,
+            pid: 0,
+        };
+        let caps = [CapData::default(); 2];
+        let mut pipe = [0; 2];
+        // SAFETY: valid out array.
+        assert_eq!(
+            unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: the child makes raw syscalls only, then `_exit`.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            // SAFETY: raw syscalls on this child's own state.
+            unsafe {
+                let ok = libc::syscall(libc::SYS_capset, &header, caps.as_ptr()) == 0
+                    && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                    && libc::prctl(libc::PR_SET_DUMPABLE, 0) == 0
+                    && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) == 0;
+                let holder = if ok { fork_holder().unwrap_or(-1) } else { -1 };
+                libc::write(pipe[1], (&holder as *const libc::pid_t).cast(), 4);
+                libc::_exit(0)
+            }
+        }
+        let mut holder: libc::pid_t = -1;
+        // SAFETY: valid buffers; our fds and child.
+        unsafe {
+            libc::close(pipe[1]);
+            assert_eq!(
+                libc::read(pipe[0], (&mut holder as *mut libc::pid_t).cast(), 4),
+                4
+            );
+            libc::close(pipe[0]);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        assert!(holder > 0, "the child failed");
+        let status = std::fs::read_to_string(format!("/proc/{holder}/status"));
+        // SAFETY: the holder runs as our uid.
+        unsafe { libc::kill(holder, libc::SIGKILL) };
+        let status = status.unwrap();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+                .unwrap_or_else(|| panic!("no {name}"))
+                .trim()
+                .to_string()
+        };
+        assert_eq!(field("Seccomp"), "2");
+        assert_eq!(field("NoNewPrivs"), "1");
+        assert_eq!(field("CapEff"), "0000000000000000");
+        assert_eq!(field("CapPrm"), "0000000000000000");
     }
 }

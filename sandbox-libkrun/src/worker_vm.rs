@@ -6,6 +6,7 @@
 
 //! `sandbox-libkrun::worker::*`: worker VMs that Compose or `iii sandbox run` supervises.
 
+mod jail_build;
 mod mount_claims;
 mod sealed_start;
 mod state_dir;
@@ -474,6 +475,12 @@ impl WorkerVms {
         let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
         let dir = self.admit_source(source.host_path)?;
         let mounts = self.admit_mounts(&req.auth, &req.mounts)?;
+        let boundary = tokio::task::spawn_blocking(jail_build::this_host)
+            .await
+            .map_err(|e| {
+                SandboxError::BuildFailed(format!("cannot choose the build's boundary: {e}"))
+            })?;
+        jail_build::admit_mounts(&boundary, mounts.iter().any(|m| !m.read_only))?;
         let planned = self.plan_output(&req.output_dir)?;
         let id = vm_id(&req.state_key);
         // Dropped last of the locals below: the key is free only once the
@@ -525,6 +532,7 @@ impl WorkerVms {
             done: &done,
             mounts: &mounts,
             compose_state: &compose_state,
+            boundary,
         };
         let mut built = tokio::select! {
             built = job.run(&mut log) => built,
@@ -1558,6 +1566,8 @@ struct BuildJob<'a> {
     mounts: &'a [WorkerMount],
     /// Each host root's `.iii` ([`WorkerVms::compose_state_roots`]).
     compose_state: &'a [PathBuf],
+    /// A build VM, or a jail on a host with no KVM.
+    boundary: jail_build::BuildBoundary,
 }
 
 /// What a build did before it may have been dropped: its base image once its
@@ -1569,6 +1579,39 @@ struct BuildDone {
 }
 
 impl BuildJob<'_> {
+    /// The jail of this build and its cgroup, the command set to enter it.
+    #[cfg(target_os = "linux")]
+    async fn jail_command(
+        &self,
+        launcher: &Path,
+    ) -> Result<(crate::cli::local_worker::BuildVm, jail_build::BuildLeaf), SandboxError> {
+        let (mut vm, (vcpus, ram)) = crate::cli::local_worker::jail_build::jail_build_command(
+            self.dir,
+            self.source.package,
+            self.source.run_override,
+            self.source.executable,
+            self.base_image,
+            self.scratch,
+            self.env.clone(),
+            self.mounts,
+            self.compose_state,
+            launcher,
+        )
+        .await
+        .map_err(SandboxError::BuildFailed)?;
+        let leaf = jail_build::BuildLeaf::create(ram, vcpus).map_err(jail_build::no_leaf)?;
+        leaf.enroll(&mut vm.command.command);
+        Ok((vm, leaf))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    async fn jail_command(
+        &self,
+        _launcher: &Path,
+    ) -> Result<(crate::cli::local_worker::BuildVm, ()), SandboxError> {
+        Err(SandboxError::BuildFailed("no jail build on this OS".into()))
+    }
+
     async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
         state_dir::private_dirs(self.scratch).map_err(|e| {
             SandboxError::BuildFailed(format!("cannot create {}: {e}", self.scratch.display()))
@@ -1579,19 +1622,31 @@ impl BuildJob<'_> {
             self.dir.display()
         ))
         .await?;
-        let vm = image_build_command(
-            self.dir,
-            self.source.package,
-            self.source.run_override,
-            self.source.executable,
-            self.base_image,
-            self.scratch,
-            self.env,
-            self.mounts,
-            self.compose_state,
-        )
-        .await
-        .map_err(SandboxError::BuildFailed)?;
+        let (vm, leaf) = match &self.boundary {
+            jail_build::BuildBoundary::Vm => (
+                image_build_command(
+                    self.dir,
+                    self.source.package,
+                    self.source.run_override,
+                    self.source.executable,
+                    self.base_image,
+                    self.scratch,
+                    self.env,
+                    self.mounts,
+                    self.compose_state,
+                )
+                .await
+                .map_err(SandboxError::BuildFailed)?,
+                None,
+            ),
+            jail_build::BuildBoundary::Jail(launcher) => {
+                let (vm, leaf) = self.jail_command(launcher).await?;
+                (vm, Some(leaf))
+            }
+            jail_build::BuildBoundary::Unavailable(reason) => {
+                return Err(jail_build::no_boundary(reason));
+            }
+        };
         self.done
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1599,9 +1654,13 @@ impl BuildJob<'_> {
             digest: crate::cli::rootfs_cache::cached_digest(&vm.reference),
             reference: vm.reference.clone(),
         });
-        log.note(format!("iii: build VM on {}", vm.reference))
+        let on = if leaf.is_some() { "jail" } else { "VM" };
+        log.note(format!("iii: build {on} on {}", vm.reference))
             .await?;
         let status = run_build_vm(vm.command, log, self.writer_claim).await?;
+        // The jail's processes are gone with its PID 1; the leaf kills strays.
+        #[cfg(target_os = "linux")]
+        drop(leaf);
         if !status.success() {
             let how = match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exited {code}"),
@@ -2048,8 +2107,9 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         match std::fs::symlink_metadata(&self.0) {
+            // A jail build's upper can hold folders of mode 000.
             Ok(m) if m.is_dir() => {
-                let _ = std::fs::remove_dir_all(&self.0);
+                let _ = crate::sandbox_daemon::overlay::remove_tree(&self.0);
             }
             Ok(_) => {
                 let _ = std::fs::remove_file(&self.0);
@@ -2075,7 +2135,7 @@ fn sweep_build_scratch(vm_dir: &Path) {
             .and_then(pid_seq)
             .is_some_and(|pid| pid != mine);
         if stale && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = crate::sandbox_daemon::overlay::remove_tree(&entry.path());
         }
     }
 }

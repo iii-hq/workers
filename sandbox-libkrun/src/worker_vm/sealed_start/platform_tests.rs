@@ -139,6 +139,14 @@ async fn selected_managed_exact_rw() -> Result<()> {
     drive(Scenario::ExactRw).await
 }
 
+/// The exact-ro run, on an image a jail build made from the peer (no KVM).
+#[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
+#[tokio::test]
+#[ignore = "requires base-owned R7 exact verifier"]
+async fn selected_managed_jail_build() -> Result<()> {
+    drive(Scenario::JailBuild).await
+}
+
 /// One read-only host tree with hidden links, `.iii` and an inner mount.
 #[cfg(any(
     all(target_arch = "x86_64", feature = "integration-vm"),
@@ -287,8 +295,21 @@ async fn drive(scenario: Scenario) -> Result<()> {
     // `$TMPDIR` (the unit's private tmpfs, `/run/r7`).
     let home = tempfile::tempdir()?;
     ensure!(!home.path().starts_with(&project));
+    // Rev 3.6d/3.6e: `mixed` runs as on a umask 002 host. The adapter makes its
+    // own folders under it, and its trust walks pass a group-writable HOME.
+    if scenario == Scenario::Mixed {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: umask only sets this process's creation mask; libtest runs
+        // this one case (`--exact`, one thread), and the manager inherits it.
+        unsafe { libc::umask(0o002) };
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o775))?;
+    }
     let token = uuid::Uuid::new_v4().to_string();
     let mut req = request(&workspace, &prep, &token)?;
+    #[cfg(all(target_arch = "aarch64", feature = "integration-jail"))]
+    if scenario == Scenario::JailBuild {
+        crate::worker_vm::jail_build::platform::rebuild_in_jail(&mut req).await?;
+    }
     let (admin, input) = UnixStream::pair()?;
     let (delivery, output) = UnixStream::pair()?;
     let mut admin = asynchronous(admin)?;
@@ -336,7 +357,7 @@ async fn drive(scenario: Scenario) -> Result<()> {
     let mut pending = None;
     let session = timeout_at(start + Duration::from_secs(budget - 15), async {
         match scenario {
-            Scenario::ExactFiles | Scenario::ExactRo | Scenario::ExactRw | Scenario::ManyFiles => {
+            Scenario::ExactFiles | Scenario::ExactRo | Scenario::ExactRw | Scenario::ManyFiles | Scenario::JailBuild => {
                 let (root, fd) = exact.as_ref().context("missing exact project")?;
                 send_frame(&mut admin, &json!({"mode":"private-exact-manager-v1"})).await?;
                 handoff::packet::send(&admin, b"P", &[fd.as_raw_fd()])?;
@@ -349,13 +370,13 @@ async fn drive(scenario: Scenario) -> Result<()> {
                     }
                     req.env.insert("MANY_FILES".into(), MANY_FILES.to_string());
                 } else {
-                    let read_only = scenario == Scenario::ExactRo;
+                    let read_only = matches!(scenario, Scenario::ExactRo | Scenario::JailBuild);
                     for (name, read_only) in [("a", true), ("b", read_only)] {
                         req.seal.mounts.push(file_mount(root, name, format!("/data/{name}"), read_only)?);
                     }
                     // The peer's flow (.github/r7-ci/peer.c): `rw` adds the jail's refusal checks on B.
                     let peer = match scenario {
-                        Scenario::ExactRo => "ro",
+                        Scenario::ExactRo | Scenario::JailBuild => "ro",
                         Scenario::ExactRw => "rw",
                         _ => "1",
                     };

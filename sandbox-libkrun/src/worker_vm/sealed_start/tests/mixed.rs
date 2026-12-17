@@ -68,6 +68,17 @@ async fn mixed_admission_matrix() {
     let chmod = |path: &Path, mode| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
     };
+    // n = 1500 needs a hard RLIMIT_NOFILE of 2n + k + 256: skip it on a
+    // host below that (the refusal has its own test).
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
     for i in 0..40 {
         let dir = f.root.join(format!("notes/{i}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -122,6 +133,9 @@ async fn mixed_admission_matrix() {
         for k in [0, 1, 3, 40] {
             for modes in [[true, true], [false, false], [true, false]] {
                 for n in [2, 1500] {
+                    if limit.rlim_max < (2 * n + k + 256) as u64 {
+                        continue;
+                    }
                     let mut mounts: Vec<_> = (0..k).map(|i| folder(&f, i, modes[i % 2])).collect();
                     mounts.extend((0..n).map(file));
                     let mut req = f.req("mixed", None, false);

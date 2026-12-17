@@ -2,12 +2,22 @@
 //!
 //! ```text
 //! reader (this thread) --(id, request)--> queue --> WORKERS threads --> reply
-//! control thread: R or EOF on fd 0 -> revoke: drop the queued requests,
-//!                 stop reading (none still in the socket buffer runs);
-//!                 DRAIN_WRITE later, a reply still unread fails
-//! end of reading -> the requests already started finish -> stream shut
-//!                -> every handle and directory closes -> Ok (exit 0)
+//! control thread: R or EOF on fd 0 -> revoke
+//! end of reading, for any cause -> revoke: the queued requests are dropped
+//!     and none still in the socket buffer runs; the requests already
+//!     started finish; DRAIN_WRITE later, a reply still unread fails
+//!   -> stream shut -> every handle and directory closes -> Ok(End)
 //! ```
+//!
+//! `End` is the exit code (rev 3.5): 0 when the view closed the stream (EOF,
+//! also inside a frame, or ECONNRESET when it exits with replies unread)
+//! or the manager revoked; 3 when the proxy ended the stream itself (a
+//! malformed frame, a first request other than HELLO or a second HELLO, a
+//! duplicate id, another read error, a reply write that fails for another
+//! cause than the view's close) or the view sent ABORT. The first cause
+//! wins. A reply write that finds the view gone (EPIPE, ECONNRESET) only
+//! revokes: the reader still reads what the view sent, and its EOF
+//! (Closed) or a buffered ABORT (Fault) is the cause.
 use super::tree::{Errno, Tree};
 use super::{read, write};
 use iii_filesystem::tree_proto::{self, Reply, Request};
@@ -27,6 +37,26 @@ const QUEUE: usize = 64;
 /// After a revoke, how long one reply may wait for the view to read it.
 const DRAIN_WRITE: Duration = Duration::from_secs(2);
 
+/// How the served stream ended: the proxy's exit code (`code`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// The view closed the stream (exit 0).
+    Closed,
+    /// The manager revoked and the drain ended (exit 0).
+    Revoked,
+    /// The proxy ended the stream itself, or the view sent ABORT (exit 3).
+    Fault,
+}
+
+impl End {
+    pub(crate) fn code(self) -> i32 {
+        match self {
+            Self::Closed | Self::Revoked => 0,
+            Self::Fault => 3,
+        }
+    }
+}
+
 struct Shared {
     tree: Arc<Tree>,
     writer: Mutex<UnixStream>,
@@ -34,18 +64,20 @@ struct Shared {
     stream: UnixStream,
     in_flight: Mutex<HashSet<u64>>,
     queue: Queue,
-    /// Every worker has ended (`run` sets it).
-    drained: Mutex<bool>,
-    done: Condvar,
+    /// Why the stream ended: the first cause wins.
+    end: Mutex<Option<End>>,
+    /// Workers still running; `idle` wakes at the end of each.
+    running: Mutex<usize>,
+    idle: Condvar,
 }
 
-/// Requests read but not yet taken by a worker. The revoke and the end of
-/// the queue are set under its lock: at the revoke the queued requests are
-/// dropped (never started, never answered) and no request enters after it.
+/// Requests read but not yet taken by a worker. The revoke is set under its
+/// lock: at the revoke the queued requests are dropped (never started,
+/// never answered) and no request enters after it.
 #[derive(Default)]
 struct Queue {
     state: Mutex<Jobs>,
-    /// A job was added, or the reader ended.
+    /// A job was added, or the queue was revoked.
     ready: Condvar,
     /// A job was taken, or the manager revoked.
     room: Condvar,
@@ -55,7 +87,6 @@ struct Queue {
 struct Jobs {
     items: VecDeque<(u64, Request)>,
     revoked: bool,
-    ended: bool,
 }
 
 impl Queue {
@@ -75,8 +106,7 @@ impl Queue {
         self.ready.notify_one();
         true
     }
-    /// The next job; `None` once revoked, or once the reader ended and the
-    /// queue is empty.
+    /// The next job; `None` once revoked.
     fn take(&self) -> Option<(u64, Request)> {
         let mut g = lock(&self.state);
         loop {
@@ -86,9 +116,6 @@ impl Queue {
             if let Some(job) = g.items.pop_front() {
                 self.room.notify_one();
                 return Some(job);
-            }
-            if g.ended {
-                return None;
             }
             g = Self::wait(&self.ready, g);
         }
@@ -103,10 +130,6 @@ impl Queue {
             g.items.clear();
         }
         self.room.notify_all();
-        self.ready.notify_all();
-    }
-    fn end(&self) {
-        lock(&self.state).ended = true;
         self.ready.notify_all();
     }
 }
@@ -124,6 +147,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Record why the stream ends, unless a cause is already known.
+    fn ended(&self, why: End) {
+        lock(&self.end).get_or_insert(why);
+    }
     fn stop(&self) {
         let _ = self.stream.shutdown(Shutdown::Read);
     }
@@ -135,16 +162,16 @@ impl Shared {
         let _ = self.stream.set_write_timeout(Some(DRAIN_WRITE));
         self.stop();
     }
-    /// After the revoke: a reply write already blocked then does not see
-    /// the new send timeout. If the workers have not ended `DRAIN_WRITE`
+    /// The drain's bound: a reply write already blocked at the revoke does
+    /// not see the new send timeout. If a worker still runs `DRAIN_WRITE`
     /// later, shut the stream's write side: that write fails at once.
     fn bound_drain(&self) {
-        let ended = lock(&self.drained);
-        let (ended, _) = self
-            .done
-            .wait_timeout_while(ended, DRAIN_WRITE, |ended| !*ended)
+        let running = lock(&self.running);
+        let (running, _) = self
+            .idle
+            .wait_timeout_while(running, DRAIN_WRITE, |n| *n > 0)
             .unwrap_or_else(|e| e.into_inner());
-        if !*ended {
+        if *running > 0 {
             let _ = self.stream.shutdown(Shutdown::Write);
         }
     }
@@ -164,8 +191,9 @@ impl Server {
             stream: stream.try_clone()?,
             in_flight: Mutex::default(),
             queue: Queue::default(),
-            drained: Mutex::new(false),
-            done: Condvar::new(),
+            end: Mutex::default(),
+            running: Mutex::new(WORKERS),
+            idle: Condvar::new(),
         });
         // Every thread is fully started before `start` returns: the
         // caller's syscall filter comes next, and glibc aborts a thread that
@@ -189,8 +217,8 @@ impl Server {
                 settled(&control_started);
                 // `R`, any other byte, an error or EOF: revoke.
                 let _ = (&control).read(&mut [0]);
+                watch.ended(End::Revoked);
                 watch.revoke();
-                watch.bound_drain();
             })?;
         started.wait();
         Ok(Self {
@@ -200,43 +228,65 @@ impl Server {
         })
     }
 
-    /// Serve until the view ends the stream or the manager revokes, then
-    /// drain. `Ok` = every request answered or abandoned, every handle closed.
-    pub(super) fn run(self) -> io::Result<()> {
+    /// Serve until the stream ends (see `End`) or the manager revokes,
+    /// then drain. `Ok` = every started request answered or abandoned,
+    /// every handle closed.
+    pub(super) fn run(self) -> io::Result<End> {
         let Self {
             shared,
             mut reader,
             workers,
         } = self;
         let mut first = true;
-        while let Ok(Some((id, req))) = tree_proto::read_request(&mut reader) {
-            if shared.queue.revoked() {
-                break;
+        let why = loop {
+            let (id, req) = match tree_proto::read_request(&mut reader) {
+                Ok(Some(frame)) => frame,
+                // The view's end, also inside a frame (a VMM killed mid
+                // write), or its exit with replies unread.
+                Ok(None) => break End::Closed,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break End::Closed,
+                Err(e) if e.raw_os_error() == Some(libc::ECONNRESET) => break End::Closed,
+                // A malformed frame, or another read error.
+                Err(_) => break End::Fault,
+            };
+            // Before the revoke check: a reply write may have revoked when
+            // the view went away right after its ABORT.
+            if matches!(req, Request::Abort) {
+                break End::Fault;
             }
-            // HELLO first; a duplicate id in flight ends the stream.
+            // Revoked: no request starts; read on to the end (the revoke
+            // shut the read side, so only what is buffered remains).
+            if shared.queue.revoked() {
+                continue;
+            }
+            // HELLO not first or not once.
             if first != matches!(req, Request::Hello { .. }) {
-                break;
+                break End::Fault;
             }
             first = false;
             if let Request::Forget { node, count } = req {
                 shared.tree.forget(node, count);
                 continue;
             }
-            if !lock(&shared.in_flight).insert(id) || !shared.queue.push((id, req)) {
-                break;
+            if !lock(&shared.in_flight).insert(id) {
+                break End::Fault;
             }
-        }
-        shared.queue.end();
+            if !shared.queue.push((id, req)) {
+                continue;
+            }
+        };
+        shared.ended(why);
+        // Any end of reading is a revoke: a queued request never runs.
+        shared.revoke();
+        shared.bound_drain();
         let mut clean = true;
         for w in workers {
             clean &= w.join().is_ok();
         }
-        *lock(&shared.drained) = true;
-        shared.done.notify_all();
         let _ = shared.stream.shutdown(Shutdown::Both);
         shared.tree.close_all();
         if clean {
-            Ok(())
+            Ok(lock(&shared.end).unwrap_or(why))
         } else {
             Err(io::Error::other("a folder proxy worker failed"))
         }
@@ -260,9 +310,25 @@ fn work(shared: &Shared) {
             lock(&shared.in_flight).remove(&id);
             tree_proto::write_reply(&mut *writer, id, reply.as_ref().map_err(|e| *e))
         };
-        if sent.is_err() {
-            shared.stop();
+        if let Err(e) = sent {
+            // The stream is done: no queued request starts after this.
+            if let Some(why) = reply_failed(&e) {
+                shared.ended(why);
+            }
+            shared.revoke();
         }
+    }
+    *lock(&shared.running) -= 1;
+    shared.idle.notify_all();
+}
+
+/// A reply that cannot be written: the view gone (EPIPE, ECONNRESET)
+/// sets no cause (the reader finds the view's EOF or ABORT); any other
+/// failure ends the stream from here.
+fn reply_failed(e: &io::Error) -> Option<End> {
+    match e.raw_os_error() {
+        Some(libc::EPIPE | libc::ECONNRESET) => None,
+        _ => Some(End::Fault),
     }
 }
 
@@ -271,7 +337,7 @@ pub(super) fn answer(t: &Tree, req: Request) -> Result<Reply, Errno> {
     match req {
         Request::Hello { version } => read::hello(t, version),
         Request::Lookup { parent, name } => read::lookup(t, parent, &name),
-        Request::Forget { .. } => Err(libc::EINVAL),
+        Request::Forget { .. } | Request::Abort => Err(libc::EINVAL),
         Request::Getattr { node } => read::getattr(t, node),
         Request::Setattr {
             node,

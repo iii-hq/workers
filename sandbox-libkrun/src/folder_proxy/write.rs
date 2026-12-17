@@ -4,9 +4,12 @@
 //! Refused: `.iii` names, symlinks, hard links, device files and FIFOs (not
 //! in the protocol), and a write or a SETATTR on a regular file with more
 //! than one link (`errno::SHARED_FILE`): each would change the same file
-//! outside the folder. Set-user-ID and set-group-ID are cleared on create,
-//! mkdir and setattr. Writes are write-through: the reply follows the host
-//! `pwrite`.
+//! outside the folder. Create and mkdir clear the set-ID bits they are
+//! asked for (a new directory keeps a set-group-ID its parent passes on).
+//! A setattr of a non-directory with set-user-ID, or set-group-ID with
+//! group execute, is EPERM; one of a directory may keep or clear its own
+//! bits, never add one (rev 3.5e).
+//! Writes are write-through: the reply follows the host `pwrite`.
 use super::sys::{self, Stat};
 use super::tree::{Errno, Folder, Tree, Walked};
 use iii_filesystem::tree_proto::{RENAME_EXCHANGE, RENAME_NOREPLACE, Reply, TOP, Time, errno, set};
@@ -239,7 +242,9 @@ fn undo_new(dir: &OwnedFd, name: &[u8], made: &Stat, how: libc::c_int) {
     }
 }
 
-/// `mode & 0o1777`: the set-ID bits go, an inherited set-group-ID too.
+/// `mode & 0o1777`: the asked set-ID bits go. A set-group-ID the host
+/// gives the new directory from a set-group-ID parent stays: host
+/// inheritance, not the worker's addition (rev 3.5d).
 pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Reply, Errno> {
     if parent == TOP {
         return Err(errno::READ_ONLY);
@@ -268,7 +273,13 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
         }
     };
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
-    chmod(fd.as_fd(), mode).inspect_err(|_| undo())?;
+    let inherited = st.mode & libc::S_ISGID;
+    // A chmod by a user outside the directory's group clears its
+    // set-group-ID, so none when mkdir gave the mode (the proxy's umask is
+    // 0; a default ACL on the parent can still make one needed).
+    if st.mode & 0o7777 != mode | inherited {
+        chmod(fd.as_fd(), mode | inherited).inspect_err(|_| undo())?;
+    }
     let attr = t.remember(parent, name, &fd).inspect_err(|_| undo())?;
     Ok(Reply::Entry(attr))
 }
@@ -295,10 +306,29 @@ pub(super) fn write(t: &Tree, handle: u64, offset: u64, data: &[u8]) -> Result<R
     Ok(Reply::Written(done as u32))
 }
 
-/// SIZE, MODE (`& 0o1777`: set-ID cleared), then ATIME and MTIME (a
-/// truncation sets mtime; a chmod could refuse the open for write). No
-/// owner or group. Any change to a regular file with more than one link is
-/// `errno::SHARED_FILE`; `valid` 0 is a GETATTR.
+const SET_ID: u32 = libc::S_ISUID | libc::S_ISGID;
+
+/// Rev 3.5e: a directory takes no new set-ID bit; any other object no mode
+/// that grants one (`iii_filesystem::grants_set_id`, the exact files' rule
+/// too: set-user-ID, or set-group-ID with group execute).
+fn set_id_refused(st: &Stat, mode: u32) -> bool {
+    if st.mode & libc::S_IFMT == libc::S_IFDIR {
+        mode & SET_ID & !st.mode != 0
+    } else {
+        iii_filesystem::grants_set_id(mode)
+    }
+}
+
+/// SIZE, MODE, then ATIME and MTIME (a truncation sets mtime; a chmod
+/// could refuse the open for write). No owner or group. Any change to a
+/// regular file with more than one link is `errno::SHARED_FILE`. Before any
+/// change, a MODE is EPERM (rev 3.5e) when the object is not a directory
+/// and the mode has set-user-ID, or set-group-ID with group execute (no
+/// chmod can put back a bit a write just cleared), or when it adds a
+/// set-ID bit a directory lacks now; a directory keeps or clears its own
+/// as asked. The guest's SETATTR after a write to a set-ID file (its
+/// set-user-ID cleared, a set-group-ID without group execute kept) passes.
+/// `valid` 0 is a GETATTR.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setattr(
     t: &Tree,
@@ -321,7 +351,7 @@ pub(super) fn setattr(
         Ok(w) => Target::Walked(w),
         Err(errno::STALE) => {
             let (folder, fd) = t
-                .detached(node, valid & set::SIZE != 0)
+                .detached(node, valid & set::SIZE != 0)?
                 .ok_or(errno::STALE)?;
             Target::Detached(folder, fd)
         }
@@ -332,17 +362,20 @@ pub(super) fn setattr(
         writable(folder)?;
         let st = stat(fd)?;
         unshared(&st)?;
+        if valid & set::MODE != 0 && set_id_refused(&st, mode) {
+            return Err(libc::EPERM);
+        }
         if valid & set::SIZE != 0 {
             truncate(&target, &st, size)?;
         }
         if valid & set::MODE != 0 {
-            chmod(fd.as_fd(), mode & 0o1777)?;
+            chmod(fd.as_fd(), mode & 0o7777)?;
         }
         if valid & SET_TIMES != 0 {
             utimes(fd.as_fd(), valid, atime, mtime)?;
         }
     }
-    Ok(Reply::Attr(t.attr(node, folder, fd)?))
+    Ok(Reply::Attr(t.attr(node, fd)?))
 }
 
 /// What SETATTR acts on: the walked node, or a detached fd of it.

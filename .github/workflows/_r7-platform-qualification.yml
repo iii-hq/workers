@@ -80,6 +80,10 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed
+          - label: 'Jail build (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: jail-build
     defaults:
       run:
         shell: bash
@@ -195,6 +199,10 @@ jobs:
             runner: ubuntu-24.04-arm
             arch: aarch64
             scenario: mixed
+          - label: 'Jail build (jail)'
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            scenario: jail-build
     defaults:
       run:
         shell: bash

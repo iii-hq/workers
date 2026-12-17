@@ -114,6 +114,10 @@ fn policy(serves: Serves) -> Vec<Ins> {
         p.extend([eq(n as u32, 0, 1), ret(ALLOW)]);
     }
     let fd = match serves {
+        // No poll or ppoll here: the view's `ABORT` write blocks, safe only
+        // because the folders view runs one FUSE thread (one request in
+        // flight; `TreeViewFs::one_request_at_a_time` fails closed on a
+        // second). More threads need the WAIT rule, as in `Serves::Files`.
         Serves::Folders => Some(super::filtered::FOLDERS_STREAM as u32),
         Serves::Files => {
             for &n in WAIT {

@@ -76,16 +76,27 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   operation opens the real path again from the pinned root, beneath it, with
   no symlinks, mount crossings or magic links, and checks the object's
   identity. In a folder, symlinks, special files, inner mounts and any `.iii`
-  entry are hidden; hard links read. The worker cannot create links, device
-  files, FIFOs or `.iii` names; set-user-ID and set-group-ID bits are
-  cleared; an open for write or an attribute change of a file with more than
-  one link is EPERM. Writes are write-through and `fsync` reaches the host.
+  entry are hidden; hard links read. Every object shows the worker as its
+  owner (uid and gid 65534 in a VM, 0 in a jail), never the host's owner; a
+  chown to another id is EPERM. A read-only folder shows the host modes, and
+  every write in it is EROFS. The worker cannot create links, device
+  files, FIFOs or `.iii` names. A new file never gets set-user-ID or
+  set-group-ID bits, and a new folder keeps only a set-group-ID bit it
+  inherits from its parent. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM (clearing works); a chmod of a
+  folder that adds one is EPERM. In the jail the guest filter also refuses
+  every chmod whose mode has a set-ID bit. An open for write or an attribute
+  change of a file with more than one link is EPERM. Writes are write-through and `fsync` reaches the host.
   A file the worker unlinks or renames over stays usable through its open
   descriptors when it has no other link.
   A stop revokes the proxy: it starts no new request (a queued request does
   not run), finishes the operations it started, closes every host descriptor
   and exits; after 5 s the manager kills
-  it and reports the run as not drained.
+  it and reports the run as not drained. The proxy exits 0 when the view
+  closed the stream or a revoke drained it, and 3 when it ended the stream
+  itself (a malformed frame, a protocol error, or the view's `ABORT`, which
+  TreeViewFs sends before it closes on a fault). Only 0 ends a live run in
+  order; 3 is a provider loss, though the drain accepts both.
 - **Folder admission.** A writable folder that is, or holds, another folder
   or an exact file of the run is refused (a read-only folder may hold
   others), and so is a writable folder that holds iii state outside a `.iii`
@@ -101,11 +112,40 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   guest kernel command line, which the guest kernel cuts at 2048 bytes
   without an error; the boot owner checks the command line before the VMM
   starts (`GuestCommandLine`, a typed refusal).
+- **`worker::build` in a jail.** On a Linux host with no usable KVM where the
+  jail works and the adapter's cgroup is delegated, `worker::build` runs in a
+  jail (`iii-jail build`) on a private copy of the worker's code and
+  read-only mounts. The build has the VM's memory (no swap) and CPU limits,
+  `pids.max` 4096, a disk guard and a seccomp deny-list, and it writes the
+  same `image.erofs` and `image.id`. A writable mount in such a build is S305.
+  The build log line `iii: build jail on <ref>` names the boundary.
 
 ### Changed
 
+- **A sealed jail start accepts an image that the adapter owns.** The image's
+  files can be owned by root or by the adapter's own uid and gid (a jail build
+  makes them as the adapter's user). Any other owner is S305, as before.
+
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.
+- **Hosts with umask 002.** The adapter makes `~/.iii/sandbox` and
+  `~/.iii/sandbox/workers` 0700 whatever the umask, and sets one it owns that
+  is group- or other-writable back to 0700, with a warning. One of them that
+  is a link, is not a folder, or is another user's is refused. A folder above
+  them is refused only when another user than the adapter's or root owns it,
+  or when others can write it without the sticky bit. Both refusals are S300
+  `adapter state folder refused: ...`. A writable exact file of a sealed start
+  and the folders above it can be group-writable: S501 only for another owner
+  or write by others (a sticky folder above excepted). While a sealed write
+  run is live, a `worker::build` output takes the same rule (S505).
+- **Guest file operations.** `fs::grep`, `fs::sed`, `fs::mv` across file
+  systems, and `fs::read` open a file without a controlling tty, and without
+  blocking on a FIFO. `fs::grep`, `fs::sed` and the copy of `fs::mv` take
+  regular files only. `fs::sed` reads at most 32 MiB of a file; `fs::grep` skips
+  a line longer than 4 MiB. The copy of `fs::mv` does not follow a link. It
+  creates its target 0600 first, drops the set-ID bits when it cannot give
+  the target the source's owner, and leaves no file when it fails. A
+  command's tty is taken with `TIOCGPTPEER` where the kernel has it.
 - **No Python for live folders.** The jail's views are served by this binary
   (`__jail-view`) with the VMM's own virtio-fs request decoder over
   `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`
@@ -140,6 +180,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   place of the issuer socket. A stop revokes the files only after the
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
+
+### Security
+
+- The plain jail starts a new session, and the plain jail and the jail build
+  refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
+  inject input into the adapter's terminal (the bubblewrap CVE-2017-5226
+  class).
 
 ## 0.5.3
 

@@ -58,7 +58,9 @@ impl Liveness for proxy::Lease {
 pub(crate) struct Process {
     #[cfg(target_os = "linux")]
     start_hint: std::sync::atomic::AtomicU8,
-    /// Every folder lease of the run, in plan order.
+    /// Every folder lease of the run, in plan order. Weak: a lease and its
+    /// end proof live with the proxy's owner and do not outlive its drain;
+    /// a dropped lease reads as lost.
     #[cfg(target_os = "linux")]
     folders: std::sync::OnceLock<Vec<std::sync::Weak<dyn Liveness>>>,
     #[cfg(target_os = "linux")]
@@ -111,20 +113,31 @@ impl Waiter {
         }
         Ok(())
     }
-    /// A jail's exact files end in order: the boot owner closes the lanes
-    /// only after its drain proof, and a stop revokes only after the
-    /// launcher's unmount receipt. `None` for any other run.
+    /// Exact files end in order only with the trusted boot owner's proof (the
+    /// jail's drain witness), written before it closes its own copy of the
+    /// lanes. The jail: its drain proof, and a stop revokes only after the
+    /// launcher's unmount receipt (`true`). The VM: the same witness, armed
+    /// here and written for the VMM's own exit 0 or a refusal before the VMM;
+    /// a stop revokes at once (`false`).
     pub(super) fn order_exact(
         &self,
         owner: &crate::sealed::exact_file::Owner,
+        scratch: &Path,
+        run: &SealRun,
     ) -> Result<bool, SandboxError> {
-        let Some(drain) = &self.jail_drain else {
-            return Ok(false);
+        let armed;
+        let (witness, ordered) = match &self.jail_drain {
+            Some(drain) => (drain, true),
+            None => {
+                armed = crate::cli::sealed_jail::drain::FilteredDrain::arm(scratch, run)
+                    .map_err(boot_error)?;
+                (&armed, false)
+            }
         };
         owner
-            .end_when(drain.completion().map_err(boot_error)?)
+            .end_when(witness.completion().map_err(boot_error)?)
             .map_err(boot_error)?;
-        Ok(true)
+        Ok(ordered)
     }
 }
 
@@ -627,6 +640,135 @@ mod tests {
     }
     const SHORT: Duration = Duration::from_millis(50);
     const LIMIT: Duration = Duration::from_secs(5);
+    /// A guard against a hang, never a timing claim.
+    const HANG: Duration = Duration::from_secs(20);
+    const FAKE_BOOT: &str = "PRIVATE_FAKE_BOOT";
+
+    /// A started boot owner stand-in. A test that fails kills it on drop.
+    struct Fake {
+        child: tokio::process::Child,
+        life: Lifeline,
+        stderr: tokio::process::ChildStderr,
+    }
+
+    /// The boot owner stand-in: this test binary in `fake_boot` `mode`,
+    /// with its lifeline, `lane` on fd 0. Returns once the fake runs (its
+    /// ready byte on fd 2), so no timed part counts its start.
+    async fn boot(mode: &str, lane: Option<OwnedFd>) -> Fake {
+        use tokio::io::AsyncReadExt;
+        let path = module_path!().split_once("::").unwrap().1;
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear()
+            .env(FAKE_BOOT, mode)
+            .args([
+                "--exact",
+                &format!("{path}::fake_boot"),
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+                "-q",
+            ])
+            .stdin(lane.map_or_else(Stdio::null, Stdio::from))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let mut ready = [0];
+        tokio::time::timeout(HANG, stderr.read_exact(&mut ready))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ready, b"R");
+        Fake {
+            child,
+            life,
+            stderr,
+        }
+    }
+
+    /// How a fake ended, and what it wrote on fd 2 after its ready byte.
+    #[derive(Debug)]
+    struct Outcome {
+        status: std::process::ExitStatus,
+        forced: bool,
+        #[allow(dead_code)] // Read only through `Debug`, in assert messages.
+        stderr: String,
+    }
+
+    /// `reap_boot` of `fake`, with a hang guard.
+    async fn reaped(
+        fake: Fake,
+        grace: Duration,
+        ordered: bool,
+        invalidate: impl FnOnce(),
+    ) -> Outcome {
+        use tokio::io::AsyncReadExt;
+        let Fake {
+            mut child,
+            life,
+            mut stderr,
+        } = fake;
+        let reap = reap_boot(&mut child, life, None, grace, ordered, invalidate);
+        let (status, forced) = tokio::time::timeout(grace + HANG, reap)
+            .await
+            .expect("the reap hung");
+        let mut text = String::new();
+        let _ = tokio::time::timeout(HANG, stderr.read_to_string(&mut text)).await;
+        Outcome {
+            status: status.unwrap(),
+            forced,
+            stderr: text,
+        }
+    }
+
+    /// The boot owner stand-in that `boot` starts. It writes its ready
+    /// byte, then by mode: `ignores` the stop (exit 3 after a long time);
+    /// `obeys` it (exit 0 at lifeline EOF); `retires <ms>` (exit 0 that long
+    /// after the EOF); `receipt` (after the EOF, one byte on fd 0: exit 0,
+    /// or 1 when the lane is gone).
+    #[test]
+    #[ignore = "child helper for boot()"]
+    fn fake_boot() {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+        let Ok(mode) = std::env::var(FAKE_BOOT) else {
+            return;
+        };
+        // SAFETY: fd 2 is this fake's stderr pipe; one live byte.
+        assert_eq!(unsafe { libc::write(2, b"R".as_ptr().cast(), 1) }, 1);
+        let fd = std::env::var(crate::daemon_exit::LIFELINE_FD_ENV)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the lifeline's read end, inherited by this fake alone.
+        let mut lifeline = unsafe { std::fs::File::from_raw_fd(fd) };
+        let mut eof = || assert_eq!(lifeline.read(&mut [0]).unwrap(), 0);
+        let code = match mode.split_once(' ').unwrap_or((&mode, "")) {
+            ("ignores", _) => {
+                std::thread::sleep(HANG * 3);
+                3
+            }
+            ("obeys", _) => {
+                eof();
+                0
+            }
+            ("retires", ms) => {
+                eof();
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                0
+            }
+            ("receipt", _) => {
+                eof();
+                // SAFETY: fd 0 is the lane this fake borrows.
+                let mut lane = unsafe { std::fs::File::from_raw_fd(0) };
+                i32::from(lane.write_all(b"U").is_err())
+            }
+            _ => 2,
+        };
+        std::process::exit(code);
+    }
 
     #[tokio::test]
     async fn the_first_loss_of_any_of_k_folders_is_the_runs_provider_loss() {
@@ -705,37 +847,26 @@ mod tests {
     #[tokio::test]
     async fn grants_end_after_the_reap_in_order_or_at_once() {
         use super::super::{LoggedGrant, drain_in_order, invalidate_all};
+        use std::os::unix::process::ExitStatusExt;
         // (ordered, the boot owner ignores the stop)
         for (ordered, stuck) in [(true, false), (false, false), (true, true)] {
             let log = Arc::new(Mutex::new(Vec::new()));
             let mut owner = LoggedGrant::new("owner", true, &log);
             let mut proxy = LoggedGrant::new("proxy", true, &log);
-            let script = if stuck {
-                "import time; time.sleep(60)"
-            } else {
-                "import os, sys; assert os.read(int(os.environ[sys.argv[1]]), 1) == b''"
-            };
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear().args([
-                "-I",
-                "-B",
-                "-c",
-                script,
-                crate::daemon_exit::LIFELINE_FD_ENV,
-            ]);
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (_, escalated) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_millis(300),
-                ordered,
-                || invalidate_all(&mut owner, &mut proxy),
-            )
+            let fake = boot(if stuck { "ignores" } else { "obeys" }, None).await;
+            // The escalation's bound: short for an owner that ignores the
+            // stop; for one that obeys, only a hang guard.
+            let grace = if stuck { SHORT } else { HANG };
+            let o = reaped(fake, grace, ordered, || {
+                invalidate_all(&mut owner, &mut proxy)
+            })
             .await;
-            assert_eq!(escalated, stuck);
+            assert_eq!(o.forced, stuck, "{o:?}");
+            if stuck {
+                assert_eq!(o.status.signal(), Some(libc::SIGKILL), "{o:?}");
+            } else {
+                assert!(o.status.success(), "{o:?}");
+            }
             log.lock().unwrap().push("reaped".into());
             assert!(drain_in_order(&mut owner, &mut proxy).await);
             let at_once = ["end owner", "end proxy"];
@@ -817,26 +948,9 @@ mod tests {
         let retire = DRAIN_GRACE + Duration::from_millis(500);
         assert!(BOOT_STOP_GRACE >= crate::sealed::cgroup::RETIRE_DEADLINE + retire);
         for ordered in [true, false] {
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear().args([
-                "-I",
-                "-B",
-                "-c",
-                r#"
-import os, sys, time
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-time.sleep(float(sys.argv[2]))
-"#,
-                crate::daemon_exit::LIFELINE_FD_ENV,
-                &retire.as_secs_f64().to_string(),
-            ]);
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) =
-                reap_boot(&mut child, life, None, BOOT_STOP_GRACE, ordered, || ()).await;
-            assert!(!forced);
-            assert!(status.unwrap().success());
+            let mode = format!("retires {}", retire.as_millis());
+            let o = reaped(boot(&mode, None).await, BOOT_STOP_GRACE, ordered, || ()).await;
+            assert!(!o.forced && o.status.success(), "{o:?}");
         }
     }
 
@@ -868,36 +982,28 @@ time.sleep(float(sys.argv[2]))
     #[tokio::test]
     async fn a_boot_owner_that_ignores_the_stop_is_killed_after_the_grace() {
         use std::os::unix::process::ExitStatusExt;
-        let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-        cmd.env_clear()
-            .args(["-I", "-B", "-c", "import time; time.sleep(60)"]);
-        let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-        let mut child = cmd.spawn().unwrap();
-        drop(cmd);
-        let (status, forced) = reap_boot(
-            &mut child,
-            life,
-            None,
-            Duration::from_millis(200),
-            false,
-            || (),
-        )
-        .await;
-        assert!(forced);
-        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+        let o = reaped(boot("ignores", None).await, SHORT, false, || ()).await;
+        assert!(o.forced, "{o:?}");
+        assert_eq!(o.status.signal(), Some(libc::SIGKILL), "{o:?}");
     }
 
-    /// The jail's view ends (and with it the mediated lanes) in every orderly
-    /// end: a worker that exits by itself or an ordered stop. The boot owner
-    /// closes its last lanes only after its drain proof; that is no provider
-    /// loss. A close before the proof (a crashed boot owner) still is one.
-    /// A read-write file has every acknowledged write before the lanes end.
+    /// The view ends (and with it the mediated lanes) in every orderly end:
+    /// the jail's view helper, or the VMM that exits 0. The boot owner closes
+    /// its last copy of the lanes only after its proof (the jail's drain
+    /// witness, on both boundaries); that is no provider loss. A close before
+    /// the proof (a crashed peer or boot owner) still is one. A read-write
+    /// file has every acknowledged write before the lanes end.
     #[tokio::test]
-    async fn exact_lanes_closed_after_the_jail_drain_proof_are_no_provider_loss() {
+    async fn exact_lanes_closed_after_the_boot_owners_proof_are_no_provider_loss() {
         use crate::sealed::exact_file::Client;
         use iii_filesystem::GrantMode::ReadWrite;
         use std::os::unix::fs::{FileExt, PermissionsExt};
-        for proven in [true, false] {
+        for (boundary, proven) in [
+            (SealBoundary::Jail, true),
+            (SealBoundary::Jail, false),
+            (SealBoundary::Vm, true),
+            (SealBoundary::Vm, false),
+        ] {
             let scratch = tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
@@ -909,17 +1015,19 @@ time.sleep(float(sys.argv[2]))
             };
             let (process, mut waiter) = Process::new();
             waiter
-                .arm_filtered_jail(SealBoundary::Jail, true, scratch.path(), &run)
+                .arm_filtered_jail(boundary, true, scratch.path(), &run)
                 .unwrap();
-            // The boot owner's side of the ticket.
-            let proof =
-                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let file = tempfile::tempfile().unwrap();
             let slots = vec![(file.try_clone().unwrap(), ReadWrite)];
             let (owner, lanes) = crate::sealed::exact_file::Owner::new([0; 32], slots).unwrap();
-            assert!(waiter.order_exact(&owner).unwrap());
+            // Only the jail's stop waits for the unmount receipt.
+            let ordered = waiter.order_exact(&owner, scratch.path(), &run).unwrap();
+            assert_eq!(ordered, boundary == SealBoundary::Jail);
+            // The boot owner's side of the ticket.
+            let proof =
+                crate::cli::sealed_jail::drain::inert_completion(scratch.path(), &run).unwrap();
             let owner = Arc::new(owner);
-            process.watch_exact(&owner, true).unwrap();
+            process.watch_exact(&owner, ordered).unwrap();
             // The view's last write, acknowledged before the drain proof.
             let client = tokio::task::spawn_blocking(move || {
                 let client = Client::new([0; 32], lanes, vec![ReadWrite])?;
@@ -947,10 +1055,6 @@ time.sleep(float(sys.argv[2]))
             assert_eq!(process.provider_live(), proven);
             let lost = tokio::time::timeout(Duration::from_millis(100), process.provider_lost());
             assert_eq!(lost.await.is_ok(), !proven);
-            // No jail drain (the VM), no ordered end: every close is a loss.
-            let (_, vm) = Process::new();
-            let (other, _lanes) = crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
-            assert!(!vm.order_exact(&other).unwrap());
         }
     }
 
@@ -966,37 +1070,13 @@ time.sleep(float(sys.argv[2]))
             let owner = Arc::new(owner);
             process.watch_exact(&owner, ordered).unwrap();
             process.stop(); // An external stop runs teardown first.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(ctrl)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    let _ = owner.revoke();
-                },
-            )
+            let fake = boot("receipt", Some(OwnedFd::from(ctrl))).await;
+            let o = reaped(fake, HANG, ordered, || {
+                let _ = owner.revoke();
+            })
             .await;
-            assert!(!forced);
-            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
+            assert!(!o.forced, "{o:?}");
+            assert_eq!(o.status.code(), Some(if ordered { 0 } else { 1 }), "{o:?}");
             // Either way the generation ends revoked (ordered: by the drain).
             assert!(owner.revoke().is_ok());
         }
@@ -1008,37 +1088,13 @@ except BrokenPipeError: sys.exit(1)
             let (lane, peer) = UnixStream::pair().unwrap();
             // After actual lifeline EOF the inert boot emits one final byte on
             // the borrowed lane. Early shutdown deterministically prevents it.
-            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
-            cmd.env_clear()
-                .args([
-                    "-I",
-                    "-B",
-                    "-c",
-                    r#"
-import os, sys
-assert os.read(int(os.environ[sys.argv[1]]), 1) == b''
-try: os.write(0, b'U')
-except BrokenPipeError: sys.exit(1)
-"#,
-                    crate::daemon_exit::LIFELINE_FD_ENV,
-                ])
-                .stdin(Stdio::from(OwnedFd::from(peer)));
-            let life = crate::daemon_exit::attach_lifeline(&mut cmd).unwrap();
-            let mut child = cmd.spawn().unwrap();
-            drop(cmd);
-            let (status, forced) = reap_boot(
-                &mut child,
-                life,
-                None,
-                Duration::from_secs(5),
-                ordered,
-                || {
-                    lane.shutdown(Shutdown::Both).unwrap();
-                },
-            )
+            let fake = boot("receipt", Some(OwnedFd::from(peer))).await;
+            let o = reaped(fake, HANG, ordered, || {
+                lane.shutdown(Shutdown::Both).unwrap();
+            })
             .await;
-            assert!(!forced);
-            assert_eq!(status.unwrap().code(), Some(if ordered { 0 } else { 1 }));
+            assert!(!o.forced, "{o:?}");
+            assert_eq!(o.status.code(), Some(if ordered { 0 } else { 1 }), "{o:?}");
         }
     }
 }

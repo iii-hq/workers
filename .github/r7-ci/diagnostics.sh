@@ -48,10 +48,11 @@ r7_accept_checks=(
   a-process-works-in-a-host-folder-after-stop
   all-captured-processes-exited-before-stop candidate-reported-startup-failure
   duplicate-evidence-key early-end-of-evidence expected-one-new-sealed-leaf granted-file-mode-or-owner-changed
-  host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
+  host-file-replaced-during-the-run host-tree-changed host-tree-differs-from-the-peer-view incomplete-fixture-write
   ineligible-disposable-exact-project ineligible-host-tree invalid-evidence-metadata invalid-evidence-metadata-length
-  invalid-peer-result invalid-startup-refusal missing-exact-successful-test missing-expected-boundary-receipt
-  more-than-one-write-after-the-move no-definite-child-exit
+  invalid-peer-result invalid-startup-refusal jail-build-leaf-left-at-placement
+  missing-exact-successful-test missing-expected-boundary-receipt
+  more-than-one-write-after-the-move no-definite-child-exit no-jail-build-before-placement
   no-live-observation-before-stop open-file-limit-below-the-file-cap
   original-processes-or-sealed-leaf-survived-stop outside-tree-changed
   peer-did-not-observe-original-ro-file peer-did-not-observe-original-rw-file
@@ -89,6 +90,7 @@ r7_accept_steps=(
   folders-tree folder-rw folder-ro cross-rename contract-b write-b live-read live-wait live-reread live-new
   held-inode-bytes unchanged-mode-b unchanged-held-b unchanged-granted unchanged-replacement unchanged-a
   unchanged-sibling unchanged-guard deny-listener leaf-alive unchanged-after-stop move-out host-tree live-update drain
+  build-leaf
 )
 
 # The verifier's one-line summary of a failed acceptance run (execute.py, on
@@ -97,14 +99,28 @@ r7_accept_steps=(
 # its phase equals the unit status; otherwise `unavailable`, never the bytes.
 # A diagnostic, not evidence. execute.py is not dumpable, so the same-UID
 # candidate cannot open its fd 3 through /proc; this check is the second guard.
+# A second line, the drain check's facts on a process it could not inspect
+# (`drain pid=... cmdline=...`, escaped by witness.py, no `#`), is printed
+# after the record only when the record is printed.
 # usage: r7_accept_detail <file> <unit status>
 r7_accept_detail() {
-  local LC_ALL=C record='' size
+  local LC_ALL=C record='' note='' second=no size
   local re='^phase=([0-9]{2,3}) check=([a-z0-9]+(-[a-z0-9]+)*) step=([a-z0-9]+(-[a-z0-9]+)*) harness=(none|running|exit:[0-9]{1,3}|signal:[0-9]{1,2}) transcript=(absent|ok|failed|other) bytes=[0-9]{1,6}$'
+  local note_re='^drain( [a-z]+=[!-~]+){1,8}$'
   if [[ -f $1 && ! -L $1 ]]; then
     size=$(stat -c %s -- "$1")
-    if (( size > 0 && size <= 160 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 ]]; then
-      record=$(< "$1")
+    if (( size > 0 && size <= 930 )) && [[ $(tr -d ' -~\n' < "$1" | wc -c) == 0 && $(wc -l < "$1") -le 2 ]]; then
+      local extra=''
+      {
+        IFS= read -r record || true
+        # A second line, even an empty one, must be a note.
+        if IFS= read -r note || [[ -n $note ]]; then second=yes; fi
+        IFS= read -r extra || true
+      } < "$1"
+      [[ -z $extra ]] || record=''
+      (( ${#record} <= 160 )) || record=''
+      # A second line that is not a note makes the whole file unavailable.
+      [[ $second == no || ( ${#note} -le 768 && $note =~ $note_re && $note != *'#'* ) ]] || record=''
     fi
   fi
   local phase='' check='' step='' known=no named=no item
@@ -117,8 +133,11 @@ r7_accept_detail() {
   for item in "${r7_accept_steps[@]}"; do
     [[ $item != "$step" ]] || named=yes
   done
+  # A note belongs to the drain check only.
+  [[ $second == no || ( $check == a-process-of-the-unit-could-not-be-inspected && $step == drain ) ]] || known=no
   if [[ $known == yes && $named == yes && $phase == "$2" ]]; then
     printf 'R7 accept detail (diagnostic, not evidence): %s\n' "$record"
+    [[ $second == no ]] || printf 'R7 accept note (unit process facts, not evidence): %s\n' "$note"
   else
     printf 'R7 accept detail: unavailable\n'
   fi

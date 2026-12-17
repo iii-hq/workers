@@ -1,4 +1,5 @@
 """Trusted functional verifier: the candidate transports receipts, not verdicts."""
+import errno
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import secrets
 import socket
 import stat
 import struct
+import threading
 import time
 from contextlib import ExitStack
 
@@ -40,20 +42,24 @@ PEER_NAMES = frozenset(PEER_STEPS.values())
 # exact-ro: A and B RO on the jail. exact-rw: A RO and B RW on the jail. The
 # rest run on both: host folders (tree-ro, tree-rw, big-file, many-folders),
 # FILES exact files (many-files), and folders with exact files (mixed).
+# jail-build: exact-ro, on an image the harness built in a jail first.
 BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': ('aarch64',),
              'tree-ro': BOTH, 'tree-rw': BOTH, 'big-file': BOTH, 'many-files': BOTH, 'many-folders': BOTH,
-             'mixed': BOTH}
+             'mixed': BOTH, 'jail-build': ('aarch64',)}
 # The scenarios with a private exact project (execute.py makes it).
-EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed')
+EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 # The scenarios with host folders below TREE (Trees builds them before the
 # harness starts). OUTSIDE is never granted; only tree-ro and tree-rw put
 # files there, and the harness gets R7_OUTSIDE only on those.
 FOLDER_LANES = ('tree-ro', 'tree-rw', 'big-file', 'many-folders', 'mixed')
 OUTSIDE_LANES = ('tree-ro', 'tree-rw')
 TREE, OUTSIDE = '/srv/r7-tree', '/srv/r7-outside'  # accept.sh makes both, on one filesystem
-# Seconds from the harness's start to the verdict.
-LONG = ('big-file', 'many-files')
+# Seconds from the harness's start to the verdict. jail-build's harness
+# builds its image first.
+LONG = ('big-file', 'many-files', 'jail-build')
+# The cgroup leaf of a worker::build in a jail (the product's BuildLeaf).
+BUILD_LEAF = re.compile(r'iii-build-[0-9a-f]{32}\Z')
 # The fixed sizes of one run, equal to peer.c's. many-files: FILES exact
 # files, RW when i % RW_EVERY == 0; the host rewrites the RO files in
 # REREAD. many-folders: FOLDERS folders, RW when j % RW_FOLDER_EVERY == 0.
@@ -64,6 +70,8 @@ BIG = {'x86_64': 1 << 30, 'aarch64': 256 << 20}  # big.bin: runner disk and time
 LINE = 512  # peer.c's LINE_SIZE
 LIVE = (b'v1', b'v2')  # tree-ro's live.txt before and after the host rewrites it in place
 DRAIN = 5  # seconds for the stopped run's processes to let go of the host files
+CMDLINE = 256  # bytes of an uninspectable process's escaped cmdline in the failure note
+CGROUP = '/sys/fs/cgroup'  # where the paths of /proc/<pid>/cgroup start
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 RW_TREE_FILES = tuple(f'{d}file-{i:02d}' for d, n in (('', 0), ('a/', 4), ('a/b/', 8), ('a/b/c/', 12))
@@ -348,6 +356,18 @@ class Lines:
             self.named(name)
             raise Check('peer did not read the granted bytes')
 
+    def setid(self, name):
+        """chmod 4755 on an RW file: 'refused' (EPERM, the mode unchanged) or
+        'cleared' (done, the set-ID bits dropped: 0755). The peer checks its
+        view; after stop the host checks the file against its own reads."""
+        outcome = self.expect(name, ('setid',))['setid']
+        # Transitional: 'cleared' is today's VM answer. Remove it after
+        # workers#2316 (EPERM on the VM and the jail) merges.
+        if outcome not in ('refused', 'cleared'):
+            self.named(name)
+            raise Check('unexpected peer result')
+        return outcome
+
     def tree(self, name, expected):
         """The peer's listing (path -> kind, SHA-256) must equal the host's view."""
         listing = {}
@@ -378,6 +398,7 @@ class Trees:
     def __init__(self, scenario, arch):
         self.scenario, self.stack = scenario, ExitStack()
         self.dirs, self.before, self.content = {}, {}, {}
+        self.setid = self.setid_before = None  # tree-rw: the chmod 4755 outcome; the host's (mode, dev, ino) before it
         self.env = {'R7_TREE': TREE}
         try:
             self.tree = self.root(TREE)
@@ -541,8 +562,8 @@ class Trees:
 
 def unit_processes(parent, me):
     """Every process of the unit's cgroup tree but the verifier, from the
-    kernel's lists: a process that /proc hides is still listed here. None
-    when a part of the tree cannot be read."""
+    kernel's lists: a process that /proc hides is still listed here. An
+    OSError (or ValueError) when a part of the tree cannot be read."""
     pids, todo = set(), [str(parent)]
     while todo:
         directory = todo.pop()
@@ -553,8 +574,6 @@ def unit_processes(parent, me):
                 pids.update(int(word) for word in f.read().split())
         except FileNotFoundError:
             continue  # Removed while we read: no process in it.
-        except (OSError, ValueError):
-            return None
     pids.discard(me)
     return sorted(pids)
 
@@ -566,17 +585,13 @@ def mount_ns():
 def hold(pid, roots, allowed, mine):
     """How one process still holds a path at or below a root, for each of its
     live threads: 'mount' (another mount namespace, where paths differ),
-    'fd', 'cwd', 'root' or 'map'; 'hidden' when /proc does not show it; else
-    None. Only the exact project's own descriptor (allowed) is the harness's
-    by contract."""
+    'fd', 'cwd', 'root' or 'map'; else None. An OSError when /proc does not
+    show it (or it is gone: the next listing drops it). Only the exact
+    project's own descriptor (allowed) is the harness's by contract."""
     def below(path):
         path = path.removesuffix(' (deleted)')
         return any(path == r or path.startswith(r + '/') for r in roots)
-    try:
-        tasks = os.listdir(f'/proc/{pid}/task')
-    except OSError:
-        return 'hidden'  # Gone (the next listing drops it), or hidden from the verifier.
-    for tid in tasks:
+    for tid in os.listdir(f'/proc/{pid}/task'):
         task = f'/proc/{pid}/task/{tid}'
         try:
             with open(task + '/stat', 'rb') as f:
@@ -602,9 +617,87 @@ def hold(pid, roots, allowed, mine):
                         return 'map'
         except FileNotFoundError:
             continue  # The thread ended while we read.
-        except OSError:
-            return 'hidden'
     return None
+
+
+def escape(raw):
+    """Bytes as one token of printable ASCII: every other byte, space, `#` and
+    the backslash as \\xNN."""
+    return ''.join(chr(b) if 0x21 <= b <= 0x7e and b not in b'#\\' else f'\\x{b:02x}' for b in raw)
+
+
+def bounded(raw, limit):
+    """escape(raw), cut at a whole escape to at most limit characters; 'empty'
+    for no bytes."""
+    text = ''
+    for b in raw:
+        part = escape(bytes([b]))
+        if len(text) + len(part) > limit:
+            break
+        text += part
+    return text or 'empty'
+
+
+def started(pid):
+    """The process's start time (/proc/<pid>/stat field 22): a reused pid
+    has another."""
+    with open(f'/proc/{pid}/stat', 'rb') as f:
+        return int(f.read(4096).rpartition(b')')[2].split()[19])
+
+
+def member(pid, parent):
+    """Whether the process's cgroup (v2) is at or below the unit's tree."""
+    with open(f'/proc/{pid}/cgroup', 'rb') as f:
+        for line in f.read(4096).splitlines():
+            if line.startswith(b'0::/'):
+                path = os.path.normpath(CGROUP + line[3:].decode('ascii'))
+                return path == os.path.normpath(parent) or path.startswith(os.path.normpath(parent) + '/')
+    return False
+
+
+def same(pid, first, parent):
+    """Whether pid is still the unit process first seen with start time first."""
+    try:
+        return started(pid) == first and member(pid, parent)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def unseen(pid, error, first, parent):
+    """Best-effort facts on a unit process that stayed uninspectable, for the
+    failure summary only (accept.detail); never part of a verdict. A fact
+    that cannot be read is unreadable(<errno>). The facts are published only
+    when the start time read when the pid was first seen (first) is the same
+    before and after the reads, and the process is in the unit's cgroup
+    tree; else only that the pid was reused or exited. Reading cmdline can
+    wait on the process's memory lock; the unit's RuntimeMaxSec bounds that
+    wait (the run fails either way)."""
+    def name(number):
+        return errno.errorcode.get(number, str(number))
+    if pid is None:
+        return f'drain cgroup=unreadable({name(getattr(error, "errno", None) or errno.EINVAL)})'
+    head = f'drain pid={pid} errno={name(error.errno)}'
+    if isinstance(first, OSError):
+        return f'{head} process=unidentified({name(first.errno)})'
+    if not same(pid, first, parent):
+        return f'{head} process=reused-or-exited'
+    facts = [head]
+    try:
+        with open(f'/proc/{pid}/status', 'rb') as f:
+            status = dict(line.partition(b':')[::2] for line in f.read(16384).splitlines())
+        for key in ('Name', 'State', 'Uid', 'NSpid', 'PPid'):
+            value = status.get(key.encode())
+            facts.append(f'{key.lower()}=' + ('absent' if value is None else bounded(value.strip(), 64)))
+    except OSError as e:
+        facts += [f'{key}=unreadable({name(e.errno)})' for key in ('name', 'state', 'uid', 'nspid', 'ppid')]
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            facts.append('cmdline=' + bounded(f.read(CMDLINE), CMDLINE))
+    except OSError as e:
+        facts.append(f'cmdline=unreadable({name(e.errno)})')
+    if not same(pid, first, parent):
+        return f'{head} process=reused-or-exited'
+    return ' '.join(facts)
 
 
 def drained(parent, roots, allowed, until):
@@ -617,14 +710,30 @@ def drained(parent, roots, allowed, until):
     mine = mount_ns()
     end = min(until, time.monotonic() + DRAIN)
     while True:
-        pids = unit_processes(parent, os.getpid())
-        found = ['hidden'] if pids is None else [k for pid in pids if (k := hold(pid, roots, allowed, mine))]
+        found = []  # (kind, pid, error, start time or the OSError of its read)
+        try:
+            pids = unit_processes(parent, os.getpid())
+        except (OSError, ValueError) as e:
+            found.append(('hidden', None, e, None))
+            pids = []
+        for pid in pids:
+            try:
+                first = started(pid)  # Binds a failure note to this process.
+            except (ValueError, IndexError):
+                first = OSError(errno.EINVAL, 'stat')
+            except OSError as e:
+                first = e
+            try:
+                if kind := hold(pid, roots, allowed, mine):
+                    found.append((kind, pid, None, first))
+            except OSError as e:
+                found.append(('hidden', pid, e, first))
         if not found:
             return
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
-    kind = found[0]
+    kind, pid, error, first = found[0]
     if kind == 'mount':
         raise Check('a process runs in another mount namespace after stop')
     if kind == 'fd':
@@ -635,7 +744,12 @@ def drained(parent, roots, allowed, until):
         raise Check('a process has its root in a host folder after stop')
     if kind == 'map':
         raise Check('a process maps a host file after stop')
-    raise Check('a process of the unit could not be inspected')
+    failure = Check('a process of the unit could not be inspected')
+    try:
+        failure.note = unseen(pid, error, first, parent)  # Why, for accept.detail only; the run still fails.
+    except Exception:
+        pass
+    raise failure
 
 
 def tree_ro(peer, trees, step):
@@ -670,8 +784,16 @@ def rw_expected(trees, seed):
 
 def tree_rw(peer, trees, seed, step):
     for name in ('rw-create', 'rw-mkdir', 'rw-write', 'rw-fsync', 'rw-truncate', 'rw-rename-file', 'rw-rename-dir',
-                 'rw-unlink', 'rw-rmdir', 'rw-setid', 'rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved',
-                 'rw-shared-write'):
+                 'rw-unlink', 'rw-rmdir'):
+        peer.ok(name)
+    # The host reads the mode before the peer's chmod 4755; the peer waits for 'S'.
+    step('rw-setid')
+    made = os.stat('created.txt', dir_fd=trees.dirs['rw'], follow_symlinks=False)
+    require(stat.S_ISREG(made.st_mode) and not made.st_mode & 0o6000, 'run created a forbidden object')
+    trees.setid_before = (stat.S_IMODE(made.st_mode), made.st_dev, made.st_ino)
+    send_bytes(peer.sock, b'S', peer.until)
+    trees.setid = peer.setid('rw-setid')
+    for name in ('rw-symlink', 'rw-link', 'rw-mkfifo', 'rw-reserved', 'rw-shared-write'):
         peer.ok(name)
     peer.digest('rw-shared-read', sha(trees.content[(trees.outside, 'victim')]))
     peer.ok('move-open')
@@ -687,8 +809,16 @@ def tree_rw(peer, trees, seed, step):
 def tree_rw_after(trees, seed, expected, step):
     host = trees.after('rw')
     clean(host)
-    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == 0o755,
+    # created.txt after chmod 4755: on EPERM, the same file (dev, ino) with
+    # the mode the host read before it; on success (transitional, until
+    # workers#2316), exactly 0755.
+    mode, dev, ino = trees.setid_before
+    refused = trees.setid == 'refused'
+    require(view(host) == expected and stat.S_IMODE(host['created.txt'][2]) == (mode if refused else 0o755),
             'host tree differs from the peer view')
+    if refused:
+        now = os.stat('created.txt', dir_fd=trees.dirs['rw'], follow_symlinks=False)
+        require((now.st_dev, now.st_ino) == (dev, ino), 'host file replaced during the run')
     # Outside: the victim, and the moved folder with at most ONE write of
     # 1 MiB or less into f after the move (the peer's one attempt, at 0).
     step('move-out')
@@ -768,6 +898,43 @@ def trees_after(scenario, trees, label, seed, expected, step):
         require(view(host) == expected, 'host tree differs from the peer view')
 
 
+class BuildWatch:
+    """jail-build: between prepare and placement, a build leaf of the
+    delegated parent held processes, and none is left at placement. Evidence
+    that the harness ran a jail build, not proof against a hostile candidate:
+    the same-UID candidate can make and fill a leaf of that name, and the
+    check does not link the started image to the build. A leaf populated for
+    less than one poll fails the lane (safe)."""
+
+    def __init__(self, parent):
+        self.parent, self.seen, self.done = parent, False, threading.Event()
+        self.thread = threading.Thread(target=self.poll, daemon=True)
+        self.thread.start()
+
+    def builds(self):
+        return [name for name in os.listdir(self.parent) if BUILD_LEAF.fullmatch(name)]
+
+    def poll(self):
+        while not self.done.is_set():
+            for name in self.builds():
+                try:
+                    events = (self.parent / name / 'cgroup.events').read_text()
+                except OSError:
+                    continue  # Removed since the listing.
+                if 'populated 1' in events.splitlines():
+                    self.seen = True
+            self.done.wait(0.01)
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+
+    def confirm(self):
+        self.stop()
+        require(self.seen, 'no jail build before placement')
+        require(not self.builds(), 'jail build leaf left at placement')
+
+
 def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step=lambda _: None):
     # step() names the check in progress (a fixed key), for the failure summary only.
     exact = scenario in EXACT
@@ -810,9 +977,16 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
             if not folders:
                 sibling = create_file(stack, files, 'sibling', guard_value)
         mark(71)  # Placement exchange.
+        build = None
+        if scenario == 'jail-build':
+            build = BuildWatch(leaf_parent)
+            stack.callback(build.stop)
         send(ctrl, dict(v=1, stage='prepare', scenario=scenario, state_key=key, seal_id=seal,
                         allow_port=allow.getsockname()[1], deny_port=deny.getsockname()[1], label=label), until)
         require(receive(ctrl, until) == {'stage': 'placement'}, 'unexpected placement')
+        if build is not None:
+            step('build-leaf')
+            build.confirm()
         identity = start_and_witness(ctrl, leaf, key, seal, boundary, until, mark)
         mark(73)  # Peer connection, challenge and original bytes.
         allow.settimeout(remaining(until))
@@ -831,7 +1005,7 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         mark(74)  # Scenario effects and negative controls.
         kept = []  # (fd, bytes) of the exact project, checked again after stop
         expected = None  # an RW folder's tree after the peer's changes
-        if scenario == 'exact-ro':
+        if scenario in ('exact-ro', 'jail-build'):
             # The peer reads B and is refused every write. The host then
             # replaces B by name and writes new bytes into the original B
             # through its own descriptor: the peer's second read must return

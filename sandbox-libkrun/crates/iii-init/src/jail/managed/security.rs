@@ -434,6 +434,21 @@ mod tests {
             decision(arch, libc::SYS_clone3 as u32, 0, 0),
             libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
         );
+        // No input injected into a terminal, no console control (the
+        // bubblewrap CVE-2017-5226 class); the ioctls a shell needs pass.
+        let ioctl = libc::SYS_ioctl as u32;
+        for request in [libc::TIOCSTI, libc::TIOCLINUX] {
+            assert_eq!(decision(arch, ioctl, 0, request as u32), deny);
+            // x32's ioctl on x86-64: not a native number, so refused too.
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(decision(arch, 0x4000_0000 | 514, 0, request as u32), deny);
+        }
+        for request in [libc::TCGETS, libc::TIOCGWINSZ] {
+            assert_eq!(
+                decision(arch, ioctl, 0, request as u32),
+                libc::SECCOMP_RET_ALLOW
+            );
+        }
     }
 
     #[test]

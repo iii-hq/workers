@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::project::{ProjectInfo, WORKER_MANIFEST, project_from_doc};
+
+#[cfg(target_os = "linux")]
+pub(crate) mod jail_build;
 use super::rootfs::clone_rootfs;
 use super::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
 use crate::wire::WorkerMount;
@@ -296,6 +299,19 @@ fn script_header() -> Vec<String> {
 /// The mountpoint check guards against iii-init's mount_virtiofs_shares()
 /// swallowing a mount failure as a warning (leaving the path
 /// existing-but-unmounted), which would otherwise silently copy nothing.
+/// A jail build's [`SOURCE_SHARE_CHECK`]: `/mnt/host-src` is a bind of the
+/// host's private copy, any filesystem type.
+const JAIL_SOURCE_CHECK: &str = r#"SRC=/mnt/host-src
+mkdir -p /workspace
+if ! { mountpoint -q "$SRC" 2>/dev/null || awk -v s="$SRC" '$5 == s { found=1 } END { exit !found }' /proc/self/mountinfo; }; then
+  echo "iii: ERROR $SRC (the build's copy of the worker's code) is not mounted" >&2
+  exit 1
+fi
+if ! command -v tar >/dev/null 2>&1; then
+  echo "iii: ERROR workspace copy-in requires 'tar' in the base image" >&2
+  exit 1
+fi"#;
+
 const SOURCE_SHARE_CHECK: &str = r#"SRC=/mnt/host-src
 mkdir -p /workspace
 if ! { mountpoint -q "$SRC" 2>/dev/null || awk -v s="$SRC" '$5 == s && / - virtiofs /' /proc/self/mountinfo | grep -q .; }; then
@@ -491,8 +507,28 @@ pub fn build_image_script(
     is_bundle: bool,
     executable: Option<&str>,
 ) -> String {
+    build_script(project, is_bundle, executable, false)
+}
+
+/// [`build_image_script`] for a VM, or for a jail (`jail`): there the code at
+/// `/mnt/host-src` is a private read-only copy the host made, not a virtiofs
+/// share, and the script cannot unmount it (it has no capability). The copy
+/// holds only what the script copies into `/workspace`.
+fn build_script(
+    project: &ProjectInfo,
+    is_bundle: bool,
+    executable: Option<&str>,
+    jail: bool,
+) -> String {
     let mut parts = script_header();
-    parts.push(SOURCE_SHARE_CHECK.to_string());
+    parts.push(
+        if jail {
+            JAIL_SOURCE_CHECK
+        } else {
+            SOURCE_SHARE_CHECK
+        }
+        .to_string(),
+    );
     parts.push("echo \"iii: build: copying the worker's code into /workspace\" >&2".to_string());
     if is_bundle {
         // The whole package is the bundle's code; a run never copies it again.
@@ -506,11 +542,15 @@ pub fn build_image_script(
         parts.push(BUILD_COPY.to_string());
     }
     parts.push(
-        r#"cd /
+        if jail {
+            "cd /workspace"
+        } else {
+            r#"cd /
 umount "$SRC" || { echo "iii: ERROR could not detach $SRC" >&2; exit 1; }
 cd /workspace
 echo $$ > /sys/fs/cgroup/worker/cgroup.procs 2>/dev/null || true"#
-            .to_string(),
+        }
+        .to_string(),
     );
     for (name, command) in [
         ("setup", &project.setup_cmd),
@@ -741,6 +781,30 @@ pub fn open_build_export(root: &Path) -> std::io::Result<std::fs::File> {
     super::worker_manager::oci::open_rootfs_file_no_follow(root, Path::new(BUILD_EXPORT_HOST))
 }
 
+/// The project a build runs, its runtime kind, and whether its code is copied
+/// whole (a bundle or a binary package). A base image in the request stands
+/// in for the manifest's.
+fn build_project(
+    worker_dir: &Path,
+    package: Option<&str>,
+    run_override: Option<&str>,
+    executable: Option<&str>,
+    base_image: Option<&str>,
+) -> Result<(ProjectInfo, String, bool), String> {
+    let (mut project, kind) = match (package, executable) {
+        (Some(package), Some(executable)) => (
+            validate_binary(worker_dir, package, executable)?,
+            String::new(),
+        ),
+        _ => validate_source_with(worker_dir, package, run_override, base_image.is_none())?,
+    };
+    if let Some(image) = base_image {
+        project.base_image = Some(image.to_string());
+    }
+    // A binary package is copied whole, as a bundle is.
+    Ok((project, kind, package.is_some()))
+}
+
 /// Builds the build VM of a worker: the base image (pulled if the cache lacks
 /// it) as the lower, a fresh upper in `scratch`, the worker's code shared
 /// read-only at `/mnt/host-src`, the request's admitted `worker_mounts`, and
@@ -760,19 +824,8 @@ pub(crate) async fn image_build_command(
 ) -> Result<BuildVm, String> {
     use super::worker_manager::oci;
 
-    let (mut project, kind) = match (package, executable) {
-        (Some(package), Some(executable)) => (
-            validate_binary(worker_dir, package, executable)?,
-            String::new(),
-        ),
-        // A base image in the request stands in for the manifest's.
-        _ => validate_source_with(worker_dir, package, run_override, base_image.is_none())?,
-    };
-    if let Some(image) = base_image {
-        project.base_image = Some(image.to_string());
-    }
-    // A binary package is copied whole, as a bundle is.
-    let is_bundle = package.is_some();
+    let (project, kind, is_bundle) =
+        build_project(worker_dir, package, run_override, executable, base_image)?;
     if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
         tracing::warn!(error = %e, "failed to ensure libkrunfw");
     }

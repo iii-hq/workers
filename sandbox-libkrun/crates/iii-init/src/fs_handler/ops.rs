@@ -39,6 +39,105 @@ pub(super) fn entry_from_metadata(name: String, _path: &Path, md: &std::fs::Meta
     }
 }
 
+/// The most sed reads of one file: it holds the file and its output in
+/// memory, and a VM has 512 MiB by default.
+pub(super) const SED_MAX_BYTES: u64 = 32 << 20;
+
+/// The longest line grep matches: a match goes back whole (when
+/// `max_line_bytes` is 0) in a reply of at most one frame. Longer lines are
+/// skipped, as lines that are not UTF-8 are.
+pub(super) const GREP_MAX_LINE: usize = iii_shell_proto::MAX_FRAME_SIZE;
+
+/// Opens a host-named file to read. `O_NOCTTY`: in the jail, PID 1 leads a
+/// session without a controlling tty, and a tty named here must not become
+/// one (the VM's PID 1 leads no session, so it gets none either way).
+/// `O_NONBLOCK` only while it opens: a FIFO without a writer does not hold
+/// the open.
+pub(super) fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
+    open_with(path, 0)
+}
+
+/// [`open_read`] of a regular file only, with `flags` added (such as
+/// `O_NOFOLLOW`). The type is checked on the open file.
+pub(super) fn open_regular(path: &Path, flags: libc::c_int) -> std::io::Result<std::fs::File> {
+    let f = open_with(path, flags)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(f)
+}
+
+fn open_with(path: &Path, flags: libc::c_int) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | flags)
+        .open(path)?;
+    let fd = f.as_raw_fd();
+    // SAFETY: fcntl on an fd we own.
+    let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if fl < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(f)
+}
+
+/// All of `f` as text, or an error when it is longer than `limit` bytes.
+pub(super) fn read_text(f: std::fs::File, limit: u64) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    f.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("larger than {limit} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Copies the regular file `from` to `to`, a new file, for a mv across
+/// filesystems. Like an upload's temp file, `to` is private until its bytes
+/// are in; then it takes the source's owner and mode ([`take_owner_and_mode`]).
+/// `to` is removed on an error.
+pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    // mv recreates a link; one made since is refused.
+    let mut src = open_regular(from, libc::O_NOFOLLOW)?;
+    let md = src.metadata()?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    let done = std::io::copy(&mut src, &mut dst)
+        .and_then(|_| take_owner_and_mode(&dst, md.uid(), md.gid(), md.mode()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    done
+}
+
+/// Gives a new file the owner and mode of the one it replaces. Only root
+/// may give a file away (EPERM): the file then stays PID 1's, and loses its
+/// set-ID bits, which would run as PID 1's uid.
+pub(super) fn take_owner_and_mode(
+    f: &std::fs::File,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+) -> std::io::Result<()> {
+    let mut mode = mode & 0o7777;
+    // Before the mode: chown clears the set-ID bits.
+    match std::os::unix::fs::fchown(f, Some(uid), Some(gid)) {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => mode &= !0o6000,
+        Err(e) => return Err(e),
+        Ok(()) => {}
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
 /// Build a sibling path `<path>.iii-tmp-<uuid>` for atomic write
 /// patterns. The random suffix keeps concurrent writers from colliding
 /// on the same temp name.
@@ -180,7 +279,7 @@ fn glob_match_simple(pattern: &str, path: &str) -> bool {
 /// binary-file heuristic. Returns `true` if the file looks binary and
 /// should be skipped by grep.
 pub(super) fn looks_binary(path: &Path) -> bool {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(mut f) = open_regular(path, 0) else {
         return false;
     };
     let mut buf = [0u8; 8192];
@@ -504,7 +603,7 @@ pub fn mv(src: String, dst: String, overwrite: bool) -> FsCallResult {
             let tmp = temp_sibling(dst_p);
             match std::fs::read_link(src_p) {
                 Ok(target) => std::os::unix::fs::symlink(target, &tmp),
-                Err(_) => std::fs::copy(src_p, &tmp).map(drop),
+                Err(_) => copy_file(src_p, &tmp),
             }
             .map_err(|e| FsError::from_io(&dst, e))?;
             if let Err(e) = rename(&tmp, dst_p) {
@@ -525,7 +624,8 @@ pub fn mv(src: String, dst: String, overwrite: bool) -> FsCallResult {
 /// - `include_glob` / `exclude_glob` filter by filename suffix.
 /// - Stops after `max_matches` hits (sets `truncated=true`).
 /// - Lines longer than `max_line_bytes` are truncated with `…`.
-/// - Binary files (NUL in first 8 KiB) are silently skipped.
+/// - Binary files (NUL in first 8 KiB) are silently skipped, and so are
+///   lines longer than [`GREP_MAX_LINE`]. Only regular files are read.
 ///
 /// Errors:
 /// - `S211` — path does not exist.
@@ -577,11 +677,32 @@ pub fn grep(
         if looks_binary(file_path) {
             return Ok(false);
         }
-        let f = std::fs::File::open(file_path)
+        let f = open_regular(file_path, 0)
             .map_err(|e| FsError::from_io(&file_path.to_string_lossy(), e))?;
-        let reader = std::io::BufReader::new(f);
-        for (idx, line_res) in reader.lines().enumerate() {
-            let Ok(mut line) = line_res else {
+        let mut reader = std::io::BufReader::new(f);
+        for idx in 0u64.. {
+            // A line without its `\n` or `\r\n`, as `BufRead::lines` gives it.
+            // A read error ends the file.
+            let mut buf = Vec::new();
+            match (&mut reader)
+                .take(GREP_MAX_LINE as u64 + 1)
+                .read_until(b'\n', &mut buf)
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if buf.last() == Some(&b'\n') {
+                buf.pop();
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+            } else if buf.len() > GREP_MAX_LINE {
+                if reader.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            let Ok(mut line) = String::from_utf8(buf) else {
                 continue; // non-UTF-8 line — skip
             };
             if re.is_match(&line) {
@@ -600,7 +721,7 @@ pub fn grep(
                 }
                 out.push(FsMatch {
                     path: file_path.to_string_lossy().into_owned(),
-                    line: (idx + 1) as u64,
+                    line: idx + 1,
                     content: line,
                 });
                 if max_matches_usize > 0 && out.len() >= max_matches_usize {
@@ -785,7 +906,8 @@ fn collect_files_to_sed(
 ///   grep reads it, so `$` anchors before a CRLF and `\s+$` keeps it; a
 ///   pattern can never match the terminator, the CR of a CRLF included.
 /// - Per-file failures are isolated; the handler continues to the next
-///   file and reports `success=false` in that entry's result.
+///   file and reports `success=false` in that entry's result. A file that
+///   is not regular, or is larger than [`SED_MAX_BYTES`], is such a failure.
 /// - Writes are atomic: content goes to a temp sibling and is renamed
 ///   over the original only on success. A file without a match is not
 ///   rewritten.
@@ -886,7 +1008,7 @@ pub fn sed(
 
     for file in files {
         let p = Path::new(&file);
-        let original = match std::fs::read_to_string(p) {
+        let original = match open_regular(p, 0).and_then(|f| read_text(f, SED_MAX_BYTES)) {
             Ok(s) => s,
             Err(e) => {
                 results.push(FsSedFileResult {
@@ -955,15 +1077,7 @@ pub fn sed(
                 .mode(0o600)
                 .open(&tmp)?;
             f.write_all(output.as_bytes())?;
-            // Keep the owner (before the mode: chown clears setuid bits).
-            // EPERM: only root may give a file away; it then stays ours.
-            match std::os::unix::fs::fchown(&f, Some(original_md.uid()), Some(original_md.gid())) {
-                Err(e) if e.raw_os_error() != Some(libc::EPERM) => return Err(e),
-                _ => {}
-            }
-            f.set_permissions(std::fs::Permissions::from_mode(
-                original_md.permissions().mode(),
-            ))?;
+            take_owner_and_mode(&f, original_md.uid(), original_md.gid(), original_md.mode())?;
             drop(f);
             std::fs::rename(&tmp, p)?;
             Ok(())

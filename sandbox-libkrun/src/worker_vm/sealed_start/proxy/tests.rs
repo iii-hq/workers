@@ -150,18 +150,13 @@ async fn a_run_that_ends_by_itself_is_no_provider_loss() {
     let (process, _waiter) = Process::new();
     process.watch_folders(std::slice::from_ref(&lease)).unwrap();
     // The boot child holds the view's end (fd 0), closes it, and ends only
-    // when the test lets it (EOF on fd 1).
+    // when the test lets it (EOF on fd 2; libtest's lines go to fd 1).
     let (release, held) = UnixStream::pair().unwrap();
-    let mut boot = tokio::process::Command::new("/usr/bin/python3")
+    let mut boot = tokio::process::Command::from(fake("view"))
         .env_clear()
-        .args([
-            "-I",
-            "-B",
-            "-c",
-            "import os; os.close(0); assert os.read(1, 1) == b''",
-        ])
         .stdin(Stdio::from(OwnedFd::from(tree)))
-        .stdout(Stdio::from(OwnedFd::from(held)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(OwnedFd::from(held)))
         .spawn()
         .unwrap();
     // The proxy ends first, with its proof.
@@ -181,7 +176,7 @@ async fn a_run_that_ends_by_itself_is_no_provider_loss() {
     proxy.drain().await.unwrap();
 }
 
-/// Any other end of the proxy is the run's provider loss.
+/// A crash of the proxy is the run's provider loss, and no drain.
 #[tokio::test]
 async fn a_proxy_that_ends_without_its_proof_is_a_provider_loss() {
     let (mut proxy, mut tree, _dir) = started("crashes", 1).await;
@@ -197,6 +192,71 @@ async fn a_proxy_that_ends_without_its_proof_is_a_provider_loss() {
     let error = proxy.drain().await.unwrap_err().to_string();
     assert!(error.contains("not drained"), "{error}");
     assert!(!lease.live());
+}
+
+/// Rev 3.5: a proxy that ends the stream itself while the run lives (a bad
+/// frame, or the view's ABORT) exits 3. The run is lost; the proxy drained.
+#[tokio::test]
+async fn a_proxy_that_ends_the_stream_itself_is_lost_but_drained() {
+    let (mut proxy, mut tree, _dir) = started("aborts", 1).await;
+    let lease = proxy.watch().unwrap();
+    let (process, _waiter) = Process::new();
+    process.watch_folders(std::slice::from_ref(&lease)).unwrap();
+    tree.write_all(&[0]).unwrap();
+    tokio::time::timeout(LONG, process.provider_lost())
+        .await
+        .unwrap();
+    assert!(!lease.live() && !process.provider_live() && process.check_start().is_err());
+    proxy.drain().await.unwrap();
+    assert!(!lease.live());
+}
+
+/// The drain reaps before anyone reads the lease: the proof stays.
+#[tokio::test]
+async fn the_end_proof_outlives_the_reap() {
+    let (mut proxy, tree, _dir) = started("served", 1).await;
+    let lease = proxy.watch().unwrap();
+    // The view closes the stream: the proxy exits 0.
+    drop(tree);
+    proxy.drain().await.unwrap();
+    assert!(lease.live());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), lease.lost())
+            .await
+            .is_err()
+    );
+}
+
+/// The proxy exits 0 by itself: the view closes the stream.
+async fn exited_in_order() -> (FolderProxy, Arc<Lease>, tempfile::TempDir) {
+    let (mut proxy, tree, dir) = started("served", 1).await;
+    let lease = proxy.watch().unwrap();
+    drop(tree);
+    // Only the pidfd: the end proof is not read here.
+    tokio::time::timeout(LONG, lease.exited.lost())
+        .await
+        .unwrap();
+    (proxy, lease, dir)
+}
+
+/// An exit that the wait missed is still an exit: past the bound, the drain
+/// reads it, keeps the proof and does not kill. This wait never ends.
+#[tokio::test]
+async fn an_exit_past_the_drain_bound_is_drained() {
+    let (proxy, lease, _dir) = exited_in_order().await;
+    proxy
+        .drain_after(std::future::pending(), Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert!(lease.live());
+}
+
+/// The kill keeps an exit that came before its signal.
+#[tokio::test]
+async fn an_exit_before_the_kill_is_kept() {
+    let (mut proxy, lease, _dir) = exited_in_order().await;
+    let status = proxy.kill().unwrap();
+    assert!(drained(status) && lease.live(), "{status}");
 }
 
 #[test]
@@ -264,6 +324,29 @@ async fn admission_refuses_before_any_spawn() {
     }
     let none = vms.admit_run_folders(&[], 0).unwrap();
     assert!(vms.start_folder_proxy(&run(), none).await.is_err());
+}
+
+/// Rev 3.3: the descriptor check comes before any folder is checked or
+/// pinned. The folder here is one that admission refuses: only the order
+/// decides which refusal the run gets.
+#[test]
+fn the_descriptor_refusal_comes_before_any_folder_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".iii")).unwrap();
+    let vms = WorkerVms::new(root.join("base"), None, vec![root.clone()]);
+    let m = SealMount {
+        host_path: root.join(".iii").to_string_lossy().into_owned(),
+        guest_path: "/data".into(),
+        kind: crate::wire::SealMountKind::Directory,
+        read_only: true,
+    };
+    // More files than any hard RLIMIT_NOFILE can hold: refused, unchanged.
+    let error = vms.admit_run_folders(&[&m], usize::MAX / 2).err().unwrap();
+    assert!(
+        matches!(&error, SandboxError::BoundaryUnavailable(m) if m.contains("RLIMIT_NOFILE")),
+        "{error}"
+    );
 }
 
 /// One SCM_RIGHTS message on a stream: its data byte and its fds.
@@ -418,12 +501,38 @@ fn fake_proxy_served() {
     }
 }
 
-/// Ends with no end proof at the first byte on the stream, while the view
-/// still holds it.
+/// Crashes at the first byte on the stream, while the view still holds it.
 #[test]
 fn fake_proxy_crashes() {
     if let Some((_control, mut tree)) = fake_proxy(false) {
         let _ = tree.read(&mut [0]);
-        std::process::exit(3);
+        std::process::exit(1);
     }
+}
+
+/// Ends the stream itself at the first byte on it (as at a bad frame or
+/// the view's ABORT), while the view still holds it: exit 3.
+#[test]
+fn fake_proxy_aborts() {
+    if let Some((_control, mut tree)) = fake_proxy(false) {
+        let _ = tree.read(&mut [0]);
+        let _ = tree.shutdown(Shutdown::Both);
+        std::process::exit(ENDED_THE_STREAM);
+    }
+}
+
+/// Not a proxy: the boot child of a run that ends by itself. It closes the
+/// view's end (fd 0), then exits 0 at EOF on fd 2.
+#[test]
+fn fake_proxy_view() {
+    if std::env::vars_os().next().is_some() {
+        return;
+    }
+    // SAFETY: the fake owns fds 0 and 2; nothing else uses fd 0.
+    let mut held = unsafe {
+        libc::close(0);
+        UnixStream::from_raw_fd(2)
+    };
+    let end = held.read(&mut [0]).unwrap();
+    std::process::exit(i32::from(end != 0));
 }

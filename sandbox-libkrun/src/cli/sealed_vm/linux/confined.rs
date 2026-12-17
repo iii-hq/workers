@@ -453,7 +453,7 @@ pub(super) fn enter(cfg: Config) -> io::Result<()> {
         ));
     }
     progress(b'S')?;
-    filter::install(cfg.folders.is_some())?;
+    filter::install()?;
     progress(b'F')?;
     if let Some(fd) = cfg.folders {
         // SAFETY: this exec owns the unique, checked, retained stream.

@@ -5,8 +5,10 @@
 //! Frames are little-endian. A request is `u32 len | u64 id | u8 op | body`;
 //! a reply is `u32 len | u64 id | i32 errno | body` (body only when errno is
 //! 0). `len` counts every byte after itself. Many requests may be in flight;
-//! replies come in any order. `FORGET` has no reply. A malformed frame ends
-//! the stream. Node `TOP` is a synthetic 0555 directory: entry `"{j}"` is
+//! replies come in any order. `FORGET` and `ABORT` have no reply. A
+//! malformed frame ends the stream. `ABORT` (view to proxy) says the view
+//! ends the stream on its own fault: the proxy then ends it as a fault too,
+//! never as an orderly close. Node `TOP` is a synthetic 0555 directory: entry `"{j}"` is
 //! the root of folder `j`; it has lookup only (no listing).
 use std::io::{self, Read, Write};
 
@@ -41,6 +43,7 @@ pub mod op {
     pub const RMDIR: u8 = 16;
     pub const RENAME: u8 = 17;
     pub const STATFS: u8 = 18;
+    pub const ABORT: u8 = 19;
 }
 
 /// `Setattr::valid` bits.
@@ -84,9 +87,8 @@ pub struct Time {
     pub nsec: u32,
 }
 
-/// No owner or group: the view reports 0. `mode` has the file type; the
-/// proxy clears set-user-ID and set-group-ID, and every write bit in a
-/// read-only folder.
+/// No owner or group: the view reports the boundary's worker ids. `mode`
+/// is the host mode with the file type, set-ID bits included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attr {
     pub node: u64,
@@ -209,6 +211,8 @@ pub enum Request {
     Statfs {
         node: u64,
     },
+    /// The view's fault close follows: no reply.
+    Abort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +381,7 @@ impl Request {
             Self::Rmdir { .. } => op::RMDIR,
             Self::Rename { .. } => op::RENAME,
             Self::Statfs { .. } => op::STATFS,
+            Self::Abort => op::ABORT,
         }
     }
 
@@ -396,6 +401,7 @@ impl Request {
             Self::Getattr { node } | Self::Opendir { node } | Self::Statfs { node } => {
                 o.u64(*node);
             }
+            Self::Abort => {}
             Self::Setattr {
                 node,
                 valid,
@@ -562,6 +568,7 @@ impl Request {
                 new_name: i.name()?,
             },
             op::STATFS => Self::Statfs { node: i.u64()? },
+            op::ABORT => Self::Abort,
             _ => return Err(invalid("unknown op")),
         };
         i.end()?;
@@ -818,6 +825,7 @@ mod tests {
                 new_name: b"b".to_vec(),
             },
             Request::Statfs { node: 9 },
+            Request::Abort,
         ] {
             round(req);
         }
@@ -828,7 +836,8 @@ mod tests {
         let a = Attr {
             node: 5,
             size: 1 << 33,
-            mode: libc::S_IFREG | 0o644,
+            // S_IFREG | 0o644; libc's S_IFREG is u16 on macOS.
+            mode: 0o100_644,
             nlink: 1,
             ..Attr::default()
         };

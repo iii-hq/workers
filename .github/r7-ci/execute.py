@@ -34,6 +34,10 @@ NAMED = frozenset({
 RECORD = re.compile(r'phase=\d{2,3} check=[a-z0-9]+(-[a-z0-9]+)* step=[a-z0-9]+(-[a-z0-9]+)* '
                     r'harness=(none|running|exit:\d{1,3}|signal:\d{1,2}) '
                     r'transcript=(absent|ok|failed|other) bytes=\d{1,6}')
+# The drain check's facts on a process it could not inspect (witness.unseen):
+# printable ASCII tokens, no `#`.
+NOTE = re.compile(r'drain( [a-z]+=[!"$-~]+){1,8}')
+NOTE_BYTES = 768
 
 
 class Facts:
@@ -245,6 +249,16 @@ def summary(phase, error, facts, case):
     return record if RECORD.fullmatch(record) else None
 
 
+def note(error):
+    """The second line of accept.detail: a base Check's note, if any."""
+    observations = sys.modules.get('observations')
+    text = getattr(error, 'note', None)
+    if (observations is not None and type(error) is getattr(observations, 'Check', None)
+            and isinstance(text, str) and len(text) <= NOTE_BYTES and NOTE.fullmatch(text)):
+        return text
+    return None
+
+
 def write_summary(fd, record):
     """Best effort, and only onto the regular file of accept.sh."""
     try:
@@ -280,6 +294,8 @@ def exit_status(*args, detail_fd=None, panic_fd=None, harden=None):
         except Exception:
             record = None
         write_summary(detail_fd, record)
+        if record is not None:
+            write_summary(detail_fd, note(error))
         try:
             panic = '\n'.join(panic_lines(transcript(facts), case)) or None
         except Exception:
