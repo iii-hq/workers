@@ -612,6 +612,255 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     assert!(command.contains("setup-fixture") && command.contains("install-fixture"));
 }
 
+/// A warm local cache of `reference` under `home`, as the provisioner leaves it.
+fn warm_cache(home: &Path, reference: &str) {
+    let cache = home.join(".iii/cache");
+    let slug = crate::cli::worker_manager::oci::rootfs_slug_for_image(reference);
+    for dir in [home.join(".iii"), cache.clone(), cache.join(&slug)] {
+        super::linux::directory(&dir).unwrap();
+    }
+    super::snapshot::private_file(&cache.join(format!("{slug}.digest")))
+        .unwrap()
+        .write_all(format!("sha256:{}\n", "a".repeat(64)).as_bytes())
+        .unwrap();
+    let (file, _) = image(home, &[]);
+    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
+}
+
+fn tree(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(rel) = todo.pop() {
+        for entry in fs::read_dir(root.join(&rel)).unwrap() {
+            let entry = entry.unwrap();
+            let path = rel.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                out.push(format!("{}/", path.display()));
+                todo.push(path);
+            } else {
+                out.push(path.display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// A base image may hold only busybox, whose tar has no --exclude. The sealed
+// copy passes none: the snapshot already left those names out.
+#[tokio::test]
+async fn a_sealed_local_worker_copies_in_with_busybox() {
+    let Some(busybox) = ["/usr/bin/busybox", "/bin/busybox"]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.is_file())
+    else {
+        eprintln!("[skip] no busybox on this host");
+        return;
+    };
+    let probe = tempfile::tempdir().unwrap();
+    let exclude = std::process::Command::new(busybox)
+        .args(["tar", "-cf", "/dev/null", "--exclude=x", "."])
+        .current_dir(probe.path())
+        .output()
+        .unwrap();
+    if exclude.status.success() {
+        eprintln!("[note] this busybox's tar has --exclude: the old script passes here too");
+    }
+    let applets = std::process::Command::new(busybox)
+        .arg("--list")
+        .output()
+        .unwrap();
+    let applets = String::from_utf8(applets.stdout).unwrap();
+    let reference = "docker.io/library/fixture:local";
+    for built in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path().canonicalize().unwrap();
+        // The paths go into the script as they are.
+        let plain = t.to_str().unwrap();
+        if plain.contains([' ', '\n']) || plain.contains("/workspace") {
+            eprintln!("[skip] the temp folder {plain} has a space or /workspace");
+            return;
+        }
+        let home = t.join("home");
+        super::linux::directory(&home).unwrap();
+        let (src, run) = dirs(&home);
+        let yaml = format!(
+            "{}runtime:\n  base_image: {reference}\n",
+            std::str::from_utf8(MANIFEST).unwrap()
+        );
+        fs::write(src.join("iii.worker.yaml"), yaml).unwrap();
+        for path in [
+            "app",
+            "lib/a",
+            "nested/build/kept",
+            "vendor/content",
+            "node_modules/dep",
+            "nested/node_modules/dep",
+            "build/out",
+            ".iii/token",
+        ] {
+            let path = src.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+        let mut req = request();
+        let artifact = if built {
+            let (artifact, build) = image(&t, &[]);
+            req.build = Some(build);
+            Some(artifact)
+        } else {
+            warm_cache(&home, reference);
+            None
+        };
+        let service = home.clone();
+        let w = super::linux::prepare(
+            &req,
+            fixture_pin(&src, &run),
+            artifact.as_deref(),
+            &run,
+            SealBoundary::Vm,
+            move || Some(service),
+        )
+        .await
+        .unwrap();
+
+        let (guest, bin) = (t.join("guest"), t.join("bin"));
+        let (ws, temp, state) = (guest.join("ws"), guest.join("tmp"), guest.join("state"));
+        for dir in [&ws, &temp, &state, &bin] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for name in applets.lines() {
+            std::os::unix::fs::symlink(busybox, bin.join(name)).unwrap();
+        }
+        if built {
+            // The build's image: what it installed, and a file the host deleted.
+            fs::create_dir(ws.join("installed")).unwrap();
+            fs::write(ws.join("installed/dep"), b"built").unwrap();
+            fs::write(ws.join("stale"), b"deleted").unwrap();
+            fs::write(state.join("build.manifest"), "./\n./stale\n").unwrap();
+        }
+        let snap = w.workspace.as_ref().unwrap();
+        let mountinfo = guest.join("mountinfo");
+        let line = format!("7 1 0:5 / {} ro - virtiofs workspace ro\n", snap.display());
+        fs::write(&mountinfo, line).unwrap();
+        let kept = t.join("kept.manifest");
+        let keep = format!(
+            "cp \"$IIISTATE/workspace.manifest\" {}\nrm -rf \"$IIISTATE\"",
+            kept.display()
+        );
+        let (copies, workspace) = (temp.join("iii-copy"), format!("{}\n", ws.display()));
+        let mut script = w.argv.last().unwrap().clone();
+        for (from, to) in [
+            ("rm -rf \"$IIISTATE\"", keep.as_str()),
+            ("/proc/self/mountinfo", mountinfo.to_str().unwrap()),
+            ("/var/lib/iii", state.to_str().unwrap()),
+            ("/tmp/iii-copy", copies.to_str().unwrap()),
+            ("/workspace\n", workspace.as_str()),
+            ("/mnt/host-src", snap.to_str().unwrap()),
+        ] {
+            assert!(
+                script.contains(from) || (!built && from == "/var/lib/iii"),
+                "{from}"
+            );
+            script = script.replace(from, to);
+        }
+        assert_eq!(w.argv[0], "/bin/sh");
+        // The sealed PID 1's umask.
+        let out = std::process::Command::new(bin.join("sh"))
+            .args(["-c", "umask 077\nexec sh \"$@\"", "iii-test"])
+            .args(&w.argv[1..w.argv.len() - 1])
+            .arg(&script)
+            .env_clear()
+            .env("PATH", &bin)
+            .env("HOME", &ws)
+            .env("TMPDIR", &temp)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "built={built}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut copied = vec![
+            "app",
+            "iii.worker.yaml",
+            "lib/",
+            "lib/a",
+            "nested/",
+            "nested/build/",
+            "nested/build/kept",
+        ];
+        if !built {
+            copied.extend(["vendor/", "vendor/content"]);
+        }
+        let mut expected = copied.clone();
+        if built {
+            expected.extend(["installed/", "installed/dep"]);
+            expected.sort();
+        }
+        assert_eq!(tree(&ws), expected, "built={built}");
+        assert_eq!(fs::read(ws.join("lib/a")).unwrap(), b"x");
+        let mut manifest: Vec<_> = fs::read_to_string(&kept)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        manifest.sort();
+        let mut listed: Vec<_> = copied.iter().map(|p| format!("./{p}")).collect();
+        listed.push("./".into());
+        listed.sort();
+        assert_eq!(manifest, listed, "built={built}");
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    }
+}
+
+// The sealed copy passes no --exclude: a local snapshot leaves out each name
+// the run's (built) or the install's (not built) copy excludes, at any depth,
+// and a root-only name at the root only.
+#[test]
+fn a_local_snapshot_leaves_out_what_the_copy_excluded() {
+    use crate::cli::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
+    for built in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, run) = dirs(tmp.path());
+        let names = IGNORED_DIR_NAMES.iter().chain(&[".iii"]);
+        for (name, at) in names.flat_map(|n| [(n, ""), (n, "deep/")]) {
+            fs::create_dir_all(src.join(format!("{at}{name}"))).unwrap();
+            fs::write(src.join(format!("{at}{name}/f")), b"x").unwrap();
+            fs::create_dir_all(src.join(format!("files/{at}"))).unwrap();
+            fs::write(src.join(format!("files/{at}{name}")), b"x").unwrap();
+        }
+        for name in ROOT_IGNORED_DIR_NAMES {
+            for at in ["", "deep/"] {
+                fs::create_dir_all(src.join(format!("{at}{name}"))).unwrap();
+                fs::write(src.join(format!("{at}{name}/f")), b"x").unwrap();
+            }
+        }
+        let dest = run.join("copy");
+        let source = request().source;
+        super::snapshot::copy(
+            fixture_pin(&src, &run),
+            &dest,
+            &source,
+            built,
+            &false.into(),
+        )
+        .unwrap();
+        for name in IGNORED_DIR_NAMES.iter().chain(&[".iii"]) {
+            let kept = !built && *name == "vendor";
+            for at in ["", "deep/", "files/", "files/deep/"] {
+                let path = format!("{at}{name}");
+                assert_eq!(dest.join(&path).exists(), kept, "built={built} {path}");
+            }
+        }
+        for name in ROOT_IGNORED_DIR_NAMES {
+            assert!(!dest.join(name).exists(), "{name}");
+            assert!(dest.join(format!("deep/{name}/f")).exists(), "deep/{name}");
+        }
+    }
+}
+
 fn project(env: &[(&str, &str)]) -> ProjectInfo {
     ProjectInfo {
         name: "fixture".into(),
