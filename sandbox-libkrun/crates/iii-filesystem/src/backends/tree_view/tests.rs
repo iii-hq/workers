@@ -629,7 +629,10 @@ fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
         v.write(CTX, 5, 3, &mut data, size as u32, 0, None, false, false, 0)
             .unwrap_err()
     });
-    thread::sleep(Duration::from_millis(300));
+    // The frame has started (its head is here); the rest cannot fit.
+    let mut head = [0; 13];
+    io::Read::read_exact(&mut peer, &mut head).unwrap();
+    assert_eq!(head[12], op::WRITE);
     // A reply to no request, then 3 MiB more: the reader drops them all
     // and never waits for the stream (a write timeout here if it did).
     tree_proto::write_reply(&mut peer, 9_999, Ok(&Reply::Empty)).unwrap();
@@ -637,8 +640,13 @@ fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
         let data = Reply::Data(vec![1; size]);
         tree_proto::write_reply(&mut peer, id, Ok(&data)).unwrap();
     }
-    // The peer now reads: the whole WRITE frame, then ABORT, then the end.
-    let (_, first) = tree_proto::read_request(&mut peer).unwrap().unwrap();
+    // The peer now reads: the rest of the WRITE frame, then ABORT, then
+    // the end.
+    let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+    let mut frame = head.to_vec();
+    frame.resize(4 + len, 0);
+    io::Read::read_exact(&mut peer, &mut frame[13..]).unwrap();
+    let (_, first) = tree_proto::read_request(&mut &frame[..]).unwrap().unwrap();
     assert!(matches!(first, Request::Write { ref data, .. } if data.len() == size));
     assert_eq!(
         tree_proto::read_request(&mut peer).unwrap().unwrap().1,
