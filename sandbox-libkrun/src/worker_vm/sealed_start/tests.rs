@@ -1269,11 +1269,12 @@ async fn a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss() {
     .unwrap();
 }
 
-/// Smoke cases 45, 46 and 41: a VM run with exact files whose workload ends
-/// by itself with a non-zero code, before or after it registers, or whose VMM
-/// the memory limit kills. The boot owner reaps the VMM, writes its proof,
-/// closes its lanes and exits 1. That is no provider loss: the stop is
-/// confirmed and the key is free. Exit 1 still has no final page.
+/// The manager's side of smoke cases 45, 46 and 41 (the boot owner's rule is
+/// `sealed_vm::linux::end_exact`): a VM run with exact files whose workload
+/// ends by itself with a non-zero code, or whose VMM the memory limit kills.
+/// The boot owner reaps the VMM, writes its proof, closes its lanes and exits
+/// 1. That is no provider loss: the stop is confirmed and the key is free.
+/// Exit 1 still has no final page.
 #[tokio::test]
 async fn a_vm_exact_run_whose_vmm_failed_frees_its_key() {
     if !isolated("a_vm_exact_run_whose_vmm_failed_frees_its_key") {
