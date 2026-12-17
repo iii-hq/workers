@@ -778,6 +778,8 @@ impl RawBrowser {
     ) -> Result<PageData, String> {
         let mut page = RawPage::open(&self.client, context_id, options, stealth).await?;
         let result = page.navigate(url, options).await;
+        // A refused navigation can fail the read of the page: report the refusal.
+        let result = page.check_refused().and(result);
         page.close().await;
         result
     }
@@ -1048,7 +1050,6 @@ impl RawPage {
             .map_err(|e| e.to_string())?
             .await
             .map_err(|e| e.to_string())?;
-        self.check_refused()?;
         if let Some(error) = navigate.get("errorText").and_then(Value::as_str) {
             return Err(error.to_string());
         }
@@ -1171,7 +1172,6 @@ impl RawPage {
                 charset(content_type).as_deref(),
             )?)
         };
-        self.check_refused()?;
         let mut captured_xhr = Vec::new();
         for id in xhr_ids {
             if let Some(info) = responses.get(&id) {
@@ -3220,6 +3220,12 @@ mod tests {
                             "",
                             "<meta http-equiv=\"refresh\" content=\"0;url=/private\">",
                         ),
+                        // Navigates while the fetch reads it, so the read itself fails.
+                        "/late" => (
+                            "200 OK",
+                            "",
+                            "<script>Object.defineProperty(document.documentElement, 'outerHTML', {get() { setTimeout(() => location.replace('/private')); return new Promise(() => {}) }})</script>",
+                        ),
                         "/frame" => (
                             "200 OK",
                             "",
@@ -3252,7 +3258,7 @@ mod tests {
             !url.ends_with("/private")
         })));
         for stealth in [false, true] {
-            for path in ["/r", "/js", "/meta"] {
+            for path in ["/r", "/js", "/meta", "/late"] {
                 seen.lock().unwrap().clear();
                 let fetched = tokio::time::timeout(Duration::from_secs(30), async {
                     let browser = RawBrowser::start(&config, &options, stealth, false).await?;
