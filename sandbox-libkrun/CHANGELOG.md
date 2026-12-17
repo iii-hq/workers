@@ -101,16 +101,23 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **A writable mount must not hold `.iii` or the adapter's state.** Only a
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a
-  writable mount that holds Compose's state under any name, a `.iii` name
-  or a root's `.iii` symlink included, or that holds the adapter's own state
+  writable mount that holds Compose's state, through a `.iii` name too, a
+  host root's `.iii` whether it is made or not (so a host root itself), any
+  link on the way to a `.iii` or its target, or the adapter's own state
   (`~/.iii`: the image cache sealed starts boot on, the firmware and the VM
-  folders). Mount a subfolder that holds no `.iii`, mount it read-only, or
-  use a sealed worker (a sealed mount hides `.iii`).
+  folders; each symlink directly in `~/.iii`; the files `III_LIBKRUNFW_PATH`
+  and `III_INIT_PATH` name; a dangling `~/.iii`'s target). A folder that
+  holds the state is matched by path and by the identity of the state's
+  parents, so a bind mount of `$HOME` is refused too; a state bind-mounted
+  below the mount is not (see Known limits). Mount a subfolder that holds no
+  `.iii`, mount it read-only, or use a sealed worker (a sealed mount hides
+  `.iii`).
 - **No mount shows the adapter's state.** A mount, read-only too, at or
-  under `~/.iii` by device and inode (under another name too), or that holds
-  it where no `.iii` name hides it, is S001: a read-only view of the VM
-  folders showed other workers' console logs and state keys. A read-only
-  `$HOME` still passes, its `.iii` hidden.
+  under that state by device and inode (under another name too), or that
+  holds it where no `.iii` name hides it, is S001: a read-only view of the VM
+  folders showed other workers' console logs and state keys. The error names
+  that folder as `~/<path>` or by its path in the mount, not by its host
+  path. A read-only `$HOME` still passes, its `.iii` hidden.
 
 ## 0.5.3
 

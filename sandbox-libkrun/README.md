@@ -407,17 +407,22 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
   of a root under a `.iii` (the package cache, `~/.iii/compose/packages`).
-  S001 also for every mount at or under the adapter's own state, `~/.iii`
-  (the image cache, the firmware and the VM folders, with their console logs
-  and state keys), by device and inode, so under another name too, and for
-  one that holds it where no `.iii` name hides it (`~/.iii` a symlink to a
-  folder of another name). A read-only `$HOME` passes: its share hides
-  `.iii`. A writable mount must not hold `.iii` or the adapter's state: S001
-  when it holds Compose's state under any name, a `.iii` name included, or a
-  host root's `.iii` that is a symlink (the guest could replace it), and when
-  it holds `~/.iii`, also when that is a symlink or not made yet. Mount a
-  subfolder that holds no `.iii`, mount it read-only, or use a sealed worker
-  (a sealed mount hides `.iii`). The VM
+  S001 also for every mount at or under the adapter's own state, by device
+  and inode, so under another name too: `~/.iii` (the image cache, the
+  firmware and the VM folders, with their console logs and state keys), each
+  symlink directly in it (a `cache` or `lib` moved elsewhere), and the files
+  `III_LIBKRUNFW_PATH` and `III_INIT_PATH` name; and for one that holds that
+  state where no `.iii` name hides it (`~/.iii` a symlink to a folder of
+  another name). A read-only `$HOME` passes: its share hides `.iii`. A
+  writable mount must not hold `.iii` or the adapter's state: S001 when it
+  holds Compose's state, through a `.iii` name too, a host root's `.iii`
+  made or not (so a host root itself), or the adapter's state; for a `.iii`
+  that is a symlink, also any link on its way and its target, made or not,
+  which the guest could make or replace. A folder that holds the state is
+  matched by path and by the device and inode of the state's parents, so a
+  bind mount of `$HOME` is refused too. Mount a subfolder that holds no
+  `.iii`, mount it read-only, or use a sealed worker (a sealed mount hides
+  `.iii`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -556,7 +561,9 @@ it: the adapter does not know that folder. The identities are taken when the VM
 boots and the checks run when the request comes, so a `.iii` turned into a
 symlink later is hidden from the next boot on, and source sync, which filters by
 name, sends what changes under the new name. A writable mount, which only the
-project token makes, hides neither: one of the project shows the token. Only
+project token makes, hides neither, so one that holds a host root's `.iii` or
+Compose's state is refused; a state bind-mounted below it, or the `.iii` of
+another project below it, is not found (see Known limits). Only
 folders are matched: a hard link to `state.json` elsewhere in a share is a plain
 file there. The name hides the whole directory, so a VM also misses anything else
 a project keeps there: `.iii/project.ini`, and Compose's package copies and
@@ -573,6 +580,12 @@ so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 
 Sealed starts trust the adapter's base-image cache (`~/.iii/cache`), which
 your own user can write; do not give other programs write access to `~/.iii`.
+
+A writable mount is matched against Compose's state and the adapter's state
+by path and by the identity of the folders above that state, not by a walk of
+its tree: such a state bind-mounted at a folder below the mount is not found,
+nor is a nested `.iii` of another project below it (only each host root's own
+`.iii` is checked). Mount a subfolder that holds no `.iii`.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
