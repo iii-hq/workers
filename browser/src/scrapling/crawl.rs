@@ -398,9 +398,9 @@ pub fn doc_links(doc: &dom::Doc, base: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn extract_links(html: &str, page_url: &str) -> Vec<String> {
-    let doc = dom::parse(html);
-    doc_links(&doc, &document_base(&doc, page_url))
+pub fn extract_links(html: &str, page_url: &str) -> Result<Vec<String>, String> {
+    let doc = dom::parse(html)?;
+    Ok(doc_links(&doc, &document_base(&doc, page_url)))
 }
 
 pub fn fetch_payload(payload: &Value, url: &str) -> Value {
@@ -540,7 +540,7 @@ where
     let (mut concurrency, mut delay) = (opts.concurrency, opts.download_delay);
     let mut rules: HashMap<String, Arc<Result<Robots, String>>> = HashMap::new();
     let (mut robots_skipped, mut warnings) = (Vec::new(), Vec::new());
-    let (mut skipped, mut capped, mut slowed) = (HashSet::new(), false, false);
+    let (mut skipped, mut capped, mut slowed, mut unparsed) = (HashSet::new(), false, false, false);
     // A round ended, so the next page that starts waits `delay` first (rule 22).
     let mut round_ended = false;
 
@@ -640,7 +640,17 @@ where
                 Ok(page) => match serialize_page(&page, payload, include_html, body_budget) {
                     Ok(serialized) => {
                         if depth < opts.max_depth {
-                            for link in extract_links(&page.html, &page.url) {
+                            let links = extract_links(&page.html, &page.url).unwrap_or_else(|e| {
+                                if !unparsed {
+                                    unparsed = true;
+                                    warnings.push(format!(
+                                        "links of {} were not followed: {e}; the same holds for any later page past that limit",
+                                        cut(&url, 500)
+                                    ));
+                                }
+                                Vec::new()
+                            });
+                            for link in links {
                                 if seen.contains(&link)
                                     || !domain_ok(&link, opts, &seed_hosts)
                                     || !path_ok(&link, opts)
@@ -1383,6 +1393,23 @@ mod tests {
         assert!(out.warnings[0].len() < 400, "{}", out.warnings[0]);
     }
 
+    #[tokio::test]
+    async fn links_of_pages_the_parser_refuses_are_one_warning() {
+        let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
+        let long = format!("https://e.com/p{}", "a".repeat(10_000));
+        let (a, b) = (format!("{long}/a"), format!("{long}/b"));
+        let o = opts(json!({"start_urls": [&a, &b], "max_depth": 1}));
+        let out = run_on(&o, &[(&a, &huge), (&b, &huge)], &json!({})).await;
+        assert_eq!((out.crawled, out.errors), (2, 0));
+        assert_eq!(
+            out.warnings,
+            [format!(
+                "links of {} were not followed: HTML not parsed: more than 2000000 nodes and attributes; the same holds for any later page past that limit",
+                &long[..500]
+            )]
+        );
+    }
+
     #[test]
     fn same_site_folds_www_both_directions() {
         assert!(same_site("example.com", "www.example.com"));
@@ -1540,7 +1567,8 @@ mod tests {
             r#"<a href="/a">1</a><a href="/a#x">2</a><a href="https://o.com/b">3</a>
                <a href="mailto:x@y.z">4</a>"#,
             "https://e.com/start",
-        );
+        )
+        .unwrap();
         // #x stripped -> same url, kept once
         assert_eq!(links, vec!["https://e.com/a", "https://o.com/b"]);
     }
@@ -1549,7 +1577,7 @@ mod tests {
     fn links_resolve_against_the_first_http_base_href() {
         let html = r#"<base href="/docs/"><base href="/other/"><a href="x">1</a><a href=" #top">2</a><a href="">3</a><a href="x#y">4</a><area href="/area"><a href="http:/x">5</a><a href="http://münchen.example/">6</a>"#;
         assert_eq!(
-            extract_links(html, "https://e.com/start"),
+            extract_links(html, "https://e.com/start").unwrap(),
             vec![
                 "https://e.com/docs/x",
                 "http://x/",
@@ -1559,7 +1587,7 @@ mod tests {
         for bad in ["javascript:alert(1)", "data:text/html,hi", "ftp://f.com/"] {
             let html = format!(r#"<base href="{bad}"><a href="x">1</a>"#);
             assert_eq!(
-                extract_links(&html, "https://e.com/start"),
+                extract_links(&html, "https://e.com/start").unwrap(),
                 vec!["https://e.com/x"],
                 "{bad}"
             );
@@ -1576,6 +1604,7 @@ mod tests {
                 &format!(r#"<base href="/{}/">{anchors}"#, "b".repeat(base)),
                 "https://e.com/",
             )
+            .unwrap()
         };
         let links = page(2_000, 20_000);
         assert!((16_000..17_000).contains(&links.len()), "{}", links.len());

@@ -83,12 +83,12 @@ pub fn serialize_page(
         requested(payload, "include_metadata"),
         requested(payload, "include_links"),
     );
-    let doc = if selectors.is_some() || fmt.is_some() || include_html || want_metadata || want_links
-    {
-        Some(dom::parse(&page.html))
-    } else {
-        None
-    };
+    let mut doc =
+        if selectors.is_some() || fmt.is_some() || include_html || want_metadata || want_links {
+            Some(dom::parse(&page.html)?)
+        } else {
+            None
+        };
     // Read from the page as fetched, before safe cleanup and content scoping.
     let (metadata, links) = match doc.as_ref().filter(|_| want_metadata || want_links) {
         Some(raw) => {
@@ -100,7 +100,8 @@ pub fn serialize_page(
         }
         None => (None, None),
     };
-    let safe_doc = body_budget.and(doc.as_ref()).map(|doc| {
+    // Safe mode cleans the page's own tree: nothing reads it as fetched after this point.
+    if let (Some(_), Some(cleaned)) = (body_budget, doc.as_mut()) {
         let main_content_only = payload
             .get("main_content_only")
             .and_then(Value::as_bool)
@@ -109,7 +110,6 @@ pub fn serialize_page(
             .get("css_selector")
             .and_then(Value::as_str)
             .is_some_and(|selector| !selector.is_empty());
-        let mut cleaned = doc.clone();
         let inline_attributes: Vec<_> = cleaned
             .tree
             .descendants(cleaned.tree.root())
@@ -142,7 +142,7 @@ pub fn serialize_page(
                 .or_else(|| cleaned.first_by_tag("body"))
                 .unwrap_or_else(|| cleaned.root());
             let scope_id = scope.id();
-            markdown::sanitize_main_content(&mut cleaned, scope_id);
+            markdown::sanitize_main_content(cleaned, scope_id);
             let drop_ids: Vec<_> = cleaned
                 .tree
                 .descendants(scope_id)
@@ -156,18 +156,16 @@ pub fn serialize_page(
             for id in drop_ids {
                 cleaned.tree.remove_node(id);
             }
-            dom::parse(&dom::outer_html(
-                cleaned.element(scope_id).expect("scope survives cleanup"),
-            ))
-        } else {
-            if main_content_only {
-                let root_id = cleaned.root().id();
-                markdown::sanitize_main_content(&mut cleaned, root_id);
-            }
-            cleaned
+            let html = dom::outer_html(cleaned.element(scope_id).expect("scope survives cleanup"));
+            // Free the page's tree before the scope's own is built.
+            drop(doc.take());
+            doc = Some(dom::parse(&html)?);
+        } else if main_content_only {
+            let root_id = cleaned.root().id();
+            markdown::sanitize_main_content(cleaned, root_id);
         }
-    });
-    let doc = safe_doc.as_ref().or(doc.as_ref());
+    }
+    let doc = doc.as_ref();
 
     if let Some(specs) = selectors {
         let doc = doc.expect("parsed when selectors present");
@@ -641,6 +639,16 @@ mod tests {
     }
 
     #[test]
+    fn a_page_past_the_node_cap_fails_the_call() {
+        let mut page = page();
+        page.html = "<br>".repeat(dom::MAX_NODES);
+        assert_eq!(
+            serialize_page(&page, &json!({"format": "markdown"}), false, None).unwrap_err(),
+            "HTML not parsed: more than 2000000 nodes and attributes"
+        );
+    }
+
+    #[test]
     fn format_emits_format_before_content() {
         let out = serialize_page(&page(), &json!({"format": "text"}), false, None).unwrap();
         let keys: Vec<&str> = out
@@ -736,7 +744,7 @@ mod tests {
 
     #[test]
     fn page_metadata_reads_head_tags_and_og() {
-        let doc = dom::parse(META_PAGE);
+        let doc = dom::parse(META_PAGE).unwrap();
         let base = crate::scrapling::crawl::document_base(&doc, "https://example.com/start");
         assert_eq!(base, "https://example.com/docs/");
         let meta = page_metadata(&doc, &base);
@@ -751,20 +759,21 @@ mod tests {
     fn page_metadata_falls_back_to_og_title_and_ignores_body_titles() {
         let doc = dom::parse(
             r#"<html lang="  "><head><title> </title><meta property="og:title" content="From OG"><link rel="canonical" href="ftp://x/"></head><body></body></html>"#,
-        );
+        ).unwrap();
         assert_eq!(
             page_metadata(&doc, "https://example.com/"),
             json!({"title": "From OG", "description": null, "language": null, "canonical_url": null, "og": {"title": "From OG"}})
         );
         let doc =
-            dom::parse("<html><head></head><body><svg><title>icon</title></svg></body></html>");
+            dom::parse("<html><head></head><body><svg><title>icon</title></svg></body></html>")
+                .unwrap();
         assert_eq!(page_metadata(&doc, "https://example.com/"), no_metadata());
     }
 
     #[test]
     fn page_metadata_of_non_html_is_all_null() {
         for body in ["", r#"{"a":1}"#] {
-            let doc = dom::parse(body);
+            let doc = dom::parse(body).unwrap();
             assert_eq!(
                 page_metadata(&doc, "https://example.com/"),
                 no_metadata(),
@@ -787,7 +796,7 @@ mod tests {
             "d".repeat(10_000),
             "a".repeat(65)
         );
-        let meta = page_metadata(&dom::parse(&html), "https://example.com/");
+        let meta = page_metadata(&dom::parse(&html).unwrap(), "https://example.com/");
         let description = meta["description"].as_str().unwrap();
         assert_eq!(
             (description.len(), description.ends_with(TRUNCATION_MARKER)),
@@ -938,7 +947,7 @@ mod tests {
     #[test]
     fn a_canonical_url_over_the_string_limit_is_null() {
         let html = format!(r#"<link rel="canonical" href="/{}">"#, "c".repeat(3_000));
-        let meta = page_metadata(&dom::parse(&html), "https://example.com/");
+        let meta = page_metadata(&dom::parse(&html).unwrap(), "https://example.com/");
         assert_eq!(meta["canonical_url"], Value::Null);
     }
 

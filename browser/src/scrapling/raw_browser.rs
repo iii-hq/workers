@@ -778,6 +778,8 @@ impl RawBrowser {
     ) -> Result<PageData, String> {
         let mut page = RawPage::open(&self.client, context_id, options, stealth).await?;
         let result = page.navigate(url, options).await;
+        // A refused navigation can fail the read of the page: report the refusal.
+        let result = page.check_refused().and(result);
         page.close().await;
         result
     }
@@ -1048,7 +1050,6 @@ impl RawPage {
             .map_err(|e| e.to_string())?
             .await
             .map_err(|e| e.to_string())?;
-        self.check_refused()?;
         if let Some(error) = navigate.get("errorText").and_then(Value::as_str) {
             return Err(error.to_string());
         }
@@ -1166,11 +1167,11 @@ impl RawPage {
                 .map_err(|e| e.to_string())?
                 .await
                 .map_err(|e| e.to_string())?;
-            let body = decode_network_body(&body, charset(content_type).as_deref())?;
-            let document = crate::scrapling::dom::parse(&body);
-            crate::scrapling::dom::outer_html(document.root())
+            text_as_html(decode_network_body(
+                &body,
+                charset(content_type).as_deref(),
+            )?)
         };
-        self.check_refused()?;
         let mut captured_xhr = Vec::new();
         for id in xhr_ids {
             if let Some(info) = responses.get(&id) {
@@ -1457,7 +1458,7 @@ impl RawPage {
             )
             .await?;
             html = self.page_html().await?;
-            let Some(challenge) = cloudflare_challenge(&html) else {
+            let Some(challenge) = cloudflare_challenge(&html)? else {
                 return Ok(());
             };
             if challenge == "non-interactive" {
@@ -2316,18 +2317,27 @@ pub(crate) fn cloudflare_challenge_type(html: &str) -> Option<&'static str> {
         .find(|challenge| html.contains(&format!("cType: '{challenge}'")))
 }
 
-fn cloudflare_challenge(html: &str) -> Option<&'static str> {
+fn cloudflare_challenge(html: &str) -> Result<Option<&'static str>, String> {
     if let Some(challenge) = cloudflare_challenge_type(html) {
-        return Some(challenge);
+        return Ok(Some(challenge));
     }
-    let document = crate::scrapling::dom::parse(html);
-    crate::scrapling::query::css_query(
+    let document = crate::scrapling::dom::parse(html)?;
+    Ok(crate::scrapling::query::css_query(
         &document,
         None,
         "script[src*='challenges.cloudflare.com/turnstile/v']",
     )
     .is_ok_and(|matches| !matches.is_empty())
-    .then_some("embedded")
+    .then_some("embedded"))
+}
+
+/// A document that is not HTML, as HTML. Past the parser's limit it stays as
+/// it came, like an HTML page: whoever parses it next reports the limit.
+fn text_as_html(body: String) -> String {
+    match crate::scrapling::dom::parse(&body) {
+        Ok(document) => crate::scrapling::dom::outer_html(document.root()),
+        Err(_) => body,
+    }
 }
 
 fn challenge_frame_id(tree: &Value) -> Option<&str> {
@@ -2666,17 +2676,17 @@ mod tests {
         );
         assert_eq!(
             cloudflare_challenge("<script>cType: 'managed'</script>"),
-            Some("managed")
+            Ok(Some("managed"))
         );
         assert_eq!(
             cloudflare_challenge(
                 "<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'>"
             ),
-            Some("embedded")
+            Ok(Some("embedded"))
         );
         assert_eq!(
             cloudflare_challenge("<p>https://challenges.cloudflare.com/turnstile/v0/api.js</p>"),
-            None
+            Ok(None)
         );
         let tree = json!({
             "frame": {"id": "root", "url": "https://example.test"},
@@ -2693,6 +2703,11 @@ mod tests {
             Some((10.0, 20.0))
         );
         assert_eq!(box_origin(&json!([10, 20, 10, 20, 10, 20, 10, 20])), None);
+        // Past the parser's limit nobody looked: not the same as no challenge.
+        let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
+        assert!(cloudflare_challenge(&huge).is_err());
+        assert_eq!(text_as_html(huge.clone()), huge);
+        assert_eq!(text_as_html("a".into()), "<html><body>a</body></html>");
     }
 
     #[test]
@@ -3205,6 +3220,12 @@ mod tests {
                             "",
                             "<meta http-equiv=\"refresh\" content=\"0;url=/private\">",
                         ),
+                        // Navigates while the fetch reads it, so the read itself fails.
+                        "/late" => (
+                            "200 OK",
+                            "",
+                            "<script>Object.defineProperty(document.documentElement, 'outerHTML', {get() { setTimeout(() => location.replace('/private')); return new Promise(() => {}) }})</script>",
+                        ),
                         "/frame" => (
                             "200 OK",
                             "",
@@ -3231,13 +3252,15 @@ mod tests {
         let mut config = WorkerConfig::default();
         config.scrapling.chromium_executable = executable.display().to_string();
         config.scrapling.allow_loopback = true;
+        // The wait lets the page navigate before it is read, also on a slow machine.
         let mut options =
-            RawBrowserOptions::from_payload(&json!({"retries": 3, "timeout": 5000})).unwrap();
+            RawBrowserOptions::from_payload(&json!({"retries": 3, "timeout": 5000, "wait": 500}))
+                .unwrap();
         options.redirect_check = Some(RedirectCheck(Arc::new(|url: &str| {
             !url.ends_with("/private")
         })));
         for stealth in [false, true] {
-            for path in ["/r", "/js", "/meta"] {
+            for path in ["/r", "/js", "/meta", "/late"] {
                 seen.lock().unwrap().clear();
                 let fetched = tokio::time::timeout(Duration::from_secs(30), async {
                     let browser = RawBrowser::start(&config, &options, stealth, false).await?;
