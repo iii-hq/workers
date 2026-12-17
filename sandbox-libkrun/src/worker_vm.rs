@@ -1471,11 +1471,15 @@ impl WorkerVms {
             if mount.read_only
                 && let Some(own) = self.adapter_state_below(&host, false)
             {
+                let seen = own.canonicalize().unwrap_or(own);
+                let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
+                tracing::warn!(mount = %host.display(), state = %seen.display(), "refused a read-only mount that shows the adapter state under another name");
                 return Err(SandboxError::InvalidRequest(format!(
-                    "mounts[{index}].host_path {:?} holds this adapter's state at {}, which no \
-                     `.iii` name hides there: no mount may show it",
+                    "mounts[{index}].host_path {:?}: the adapter state is reachable in this \
+                     mount under another name ({}), which no `.iii` name hides: no mount may \
+                     show it",
                     mount.host_path,
-                    own.display()
+                    state_name(&seen, &host, home.as_deref())
                 )));
             }
             if !mount.read_only
@@ -1629,6 +1633,18 @@ fn state_below<'a>(dir: &Path, states: &'a [(PathBuf, (u64, u64))]) -> Option<&'
                 .any(|part| is_compose_state(part.as_os_str().as_encoded_bytes()))
         })
     })
+}
+
+/// How an error names the adapter's state `seen` in the mount `host`, both
+/// canonical, with no full host path: `~/<path>` under `home`, else its
+/// path in the mount.
+fn state_name(seen: &Path, host: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| seen.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => seen
+            .strip_prefix(host)
+            .map_or_else(|_| "?".to_string(), |rest| rest.display().to_string()),
+    }
 }
 
 /// `path` with its parent made canonical and its own name kept: where the
@@ -5085,7 +5101,8 @@ mod tests {
             (&vms, store.join("cache"), true, in_state),
             (&vms, store.clone(), false, in_state),
             (&vms, t.join("workers/vm"), true, in_state),
-            (&vms, t.clone(), true, "no `.iii` name hides"),
+            // `(store)`, or `(~/…/store)` where the temp dir is in the home.
+            (&vms, t.clone(), true, "store), which no `.iii` name hides"),
             (&vms, home.clone(), false, holds),
             (&vms, t.clone(), false, holds),
             (&fresh, t.join("fresh"), false, holds),
@@ -5104,12 +5121,25 @@ mod tests {
                 assert!(err.contains(part), "{host:?} {part}: {err}");
             }
         }
+        let err = admit(&vms, &t, true).unwrap_err().to_string();
+        assert!(!err.contains(&store.display().to_string()), "{err}");
         admit(&vms, &home, true).unwrap();
         admit(&plain, &real, true).unwrap();
         for read_only in [true, false] {
             admit(&vms, &t.join("work"), read_only).unwrap();
             admit(&fresh, &t.join("work"), read_only).unwrap();
         }
+    }
+
+    /// The state a read-only mount shows under another name is named under
+    /// `~` when it is in the home, else by its path in the mount.
+    #[test]
+    fn the_adapter_state_is_named_without_its_host_path() {
+        let (home, data) = (Path::new("/h"), Path::new("/h/data"));
+        let seen = Path::new("/h/data/iii-state");
+        assert_eq!(state_name(seen, data, Some(home)), "~/data/iii-state");
+        assert_eq!(state_name(seen, data, None), "iii-state");
+        assert_eq!(state_name(seen, data, Some(Path::new("/x"))), "iii-state");
     }
 
     /// The source check holds in `worker::prepare`, `worker::start` and
