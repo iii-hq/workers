@@ -1477,8 +1477,9 @@ class CloudDeployTests(FakeEngineCase):
                  {"number": 2, "status": "building", "stages": [{"name": "build", "status": "running"}]},
                  {"number": 2, "status": "ready", "stages": [{"name": "build", "status": "done"}],
                   "console_url": "https://cloud.example/d/2"}]
-        self.scenario({"49134": {"cloud": {"iii-cloud::status": {"deploys": [{"id": "dep-1"}]},
-                                           "iii-cloud::watch": watch}}})
+        status = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-1", "commit": {"sha": "c2"}},
+                                                         {"id": "dep-0", "commit": {"sha": "c1"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": status, "iii-cloud::watch": watch}}})
         code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
         self.assertEqual(code, 0, out)
         lines = [re.sub(r"^\d\d:\d\d:\d\d ", "", line) for line in out.splitlines()]
@@ -1488,8 +1489,48 @@ class CloudDeployTests(FakeEngineCase):
         self.assertEqual([c["deployment_id"] for c in self.cloud_calls("iii-cloud::watch")],
                          ["dep-1", "dep-2", "dep-2"])
 
+    def test_the_deployment_followed_is_the_checked_commits_not_the_newest_listed(self):
+        # A refresh that failed keeps an older list: its first deployment is not the one the user just started.
+        stale = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-0", "commit": {"sha": "c1"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": stale,
+                                           "iii-cloud::watch": {"number": 1, "status": "ready", "stages": []}}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out, "no deployment of c2 yet: the user has not pressed Deploy, or it is not listed yet: "
+                              "run this block again in a minute\n")
+        self.assertEqual(self.cloud_calls("iii-cloud::watch"), [])
+        # Production: the commit given is followed, whatever the last check was.
+        prod = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-9", "commit": {"sha": "m1"}},
+                                                       {"id": "dep-8", "commit": {"sha": "c2"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": prod,
+                                           "iii-cloud::watch": {"number": 9, "status": "ready", "stages": []}}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE, COMMIT="m1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c["deployment_id"] for c in self.cloud_calls("iii-cloud::watch")], ["dep-9"])
+
+    def status_of(self, folder, project):
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": {"project": project}}}})
+        return self.run_all("Show the environment and your copy.", ENGINE=self.ENGINE, FOLDER=str(folder))
+
+    def test_the_status_names_the_copy_only_of_the_folders_project(self):
+        mine, other = self.tmp / "mine", self.tmp / "other"
+        for folder in (mine, other):
+            folder.mkdir()
+            subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        env = {"name": "test", "production": False, "url": "https://demo-test.example", "manifest": "worker-compose.yaml"}
+        project = {"path": str(other.resolve()), "environment": env,
+                   "workspace": {"path": "/srv/other-wt", "branch": "iii-cloud/ready-test"}}
+        self.assertEqual(self.status_of(mine, project),
+                         f"open: another project ({other.resolve()}), not {mine.resolve()}\n")
+        self.assertEqual(self.status_of(mine, None), f"open: another project (none), not {mine.resolve()}\n")
+        project["path"] = str(mine.resolve())
+        self.assertEqual(self.status_of(mine, project),
+                         "environment: test (production: false)\naddress: https://demo-test.example\n"
+                         "compose file: worker-compose.yaml\nyour copy: /srv/other-wt on iii-cloud/ready-test\n")
+
     def test_a_deployment_replaced_by_nothing_known_stops(self):
-        self.scenario({"49134": {"cloud": {"iii-cloud::status": {"deploys": [{"id": "dep-1"}]},
+        status = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-1", "commit": {"sha": "c2"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": status,
                                            "iii-cloud::watch": {"number": 1, "status": "replaced", "stages": []}}}})
         code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
         self.assertEqual(code, 0, out)

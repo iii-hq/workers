@@ -98,6 +98,9 @@ def main() -> None:
                 opts[token] = rest.pop(0)
             elif function is None and "=" not in token:
                 function = token
+        if scenario.get("warn"):
+            print(f"warning: the request schema of {function} did not arrive in time; the call binds no stream",
+                  file=sys.stderr)
         port = opts.get("--engine", "").rsplit(":", 1)[-1]
         if port not in scenario.get("engines", {}):
             print("Error: Timed out waiting for the engine (no response within the timeout). "

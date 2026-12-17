@@ -148,7 +148,7 @@ fi
 # Install the iii-cloud worker.
 ENGINE='<the user engine address>'
 iii --no-update-check call --engine "$ENGINE" --timeout-ms 600000 compose::add worker=iii-cloud </dev/null 2>&1 | tail -5
-iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::status </dev/null 2>&1 |
+iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::status </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r '"iii-cloud answers: \(.connection.status)"' 2>/dev/null || echo "iii-cloud did not answer"
 ```
 
@@ -171,7 +171,7 @@ iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::stat
 ```bash
 # Ask for a sign-in code.
 ENGINE='<the engine address from step 2>'
-iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::connect method=browser </dev/null 2>&1 |
+iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::connect method=browser </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r 'if .device.user_code then "code: \(.device.user_code)\nwhere: \(.device.verification_uri)\nexpires: \(.device.expires_at)" else . end'
 ```
 
@@ -210,7 +210,7 @@ what iii cloud knows about the folder:
 ENGINE='<the engine address from step 2>'
 FOLDER='<the repository folder, absolute>'
 iii --no-update-check call --engine "$ENGINE" --timeout-ms 120000 iii-cloud::project::resolve \
-    --json "$(jq -n --arg folder "$FOLDER" '{path: $folder}')" </dev/null 2>&1 |
+    --json "$(jq -n --arg folder "$FOLDER" '{path: $folder}')" </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r '"repository: \(.repository // "none")",
     "github access: \(.github_access)",
     "project: \(.cloud_project.name // "not in iii cloud yet")",
@@ -246,15 +246,22 @@ Read where you work from now on:
 ```bash
 # Show the environment and your copy.
 ENGINE='<the engine address from step 2>'
+FOLDER='<the repository folder, absolute>'
+top=$(git -C "$FOLDER" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$FOLDER")
 iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>/dev/null |
-  jq -r '.project | "environment: \(.environment.name // "none") (production: \(.environment.production))",
-    "address: \(.environment.url // "-")", "compose file: \(.environment.manifest // "-")",
-    "your copy: \(.workspace.path // "none yet") on \(.workspace.branch // "-")"'
+  sed '/^warning: /d' |
+  jq -r --arg top "$top" 'if (.project.path // "") != $top then
+      "open: another project (\(.project.path // "none")), not \($top)"
+    else (.project | "environment: \(.environment.name // "none") (production: \(.environment.production))",
+      "address: \(.environment.url // "-")", "compose file: \(.environment.manifest // "-")",
+      "your copy: \(.workspace.path // "none yet") on \(.workspace.branch // "-")") end'
 ```
 
-`your copy: none yet` (a project found already in iii cloud, which the worker has not opened on this machine): the
-check refuses to run without a copy (`NO_PROJECT`), and the user, not you, picks the environment. Open the page (the
-block above): it reads "<project> is already on iii cloud". Tell the user to pick the environment (`test` when there
+`open: another project`: the worker still has another project open, and the check would run on that one. Open the
+page (the block above): on its Home, the user presses **Open** on this project's row. `your copy: none yet` (a
+project found already in iii cloud, which the worker has not opened on this machine): the check refuses to run
+without a copy (`NO_PROJECT`), and the user, not you, picks the environment. Open the page: it reads "<project> is
+already on iii cloud". Tell the user to pick the environment (`test` when there
 is one, for the reasons above), keep **Your agent** on a separate copy, and press **Open <environment>**. Then read
 this block again. With no console on that engine, ask the user which environment of the `environments:` line to
 work on, and prepare the copy yourself, always a separate copy (`worktree`), never the user's own folder:
@@ -272,20 +279,21 @@ if [ -z "$env_id" ]; then
 else
   out=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 600000 iii-cloud::project::use \
     --json "$(jq -n --arg folder "$FOLDER" --arg env "$env_id" '{path: $folder, environment_id: $env, mode: "worktree"}')" \
-    </dev/null 2>&1)
+    </dev/null 2>&1 | sed '/^warning: /d')
   printf '%s\n' "$out" | jq -er 'select(.workspace.path) | "your copy: \(.workspace.path) on \(.workspace.branch // "-")"' 2>/dev/null ||
     { echo "iii-cloud did not prepare the copy:"; printf '%s\n' "$out" | tail -5; }
 fi
 ```
 
-Go on to step 5 only when `your copy:` names a folder.
+Go on to step 5 only when `your copy:` names a folder. Read the block "Show the environment and your copy" again
+once the copy is ready: the environment, and the address step 7 calls, are the ones of that last read.
 
 ## 5. The check, and the fixes
 
 ```bash
 # Check the plan.
 ENGINE='<the engine address from step 2>'
-iii --no-update-check call --engine "$ENGINE" --timeout-ms 300000 iii-cloud::check push=true </dev/null 2>&1 |
+iii --no-update-check call --engine "$ENGINE" --timeout-ms 300000 iii-cloud::check push=true </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r '"ready: \(.ready)  plan: \(.plan.status)\(if .plan.at_least then " (it stops at the first block: more can follow)" else "" end)",
     (.problems[]? | "\(.severity)\t\(.code)\t\(.owner)\t\(.file // "-"):\(.line // "-")\t\(.detail // .title)")'
 ```
@@ -302,9 +310,10 @@ says.
 - Warnings that a managed resource replaces a local one (`STORAGE_LOCAL_REPLACED`, `QUEUE_SEMANTICS_CHANGED`,
   `STORAGE_DEFAULT_REPLACED`) are expected: tell the user in one line what changes on iii cloud.
 - A database connection the plan **creates** in an environment that already has one for the same local database
-  (a second login, such as a migrations role, added after the first deploy) is a new, empty database. Tell the user
-  to pick **Attach database** on that connection's row of the plan, the existing database and an owner credential,
-  before they deploy: the plan then says **Reuses**.
+  (a second login, such as a migrations role, added after the first deploy) is a new, empty database. Before they
+  deploy, tell the user to open the environment's plan in iii cloud's console (https://cloud.iii.dev), and in its
+  Resources card, on that connection's row, choose **Attach database**, the existing database and an owner login,
+  and press **Attach database**. Check again: the row of that connection then reads **Attached** on the page.
 - `LOCAL_ENGINE_VERSION` concerns only the run on this machine (step 6): the deploy needs iii cloud's plan only.
 - `LOCK_MISSING`: lock the versions (`iii compose build` in the project's folder writes it, or the lock iii cloud reports) and
   commit `worker-compose.lock`.
@@ -314,7 +323,7 @@ When the plan is `clean`, list the values:
 ```bash
 # List the values.
 ENGINE='<the engine address from step 2>'
-iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::values </dev/null 2>&1 |
+iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::values </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r '"compose file: \(.manifest)  environment: \(.environment)",
     (.items[]? | "\(.name)\tin iii cloud: \(.in_cloud)\tneed: \(.need)\t\(.type)\t\(.containers | join(","))")'
 ```
@@ -328,7 +337,9 @@ name the list does not show yet), never in the chat. Run the block again until n
 
 The names include the keys the compose file reads through the `secrets` worker (`secret://NAME`): iii cloud puts
 each value in the environment's own vault, for the containers that name it. The value the user keeps in the vault
-on their machine stays there: they type it again for each environment. Names an `env_file` reads (with a committed
+on their machine stays there: they type it again for each environment. An `iii-cloud` worker that lists only
+`${NAME}` uses leaves them out: read them from the compose file yourself (`grep -o 'secret://[A-Za-z0-9_]*'
+worker-compose.yaml`) and give the user each one that the list lacks, with where to get it, the same way. Names an `env_file` reads (with a committed
 `.env.example`) are listed too. **After the user saves values, run the
 check again** (the block above): saved values change iii cloud's plan, and a deploy of a check made before them is
 stopped at validation.
@@ -343,7 +354,7 @@ iii cloud, and a failed deploy keeps what was live.
 ```bash
 # Run it here like iii cloud.
 ENGINE='<the engine address from step 2>'
-iii --no-update-check call --engine "$ENGINE" --timeout-ms 600000 iii-cloud::check run=true </dev/null 2>&1 |
+iii --no-update-check call --engine "$ENGINE" --timeout-ms 600000 iii-cloud::check run=true </dev/null 2>&1 | sed '/^warning: /d' |
   jq -r '"ready: \(.ready)  run: \(.run.status // "-") \(.run.stage // "")", (.run.error // empty), (.run.log_tail // [] | .[-15:][]?)'
 ```
 
@@ -356,14 +367,17 @@ console). A dialog left open while the check ran again says so: close it and ope
 ```bash
 # Follow the deployment.
 ENGINE='<the engine address from step 2>'
-id=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>/dev/null |
-  jq -r '.deploys[0].id // empty')
-[ -n "$id" ] || echo "no deployment yet: the user has not pressed Deploy"
+COMMIT=''   # empty: the commit of the last check; production: the default branch's commit that deploys
+st=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>/dev/null |
+  sed '/^warning: /d')
+[ -n "$COMMIT" ] || COMMIT=$(printf '%s\n' "$st" | jq -r '.check.commit // empty' 2>/dev/null)
+id=$(printf '%s\n' "$st" | jq -r --arg c "$COMMIT" '[.deploys[]? | select(.commit.sha == $c) | .id][0] // empty' 2>/dev/null)
+[ -n "$id" ] || echo "no deployment of ${COMMIT:-the checked commit} yet: the user has not pressed Deploy, or it is not listed yet: run this block again in a minute"
 last=''
 i=0
 while [ -n "$id" ] && [ "$i" -lt 180 ]; do
   d=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 30000 iii-cloud::watch \
-    --json "$(jq -n --arg id "$id" '{deployment_id: $id}')" </dev/null 2>&1)
+    --json "$(jq -n --arg id "$id" '{deployment_id: $id}')" </dev/null 2>&1 | sed '/^warning: /d')
   line=$(printf '%s\n' "$d" | jq -r '"#\(.number) \(.status) | " + ([.stages[]? | "\(.name):\(.status)"] | join(" "))' 2>/dev/null)
   [ "$line" = "$last" ] || { echo "$(date +%H:%M:%S) $line"; last=$line; }
   case "$line" in
@@ -379,7 +393,7 @@ done
   (.error // empty | "failed at \(.stage): \(.code) \(.hint // "")"), (.log_tail // [] | .[-20:][]?)' 2>/dev/null
 ```
 
-- **Ready:** call it before you say it works (the address is `environment.url` of step 4's last block):
+- **Ready:** call it before you say it works (the `address:` of the last read of step 4's "Show the environment and your copy"):
 
 ```bash
 # Call the deployed app.
@@ -412,7 +426,8 @@ curl -sS -m 15 --http1.1 -o /dev/null -w "websocket at /: %{http_code}\n" -H 'Co
   the top, **New environment**, the default branch, the compose file, the name `production` (its address is the
   project's own, `https://<project>.iii.cloud`) and **This is the production environment**, then **Continue to
   plan**. Keys are not copied from test: the plan lists each one with a field, the user types them there, and
-  presses **Deploy**. Follow it (step 7, with the production environment's deployments) and call it. From then on
+  presses **Deploy**. Follow it (step 7, with the production environment's deployments and `COMMIT` set to the
+  default branch's commit it deploys) and call it. From then on
   every push to the default branch deploys production.
 - **Every push deploys.** From then on, a push to an environment's branch deploys it, and the page shows it.
 - Logs, deployments, rollbacks, machines and custom domains are on the page and in the console

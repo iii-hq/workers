@@ -20,6 +20,16 @@
     starts with a `HERE=` line; `iii-storage`, `iii-database` and `iii-native-ui` keep preferring the folder's own
     engine, as before.
   - A missing lock is written with `iii compose build`: iii has no `iii compose lock`.
+  - **The project it works on is the folder's:** when the worker still has another project open, the status says
+    so and the person presses **Open** on this project's row of the page, so the check never runs on the other one.
+    The environment and the address it calls at the end come from a status read after the copy is ready.
+  - **The deployment it follows is the one of the checked commit** (or the commit given, for production), never the
+    newest one listed: a status whose refresh failed keeps an older list.
+  - **Keys read through `secrets`** (`secret://NAME`) are in the list of values the person sets; with an `iii-cloud`
+    worker that lists only `${NAME}` uses, the agent reads them from the compose file itself.
+  - **A second login to a database an environment already has** is attached in the console's plan (**Attach
+    database** on the connection's row of Resources); the page's row then reads **Attached**.
+  - The `warning:` line iii 0.27 can print before an answer is left out of what the blocks read.
 - **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
   `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
   route), the locks committed, every key a `secret://NAME` named in the config of the container that reads it (iii
