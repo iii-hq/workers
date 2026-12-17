@@ -1141,9 +1141,10 @@ impl RawPage {
                 .map_err(|e| e.to_string())?
                 .await
                 .map_err(|e| e.to_string())?;
-            let body = decode_network_body(&body, charset(content_type).as_deref())?;
-            let document = crate::scrapling::dom::parse(&body)?;
-            crate::scrapling::dom::outer_html(document.root())
+            text_as_html(decode_network_body(
+                &body,
+                charset(content_type).as_deref(),
+            )?)
         };
         let mut captured_xhr = Vec::new();
         for id in xhr_ids {
@@ -1509,7 +1510,7 @@ impl RawPage {
             )
             .await?;
             html = self.page_html().await?;
-            let Some(challenge) = cloudflare_challenge(&html) else {
+            let Some(challenge) = cloudflare_challenge(&html)? else {
                 return Ok(());
             };
             if challenge == "non-interactive" {
@@ -2237,18 +2238,27 @@ pub(crate) fn cloudflare_challenge_type(html: &str) -> Option<&'static str> {
         .find(|challenge| html.contains(&format!("cType: '{challenge}'")))
 }
 
-fn cloudflare_challenge(html: &str) -> Option<&'static str> {
+fn cloudflare_challenge(html: &str) -> Result<Option<&'static str>, String> {
     if let Some(challenge) = cloudflare_challenge_type(html) {
-        return Some(challenge);
+        return Ok(Some(challenge));
     }
-    let document = crate::scrapling::dom::parse(html).ok()?;
-    crate::scrapling::query::css_query(
+    let document = crate::scrapling::dom::parse(html)?;
+    Ok(crate::scrapling::query::css_query(
         &document,
         None,
         "script[src*='challenges.cloudflare.com/turnstile/v']",
     )
     .is_ok_and(|matches| !matches.is_empty())
-    .then_some("embedded")
+    .then_some("embedded"))
+}
+
+/// A document that is not HTML, as HTML. Past the parser's limit it stays as
+/// it came, like an HTML page: whoever parses it next reports the limit.
+fn text_as_html(body: String) -> String {
+    match crate::scrapling::dom::parse(&body) {
+        Ok(document) => crate::scrapling::dom::outer_html(document.root()),
+        Err(_) => body,
+    }
 }
 
 fn challenge_frame_id(tree: &Value) -> Option<&str> {
@@ -2587,17 +2597,17 @@ mod tests {
         );
         assert_eq!(
             cloudflare_challenge("<script>cType: 'managed'</script>"),
-            Some("managed")
+            Ok(Some("managed"))
         );
         assert_eq!(
             cloudflare_challenge(
                 "<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'>"
             ),
-            Some("embedded")
+            Ok(Some("embedded"))
         );
         assert_eq!(
             cloudflare_challenge("<p>https://challenges.cloudflare.com/turnstile/v0/api.js</p>"),
-            None
+            Ok(None)
         );
         let tree = json!({
             "frame": {"id": "root", "url": "https://example.test"},
@@ -2614,6 +2624,11 @@ mod tests {
             Some((10.0, 20.0))
         );
         assert_eq!(box_origin(&json!([10, 20, 10, 20, 10, 20, 10, 20])), None);
+        // Past the parser's limit nobody looked: not the same as no challenge.
+        let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
+        assert!(cloudflare_challenge(&huge).is_err());
+        assert_eq!(text_as_html(huge.clone()), huge);
+        assert_eq!(text_as_html("a".into()), "<html><body>a</body></html>");
     }
 
     #[test]
