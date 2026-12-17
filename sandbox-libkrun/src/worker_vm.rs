@@ -2002,7 +2002,6 @@ fn sweep_image_partials(out: &Path) {
     }
 }
 
-/// The pid of a `<pid>-<seq>` build tag.
 /// Whether no process `pid` runs (ESRCH); a pid out of range is gone.
 fn pid_gone(pid: &str) -> bool {
     pid.parse::<i32>().map_or(true, |pid| {
@@ -2012,6 +2011,7 @@ fn pid_gone(pid: &str) -> bool {
     })
 }
 
+/// The pid of a `<pid>-<seq>` build tag.
 fn pid_seq(tag: &str) -> Option<&str> {
     let (pid, seq) = tag.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
