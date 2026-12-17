@@ -1349,14 +1349,16 @@ esac
         w.stop();
     }
 
-    // Prevents: a start the worker builds with the bypass flag that nothing
-    // configured now asks for: a turn of an older harness (no setting in it)
+    // Prevents: a start the worker builds with flags passing the bypass flag
+    // that nothing configured now asks for: a turn of an older harness (no
+    // setting in it)
     // after the person turned the setting off where that harness cannot
     // say, or after the operator removed the flag from `harness.claude_args`,
     // starting Claude Code with every flag again from what an earlier start
     // recorded, or from bypass a transcript showed. Only the turn's own
-    // setting and `harness.claude_args` give the flag; a resume with no flag
-    // keeps what the daemon saved (PR #2313 review).
+    // setting and `harness.claude_args` give the flag to such a start; a
+    // resume with no flag keeps the options the daemon saved, as in 0.9.1
+    // (PR #2313 review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_turn_that_does_not_say_starts_with_the_flag_only_as_configured_now() {
         let root = tempfile::tempdir().unwrap();

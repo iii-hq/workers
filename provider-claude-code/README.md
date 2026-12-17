@@ -400,18 +400,20 @@ the setting for each turn (the conversation's project when it is set to Skip
 or Ask, else the global switch on the Claude Code screen) and names it in the
 turn, `skip_permissions {on, source}`.
 
-**The rule: the flag comes only from what is configured now, and consent
-only from the Chat's setting.** On any start the worker builds, the flag is
-there when the turn says `on: true` or `harness.claude_args` hold it, never
-because an earlier start recorded it or a transcript showed bypass mode.
-Only the turn's `on: true` is the person's consent: for it the worker
-accepts Claude Code's Bypass Permissions warning (below), never for
-`claude_args` alone nor for a turn without the key. A turn without the key
-(an older harness, or a prompt typed in Claude Code's terminal that runs
-again after a sign-in error) asks nothing: a start with every flag gets the
-flag from `claude_args` only, and records what it started with; a resume
-with no flag, while the daemon still holds the session, keeps what the
-daemon saved from its last start, the flag included, as Claude Code does.
+**The rule.** Every start the worker builds with flags takes the bypass
+flag only from what is configured now (the turn's explicit Chat setting,
+`on: true`, or `harness.claude_args`), never from an earlier start's record
+or a transcript. A plain resume, where the daemon still holds the session
+(`--bg --resume` with no flag), keeps the options the daemon saved, the
+flag included, as in 0.9.1. Consent comes only from the Chat's setting: for
+`on: true` the worker accepts Claude Code's Bypass Permissions warning
+(below), never for `claude_args` alone nor for a turn without the key. A
+turn without the key (an older harness, or a prompt typed in Claude Code's
+terminal that runs again after a sign-in error) asks nothing: a start with
+flags (another folder, model or effort, or a session its daemon no longer
+lists or forgot) passes the bypass flag only when `claude_args` hold it,
+and records what it started with, so the next turn that says `on: true`
+restarts Claude Code once, at an idle moment.
 
 - **The flag.** A conversation whose turn says `on: true` starts Claude Code
   with `--dangerously-skip-permissions` after `--settings <file>` and

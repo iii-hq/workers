@@ -20,15 +20,18 @@
   whose payload says `skip_permissions: {on: true}` runs the conversation's
   Claude Code with `--dangerously-skip-permissions`, after `--settings` and
   `harness.claude_args` (never twice; a flag in `claude_args` applies
-  whatever the turn says). The flag comes only from what is configured
-  now, and consent only from the Chat's setting: a start the worker builds
-  gets the flag from the turn's `on: true` or `claude_args`, never from an
-  earlier start's record or a transcript, and the warning is accepted only
-  for `on: true`. A turn without the key (an older harness, or a prompt
-  typed in Claude Code's terminal that runs again after a sign-in error,
-  which no longer takes the recorded flag for an `on: true`) asks nothing:
-  a start with every flag gets the flag from `claude_args` only, and a
-  resume with no flag keeps what the daemon saved from the last start.
+  whatever the turn says). Every start the worker builds with flags takes
+  the bypass flag only from what is configured now (the turn's explicit
+  `on: true`, or `claude_args`), never from an earlier start's record or a
+  transcript; a plain resume, where the daemon still holds the session,
+  keeps the options the daemon saved, as in 0.9.1. Consent comes only from
+  the Chat's setting: the warning is accepted only for `on: true`. A turn
+  without the key (an older harness, or a prompt typed in Claude Code's
+  terminal that runs again after a sign-in error, which no longer takes
+  the recorded flag for an `on: true`) asks nothing: one whose session the
+  daemon no longer lists (or forgot) starts without bypass unless
+  `claude_args` hold the flag, and records it so, so the next turn that
+  says `on: true` restarts Claude Code once, at an idle moment.
   An agent's sub-agent never gets it. The session saves what it started with
   (`launch.skip_permissions` in `sessions.json`, absent in older files); a
   turn that types into Claude Code and wants the other value restarts it at

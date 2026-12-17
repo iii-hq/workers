@@ -492,12 +492,14 @@ impl Worker {
         // folder's sign-in changed under it keeps the one it read at start.
         let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
         // The person asked for it in the Chat (never for an agent's
-        // sub-agent). The flag on any start this builds comes only from what
-        // is configured now, this and `harness.claude_args`, never from what
-        // an earlier start recorded or a transcript showed; and this is the
-        // only consent the worker acts on for the person (Claude Code's
-        // warning accepted, the refusal told as theirs). A turn that does
-        // not say (an older harness) asks nothing.
+        // sub-agent). A start this builds with flags takes the bypass flag
+        // only from what is configured now, this and `harness.claude_args`,
+        // never from an earlier start's record or a transcript; a resume
+        // with no flag, while the daemon still holds the session, keeps the
+        // options the daemon saved (`plain_resume` below), as in 0.9.1. This
+        // is also the only consent the worker acts on for the person (Claude
+        // Code's warning accepted, the refusal told as theirs). A turn that
+        // does not say (an older harness) asks nothing.
         let skipping = want.skip_permissions == Some(true) && !delegated;
         // What the turn wants of the flag, for what shows before the prompt.
         let expect = crate::cli::skip::Expect {
@@ -2202,9 +2204,10 @@ impl Worker {
                     turn.sign_in_label = Some(label.clone());
                 }
                 // A turn with no Chat setting of its own (typed in the
-                // terminal) asks nothing, as any turn that does not say: the
-                // flag comes from what is configured now, and nothing is
-                // taken for the person's consent.
+                // terminal) asks nothing, as any turn that does not say: a
+                // start with flags takes the bypass flag from what is
+                // configured now, a resume with no flag keeps the options the
+                // daemon saved, and nothing is taken for the person's consent.
                 let want = turn.want.clone().unwrap_or_default();
                 let entry = turn.entry.clone().filter(|_| s.unsent.is_some());
                 s.failure = None;
