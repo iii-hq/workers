@@ -651,6 +651,7 @@ mod tests {
         assert!(at("fork_holder()") < at("thread::Builder"));
 
         // The same steps in a child (no securebits: they need privilege).
+        let parent_status = std::fs::read_to_string("/proc/self/status");
         let mut p = tty_filter::policy();
         let prog = libc::sock_fprog {
             len: p.len() as u16,
@@ -695,21 +696,37 @@ mod tests {
         }
         assert!(holder > 0, "the child failed");
         let status = std::fs::read_to_string(format!("/proc/{holder}/status"));
+        let owner = std::fs::metadata(format!("/proc/{holder}/fd"))
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m));
         // SAFETY: the holder runs as our uid.
         unsafe { libc::kill(holder, libc::SIGKILL) };
-        let status = status.unwrap();
-        let field = |name: &str| {
+        let field = |status: &str, name: &str| {
             status
                 .lines()
                 .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
-                .unwrap_or_else(|| panic!("no {name}"))
-                .trim()
-                .to_string()
+                .map(|v| v.trim().to_string())
         };
+        let (status, ours) = (status.unwrap(), parent_status.unwrap());
+        let field = |name| field(&status, name).unwrap_or_else(|| panic!("no {name}"));
         assert_eq!(field("Seccomp"), "2");
         assert_eq!(field("NoNewPrivs"), "1");
         assert_eq!(field("CapEff"), "0000000000000000");
         assert_eq!(field("CapPrm"), "0000000000000000");
+        // One filter more than this process: the child's, not one of ours
+        // (`Seccomp_filters` is from Linux 5.9).
+        let ours = ours
+            .lines()
+            .find_map(|l| l.strip_prefix("Seccomp_filters:"))
+            .map(|v| v.trim().parse::<u32>().unwrap());
+        if let Some(ours) = ours {
+            assert_eq!(field("Seccomp_filters"), (ours + 1).to_string());
+        }
+        // Not dumpable: its /proc files are root's, out of our uid's reach
+        // (not /proc/<pid> itself, which shows the owner).
+        // SAFETY: no failure mode.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(owner.unwrap(), 0);
+        }
     }
 
     /// The jail maps one uid and one gid ("0 {uid} 1"); a file with any

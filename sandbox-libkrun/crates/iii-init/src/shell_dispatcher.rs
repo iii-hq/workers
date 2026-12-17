@@ -1591,6 +1591,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn open_pty_gives_the_masters_own_slave() {
         let (master, slave) = open_pty().unwrap();
+        for fd in [&master, &slave] {
+            // SAFETY: fcntl on an open fd.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_ne!(flags & libc::FD_CLOEXEC, 0, "not close-on-exec");
+        }
         let (mut master, mut slave) = (File::from(master), File::from(slave));
         slave.write_all(b"x\n").unwrap();
         let mut got = [0u8; 1];
