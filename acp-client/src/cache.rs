@@ -533,6 +533,9 @@ impl AgentCache {
                 ));
             }
         }
+        // An id names one option: the first of several with it wins.
+        let mut seen = std::collections::HashSet::new();
+        options.retain(|(_, o)| seen.insert(o.id.clone()));
         options.sort_by_key(|(not_mode, o)| (*not_mode, !o.permission));
         options.into_iter().map(|(_, o)| o).collect()
     }
@@ -1163,6 +1166,18 @@ mod tests {
     }
 
     #[test]
+    fn chat_options_keep_the_first_of_one_id() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+            {"id": "style", "name": "Again", "type": "boolean", "currentValue": true},
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].name, "Style");
+    }
+
+    #[test]
     fn codex_lists_two_permission_options() {
         let mut cache = AgentCache::new("fp");
         cache.absorb_session(&json!({"configOptions": [
@@ -1254,11 +1269,13 @@ mod tests {
         let mut cache = AgentCache::new("fp");
         cache.absorb_session(&json!({"configOptions": [
             select("model", "model", "a", two("a", "b")),
+            select("effort", "thought_level", "low", two("low", "high")),
             select("mode", "mode", "auto", two("default", "auto")),
             {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
         ]}));
         let new = json!({"configOptions": [
             select("model", "model", "b", two("a", "b")),
+            select("effort", "thought_level", "high", two("low", "high")),
             select("mode", "mode", "plan", three.clone()),
             {"id": "style", "name": "Style", "type": "select", "currentValue": "z", "options": two("z", "w")},
             {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
@@ -1270,7 +1287,7 @@ mod tests {
         let options = cache.chat_options();
         assert_eq!(
             options[0].kind,
-            Kind::Select(option_choices(&new["configOptions"][1]))
+            Kind::Select(option_choices(&new["configOptions"][2]))
         );
         let text = |v: &str| Some(OptionValue::Text(v.into()));
         // `auto` is still offered and stays; `x` is not, and `z` comes in.
@@ -1278,6 +1295,7 @@ mod tests {
         assert_eq!(options[1].current, text("z"));
         assert_eq!(options[2].current, Some(OptionValue::Bool(true)));
         assert_eq!(cache.model().and_then(|m| m.current), Some("b".into()));
+        assert_eq!(cache.effort().and_then(|e| e.current), Some("high".into()));
     }
 
     #[test]

@@ -298,7 +298,7 @@ async fn read(
                 if !matches!(message, Inbound::State { .. }) {
                     last = Instant::now();
                 }
-                handle(&manager, &conv.key, &mut live, message).await;
+                handle(&manager, &conv.key, &mut live, message, true).await;
                 working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
             }
@@ -329,8 +329,15 @@ async fn read(
 }
 
 /// One message from the agent while no turn reads it: the task's, and what
-/// a turn reads before its prompt goes out.
-pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, message: Inbound) {
+/// a turn reads before its prompt goes out. An option change goes to the
+/// chat's record only when it is `agents_own`, not the effect of a turn's sets.
+pub(crate) async fn handle(
+    manager: &Manager,
+    key: &str,
+    live: &mut Live,
+    message: Inbound,
+    agents_own: bool,
+) {
     let (session, update) = match message {
         Inbound::Request { id, method, params } => {
             return answer(manager, live, id, &method, &params).await;
@@ -363,9 +370,11 @@ pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, messag
             let before = live.values.chat_options();
             live.values.absorb_update(&update);
             let after = live.values.chat_options();
-            manager
-                .options_reported(&live.session_id, key, &before, &after)
-                .await;
+            if agents_own {
+                manager
+                    .options_reported(&live.session_id, key, &before, &after)
+                    .await;
+            }
             manager
                 .update_cache(key, live.sign_ins, |c| {
                     c.keeping_currents(|c| c.absorb_update(&update));

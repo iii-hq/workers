@@ -446,23 +446,58 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
 }
 
 #[tokio::test]
-async fn release_forgets_the_chats_options() {
+async fn release_empties_the_chats_options() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
     s.host
         .invoke("acp-fake::harness::options::set", set)
         .await
         .unwrap();
-    assert!(s.host.state_value(OPTIONS_SCOPE, "s1").is_some());
 
     assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
-    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1"), None);
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(
+        stored,
+        json!({"session_id": "s1", "agent": "fake", "rev": 2, "values": {}, "waiting": [], "picks": []})
+    );
     let get = json!({"session_id": "s1"});
     let view = s
         .host
         .invoke("acp-fake::harness::options::get", get)
         .await
         .unwrap();
-    assert_eq!((&view["chosen"], &view["rev"]), (&json!(false), &json!(0)));
+    assert_eq!(
+        (&view["chosen"], &view["asks"], &view["rev"]),
+        (&json!(false), &json!(false), &json!(2))
+    );
     assert_eq!(view["options"][0]["value"], "default");
+    let told = || {
+        let calls = s.host.calls().into_iter();
+        let told = calls.filter(|(id, _)| id == "acp-fake::harness::options::on-changed");
+        told.map(|(_, view)| view).collect::<Vec<Value>>()
+    };
+    eventually("on-changed told the release", || async {
+        told()
+            .iter()
+            .any(|v| v["rev"] == 2 && v["session_id"] == "s1")
+    })
+    .await;
+
+    // Back on the same agent, the chat starts from the settings.
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(logged(&s, "session/set_config_option").is_empty());
+
+    // An agent no longer configured is not told; a chat with none gets none.
+    let gone = json!({"session_id": "s2", "agent": "gone", "rev": 3, "values": {"mode": "plan"},
+        "waiting": [], "picks": ["mode"]});
+    s.host.set_state_value(OPTIONS_SCOPE, "s2", gone);
+    assert_eq!(release(&s, "s2").await, json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s2").unwrap();
+    assert_eq!((&stored["rev"], &stored["values"]), (&json!(4), &json!({})));
+    assert_eq!(release(&s, "s3").await, json!({"status": "released"}));
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s3"), None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let calls = s.host.calls();
+    assert!(!calls.iter().any(|(id, _)| id.starts_with("acp-gone::")));
 }

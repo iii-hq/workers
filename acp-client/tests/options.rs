@@ -112,7 +112,7 @@ async fn a_picked_mode_asks() {
     assert_eq!(
         stored,
         json!({"session_id": "s1", "agent": "fake", "rev": 1, "values": {"mode": "default"},
-            "waiting": ["mode"], "asks": true})
+            "waiting": ["mode"], "picks": ["mode"]})
     );
     assert_eq!(get(&s, "s1").await, view);
     eventually("on-changed was called", || async {
@@ -194,6 +194,8 @@ async fn reset_goes_back_to_the_settings() {
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
+    // The dropped value waits, so a message sent during a turn waits too.
+    assert_eq!(stored["waiting"], json!(["mode"]));
     eventually("on-changed told the reset", || async {
         on_changed(&s).iter().any(|c| c["rev"] == 2)
     })
@@ -239,21 +241,24 @@ async fn another_agents_record_is_not_shown() {
         SCOPE,
         "s1",
         json!({"session_id": "s1", "agent": "other", "rev": 4, "values": {"mode": "auto", "fast": true},
-            "waiting": [], "asks": true}),
+            "waiting": [], "picks": ["mode"]}),
     );
     let view = get(&s, "s1").await;
     assert_eq!(
-        (&view["chosen"], &view["asks"]),
-        (&json!(false), &json!(false))
+        (&view["chosen"], &view["asks"], &view["rev"]),
+        (&json!(false), &json!(false), &json!(4))
     );
     assert_eq!(value(&view, "mode"), json!("default"));
 
     let view = set(&s, "s1", "fast", json!(true)).await.unwrap();
-    assert_eq!(value(&view, "mode"), json!("default"));
+    assert_eq!(
+        (value(&view, "mode"), &view["rev"]),
+        (json!("default"), &json!(5))
+    );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(stored["agent"], "fake");
     assert_eq!(stored["values"], json!({"fast": true}));
-    assert_eq!(stored["asks"], false);
+    assert_eq!(stored["picks"], json!([]));
 }
 
 fn msg(text: &str) -> Value {
@@ -296,9 +301,10 @@ fn option_update(options: Value) -> Value {
     json!({"sessionUpdate": "config_option_update", "configOptions": options})
 }
 
-/// The record a worker that stopped left in state for `s1`.
-fn stored(values: Value, asks: bool) -> Value {
-    json!({"session_id": "s1", "agent": "fake", "rev": 1, "values": values, "waiting": [], "asks": asks})
+/// The record a worker that stopped left in state for `s1`, with the
+/// permission options a person picked.
+fn stored(values: Value, picks: Value) -> Value {
+    json!({"session_id": "s1", "agent": "fake", "rev": 1, "values": values, "waiting": [], "picks": picks})
 }
 
 fn sets_once_before_the_prompt(s: &Started, sent: Value) {
@@ -359,8 +365,8 @@ async fn the_agents_change_stays(s: &Started, method: &str) {
     }
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
-        (&record["values"], &record["asks"]),
-        (&json!({"mode": "default"}), &json!(true))
+        (&record["values"], &record["picks"]),
+        (&json!({"mode": "default"}), &json!(["mode"]))
     );
     eventually("on-changed told the agent's change", || async {
         on_changed(s).iter().any(|c| value(c, "mode") == "default")
@@ -562,10 +568,14 @@ async fn a_resumed_session_that_lists_nothing_still_gets_the_mode() {
     assert_eq!(logged(&s, "session/prompt").len(), 2);
 }
 
-/// `s` was booted with a mode of `default` and `auto` and no `fast`.
+/// `s` was booted with a mode of `default` and `auto`, and a switch `fast`
+/// or none: `"on"` is a value of neither.
 async fn a_lost_value_fails_or_is_skipped(s: &Started) {
-    s.host
-        .set_state_value(SCOPE, "s1", stored(json!({"mode": "plan"}), true));
+    s.host.set_state_value(
+        SCOPE,
+        "s1",
+        stored(json!({"mode": "plan"}), json!(["mode"])),
+    );
     let failed = run(s, "s1", "t1").await;
     assert_eq!(failed["status"], "failed");
     assert_eq!(
@@ -574,7 +584,7 @@ async fn a_lost_value_fails_or_is_skipped(s: &Started) {
     );
     assert!(logged(s, "session/prompt").is_empty());
 
-    let mut other = stored(json!({"fast": "on", "gone": true}), false);
+    let mut other = stored(json!({"fast": "on", "gone": true}), json!([]));
     other["session_id"] = json!("s2");
     s.host.set_state_value(SCOPE, "s2", other);
     assert_eq!(run(s, "s2", "t2").await["status"], "completed");
@@ -614,4 +624,171 @@ async fn one_chats_mode_is_not_anothers_default() {
     assert_eq!(value(&get(&s, "s1").await, "mode"), "plan");
     let view = s.host.invoke(GET, json!({})).await.unwrap();
     assert_eq!(value(&view, "mode"), "default");
+}
+
+#[tokio::test]
+async fn a_picked_permission_option_that_is_gone_fails_whatever_its_id() {
+    let s = boot(says_ok(), json!({}), fast_run()).await;
+    let picked = stored(json!({"approval": "ask"}), json!(["approval"]));
+    s.host.set_state_value(SCOPE, "s1", picked);
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["reason"],
+        "Fake has no approval \"ask\". Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn a_mode_nobody_picked_that_is_gone_gives_way_to_the_settings() {
+    // The agent's own change, then no longer offered: never a failure.
+    let lost = stored(json!({"mode": "plan"}), json!([]));
+    let s = boot(says_ok(), json!({"mode": "auto"}), fast_run()).await;
+    s.host.set_state_value(SCOPE, "s1", lost.clone());
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    let sent = json!({"sessionId": "fake-1", "configId": "mode", "value": "auto"});
+    assert_eq!(logged(&s, "session/set_config_option"), [sent]);
+
+    let s = boot(says_ok(), json!({}), fast_run()).await;
+    s.host.set_state_value(SCOPE, "s1", lost);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert!(logged(&s, "session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn what_the_agent_says_while_a_set_runs_is_not_the_chats_change() {
+    let two = ["default", "auto"];
+    // A model change puts the agent back in its first mode.
+    let reset = json!([
+        select("model", "fake-fast", &["fake-fast", "fake-smart"]),
+        select("mode", "default", &two),
+    ]);
+    let session = json!({"sessionId": "fake-1", "configOptions": modes("auto", &two)});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "before": {"session/set_config_option": [session_update(reset)]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.set_state_value(
+        SCOPE,
+        "s1",
+        stored(json!({"mode": "auto"}), json!(["mode"])),
+    );
+    s.turn("s1", "t1", json!({"model": "fake-fast"}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"mode": "auto"}), "{record}");
+    let sets = logged(&s, "session/set_config_option");
+    let mode = json!({"sessionId": "fake-1", "configId": "mode", "value": "auto"});
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    assert_eq!(sets[1], mode);
+}
+
+#[tokio::test]
+async fn what_the_agent_said_while_this_turn_opened_it_is_not_the_chats_change() {
+    let two = ["default", "auto"];
+    let session = json!({"sessionId": "fake-1", "configOptions": modes("default", &two)});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "before": {"session/new": [session_update(modes("auto", &two))]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.set_state_value(
+        SCOPE,
+        "s1",
+        stored(json!({"mode": "default"}), json!(["mode"])),
+    );
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"mode": "default"}), "{record}");
+    // Read before anything is set: the session is in `auto`, so `default` goes out.
+    let sent = json!({"sessionId": "fake-1", "configId": "mode", "value": "default"});
+    assert_eq!(logged(&s, "session/set_config_option"), [sent]);
+}
+
+#[tokio::test]
+async fn a_mode_the_agent_did_not_take_fails_the_turn() {
+    let two = ["default", "auto"];
+    let script = json!({
+        "answers": {"session/set_config_option": {"result": {"configOptions": modes("default", &two)}}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"auto\": it reports \"default\". Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!(["mode"]), "{record}");
+}
+
+#[tokio::test]
+async fn the_settings_mode_the_agent_reports_is_not_the_chats_change() {
+    let two = ["default", "auto"];
+    let list = |mode: &str, fast: bool| {
+        json!([
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("mode", mode, &two),
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": fast},
+        ])
+    };
+    // Each set is answered with the list as it was; the prompt reports the sets.
+    let script = json!({
+        "answers": {
+            "session/new": {"result": {"sessionId": "fake-1", "configOptions": list("default", false)}},
+            "session/set_config_option": {"result": {"configOptions": list("default", false)}},
+        },
+        "prompts": [{"updates": [option_update(list("auto", true)), msg("ok")]}],
+    });
+    let s = boot(script, json!({"mode": "auto"}), fast_run()).await;
+    s.host
+        .set_state_value(SCOPE, "s1", stored(json!({"fast": true}), json!([])));
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"fast": true}), "{record}");
+}
+
+#[tokio::test]
+async fn a_pick_no_longer_offered_no_longer_waits() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    let mut lost = stored(json!({"fast": "on"}), json!([]));
+    lost["waiting"] = json!(["fast"]);
+    s.host.set_state_value(SCOPE, "s1", lost);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!([]), "{record}");
+}
+
+#[tokio::test]
+async fn a_pick_while_the_turn_sets_options_still_waits() {
+    let gate = tempfile::tempdir().unwrap();
+    let gate = gate.path().join("go");
+    let script = json!({
+        "wait_for": {"session/set_config_option": gate},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the set went out", || async {
+        s.methods().iter().any(|m| m == "session/set_config_option")
+    })
+    .await;
+    set(&s, "s1", "mode", json!("default")).await.unwrap();
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(
+        (&record["values"], &record["waiting"]),
+        (&json!({"mode": "default"}), &json!(["mode"]))
+    );
 }

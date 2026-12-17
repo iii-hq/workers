@@ -907,6 +907,34 @@ async fn a_picked_mode_shows_the_card_with_auto_allow_on() {
 }
 
 #[tokio::test]
+async fn a_picked_collaboration_mode_shows_the_card_with_auto_allow_on() {
+    let select = |id: &str, values: [&str; 2]| {
+        let values: Vec<Value> = values
+            .iter()
+            .map(|v| json!({"value": v, "name": v}))
+            .collect();
+        json!({"id": id, "name": id, "category": id, "type": "select", "currentValue": "default", "options": values})
+    };
+    let options = json!([
+        select("mode", ["default", "auto"]),
+        select("collaboration_mode", ["default", "plan"])
+    ]);
+    let mut script = asks(allow_reject());
+    script["answers"] =
+        json!({"session/new": {"result": {"sessionId": "fake-1", "configOptions": options}}});
+    let on = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    let pick = json!({"session_id": "s1", "id": "collaboration_mode", "value": "plan"});
+    s.host.invoke(SET, pick).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
 async fn a_pick_during_a_turn_shows_the_next_request() {
     let on = json!({"auto_allow": true});
     let s = boot_with(asks_twice(500), json!({}), on, fast_run(), None).await;
@@ -934,7 +962,7 @@ async fn a_restarted_worker_still_asks() {
     ask_open_echo(&s.host);
     // What a worker that stopped left: in state only.
     let record = json!({"session_id": "s1", "agent": "fake", "rev": 3, "values": {"mode": "default"},
-        "waiting": [], "asks": true});
+        "waiting": [], "picks": ["mode"]});
     s.host
         .set_state_value(acp_client::options::SCOPE, "s1", record);
     s.turn("s1", "t1", json!({})).await.unwrap();

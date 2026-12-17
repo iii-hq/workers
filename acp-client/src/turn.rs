@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::between::{self, Between, Parked};
-use crate::cache::{AgentCache, OptionKind, PERMISSION_OPTIONS, ProbeStatus, SelectOption};
+use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
@@ -329,6 +329,7 @@ impl Turn {
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
         self.reuse(slot, &cwd).await;
+        let started = slot.is_none();
         let live = match slot {
             Some(kept) => {
                 self.sign_ins = kept.sign_ins;
@@ -339,7 +340,7 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
-        if let Err(failure) = self.apply(live).await {
+        if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
                 self.lose(live).await;
                 let live = slot.take().expect("the turn's process is up");
@@ -763,9 +764,10 @@ impl Turn {
     }
 
     /// Sets the model and effort the turn asks for, then the chat's
-    /// options, each where it differs from the session's.
-    async fn apply(&mut self, live: &mut Live) -> Result<(), Failure> {
-        self.read_queued(live).await;
+    /// options, each where it differs from the session's. What a process
+    /// this turn `started` said while it opened is not the agent's own change.
+    async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
+        self.read_queued(live, started).await;
         let wanted = [
             (OptionKind::Model, self.req.model.clone()),
             (OptionKind::Effort, self.req.thinking_level.clone()),
@@ -804,8 +806,9 @@ impl Turn {
 
     /// The chat's values, else the entry's `mode` for the mode, in the
     /// session's order. An option the session does not list is taken from
-    /// the agent's shared list; a permission one the agent no longer offers
-    /// fails the turn, any other is skipped.
+    /// the agent's shared list; a permission one a person picked that the
+    /// agent no longer offers, or does not take, fails the turn, any other
+    /// is skipped.
     async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         let record = self.manager.chat_record(&session_id, &key);
@@ -821,14 +824,20 @@ impl Turn {
             }
         }
         let name = self.entry.name.clone();
+        let label = |option: &AgentOption| match Some(&option.id) == mode.as_ref() {
+            true => "mode".to_string(),
+            false => option.name.clone(),
+        };
         for id in ids {
             let picked = record.values.get(&id).cloned();
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
-            let Some(value) = picked.clone().or(by_entry.flatten().map(OptionValue::Text)) else {
+            let by_entry = by_entry.flatten().map(OptionValue::Text);
+            let Some(mut value) = picked.clone().or(by_entry.clone()) else {
                 continue;
             };
+            let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
-            let again = if picked.is_some() {
+            let mut again = if picked.is_some() {
                 " Pick a mode in the composer."
             } else {
                 ""
@@ -844,7 +853,7 @@ impl Turn {
                             ..option
                         }
                     }
-                    None if record.asks && PERMISSION_OPTIONS.contains(&id.as_str()) => {
+                    None if person => {
                         let value = json!(value);
                         return Err(Failure::Other(format!(
                             "{name} has no {id} {value}.{again}"
@@ -853,14 +862,18 @@ impl Turn {
                     None => continue,
                 },
             };
+            // The agent's own value, gone since: only a pick may fail the turn.
+            if option.permission && picked.is_some() && !person && !option.offers(&value) {
+                match by_entry {
+                    Some(entry_mode) => (value, again) = (entry_mode, ""),
+                    None => continue,
+                }
+            }
             if !option.offers(&value) {
                 if !option.permission {
                     continue;
                 }
-                let label = match Some(&id) == mode.as_ref() {
-                    true => "mode",
-                    false => option.name.as_str(),
-                };
+                let label = label(&option);
                 let offers = option.offered().join(", ");
                 let value = json!(value);
                 return Err(Failure::Other(format!(
@@ -884,10 +897,23 @@ impl Turn {
                     live.values.set_option(&id, &value);
                 }
             }
-            self.manager
-                .option_taken(&session_id, &key, &id, &value)
-                .await;
         }
+        // An agent that lists nothing back (v1 `set_mode`) is taken at its word.
+        for option in live.values.chat_options() {
+            let wanted =
+                (record.values.get(&option.id)).filter(|_| record.picks.contains(&option.id));
+            if let (Some(wanted), Some(now)) = (wanted, &option.current)
+                && wanted != now
+            {
+                let (label, wanted, now) = (label(&option), json!(wanted), json!(now));
+                return Err(Failure::Other(format!(
+                    "{name} did not take the {label} {wanted}: it reports {now}. Pick a mode in the composer."
+                )));
+            }
+        }
+        self.manager
+            .options_applied(&session_id, &key, &record)
+            .await;
         Ok(())
     }
 
@@ -896,7 +922,7 @@ impl Turn {
     /// levels, so what comes next is checked against them.
     async fn set(&mut self, live: &mut Live, method: &str, params: Value) -> Result<bool, Failure> {
         let answer = self.call(&live.process, method, params).await?;
-        self.read_queued(live).await;
+        self.read_queued(live, true).await;
         if !live.values.absorb_config_answer(&answer) {
             return Ok(false);
         }
@@ -912,13 +938,14 @@ impl Turn {
 
     /// What the agent sent so far, read as between turns: it is older than
     /// what the turn sets next. Only what is queued now: a busy child must
-    /// not hold off the turn.
-    async fn read_queued(&self, live: &mut Live) {
+    /// not hold off the turn. An option change that is the effect of the
+    /// turn's `own` doing updates the session's list, never the chat's record.
+    async fn read_queued(&self, live: &mut Live, own: bool) {
         for _ in 0..live.inbound.len() {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
             };
-            between::handle(&self.manager, &self.entry.key, live, message).await;
+            between::handle(&self.manager, &self.entry.key, live, message, !own).await;
         }
     }
 
@@ -966,7 +993,7 @@ impl Turn {
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
         // comes after it is this turn's.
-        self.read_queued(live).await;
+        self.read_queued(live, false).await;
         live.between.close().await;
         self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
@@ -1160,6 +1187,11 @@ impl Turn {
                             Some("the agent has not taken the turn's own message in yet")
                         } else if failed.is_some() {
                             Some("the agent refused the turn's own message")
+                        } else if !(self.manager.chat_record(&self.req.session_id, &self.entry.key))
+                            .waiting
+                            .is_empty()
+                        {
+                            Some("an option picked in the chat waits for the next turn")
                         } else if self.cancelling {
                             Some("the turn is stopping")
                         } else if self.question.is_some() {

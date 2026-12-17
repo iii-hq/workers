@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
-use crate::host::{state_delete, state_get, state_set};
+use crate::host::{state_get, state_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
@@ -79,7 +79,8 @@ pub struct ChatRecord {
     pub values: BTreeMap<String, OptionValue>,
     /// Picks the agent's session has not taken yet.
     pub waiting: BTreeSet<String>,
-    pub asks: bool,
+    /// The permission options a person picked: the chat asks while there is one.
+    pub picks: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -150,8 +151,8 @@ fn view(
     json!({
         "rev": record.rev,
         "options": options,
-        "chosen": !record.values.is_empty() || record.asks,
-        "asks": record.asks,
+        "chosen": !record.values.is_empty() || !record.picks.is_empty(),
+        "asks": !record.picks.is_empty(),
         "auto_allow": auto_allow,
     })
 }
@@ -200,21 +201,23 @@ impl Manager {
             .write_options(key, &req.session_id, |record| {
                 record.values.insert(req.id.clone(), req.value.clone());
                 record.waiting.insert(req.id.clone());
-                record.asks |= option.permission;
+                if option.permission {
+                    record.picks.insert(req.id.clone());
+                }
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
     }
 
     /// Back to the settings' defaults: `auto_allow` decides again. The row
-    /// stays, so `rev` goes on.
+    /// stays, so `rev` goes on; a dropped value waits for the next turn as a pick does.
     pub async fn options_reset(&self, key: &str, req: OptionsReset) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let record = self
             .write_options(key, &req.session_id, |record| {
-                record.values.clear();
-                record.waiting.clear();
-                record.asks = false;
+                let dropped = std::mem::take(&mut record.values);
+                record.waiting.extend(dropped.into_keys());
+                record.picks.clear();
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
@@ -222,25 +225,21 @@ impl Manager {
 
     /// `auto_allow` is on and nobody picked a mode in this chat.
     pub(crate) fn allows_alone(&self, session_id: &str, key: &str) -> bool {
-        self.auto_allow() && !self.chat_record(session_id, key).asks
+        self.auto_allow() && self.chat_record(session_id, key).picks.is_empty()
     }
 
-    /// The agent's session took this value: a pick of it no longer waits.
-    pub(crate) async fn option_taken(
-        &self,
-        session_id: &str,
-        key: &str,
-        id: &str,
-        value: &OptionValue,
-    ) {
-        let taken = |r: &ChatRecord| r.waiting.contains(id) && r.values.get(id) == Some(value);
-        if !taken(&self.chat_record(session_id, key)) {
+    /// A turn applied `read`: a change it read no longer waits, unless
+    /// another came since.
+    pub(crate) async fn options_applied(&self, session_id: &str, key: &str, read: &ChatRecord) {
+        let taken = |values: &BTreeMap<String, OptionValue>, id: &String| {
+            read.waiting.contains(id) && values.get(id) == read.values.get(id)
+        };
+        let record = self.chat_record(session_id, key);
+        if !record.waiting.iter().any(|id| taken(&record.values, id)) {
             return;
         }
         let written = self.write_options(key, session_id, |record| {
-            if taken(record) {
-                record.waiting.remove(id);
-            }
+            record.waiting.retain(|id| !taken(&record.values, id));
         });
         if let Err(error) = written.await {
             tracing::warn!(%session_id, %error, "could not store that the agent took a pick");
@@ -273,9 +272,9 @@ impl Manager {
         let mode = cache.as_ref().and_then(AgentCache::mode_id);
         let set_by_worker = entry.mode.clone().map(OptionValue::Text);
         // A pick the session has not taken yet stays; the entry's own mode in
-        // a chat with no record was the worker's doing.
+        // a chat with no value for it was the worker's doing.
         let keeps = |record: &ChatRecord, id: &String, now: &OptionValue| {
-            let worker = record.values.is_empty()
+            let worker = !record.values.contains_key(id)
                 && Some(id) == mode.as_ref()
                 && Some(now) == set_by_worker.as_ref();
             record.values.get(id) != Some(now) && !record.waiting.contains(id) && !worker
@@ -309,21 +308,45 @@ impl Manager {
         self.load_held(session_id).await
     }
 
-    /// From memory; empty for a chat with none or with another agent's.
+    /// From memory; empty for a chat with none or with another agent's,
+    /// whose `rev` it keeps so a window never sees `rev` go back.
     pub(crate) fn chat_record(&self, session_id: &str, key: &str) -> ChatRecord {
         let chats = lock(&self.records.chats);
-        let record = chats.get(session_id).filter(|r| r.agent == key).cloned();
-        record.unwrap_or_else(|| ChatRecord {
-            session_id: session_id.to_string(),
-            agent: key.to_string(),
-            ..ChatRecord::default()
-        })
+        match chats.get(session_id) {
+            Some(record) if record.agent == key => record.clone(),
+            stored => ChatRecord {
+                session_id: session_id.to_string(),
+                agent: key.to_string(),
+                rev: stored.map_or(0, |r| r.rev),
+                ..ChatRecord::default()
+            },
+        }
     }
 
-    pub(crate) async fn forget_options(&self, session_id: &str) -> Result<(), String> {
-        let _write = self.records.writes.lock().await;
-        state_delete(self.host().as_ref(), SCOPE, session_id).await?;
-        lock(&self.records.chats).remove(session_id);
+    /// Empties the chat's record, if it has one, and tells the windows of
+    /// the agent it belongs to; `rev` goes on.
+    pub(crate) async fn release_options(&self, session_id: &str) -> Result<(), String> {
+        let record = {
+            let _write = self.records.writes.lock().await;
+            self.load_held(session_id).await?;
+            let stored = lock(&self.records.chats).get(session_id).cloned();
+            // A chat with none has the empty record `load_held` keeps, with no agent.
+            let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
+                return Ok(());
+            };
+            let record = ChatRecord {
+                session_id: session_id.to_string(),
+                agent: stored.agent,
+                rev: stored.rev + 1,
+                ..ChatRecord::default()
+            };
+            self.store_held(&record).await?;
+            record
+        };
+        // An agent no longer configured has no window to tell.
+        if let Ok((entry, cache)) = self.snapshot(&record.agent) {
+            self.changed(&entry, cache.as_ref(), &record);
+        }
         Ok(())
     }
 
@@ -365,12 +388,18 @@ impl Manager {
         // Grows across agents too, so a window never takes the new record for an old one.
         record.rev = stored.rev + 1;
         f(&mut record);
-        let value = serde_json::to_value(&record).map_err(|e| e.to_string())?;
-        state_set(self.host().as_ref(), SCOPE, session_id, value)
+        self.store_held(&record).await?;
+        Ok(record)
+    }
+
+    /// State first, then memory. The caller holds `records.writes`.
+    async fn store_held(&self, record: &ChatRecord) -> Result<(), String> {
+        let value = serde_json::to_value(record).map_err(|e| e.to_string())?;
+        state_set(self.host().as_ref(), SCOPE, &record.session_id, value)
             .await
             .map_err(|e| format!("Could not save the chat's options: {e}"))?;
-        lock(&self.records.chats).insert(session_id.to_string(), record.clone());
-        Ok(record)
+        lock(&self.records.chats).insert(record.session_id.clone(), record.clone());
+        Ok(())
     }
 
     /// The view of `record`, also told to `on-changed` for the windows that observe it.

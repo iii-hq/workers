@@ -63,8 +63,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   chat, in state scope `acp_client_options`. A turn sets the chat's values,
   else the entry's `mode`. A mode picked in a chat wins over `auto_allow`
   there: its permission requests show as cards, and between turns they are
-  answered `cancelled` with a notice line. See "Options in a chat" in the
-  README.
+  answered `cancelled` with a notice line. `harness::release` empties the
+  chat's options and tells the windows, and a message sent into a running
+  Codex turn after a change of them waits for the next turn. See "Options in
+  a chat" in the README.
 
 ### Removed
 
