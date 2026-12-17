@@ -830,6 +830,7 @@ pub struct LocalInput<'a> {
 pub fn startup_configuration_checks(
     workspace: &Path,
     manifest: &Manifest,
+    plan: Option<&Value>,
     from_files: &[(String, String, String)],
 ) -> Vec<Problem> {
     let mut values = worktree_env(workspace, manifest);
@@ -849,7 +850,19 @@ pub fn startup_configuration_checks(
         let Some((name, minimum)) = python_length_requirement(&source) else {
             continue;
         };
-        if !startup_bound(container, &name) {
+        let missing_file = plan
+            .and_then(|p| p["issues"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|i| {
+                i["code"] == "ENV_FILE_MISSING" && i["context"]["container"] == container_name
+            });
+        let mapping = ["environment", "env"]
+            .into_iter()
+            .filter_map(|key| container.get(key))
+            .find_map(|env| env.get(&name));
+        let bound = mapping.is_some() || startup_bound(container, &name, missing_file);
+        if !bound {
             let mut problem = here(
                 "STARTUP_VARIABLE_NOT_BOUND",
                 format!("{name} never reaches {container_name}"),
@@ -865,21 +878,36 @@ pub fn startup_configuration_checks(
             ));
             out.push(problem);
         }
-        if let Some((_, value)) = values.iter().rev().find(|(n, _)| n == &name)
+        // A literal, composed string or an env_file has its own effective value at runtime.
+        let source_name = match mapping {
+            None if !bound => &name,
+            Some(v) => {
+                let Some(key) = v
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("${"))
+                    .and_then(|s| s.strip_suffix('}'))
+                else {
+                    continue;
+                };
+                key
+            }
+            None => continue,
+        };
+        if let Some((_, value)) = values.iter().rev().find(|(n, _)| n == source_name)
             && value.chars().count() < minimum
         {
             let mut problem = here(
                 "LOCAL_VARIABLE_TOO_SHORT",
-                format!("{name} is too short here"),
+                format!("{source_name} is too short here"),
                 Some(format!(
                     "{container_name}'s Python entrypoint requires at least {minimum} characters; the local value has fewer. Its value was not kept or shown."
                 )),
                 Owner::Person,
                 None,
             );
-            problem.variable = Some(name.clone());
+            problem.variable = Some(source_name.to_owned());
             problem.fix = Some(format!(
-                "Replace {name} in your local env file with at least {minimum} characters, then run Check again. This says nothing about the write-only value in iii cloud. Never commit it or send it in chat."
+                "Replace {source_name} in your local env file with at least {minimum} characters, then run Check again. This says nothing about the write-only value in iii cloud. Never commit it or send it in chat."
             ));
             out.push(problem);
         }
@@ -888,24 +916,21 @@ pub fn startup_configuration_checks(
 }
 
 /// An env file is left to the real run: reading it here would create a second loader.
-fn startup_bound(container: &Value, name: &str) -> bool {
+fn startup_bound(container: &Value, name: &str, missing_file: bool) -> bool {
     for field in ["environment", "env"] {
-        if let Some(environment) = container.get(field) {
-            if environment.get(name).is_some() {
-                return true;
-            }
-            if environment.as_array().is_some_and(|items| {
+        if let Some(environment) = container.get(field)
+            && environment.as_array().is_some_and(|items| {
                 items.iter().any(|item| {
                     item.as_str()
                         .and_then(|item| item.split_once('='))
                         .is_some_and(|(key, _)| key == name)
                 })
-            }) {
-                return true;
-            }
+            })
+        {
+            return true;
         }
     }
-    container.get("env_file").is_some()
+    container.get("env_file").is_some() && !missing_file
 }
 
 fn python_entrypoint(
@@ -952,14 +977,13 @@ fn python_length_requirement(source: &str) -> Option<(String, usize)> {
         };
         let name = before
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|word| {
+            .rfind(|word| {
                 word.contains('_')
                     && word.starts_with(|c: char| c.is_ascii_uppercase())
                     && word
                         .chars()
                         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            })
-            .next_back();
+            });
         let minimum = after
             .trim_start()
             .chars()
@@ -1534,7 +1558,7 @@ mod tests {
         };
         let check = |environment: &str, values: &[(String, String, String)]| {
             std::fs::write(dir.join("worker-compose.yaml"), compose(environment)).unwrap();
-            startup_configuration_checks(dir, &Manifest::load(dir, None).unwrap(), values)
+            startup_configuration_checks(dir, &Manifest::load(dir, None).unwrap(), None, values)
         };
         let local = vec![(
             "SESSION_SECRET".into(),
@@ -1571,7 +1595,22 @@ mod tests {
             )
             .is_empty()
         );
-        assert!(check("    env_file: settings.env\n", &valid).is_empty());
+        assert!(
+            check(
+                "    environment:\n      SESSION_SECRET: ${OTHER_SECRET}\n",
+                &local
+            )
+            .is_empty()
+        );
+        assert!(check("    env_file: [settings.env]\n", &valid).is_empty());
+        let missing = serde_json::json!({"issues":[{"code":"ENV_FILE_MISSING","context":{"container":"api"}}]});
+        let findings = startup_configuration_checks(
+            dir,
+            &Manifest::load(dir, None).unwrap(),
+            Some(&missing),
+            &valid,
+        );
+        assert_eq!(findings[0].code, "STARTUP_VARIABLE_NOT_BOUND");
         std::fs::write(
             dir.join("worker/main.py"),
             source.replace("if len(secret) < 32:", "# no guard"),

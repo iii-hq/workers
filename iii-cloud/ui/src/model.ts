@@ -424,7 +424,20 @@ const PERSON_FIX: Record<string, string> = {
   ENV_FILE_SHADOWED: "The environment's variables replace the values in the .env file. Nothing to do.",
   PRE_RUN_REPLICATED: 'A pre-run step runs on every replica. Move it to the release step if it must run once.',
   CUSTOM_REGISTRY_PACKAGE: 'This package comes from a custom registry. Nothing to do.',
-  SQLITE_DEFAULT_REPLACED: 'iii cloud uses Postgres instead of the SQLite default. Nothing to do.',
+  SQLITE_DEFAULT_REPLACED:
+    'Postgres starts without your SQLite tables or data. Check that your app creates its tables before reading them.',
+  SQLITE_REPLACED:
+    'Your SQLite file stays local. Run your migrations against Postgres before the app reads its tables.',
+  STARTUP_CHECK_REQUIRED: 'Run Check on this commit to verify startup before deploying.',
+  DATABASE_SCHEMA_MISSING:
+    'Run the project migrations before workers start. Verify the database and schema they use, then run Check again.',
+  PYTHON_ENTRYPOINT_FAILED:
+    'Check the Python dependencies, working directory and start file. Run Check again on a clean copy.',
+  STARTUP_VARIABLE_INVALID:
+    'Review the variable requirements in the worker log. Update the value privately in Secrets & variables and check again.',
+  STARTUP_VARIABLE_NOT_BOUND: 'Map this name in the worker environment, then set its value in Secrets & variables.',
+  LOCAL_VARIABLE_TOO_SHORT:
+    'Update the local value in your ignored env file and run Check again. Keep the value out of chat and Git.',
   STORAGE_DEFAULT_REPLACED: 'iii cloud replaces the local storage default. Nothing to do.',
   QUEUE_SEMANTICS_CHANGED: 'Queues behave differently in iii cloud. Read the note above. Nothing to do.',
   DATABASE_NOT_MANAGED:

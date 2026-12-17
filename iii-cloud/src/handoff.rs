@@ -516,6 +516,12 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .iter()
             .filter_map(|l| l.strip_prefix("log: ").map(str::to_string))
             .collect();
+        if let Some(name) = crate::problems::invalid_variable(&d.cause, &logs) {
+            return Err(CloudError::invalid(format!(
+                "Check {name} in Secrets & variables for {}. The worker rejected its configured length. Never send the value in chat.",
+                sel.env.name
+            )));
+        }
         if let Some(name) = crate::problems::missing_variable(&d.cause, &logs, &names) {
             return Err(CloudError::invalid(format!(
                 "{name} is not set in {}. Only the person sets variables: the agent never sets or reads their values.",

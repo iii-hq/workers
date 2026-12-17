@@ -1,5 +1,5 @@
 //! The run here on a tiny app: one `path://` node worker on iii-sdk 0.27 and
-//! `package://http`. Ignored: it needs the private iii 0.27.0 (`III_ENGINE_BIN`),
+//! `package://http`. Ignored: it needs an installed iii engine (`III_ENGINE_BIN`),
 //! node and npm, and the network for `npm ci` and the http package.
 //!
 //!   III_ENGINE_BIN=~/tmp/iii-cloud-worker/bin/iii cargo test --locked -- --ignored run_here
@@ -54,10 +54,13 @@ fn containers() -> String {
 #[ignore = "needs III_ENGINE_BIN, node, npm and the network"]
 async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
     let iii_bin =
-        std::env::var("III_ENGINE_BIN").expect("III_ENGINE_BIN is the private iii 0.27.0");
+        std::env::var("III_ENGINE_BIN").expect("III_ENGINE_BIN is an installed iii engine");
     let before = listeners();
     let server = MockServer::start().await;
-    let h = connected(&server, "worker-compose.yaml").await;
+    let mut h = connected(&server, "worker-compose.yaml").await;
+    // A real engine download and worker startup need wall time, not the 10 ms test clock.
+    Arc::get_mut(&mut h.ctx).unwrap().tick = None;
+    let version = iii_cloud::check::local_iii_probe(&iii_bin).await.unwrap();
     *h.ctx.cfg.write().await = Arc::new(Config {
         cloud_url: server.uri(),
         iii_bin,
@@ -100,7 +103,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: Some("0.27.0".into()), accepts_cloud_block: true },
+            here: HerePart { problems: 0, iii_version: Some(version.clone()), accepts_cloud_block: true },
             problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
         }, true);
     });
@@ -134,7 +137,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
     assert_eq!((run.workers.ready, run.workers.total), (2, 2));
     assert!(run.routes.count >= 2 && run.routes.prefix.as_deref() == Some("/api"));
     assert_eq!(run.healthcheck.as_ref().unwrap().status, Some(200));
-    assert_eq!(run.engine, "0.27.0");
+    assert_eq!(run.engine, version);
     let everything = serde_json::to_string(&run).unwrap();
     assert!(
         !everything.contains(leaky),
@@ -348,4 +351,221 @@ async fn run_here_default_postgres_image_has_pgvector_and_the_clouds_roles() {
     .await;
     docker(&["rm", "-f", &name]);
     assert!(result.is_ok(), "{}", result.unwrap_err());
+}
+
+/// Real mixed-runtime startup on a clean database. Only the remote Git/Cloud boundaries
+/// are test fixtures. No deployment is created, even when the plan accepts the commit.
+#[tokio::test]
+#[ignore = "needs III_ENGINE_BIN, Docker, Python venv, Node, npm and network"]
+async fn first_deploy_checks_startup_before_publishing() {
+    use iii_cloud::{check::check, project::use_project};
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path, path_regex},
+    };
+    let server = MockServer::start().await;
+    let mut h = connected(&server, "worker-compose.yaml").await;
+    Arc::get_mut(&mut h.ctx).unwrap().tick = None;
+    let bin = std::env::var("III_ENGINE_BIN").unwrap();
+    let version = iii_cloud::check::local_iii_probe(&bin).await.unwrap();
+    let mut config = (*h.ctx.config().await).clone();
+    config.iii_bin = bin;
+    *h.ctx.cfg.write().await = Arc::new(config);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/support-matrix"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"engine": version})))
+        .mount(&server)
+        .await;
+    let repo = repo();
+    let original = repo.checkout.join("README.md");
+    std::fs::write(&original, "unfinished local notes").unwrap();
+    let p = use_project(
+        &h.ctx,
+        UseRequest {
+            path: repo.checkout.to_string_lossy().into(),
+            environment_id: Some(ENV.into()),
+            mode: WorkspaceMode::Worktree,
+            cloud_project_id: None,
+            from: None,
+            source: None,
+        },
+    )
+    .await
+    .unwrap();
+    let ws = std::path::PathBuf::from(p.workspace.unwrap().path);
+    assert_ne!(ws, repo.checkout);
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/first-deploy"),
+        &ws,
+    );
+    let file = ws.join("worker-compose.yaml");
+    let good = std::fs::read_to_string(&file).unwrap();
+    git(&ws, &["rm", "worker-compose.lock"]);
+    assert!(
+        Command::new("npm")
+            .args([
+                "install",
+                "--package-lock-only",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund"
+            ])
+            .current_dir(&ws)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let secret = "EXAMPLE_SESSION_SECRET";
+    for (i, case) in [
+        "wrong_dir",
+        "missing_binding",
+        "short_secret",
+        "no_schema",
+        "fixed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut manifest = good.clone();
+        if *case == "wrong_dir" {
+            manifest = manifest.replace("    working_dir: .\n", "");
+        }
+        if *case == "missing_binding" {
+            manifest = manifest.replace(
+                "    environment:\n      EXAMPLE_SESSION_SECRET: ${EXAMPLE_SESSION_SECRET}\n",
+                "    env_file: [.env]\n",
+            );
+        }
+        if !matches!(*case, "wrong_dir" | "fixed") {
+            manifest = manifest.replace(
+                "  release:\n    worker: api\n    command: node migrate.mjs\n",
+                "",
+            );
+        }
+        let n = if *case == "short_secret" { 31 } else { 32 };
+        let private = "x".repeat(n);
+        std::fs::write(ws.join(".env"), format!("{secret}={private}\n")).unwrap();
+        std::fs::write(&file, manifest).unwrap();
+        git(
+            &ws,
+            &[
+                "add",
+                "--",
+                "worker-compose.yaml",
+                ".gitignore",
+                "requirements.txt",
+                "package.json",
+                "package-lock.json",
+                "workers/ui/main.py",
+                "workers/api/index.mjs",
+                "workers/api/migrate.mjs",
+            ],
+        );
+        git(&ws, &["commit", "--allow-empty", "-m", case]);
+        let vars = if *case == "missing_binding" {
+            json!([])
+        } else {
+            json!([{"name":secret,"type":"secret","status":"set"}])
+        };
+        let mut issues = vec![json!({"code":"SQLITE_DEFAULT_REPLACED","severity":"warn"})];
+        if *case == "missing_binding" {
+            issues.push(json!({"code":"ENV_FILE_MISSING","severity":"warn","context":{"container":"ui","file":".env"}}));
+        }
+        Mock::given(method("GET"))
+            .and(path_regex("/plan$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "can_deploy":true,"fingerprint":format!("plan-{i}"),"plan":{
+                    "settings":{},"variables":vars,"resources":[],
+                    "issues":issues,"deploy_issues":[]}
+            })))
+            .with_priority(10 - i as u8)
+            .mount(&server)
+            .await;
+        let before = check(
+            &h.ctx,
+            CheckRequest {
+                push: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!before.deployable && !before.ready);
+        let c = check(
+            &h.ctx,
+            CheckRequest {
+                run: Some(true),
+                force: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let codes: Vec<_> = c.problems.iter().map(|p| p.code.as_str()).collect();
+        let run = c.run.as_ref().unwrap();
+        assert!(!serde_json::to_string(&c).unwrap().contains(&private));
+        if *case != "fixed" {
+            let refusal = iii_cloud::deploy::deploy(
+                &h.ctx,
+                DeployRequest {
+                    handoff_id: None,
+                    check_id: c.id.clone(),
+                    pr: None,
+                    deployment_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refusal.code, "NOT_READY");
+        }
+        let deployments = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path().contains("/deployments"))
+            .count();
+        assert_eq!(deployments, 0);
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            "unfinished local notes"
+        );
+        assert!(!repo.checkout.join("workers/ui/main.py").exists());
+        assert!(git(&ws, &["ls-files", ".env", ".venv"]).is_empty());
+        println!(
+            "PREFLIGHT {}",
+            json!({"case":case,"findings":codes,"commit":c.commit,"engine":run.engine,"ready":c.ready,"deployable":c.deployable,"pre_run_deployable":before.deployable,"deploy_refused":*case!="fixed","pre_run_findings":before.problems.iter().map(|p|&p.code).collect::<Vec<_>>(),"run":run.status,"stages":run.stages.iter().map(|s|(s.name,s.status)).collect::<Vec<_>>(),"workers":run.workers,"http":run.healthcheck,"deploy_requests":deployments,"checkout_preserved":true,"private_value_in_check":false})
+        );
+        if matches!(*case, "missing_binding" | "short_secret") {
+            assert!(
+                codes.contains(&"DATABASE_SCHEMA_MISSING"),
+                "the second failure must be visible alongside the secret failure {:?} {:?}",
+                run.error,
+                run.log_tail
+            );
+        }
+        let expected = match *case {
+            "wrong_dir" => "PYTHON_ENTRYPOINT_FAILED",
+            "missing_binding" => "STARTUP_VARIABLE_NOT_BOUND",
+            "short_secret" => "LOCAL_VARIABLE_TOO_SHORT",
+            "no_schema" => "DATABASE_SCHEMA_MISSING",
+            _ => {
+                assert!(
+                    c.ready && c.deployable,
+                    "{codes:?} {:?} {:?}",
+                    run.error,
+                    run.log_tail
+                );
+                assert_eq!(run.healthcheck.as_ref().unwrap().status, Some(200));
+                assert_eq!(run.workers.ready, 4);
+                continue;
+            }
+        };
+        assert!(
+            !c.ready && !c.deployable && codes.contains(&expected),
+            "{case} {codes:?} {:?} {:?}",
+            run.error,
+            run.log_tail
+        );
+    }
 }

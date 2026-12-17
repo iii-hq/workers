@@ -1484,6 +1484,47 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
+    if let Some(m) = &manifest {
+        here_problems.extend(crate::local::startup_configuration_checks(
+            &sel.workspace,
+            m,
+            plan_value.as_ref(),
+            &from_files,
+        ));
+        let postgres = problems.iter().any(|p| {
+            matches!(
+                p.code.as_str(),
+                "SQLITE_DEFAULT_REPLACED" | "SQLITE_REPLACED"
+            )
+        });
+        let python = m.containers().iter().any(|(_, c)| {
+            c.pointer("/scripts/run")
+                .and_then(Value::as_str)
+                .is_some_and(|cmd| {
+                    cmd.split_whitespace()
+                        .any(|word| word.trim_start_matches("./") == ".venv/bin/python")
+                })
+        });
+        if postgres || python {
+            let title = if postgres {
+                "Verify startup against a fresh Postgres database"
+            } else {
+                "Verify the Python environment and working directory"
+            };
+            let detail = if postgres {
+                "SQLite tables and rows are not copied. Run Check to verify that migrations and worker startup succeed on a fresh local Postgres."
+            } else {
+                "Run Check to install dependencies and start the worker from its configured directory. A virtual environment on your machine can hide an incorrect start command."
+            };
+            here_problems.push(crate::local::here(
+                "STARTUP_CHECK_REQUIRED",
+                title.into(),
+                Some(detail.into()),
+                Owner::Agent,
+                None,
+            ));
+        }
+    }
     // Why the local `iii` is missing, with the setting that fixes it.
     if let Err(why) = &iii_probe
         && let Some(p) = here_problems
@@ -2151,6 +2192,46 @@ pub fn update_check(ctx: &Ctx, id: &str, f: impl FnOnce(&mut Check)) -> Option<C
     let updated = ctx.store.update(|s| {
         let mut found = s.find_check(id).cloned()?;
         f(&mut found);
+        if let Some(run) = &found.run {
+            if run.status == RunStatus::Passed && run.commit == found.commit {
+                found
+                    .problems
+                    .retain(|p| p.code != "STARTUP_CHECK_REQUIRED");
+            } else if run.status == RunStatus::Failed
+                && run.error.as_ref().is_some_and(|e| {
+                    matches!(
+                        e.stage,
+                        StageName::Workers | StageName::Release | StageName::ComposeUp
+                    )
+                })
+            {
+                for line in &run.log_tail {
+                    if let Some((code, title, owner)) = crate::run::startup_failure(line)
+                        && !found.problems.iter().any(|p| {
+                            p.code == code
+                                || (code == "STARTUP_VARIABLE_INVALID"
+                                    && p.code == "LOCAL_VARIABLE_TOO_SHORT")
+                        })
+                    {
+                        found
+                            .problems
+                            .retain(|p| p.code != "STARTUP_CHECK_REQUIRED");
+                        found.problems.push(crate::local::here(
+                            code,
+                            title.into(),
+                            None,
+                            owner,
+                            None,
+                        ));
+                    }
+                }
+            }
+            found.here.problems = found
+                .problems
+                .iter()
+                .filter(|p| p.source == Source::CheckHere && p.severity == Severity::Block)
+                .count() as u32;
+        }
         // The page must not guess whose a failed run is: the worker says (and whether it is held
         // back because the person has something open first).
         let persons_open = crate::handoff::person_blocks(&found);

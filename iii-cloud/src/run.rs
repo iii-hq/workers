@@ -778,6 +778,40 @@ pub async fn start_with(
     Ok(run)
 }
 
+/// Keep the original cause even if retries and shutdown messages fill the container log.
+pub(crate) fn startup_failure(line: &str) -> Option<(&'static str, &'static str, Owner)> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("42p01")
+        || (lower.contains("relation ")
+            && lower.contains("does not exist")
+            && !lower.contains("skipping"))
+    {
+        Some((
+            "DATABASE_SCHEMA_MISSING",
+            "A worker tried to use a missing Postgres table",
+            Owner::Agent,
+        ))
+    } else if lower.contains(".venv/bin/python")
+        && (lower.contains("not found")
+            || lower.contains("no such file or directory")
+            || lower.contains("can't open file"))
+    {
+        Some((
+            "PYTHON_ENTRYPOINT_FAILED",
+            "Python could not find its environment or start file",
+            Owner::Agent,
+        ))
+    } else if crate::problems::invalid_variable(line, &[]).is_some() {
+        Some((
+            "STARTUP_VARIABLE_INVALID",
+            "A worker rejected an environment variable at startup",
+            Owner::Person,
+        ))
+    } else {
+        None
+    }
+}
+
 /// The first line of a process's output that reads as an error (at most 300 characters).
 fn first_error_line(text: &str) -> Option<String> {
     text.lines().map(str::trim).find_map(|l| {
@@ -1552,7 +1586,7 @@ impl Exec {
             });
         }
         let mut shown = vec![];
-        let mut done: Vec<PathBuf> = vec![];
+        let mut done = std::collections::HashSet::new();
         for (name, runtime, dir) in manifest_dir_workers {
             // Where the cloud installs: the worker's folder when it has a lock of its own, else the root
             // (`crates/build/src/lib.rs`, `lockfile`).
@@ -1567,10 +1601,12 @@ impl Exec {
                         ),
                     )
                 })?;
-            if done.contains(&at) {
+            if !done.insert(at.join(lock.file())) {
                 continue;
             }
-            done.push(at.clone());
+            if !self.installed.contains(&at) {
+                self.installed.push(at.clone());
+            }
             let (cmd, extra) = install_command(lock);
             let bin = cmd.split_whitespace().next().unwrap_or("sh");
             if !on_path(bin) {
@@ -1597,7 +1633,6 @@ impl Exec {
             }
             shown.push(format!("{cmd}{place}"));
         }
-        self.installed = done;
         passed(shown.join("; "))
     }
 
@@ -2140,8 +2175,12 @@ impl Exec {
             .filter(|l| !l.starts_with('#'))
             .map(|l| l.split_once('\t').map_or(l, |(_, rest)| rest))
             .collect();
-        lines[lines.len().saturating_sub(CONTAINER_TAIL)..]
+        let (earlier, tail) = lines.split_at(lines.len().saturating_sub(CONTAINER_TAIL));
+        earlier
             .iter()
+            .find(|line| startup_failure(line).is_some())
+            .into_iter()
+            .chain(tail)
             .map(|l| l.to_string())
             .collect()
     }
