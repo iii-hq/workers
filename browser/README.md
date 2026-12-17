@@ -511,8 +511,15 @@ does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
 The read follows redirects, and the last answer applies to the origin the crawl
 asked: 4xx imposes no rules, while 5xx, a failed DNS lookup or no answer skips
 the whole origin, with a `warnings` entry. A URL whose path and query pass
-8 KiB is skipped when its origin has a `Disallow` rule. Only the URL the crawl
-queued is checked: a page that redirects to a disallowed URL is still fetched.
+8 KiB is skipped when its origin has a `Disallow` rule. A redirect target is
+checked before it is requested. A disallowed target is listed in
+`robots_skipped`, and the page that redirected gives no item and uses no
+`max_pages` slot. A target on an origin not read yet waits until that origin's
+`robots.txt` is read, then the page is fetched again from the start. That read
+counts toward the 50 origins, so a start URL that redirects to another origin
+(`example.com` to `www.example.com`) uses two. With the `dynamic` and
+`stealthy` fetchers, every navigation of the page itself is checked,
+JavaScript and meta refresh included. Iframes and other resources are not.
 `Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
 per round, with a `warnings` entry. `ignore_robots: true` turns this off.
 Items carry `metadata` and `links`

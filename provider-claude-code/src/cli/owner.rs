@@ -41,6 +41,11 @@ const COPY_LISTED_MS: u64 = if cfg!(test) { 2_000 } else { 15_000 };
 /// How long Claude Code may take to draw the session or a dialog again.
 pub(crate) const DRAW_MS: u64 = if cfg!(test) { 1_500 } else { 3_000 };
 
+/// How long a turn held by the account question, whose session could not
+/// be stopped, asks its daemon whether the session ended: the liveness
+/// pass waits on it.
+const ENDED_CHECK_MS: u64 = if cfg!(test) { 3_000 } else { 5_000 };
+
 pub(crate) const DOWN: &[u8] = b"\x1b[B";
 pub(crate) const UP: &[u8] = b"\x1b[A";
 
@@ -49,23 +54,45 @@ impl Worker {
     /// runs in the folder of the conversation's account: copies the
     /// conversation to that account, continues, and follows the copy.
     /// `Ok(true)` once it answered; `Ok(false)` when no question shows, or
-    /// it is not this folder's to answer.
+    /// it is not this folder's to answer. `turn`: the turn it is answered
+    /// for, if it is about one ([`Self::question_is_ours`]).
     pub async fn settle_account_question(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
+        turn: Option<&str>,
     ) -> Result<bool, String> {
         let Some(question) = pane::account_question(&pane.screen()) else {
             return Ok(false);
         };
-        if !self.question_is_ours(id, &pane.id).await? {
+        if !self.question_is_ours(id, &pane.id, turn).await? {
             return Ok(false);
         }
-        let old = self.with(id, |s| s.claude_session_id.clone()).flatten();
+        // The turn checked again after the lookup, and the copy claimed for
+        // it, in one state update: one replaced or stopped meanwhile leaves
+        // the dialog and the copy's state as they are. From the Continue on,
+        // the copy runs under an id not known yet.
+        let claimed = self
+            .with(id, |s| {
+                if turn.is_some_and(|t| {
+                    s.turn
+                        .as_ref()
+                        .is_none_or(|current| current.id != t || current.stopping)
+                }) {
+                    return None;
+                }
+                s.copy_pending = true;
+                Some(s.claude_session_id.clone())
+            })
+            .flatten();
+        let Some(old) = claimed else {
+            return Err(format!(
+                "the turn {} no longer runs",
+                turn.unwrap_or_default()
+            ));
+        };
         let account = question.account().map(str::to_string);
         tracing::info!(session = %id, account = ?account, "Claude Code asks whether to copy the conversation to the folder's account; copying it");
-        // From the Continue on, the copy runs under an id not known yet.
-        self.with(id, |s| s.copy_pending = true);
         if let Err(error) = answer(pane).await {
             self.with(id, |s| s.copy_pending = false);
             return Err(error);
@@ -93,9 +120,31 @@ impl Worker {
 
     /// Whether the question in the background session `bg` is the worker's
     /// to answer: the conversation still runs there, in the folder of its
-    /// account.
-    async fn question_is_ours(self: &Arc<Self>, id: &str, bg: &str) -> Result<bool, String> {
-        let wanted = self.account_folder(id).await?;
+    /// account. `turn`: the turn it is about (else the one running now); one
+    /// that no longer runs is no one's to check (an error, and nothing is
+    /// recorded).
+    async fn question_is_ours(
+        self: &Arc<Self>,
+        id: &str,
+        bg: &str,
+        turn: Option<&str>,
+    ) -> Result<bool, String> {
+        if let Some(turn) = turn.filter(|t| !self.turn_is(id, t)) {
+            return Err(format!("the turn {turn} no longer runs"));
+        }
+        // An account with no folder fails the turn that asked, if it still
+        // runs (recorded on that turn only).
+        let asking = turn
+            .map(str::to_string)
+            .or_else(|| self.with(id, |s| s.turn_id()).flatten());
+        let wanted = match self.account_folder(id).await {
+            Ok(wanted) => wanted,
+            Err(failure) => {
+                let message = failure.reason();
+                self.keep_failure(id, asking.as_deref(), failure);
+                return Err(message);
+            }
+        };
         let Some((folder, bg_id)) = self.with(id, |s| (s.config_dir.clone(), s.bg.clone())) else {
             return Err("conversation gone".into());
         };
@@ -154,11 +203,12 @@ impl Worker {
     pub async fn settle_account_question_now(
         self: &Arc<Self>,
         id: &str,
+        turn: Option<&str>,
     ) -> Option<Result<bool, String>> {
         let launching = self.with(id, |s| s.launching.clone())?;
         let _launching = launching.try_lock().ok()?;
         let pane = self.pane(id)?;
-        let settled = self.settle_account_question(id, &pane).await;
+        let settled = self.settle_account_question(id, &pane, turn).await;
         if let Err(reason) = &settled {
             tracing::warn!(session = %id, %reason, "answering Claude Code's account question failed");
         }
@@ -169,7 +219,10 @@ impl Worker {
     /// the answer failed.
     pub async fn answer_or_fail(self: &Arc<Self>, id: &str, turn_id: &str) {
         let bg = self.pane(id).map(|p| p.id.clone());
-        if let (Some(Err(reason)), Some(bg)) = (self.settle_account_question_now(id).await, bg) {
+        if let (Some(Err(reason)), Some(bg)) = (
+            self.settle_account_question_now(id, Some(turn_id)).await,
+            bg,
+        ) {
             self.fail_on_account_question(id, turn_id, &bg, Some(&reason))
                 .await;
         }
@@ -185,6 +238,11 @@ impl Worker {
             let Some(pane) = self.pane(id) else {
                 return;
             };
+            // Replaced (or ended) meanwhile: the question is the next
+            // turn's to settle, not this one's.
+            if !self.turn_is(id, turn_id) {
+                return;
+            }
             if pane::account_question(&pane.screen()).is_some() {
                 self.answer_or_fail(id, turn_id).await;
                 return;
@@ -204,22 +262,41 @@ impl Worker {
         bg: &str,
         reason: Option<&str>,
     ) {
+        // Only for the turn that asked, still running: a replaced one's
+        // session is the next turn's now, never stopped for it.
+        if !self.turn_is(id, turn_id) {
+            tracing::info!(session = %id, turn = %turn_id, "the turn the account question held no longer runs: nothing is stopped for it");
+            return;
+        }
         let config = self.claude_config(id);
         self.set_pane(id, None);
-        let stopped = match bg::stop(&config, bg).await {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed");
-                false
-            }
+        // Never into the session: no command, no folder to sign in from.
+        let then = match bg::stop(&config, bg).await {
+            Ok(()) => "Claude Code stopped without running the message; send it again.",
+            // The stop failed (or timed out): what its daemon lists now,
+            // asked within a short while (the liveness pass waits on it).
+            Err(error) => match crate::cli::folder::listed_within(
+                &config,
+                bg,
+                Duration::from_millis(ENDED_CHECK_MS),
+            )
+            .await
+            {
+                Some(false) => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, but it ended");
+                    "Claude Code's session ended without running the message; send it again."
+                }
+                Some(true) => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, and it still runs");
+                    "Claude Code still waits on that question and could not be stopped: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
+                }
+                None => {
+                    tracing::warn!(%error, session = %id, %bg, "stopping a session held by the account question failed, and its daemon did not say in time whether it ended");
+                    "Claude Code could not be stopped, and the worker could not confirm that its session ended: retry this conversation (Claude Code accounts in the iii app or the ADE show the account's state)."
+                }
+            },
         };
         let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-        let then = if stopped {
-            "Claude Code stopped without running the message; send it again.".to_string()
-        } else {
-            let attach = crate::cli::folder::attach_command(config.config_dir_env.as_deref(), bg);
-            format!("Answer it in its terminal ({attach}).")
-        };
         self.end_turn_of(
             id,
             Some(turn_id),
@@ -246,7 +323,7 @@ impl Worker {
         let Ok(guard) = launching.try_lock() else {
             return;
         };
-        match self.question_is_ours(id, &pane.id).await {
+        match self.question_is_ours(id, &pane.id, Some(turn_id)).await {
             Ok(true) => {
                 drop(guard);
                 let me = self.clone();
@@ -266,6 +343,51 @@ impl Worker {
                 self.fail_on_account_question(id, turn_id, &pane.id, Some(&reason))
                     .await
             }
+        }
+    }
+
+    /// Whether the background session `bg` of the conversation shows, now,
+    /// Claude Code quiet enough to restart on its sign-in, whatever its
+    /// daemon lists it as ([`pane::quiet_for_restart`]: at its prompt with
+    /// no choice of the person's, or waiting only on its sign-in). None
+    /// when it cannot say: nothing drawn within `within` (a client
+    /// attached anew draws a moment later), or no client attaches. Attaches
+    /// to look.
+    pub async fn quiet_for_restart(
+        self: &Arc<Self>,
+        id: &str,
+        bg: &str,
+        within: Duration,
+    ) -> Option<bool> {
+        let pane = match self.attach(id, bg).await {
+            Ok(pane) => pane,
+            Err(error) => {
+                tracing::debug!(session = %id, %bg, %error, "no client attaches to read the terminal");
+                return None;
+            }
+        };
+        let until = std::time::Instant::now() + within;
+        loop {
+            if let Some(quiet) = pane::quiet_for_restart(&pane.screen()) {
+                return Some(quiet);
+            }
+            if std::time::Instant::now() >= until || !pane.alive() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether the background session `bg` of the conversation shows, now,
+    /// Claude Code waiting only on its sign-in ([`pane::sign_in_wait`]):
+    /// its login choice, the account question, or its prompt under its
+    /// sign-in error; never a permission prompt or another choice of the
+    /// person's. A terminal that shows nothing yet (a client attached anew)
+    /// is not. Attaches to look.
+    pub async fn waits_on_sign_in(self: &Arc<Self>, id: &str, bg: &str) -> bool {
+        match self.attach(id, bg).await {
+            Ok(pane) => pane::sign_in_wait(&pane.screen()),
+            Err(_) => false,
         }
     }
 
@@ -437,6 +559,11 @@ pub(crate) mod tests {
     /// prompt; `agents` lists the session under `u1` until the copy ran,
     /// then under `u2`.
     fn fake_worker(root: &Path) -> Arc<Worker> {
+        fake_worker_with(root, &account_question_script(root))
+    }
+
+    /// The `claude` of [`fake_worker`].
+    fn account_question_script(root: &Path) -> String {
         let copied = root.join("copied");
         let script = format!(
             r#"#!/bin/bash
@@ -492,12 +619,22 @@ esac
             copied = copied.display(),
             root = root.display(),
         );
-        fake_worker_with(root, &script)
+        script
     }
 
     /// A worker whose `claude` is `script`, following conversation `c1`
     /// (background session `ab12cd34`, Claude session `u1`).
     pub(crate) fn fake_worker_with(root: &Path, script: &str) -> Arc<Worker> {
+        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
+        fake_worker_on(root, script, engine)
+    }
+
+    /// [`fake_worker_with`], its tmux answered by `engine`.
+    fn fake_worker_on(
+        root: &Path,
+        script: &str,
+        engine: crate::accounts::testing::FakeEngine,
+    ) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let bin = root.join("claude");
         std::fs::write(&bin, script).unwrap();
@@ -515,7 +652,6 @@ esac
             others_content: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
-        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
         let w = Worker::with_accounts(
             iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
             config,
@@ -550,7 +686,7 @@ esac
         let w = fake_worker(root);
         assert!(w.held_by_account_question("c1", "ab12cd34").await);
         let pane = w.pane("c1").expect("attached");
-        assert!(w.settle_account_question("c1", &pane).await.unwrap());
+        assert!(w.settle_account_question("c1", &pane, None).await.unwrap());
         // Copy to …, then Continue: never Exit Claude Code, never Go Back.
         assert!(root.join("copied").exists(), "{:?}", calls(root));
         assert!(!calls(root).iter().any(|c| c.starts_with("chose")));
@@ -713,6 +849,81 @@ esac
         w.stop();
     }
 
+    // Prevents: a turn the account question held, whose session could not
+    // be stopped, sending the person into Claude Code's terminal ("claude
+    // attach", its folder's CLAUDE_CONFIG_DIR): it says to retry, and where
+    // the account's state shows.
+    #[tokio::test]
+    async fn an_account_question_that_cannot_be_stopped_sends_no_one_into_a_session() {
+        let listed =
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#;
+        // The fixture is the daemon's JSON as it prints it: a row, not an
+        // error.
+        assert!(serde_json::from_str::<serde_json::Value>(listed).is_ok());
+        let listed = format!("echo '{listed}'");
+        for (stop, agents, says) in [
+            (
+                "exit 0",
+                listed.as_str(),
+                "Claude Code stopped without running the message; send it again.",
+            ),
+            // The stop failed, but the session is gone.
+            (
+                "exit 1",
+                "echo '[]'",
+                "Claude Code's session ended without running the message; send it again.",
+            ),
+            // The stop failed, and the daemon lists it running.
+            (
+                "exit 1",
+                listed.as_str(),
+                "Claude Code still waits on that question and could not be stopped: retry this conversation",
+            ),
+            // The stop failed, and the daemon does not answer: not a
+            // listing's 20 seconds, ten times over.
+            (
+                "exit 1",
+                "exec sleep 30",
+                "Claude Code could not be stopped, and the worker could not confirm that its session ended: retry this conversation",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = fake_worker_with(
+                root,
+                &format!("#!/bin/sh\ncase \"$1\" in agents) {agents} ;; stop) {stop} ;; esac\n"),
+            );
+            w.with("c1", |s| {
+                s.config_dir = Some(root.join("accounts/work"));
+                s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms() - 10_000));
+            });
+            let started = std::time::Instant::now();
+            w.fail_on_account_question("c1", "t1", "ab12cd34", None)
+                .await;
+            assert!(
+                started.elapsed() < Duration::from_millis(ENDED_CHECK_MS + 10_000),
+                "{:?}",
+                started.elapsed()
+            );
+            let reason = crate::cli::worker::tests_support::calls(&w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::turn::report")
+                .map(|(_, p)| p["reason"].as_str().unwrap_or_default().to_string())
+                .unwrap();
+            assert!(reason.contains(says), "{reason}");
+            for never in ["/login", "claude attach", "CLAUDE_CONFIG_DIR"] {
+                assert!(!reason.contains(never), "{reason}");
+            }
+            if says.contains("could not be stopped") {
+                assert!(
+                    reason.contains("Claude Code accounts in the iii app or the ADE"),
+                    "{reason}"
+                );
+            }
+            w.stop();
+        }
+    }
+
     // Prevents: a turn left running for good on a question the worker does
     // not answer (a folder the conversation left).
     #[tokio::test]
@@ -815,7 +1026,7 @@ esac
         w.with("c1", |s| s.config_dir = Some(root.join("accounts/work")));
         assert!(w.held_by_account_question("c1", "ab12cd34").await);
         let pane = w.pane("c1").expect("attached");
-        assert!(!w.settle_account_question("c1", &pane).await.unwrap());
+        assert!(!w.settle_account_question("c1", &pane, None).await.unwrap());
         assert!(!root.join("copied").exists());
         assert!(pane::account_question(&pane.screen()).is_some());
         assert_eq!(
@@ -825,6 +1036,58 @@ esac
             Some("u1")
         );
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+        w.stop();
+    }
+
+    // Prevents: a turn the Chat stopped while its account's folder was
+    // asked still claiming the copy, and typing its keys into Claude Code's
+    // account question (PR #2313 review).
+    #[tokio::test]
+    async fn a_turn_stopped_while_its_account_folder_is_asked_copies_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let work = root.join("accounts/work");
+        type During = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+        let during: Arc<During> = Arc::default();
+        let (hook, dir) = (during.clone(), work.clone());
+        let engine = crate::accounts::testing::FakeEngine::new(move |function_id, _| {
+            assert_eq!(function_id, crate::accounts::ACCOUNTS_LIST_FN);
+            if let Some(hook) = hook.lock().unwrap().take() {
+                hook();
+            }
+            Ok(serde_json::json!({ "global": "personal", "accounts": [
+                { "id": "work", "name": "Work", "dir": dir, "signed_in": true },
+            ] }))
+        });
+        let w = fake_worker_on(root, &account_question_script(root), engine);
+        // Its turn runs on the account `work`, in that account's folder.
+        w.with("c1", |s| {
+            s.account = Some(crate::cli::accounts::SessAccount {
+                id: "work".into(),
+                source: "session".into(),
+            });
+            s.config_dir = Some(work.clone());
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t1",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        assert!(w.held_by_account_question("c1", "ab12cd34").await);
+        let pane = w.pane("c1").expect("attached");
+        // The Chat stops it while tmux says where the account runs.
+        let weak = Arc::downgrade(&w);
+        *during.lock().unwrap() = Some(Box::new(move || {
+            if let Some(w) = weak.upgrade() {
+                w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
+            }
+        }));
+        let settled = w.settle_account_question("c1", &pane, Some("t1")).await;
+        assert!(settled.is_err(), "{settled:?}");
+        // The question as it was: no key typed, no copy claimed.
+        assert!(!root.join("copied").exists(), "{:?}", calls(root));
+        assert!(!calls(root).iter().any(|c| c.starts_with("chose")));
+        assert!(pane::account_question(&pane.screen()).is_some());
+        assert_eq!(w.with("c1", |s| s.copy_pending), Some(false));
         w.stop();
     }
 }

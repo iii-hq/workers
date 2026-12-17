@@ -24,6 +24,7 @@ pub mod sessions;
 pub mod sign_in;
 pub mod subagents;
 pub mod task;
+pub mod terminal;
 pub mod transcript;
 pub mod turn;
 pub mod ui;

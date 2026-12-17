@@ -76,7 +76,7 @@ use llm_router::types::events::UsageWindow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountError, AccountHome, AccountSource, SIGN_IN_PLACE, same_folder};
+use crate::accounts::{AccountError, AccountSource, SIGN_IN_PLACE, same_folder};
 use crate::cli::proxy::{Headers, Signer, Signing};
 use crate::cli::worker::Worker;
 
@@ -147,6 +147,12 @@ pub enum Failure {
     },
     /// Claude Code wrote an API error in its transcript.
     Api { message: String },
+    /// The worker's own words for a turn that failed on Claude Code's
+    /// sign-in and did not run again (a restart that held, an account with
+    /// no sign-in): final, never read again for Claude Code's sign-in
+    /// errors (an account's label may quote their words). Otherwise as
+    /// [`Failure::Api`].
+    Written { message: String },
 }
 
 impl Failure {
@@ -154,7 +160,13 @@ impl Failure {
     /// limit or an account the proxy saw beats the error text Claude Code
     /// wrote about it.
     pub fn yields_to(&self, later: &Failure) -> bool {
-        matches!(self, Failure::Api { .. }) || !matches!(later, Failure::Api { .. })
+        self.is_words() || !later.is_words()
+    }
+
+    /// Words (Claude Code's, or the worker's), not a limit or an account
+    /// the proxy saw.
+    fn is_words(&self) -> bool {
+        matches!(self, Failure::Api { .. } | Failure::Written { .. })
     }
 
     pub fn code(&self) -> &'static str {
@@ -162,7 +174,7 @@ impl Failure {
             Failure::Limit { .. } => USAGE_LIMIT_CODE,
             Failure::Account { unknown: true, .. } => UNKNOWN_ACCOUNT_CODE,
             Failure::Account { .. } => ACCOUNT_UNAVAILABLE_CODE,
-            Failure::Api { .. } => API_ERROR_CODE,
+            Failure::Api { .. } | Failure::Written { .. } => API_ERROR_CODE,
         }
     }
 
@@ -176,7 +188,7 @@ impl Failure {
                 None => "The Claude Code account reached its usage limit.".to_string(),
             },
             Failure::Account { message, .. } => message.clone(),
-            Failure::Api { message } => message.clone(),
+            Failure::Api { message } | Failure::Written { message } => message.clone(),
         }
     }
 
@@ -184,7 +196,7 @@ impl Failure {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Failure::Api { .. } | Failure::Account { unknown: false, .. }
+            Failure::Api { .. } | Failure::Written { .. } | Failure::Account { unknown: false, .. }
         )
     }
 
@@ -248,7 +260,9 @@ impl Failure {
         }
         match self {
             Failure::Account { .. } => data["phase"] = json!("pre_turn"),
-            Failure::Api { message } => data["detail"] = json!(message),
+            Failure::Api { message } | Failure::Written { message } => {
+                data["detail"] = json!(message)
+            }
             Failure::Limit { .. } => {}
         }
         json!({ "custom_type": "error", "data": data })
@@ -386,18 +400,36 @@ pub const SIGN_IN_LINE_LEFT_OUT: &str = "(A Claude Code sign-in message is left 
 /// ([`is_claude_codes_sign_in_line`]) replaced by [`SIGN_IN_LINE_LEFT_OUT`],
 /// every other line as it was.
 pub fn without_sign_in_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    sign_in_lines_as(text, SIGN_IN_LINE_LEFT_OUT)
+}
+
+/// `text` with each line that is Claude Code's own sign-in error
+/// ([`is_claude_codes_sign_in_line`]) replaced by `words`, once for a run
+/// of such lines in a row, every other line as it was; each line keeps its
+/// ending ("\n", "\r\n" or none, the last ending of a run for it).
+pub fn sign_in_lines_as<'a>(text: &'a str, words: &str) -> std::borrow::Cow<'a, str> {
     if !text.lines().any(is_claude_codes_sign_in_line) {
         return std::borrow::Cow::Borrowed(text);
     }
-    std::borrow::Cow::Owned(
-        text.lines()
-            .map(|line| match is_claude_codes_sign_in_line(line) {
-                true => SIGN_IN_LINE_LEFT_OUT,
-                false => line,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let mut kept = String::with_capacity(text.len());
+    // The ending of the replaced line just written, while a run lasts.
+    let mut run: Option<&str> = None;
+    for piece in text.split_inclusive('\n') {
+        let body = piece.trim_end_matches(['\n', '\r']);
+        let ending = &piece[body.len()..];
+        if is_claude_codes_sign_in_line(body) {
+            match run {
+                Some(previous) => kept.truncate(kept.len() - previous.len()),
+                None => kept.push_str(words),
+            }
+            kept.push_str(ending);
+            run = Some(ending);
+        } else {
+            kept.push_str(piece);
+            run = None;
+        }
+    }
+    std::borrow::Cow::Owned(kept)
 }
 
 /// A turn's end when the account `label` is signed out everywhere.
@@ -464,6 +496,53 @@ pub fn restart_held(label: &str) -> String {
     )
 }
 
+/// A turn's end when Claude Code's background service did not say, within
+/// the wait after a sign-in error, what the conversation's session does (it
+/// did not answer, or did not list the session while its terminal stayed):
+/// nothing restarts, and nothing is typed into the process that refused it.
+pub fn restart_unseen(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label}, and Claude Code's background service did not say in time what this conversation's session is doing (it did not answer, or did not list the session), so Claude Code did not restart on the account's sign-in: retry this conversation."
+    )
+}
+
+/// A turn's end when the background session that refused the sign-in could
+/// not be stopped to restart it (and may still run).
+pub fn restart_unstopped(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label}, and its background session could not be stopped to restart on the account's sign-in: retry this conversation."
+    )
+}
+
+/// A turn's end when Claude Code's daemon listed the session idle, but its
+/// terminal never showed in time what it does (nothing drawn, or no client
+/// attached): a permission dialog may be there, so nothing restarts.
+pub fn restart_unread(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label}, and its terminal did not show in time what this conversation's session is doing, so Claude Code did not restart on the account's sign-in: retry this conversation."
+    )
+}
+
+/// A turn's end when no session ran and Claude Code would have started
+/// again only after the wait that follows a sign-in error (another start
+/// of the conversation, or tmux, took it): nothing starts late.
+pub fn restart_late(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label}, and it could not start again within the wait that follows the error, so it did not restart on the account's sign-in: retry this conversation."
+    )
+}
+
+/// A turn's end when the pinned account `label` changed place while
+/// Claude Code restarted on it: it became the global one, or another
+/// account did, so its sign-in was no longer in the folder the restart was
+/// to read it from (`Held::Relocated`). The next message finds the account
+/// where it is then.
+pub fn restart_relocated(label: &str) -> String {
+    format!(
+        "Claude Code refused its sign-in on the Claude Code account {label}, and while Claude Code was restarting on it the account became the global one or stopped being it, so Claude Code did not restart on it: retry this conversation ({SIGN_IN_PLACE} show which account is global)."
+    )
+}
+
 /// A turn's end when a new message came while it waited to run again after
 /// a sign-in error (`label`: the account, when known by then).
 pub fn replaced_before_running_again(label: Option<&str>) -> String {
@@ -506,9 +585,14 @@ pub fn running_again(label: &str, moved: bool) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SignInEnd {
     /// The account holds a sign-in: Claude Code restarts where it lives
-    /// now (`moved`: another folder than the one it ran in) and the same
+    /// now (`moved`: another folder than the one it ran in; `home`: that
+    /// folder, `None` for the slot, the global account's) and the same
     /// turn runs again.
-    RunAgain { label: String, moved: bool },
+    RunAgain {
+        label: String,
+        moved: bool,
+        home: Option<PathBuf>,
+    },
     /// It cannot: the turn fails with these words.
     Fail(String),
     /// tmux no longer lists the conversation's account: the turn fails as
@@ -519,13 +603,15 @@ pub(crate) enum SignInEnd {
 
 impl SignInEnd {
     /// The failure a turn that does not run again ends with: these words
-    /// (one that would run again was not, being stopped).
+    /// (one that would run again was not, being stopped), the worker's own,
+    /// never read again as Claude Code's sign-in error (an account's label
+    /// may quote one).
     pub(crate) fn into_failure(self) -> Failure {
         match self {
-            SignInEnd::RunAgain { label, .. } => Failure::Api {
+            SignInEnd::RunAgain { label, .. } => Failure::Written {
                 message: refused_signed_in(&label),
             },
-            SignInEnd::Fail(message) => Failure::Api { message },
+            SignInEnd::Fail(message) => Failure::Written { message },
             SignInEnd::NoSuchAccount(account) => Failure::Account {
                 message: AccountError::UnknownAccount(account.clone()).message(),
                 account,
@@ -533,6 +619,36 @@ impl SignInEnd {
             },
         }
     }
+}
+
+/// What tmux's answer about `pinned`'s sign-in (`None`: the global
+/// account's) says: where it lives, when it holds one; else how a turn that
+/// needs it ends.
+pub(crate) fn sign_in_read(
+    pinned: Option<&str>,
+    asked: Result<crate::accounts::SignInPlace, AccountError>,
+) -> Result<crate::accounts::SignInPlace, SignInEnd> {
+    let place = match asked {
+        Err(AccountError::UnknownAccount(id)) => return Err(SignInEnd::NoSuchAccount(id)),
+        Err(AccountError::NotSignedIn(_)) => {
+            return Err(SignInEnd::Fail(match pinned {
+                Some(id) => signed_out(id),
+                None => global_signed_out(None),
+            }));
+        }
+        Err(error) => {
+            return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
+        }
+        Ok(place) => place,
+    };
+    if !place.signed_in {
+        return Err(SignInEnd::Fail(if place.global {
+            global_signed_out(Some(&place.label))
+        } else {
+            signed_out(&place.label)
+        }));
+    }
+    Ok(place)
 }
 
 /// Why the accounts could not be asked about, in words without a token.
@@ -572,10 +688,7 @@ impl Worker {
             Err(end) => return end,
         };
         // The folder the start picks for it (`Worker::account_folder`).
-        let wanted = match &place.home {
-            AccountHome::Global => None,
-            AccountHome::Folder(dir) => (!crate::cli::folder::is_slot(dir)).then(|| dir.clone()),
-        };
+        let wanted = crate::cli::folder::sign_in_folder(&place.home);
         if wanted.is_none()
             && let Some(dir) = &own
         {
@@ -587,6 +700,7 @@ impl Worker {
         SignInEnd::RunAgain {
             label: place.label,
             moved: ran_in != wanted,
+            home: wanted,
         }
     }
 
@@ -623,27 +737,7 @@ impl Worker {
                 }
             }
         };
-        let place = match asked {
-            Err(AccountError::UnknownAccount(id)) => return Err(SignInEnd::NoSuchAccount(id)),
-            Err(AccountError::NotSignedIn(_)) => {
-                return Err(SignInEnd::Fail(match pinned {
-                    Some(id) => signed_out(id),
-                    None => global_signed_out(None),
-                }));
-            }
-            Err(error) => {
-                return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
-            }
-            Ok(place) => place,
-        };
-        if !place.signed_in {
-            return Err(SignInEnd::Fail(if place.global {
-                global_signed_out(Some(&place.label))
-            } else {
-                signed_out(&place.label)
-            }));
-        }
-        Ok(place)
+        sign_in_read(pinned, asked)
     }
 
     /// Whether the worker's own folder, where the conversations on the
@@ -651,6 +745,13 @@ impl Worker {
     /// global account: not when `harness.config_dir` names another one.
     pub(crate) fn own_folder_is_slot(&self) -> bool {
         self.config.config_dir_env.is_none() || crate::cli::folder::is_slot(&self.config.config_dir)
+    }
+
+    /// Whether `dir` is the folder harness.config_dir names, when it names
+    /// one that is not the slot: by its path, or as the same folder on disk
+    /// (an account's folder named there too).
+    pub(crate) fn is_own_folder(&self, dir: &Path) -> bool {
+        !self.own_folder_is_slot() && same_folder(dir, &self.config.config_dir)
     }
 
     /// The failure a turn of the conversation `id` ends on: `failure`, with
@@ -858,7 +959,7 @@ mod tests {
     use super::*;
     use crate::accounts::TmuxAccounts;
     use crate::accounts::testing::{FakeEngine, in_one_hour, tmux_error};
-    use crate::cli::turns::RETRY_PROMPT;
+    use crate::cli::turns::{RETRY_PROMPT, SIGN_IN_IDLE_MS};
     use crate::cli::worker::tests_support::{calls, record_calls};
     use hyper::header::HeaderValue;
 
@@ -1041,6 +1142,11 @@ mod tests {
             running_again("Personal", true),
             running_again("Personal", false),
             restart_held("Personal"),
+            restart_unseen("Personal"),
+            restart_unstopped("Personal"),
+            restart_unread("Personal"),
+            restart_late("Personal"),
+            restart_relocated("Personal"),
             replaced_before_running_again(Some("Personal")),
             replaced_before_running_again(None),
             accounts_unchecked(crate::accounts::NO_TMUX),
@@ -1276,6 +1382,7 @@ mod tests {
                 SignInEnd::RunAgain {
                     label: "Personal".into(),
                     moved: true,
+                    home: None,
                 },
             ),
             (
@@ -1287,6 +1394,7 @@ mod tests {
                 SignInEnd::RunAgain {
                     label: "Personal".into(),
                     moved: false,
+                    home: folder("personal"),
                 },
             ),
             (
@@ -1298,6 +1406,7 @@ mod tests {
                 SignInEnd::RunAgain {
                     label: "Work".into(),
                     moved: false,
+                    home: None,
                 },
             ),
             (
@@ -1309,6 +1418,7 @@ mod tests {
                 SignInEnd::RunAgain {
                     label: "Work".into(),
                     moved: true,
+                    home: None,
                 },
             ),
             (
@@ -1644,6 +1754,8 @@ mod tests {
             s.calls.insert("call_e".into(), "claude-code::Agent".into());
             s.calls.insert("call_f".into(), "claude-code::Agent".into());
             s.calls.insert("call_g".into(), "claude-code::Agent".into());
+            s.calls.insert("call_h".into(), "claude-code::Agent".into());
+            s.calls.insert("call_i".into(), "claude-code::Agent".into());
         });
         w.on_tool_results(
             "c1",
@@ -1666,6 +1778,13 @@ mod tests {
                   "content": "Agent terminated early due to an API error: Failed to authenticate. API Error: 401 Invalid bearer token (error type authentication_failed, HTTP 401, model sent to the API: claude-opus-5-5)" },
                 { "type": "tool_result", "tool_use_id": "call_g", "is_error": true,
                   "content": "Agent terminated early due to an API error: Overloaded (error type overloaded_error)" },
+                // A failed one that did work before its sign-in failed: what
+                // it did stays.
+                { "type": "tool_result", "tool_use_id": "call_h", "is_error": true,
+                  "content": [{ "type": "text", "text": "Created files src/a.rs and src/b.rs.\nFailed to authenticate. API Error: 401 Invalid bearer token" }] },
+                // Two of its lines in a row, and a line ending kept.
+                { "type": "tool_result", "tool_use_id": "call_i", "is_error": true,
+                  "content": [{ "type": "text", "text": "Created src/c.rs.\nNot logged in · Please run /login\nPlease run /login · API Error: 401 Invalid bearer token\n" }] },
             ]),
         )
         .await;
@@ -1699,8 +1818,36 @@ mod tests {
                 json!([{ "type": "text", "text": format!("Run /login to access the test site.\n{SIGN_IN_LINE_LEFT_OUT}\nDone.") }]),
                 json!([{ "type": "text", "text": SIGN_IN_REFUSED }]),
                 json!([{ "type": "text", "text": "Agent terminated early due to an API error: Overloaded (error type overloaded_error)" }]),
+                json!([{ "type": "text", "text": format!("Created files src/a.rs and src/b.rs.\n{SIGN_IN_REFUSED}") }]),
+                json!([{ "type": "text", "text": format!("Created src/c.rs.\n{SIGN_IN_REFUSED}\n") }]),
             ]
         );
+    }
+
+    // Prevents: a run of Claude Code's sign-in error lines saying its words
+    // once per line, and a text's line endings (a last "\n", "\r\n") lost
+    // where its lines are replaced.
+    #[test]
+    fn sign_in_lines_say_their_words_once_a_run_and_keep_their_endings() {
+        let words = "WORDS";
+        for (text, kept) in [
+            (
+                "Created a.rs.\nNot logged in · Please run /login\nPlease run /login · API Error: 401 Invalid bearer token\n",
+                "Created a.rs.\nWORDS\n",
+            ),
+            (
+                "A\r\nNot logged in · Please run /login\r\nB",
+                "A\r\nWORDS\r\nB",
+            ),
+            (
+                "x\nNot logged in · Please run /login\ny\nInvalid API key · Please run /login",
+                "x\nWORDS\ny\nWORDS",
+            ),
+            ("Not logged in · Please run /login", "WORDS"),
+            ("Nothing here.\n", "Nothing here.\n"),
+        ] {
+            assert_eq!(sign_in_lines_as(text, words), kept, "{text:?}");
+        }
     }
 
     /// A `claude` for the real launch path: `--bg` starts one background
@@ -1708,9 +1855,13 @@ mod tests {
     /// and `attach` shows the prompt and adds every byte typed into it to
     /// `out/typed`. Under `out`: `status` and `waiting` are what `agents`
     /// lists; `then_<file>` becomes `<file>` once a listing is printed (and
-    /// `then2_<file>` becomes `then_<file>`);
+    /// `then2_<file>` becomes `then_<file>`, and so on up to `then4_`);
     /// `hold` holds the next listing (it writes `held`) until `go` exists;
-    /// `slow` makes every listing take 30 seconds.
+    /// `slow` makes every listing take 30 seconds; `unlisted` lists no
+    /// session. A session stopped (`stopped`) is not listed until the next
+    /// one starts (with `ended_listed`, `--all` lists it ended). `hold_stop` holds the next `claude stop` (it writes
+    /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail. What `draw` holds is drawn in the
+    /// attached terminal (then removed).
     fn fake_claude(root: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
@@ -1721,6 +1872,7 @@ OUT='{}'
 case "$1" in
   --bg)
     printf '%s\n' "$*" >> "$OUT/starts"
+    rm -f "$OUT/stopped"
     left=$(cat "$OUT/fail_start" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then
       echo $((left - 1)) > "$OUT/fail_start"
@@ -1730,19 +1882,69 @@ case "$1" in
     echo 'backgrounded · fake1234' ;;
   agents)
     [ -e "$OUT/slow" ] && exec sleep 30
+    [ -e "$OUT/stopped" ] && [ -e "$OUT/stopped_hold" ] && mv "$OUT/stopped_hold" "$OUT/hold"
     if [ -e "$OUT/hold" ]; then
       rm -f "$OUT/hold"; : > "$OUT/held"
       while [ ! -e "$OUT/go" ]; do sleep 0.05; done
     fi
+    if [ -e "$OUT/attached" ]; then
+      for next in status fail_agents; do
+        [ -e "$OUT/attached_$next" ] && mv "$OUT/attached_$next" "$OUT/$next"
+      done
+    fi
+    if [ -e "$OUT/fail_agents" ]; then
+      : > "$OUT/failed_agents"; echo 'the daemon is down' >&2; exit 1
+    fi
     status=$(cat "$OUT/status" 2>/dev/null || echo idle)
     waiting=$(cat "$OUT/waiting" 2>/dev/null || true)
-    echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]"
-    for next in hold status waiting; do
+    if [ -e "$OUT/stopped" ] && [ -e "$OUT/ended_listed" ] && [ "$3" = --all ]; then
+      echo "[{{\"id\":\"fake1234\",\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"state\":\"done\"}}]"
+    elif [ -e "$OUT/unlisted" ] || [ -e "$OUT/stopped" ]; then
+      echo '[]'
+    else
+      echo "[{{\"id\":\"fake1234\",\"pid\":7,\"kind\":\"background\",\"sessionId\":\"0b1c2d3e-0000-4000-8000-000000000000\",\"status\":\"$status\",\"waitingFor\":\"$waiting\"}}]"
+    fi
+    for next in hold status waiting slow fail_agents; do
       [ -e "$OUT/then_$next" ] && mv "$OUT/then_$next" "$OUT/$next"
       [ -e "$OUT/then2_$next" ] && mv "$OUT/then2_$next" "$OUT/then_$next"
+      [ -e "$OUT/then3_$next" ] && mv "$OUT/then3_$next" "$OUT/then2_$next"
+      [ -e "$OUT/then4_$next" ] && mv "$OUT/then4_$next" "$OUT/then3_$next"
     done
     exit 0 ;;
-  attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
+  stop)
+    if [ -e "$OUT/fail_stop" ]; then
+      [ -e "$OUT/slow_after_stop" ] && : > "$OUT/slow"
+      echo 'could not stop' >&2; exit 1
+    fi
+    if [ -e "$OUT/hold_stop" ]; then
+      rm -f "$OUT/hold_stop"; : > "$OUT/stopping"
+      while [ ! -e "$OUT/go_stop" ]; do sleep 0.05; done
+    fi
+    : > "$OUT/stopped"
+    [ -e "$OUT/slow_after_stop" ] && : > "$OUT/slow"
+    exit 0 ;;
+  attach)
+    : > "$OUT/attached"
+    [ -e "$OUT/attach_exits" ] && exit 0
+    stty raw -echo 2>/dev/null
+    if [ -e "$OUT/draw_later" ]; then
+      rm -f "$OUT/draw_later"; : > "$OUT/attaching"
+      while [ ! -e "$OUT/draw_go" ]; do sleep 0.02; done
+    fi
+    [ -e "$OUT/blank" ] || printf '\342\235\257 \r\n? for shortcuts\r\n'
+    (
+      n=0
+      while [ $n -lt 400 ]; do
+        [ -e "$OUT/draw" ] && cat "$OUT/draw" && rm -f "$OUT/draw"
+        sleep 0.05; n=$((n + 1))
+      done
+    ) &
+    exec cat >> "$OUT/typed" ;;
+  "")
+    # The trust step's terminal: already trusted; ctrl+c leaves.
+    : > "$OUT/trusting"
+    printf '\342\235\257 \r\n? for shortcuts\r\n'
+    exec cat > /dev/null ;;
 esac
 "#,
             out.display()
@@ -1896,11 +2098,18 @@ esac
         /// [`Live::new`] with tmux answering `listing`, and `during` run
         /// while it answers, once set.
         fn with(listing: Listing, during: During) -> Self {
+            Self::with_own(listing, during, false)
+        }
+
+        /// [`Live::with`]; with `own`, harness.config_dir names a folder of
+        /// its own (`root/own`), not `~/.claude`.
+        fn with_own(listing: Listing, during: During, own: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             std::fs::create_dir_all(root.join("work")).unwrap();
             fake_claude(&root);
-            let (w, tmux) = sign_in_worker_with(&root, listing, None, during);
+            let own = own.then(|| root.join("own"));
+            let (w, tmux) = sign_in_worker_with(&root, listing, own, during);
             record_calls(&w);
             Self {
                 _dir: dir,
@@ -1933,6 +2142,27 @@ esac
         /// What the fake Claude Code says next: `file` under `out`.
         fn set(&self, file: &str, content: &str) {
             std::fs::write(self.root.join("out").join(file), content).unwrap();
+        }
+
+        /// Has the fake Claude Code draw `screen` in its terminal, under
+        /// what it shows, and waits until the worker's terminal shows it.
+        async fn draw(&self, screen: &str) {
+            let out = self.root.join("out");
+            std::fs::write(out.join("draw.tmp"), screen.replace('\n', "\r\n")).unwrap();
+            std::fs::rename(out.join("draw.tmp"), out.join("draw")).unwrap();
+            let last = screen
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string();
+            eventually("the terminal shows what was drawn", || {
+                self.w
+                    .pane("c1")
+                    .is_some_and(|pane| pane.screen().contains(&last))
+            })
+            .await;
         }
 
         fn starts(&self) -> usize {
@@ -2088,13 +2318,19 @@ esac
     }
 
     // Prevents: a Claude Code that only waits on a dialog after its sign-in
-    // error (its login prompt) holding the turn: it restarts, and the turn
-    // runs again on the new process.
+    // error (its login choice, as Claude Code 2.1.348's `/login` draws it
+    // and its daemon lists it: waiting, "dialog open") holding the turn: it
+    // restarts, and the turn runs again on the new process.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_turn_whose_claude_code_waits_on_a_dialog_runs_again_on_a_restart() {
         let live = Live::new();
         live.refused("Fix the login page.").await;
-        live.set("waiting", "login");
+        live.draw(&crate::cli::pane::tests::drawn(
+            crate::cli::pane::tests::LOGIN,
+        ))
+        .await;
+        live.set("status", "waiting");
+        live.set("waiting", "dialog open");
         live.w.end_turn("c1", "completed", json!({}), false).await;
         eventually("the turn runs again", || {
             live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
@@ -2137,7 +2373,8 @@ esac
     // Prevents: the wait for an idle Claude Code after a sign-in error
     // lasting as long as one `claude agents` may (20 s) instead of its own
     // 10 (1 in tests): a daemon that does not answer in time holds the
-    // restart, and the turn fails, to be retried.
+    // restart, and the turn fails, to be retried, saying the daemon did not
+    // answer (not that Claude Code is at work).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_daemon_that_does_not_answer_in_time_holds_the_restart() {
         let live = Live::new();
@@ -2151,12 +2388,8 @@ esac
             "{:?}",
             ended.elapsed()
         );
-        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
-        let failed = live.report("t1");
-        assert_eq!(failed["reason"], restart_held("Work"));
-        assert_eq!(failed["failure"]["retryable"], true);
-        assert_eq!(live.starts(), 1, "never restarted");
-        assert_eq!(live.typed(), pasted("Fix the login page."));
+        // Not said to be at work: the daemon said nothing.
+        assert_held(&live, restart_unseen("Work"));
     }
 
     // Prevents: a Stop that comes after the turn's end decided to restart
@@ -2401,6 +2634,2128 @@ esac
         assert!(!live.typed().contains(RETRY_PROMPT));
     }
 
+    /// Asserts the turn `t1` of `live` ended failed, held, saying `reason`:
+    /// Claude Code never restarted, nothing typed after the person's
+    /// message.
+    fn assert_held(live: &Live, reason: String) {
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let failed = live.report("t1");
+        assert_eq!(failed["reason"], reason);
+        for never in ["/login", "claude ", "CLAUDE_CONFIG_DIR"] {
+            assert!(!reason.contains(never), "{reason}");
+        }
+        assert_eq!(failed["failure"]["retryable"], true);
+        assert_eq!(live.starts(), 1, "never restarted");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+    }
+
+    // Prevents: a Claude Code that waits on a person's permission decision
+    // (work in its terminal reached a permission prompt) stopped by the
+    // restart after a sign-in error, as if it waited on its sign-in: its
+    // terminal shows the permission prompt (as Claude Code 2.1.348 draws
+    // it), even with a row that says idle, or its daemon's row says so
+    // ("permission prompt", as 2.1.348 lists one), and it is held as one at
+    // work.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_waiting_on_a_permission_prompt_is_not_restarted() {
+        use crate::cli::pane::tests::{PERMISSION, REFUSED_401};
+        // Its footer taken by a hint, as Claude Code shows one for a while.
+        let hint = PERMISSION.replace("tab to amend · esc to cancel", "ctrl+d again to cancel");
+        for (screen, status, waiting) in [
+            (PERMISSION, "waiting", "dialog open"),
+            (PERMISSION, "idle", ""),
+            (hint.as_str(), "idle", ""),
+            (REFUSED_401, "waiting", "permission prompt"),
+        ] {
+            let live = Live::new();
+            live.refused("Fix the login page.").await;
+            live.draw(&crate::cli::pane::tests::drawn(screen)).await;
+            live.set("status", status);
+            live.set("waiting", waiting);
+            // The daemon stops answering after two listings: what they said
+            // (at work) is what the turn's end says.
+            live.set("then2_slow", "");
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+            assert_held(&live, restart_held("Work"));
+        }
+    }
+
+    // Prevents: a Claude Code that refused its sign-in not restarted, as
+    // Claude Code 2.1.348 leaves one (captured live): idle, its prompt
+    // under its error line; and, were its daemon to list it waiting, the
+    // same screen is one that waits on its sign-in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_that_refused_its_sign_in_as_captured_restarts() {
+        for (status, waiting) in [("idle", ""), ("waiting", "dialog open")] {
+            let live = Live::new();
+            live.refused("Fix the login page.").await;
+            live.draw(&crate::cli::pane::tests::drawn(
+                crate::cli::pane::tests::REFUSED_NOT_LOGGED_IN,
+            ))
+            .await;
+            live.set("status", status);
+            live.set("waiting", waiting);
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("the turn runs again", || {
+                live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+            })
+            .await;
+            assert_eq!(live.starts(), 2, "restarted ({status}, {waiting:?})");
+            assert!(live.reports().is_empty());
+        }
+    }
+
+    // Prevents: a restart after a sign-in error held at the end of its wait
+    // when Claude Code is gone (no terminal client, its daemon lists no
+    // session), as if the daemon had not answered: it starts again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_that_is_gone_is_started_again() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.w.set_pane("c1", None);
+        live.set("stopped", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        // (Waiting for it to show idle, it would be held at the wait's end.)
+        eventually("the turn runs again", || {
+            live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+        })
+        .await;
+        assert_eq!(live.starts(), 2, "started again");
+        assert!(live.reports().is_empty());
+    }
+
+    // Prevents: a restart after a sign-in error whose `claude stop` failed
+    // (the session still listed) said to be held by a Claude Code at work.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_that_cannot_be_stopped_for_its_restart_says_so() {
+        // Its daemon lists it still, or stops answering after the failed
+        // stop: asked within what is left of the wait, under the launch's
+        // lock, not for minutes (PR #2313 review).
+        for slow in [false, true] {
+            let live = Live::new();
+            live.refused("Fix the login page.").await;
+            live.set("fail_stop", "");
+            if slow {
+                live.set("slow_after_stop", "");
+            }
+            let ended = std::time::Instant::now();
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+            // Within the wait, with a margin for a loaded machine.
+            assert!(
+                ended.elapsed() < std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 5_000),
+                "slow {slow}: {:?}",
+                ended.elapsed()
+            );
+            assert_held(&live, restart_unstopped("Work"));
+        }
+    }
+
+    // Prevents: a Claude Code its daemon does not list (no row, its
+    // terminal still attached) taken for an idle one and stopped by the
+    // restart after a sign-in error: nothing says it is idle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_its_daemon_does_not_list_is_not_restarted() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("unlisted", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_unseen("Work"));
+    }
+
+    // Prevents: a look at Claude Code that answers past the wait after a
+    // sign-in error (a listing given more time than was left, as a floor
+    // under its time did) restarting it after the wait ended: past it,
+    // nothing restarts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_that_answers_past_the_wait_restarts_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // Idle at once for the turn's end; the launch's own look is held
+        // past the wait, then answers idle.
+        live.set("then_hold", "");
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        let wait = std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 150);
+        tokio::time::sleep(wait.saturating_sub(ended.elapsed())).await;
+        live.set("go", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        // (On a loaded machine the turn's end may not get its answer within
+        // the wait either: no look answered in time all the same.)
+        assert_held(&live, restart_unseen("Work"));
+    }
+
+    // Prevents: a Claude Code seen at work during the wait after a sign-in
+    // error said to be unseen because the daemon's last listing did not
+    // answer in time: no answer leaves what the last one said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_code_seen_at_work_then_unanswered_is_held_as_at_work() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("status", "busy");
+        live.set("then2_slow", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_held("Work"));
+    }
+
+    // Prevents: the restart after a sign-in error, once the terminal's
+    // client is gone, asking the daemon whether the session runs for as
+    // long as one listing may take (20 s), then failing as a start that
+    // failed: it asks within the wait, and is held past it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_daemon_slow_once_the_terminal_is_gone_holds_the_restart() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // The wait reads the session idle; every listing after it stalls.
+        live.set("then_slow", "");
+        live.w.set_pane("c1", None);
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert!(
+            ended.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            ended.elapsed()
+        );
+        assert_held(&live, restart_unseen("Work"));
+    }
+
+    // Prevents: a Stop while Claude Code stops for the restart after a
+    // sign-in error still starting it again ("the turn goes on"): nothing
+    // starts, the turn ends cancelled, and the next turn starts Claude Code
+    // as any.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_claude_code_stops_for_its_restart_starts_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops", || live.exists("stopping")).await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        live.set("go_stop", "");
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(live.starts(), 1, "nothing started");
+        let notices = crate::cli::worker::tests_support::notices(&live.w);
+        assert!(
+            !notices.contains(&running_again("Work", false)),
+            "{notices:?}"
+        );
+        // The next turn starts it again (its daemon no longer runs it), and
+        // its message is typed.
+        assert!(live.exists("stopped"));
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t2", "Ship it.")).await,
+            json!({ "accepted": true })
+        );
+        eventually("the next message is typed", || {
+            live.typed().ends_with(&pasted("Ship it."))
+        })
+        .await;
+        assert_eq!(live.starts(), 2);
+    }
+
+    // Prevents: a usage limit the proxy saw while the restart after a
+    // sign-in error asked tmux about the account lost: overwritten by the
+    // account's signed-out words, or ignored by a restart. The turn ends on
+    // the limit, and nothing restarts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_limit_seen_while_the_restart_asks_tmux_ends_the_turn_on_it() {
+        for signed_in in [vec!["personal", "work"], vec!["personal"]] {
+            let listing = listing_of(Some("work"), &["personal", "work"]);
+            let during = During::default();
+            let live = Live::with(listing.clone(), during.clone());
+            live.refused("Fix the login page.").await;
+            // Once the turn's end asked: as the restart asks, the proxy
+            // records a limit (and Work may be signed out by then).
+            let (again, me) = (during.clone(), Arc::downgrade(&live.w));
+            *during.lock().unwrap() = Some(Box::new(move || {
+                *listing.lock().unwrap() = Some((Some("work"), signed_in));
+                *again.lock().unwrap() = Some(Box::new(move || {
+                    let limit = Failure::Limit {
+                        account: Some("work".into()),
+                        folder: None,
+                        window: Some("five_hour"),
+                        resets_at_ms: None,
+                    };
+                    me.upgrade().unwrap().with("c1", |s| {
+                        if s.failure.as_ref().is_none_or(|old| old.yields_to(&limit)) {
+                            s.failure = Some(limit);
+                        }
+                    });
+                }));
+            }));
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+            assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+            let failed = live.report("t1");
+            assert_eq!(failed["failure"]["code"], USAGE_LIMIT_CODE);
+            assert_eq!(failed["failure"]["details"]["account"], "work");
+            assert_eq!(live.asked_tmux(), 2);
+            assert_eq!(live.starts(), 1, "nothing restarted");
+            assert!(!live.typed().contains(RETRY_PROMPT));
+        }
+    }
+
+    // Prevents: a Stop while the account a turn is pinned to is asked of
+    // tmux ending the turn failed (on that account's failure) rather than
+    // cancelled: its launch ends it cancelled at once (`run_turn`), well
+    // before the Stop's grace (8 s) would.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_its_account_folder_is_asked_ends_cancelled() {
+        // tmux fails, or answers (Claude Code must not start then either).
+        for fails in [true, false] {
+            stopped_while_its_account_folder_is_asked(fails).await;
+        }
+    }
+
+    async fn stopped_while_its_account_folder_is_asked(fails: bool) {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Its answer about the turn's folder is held until the Stop.
+        if fails {
+            *listing.lock().unwrap() = None;
+        }
+        let (open, mut gate) = tokio::sync::watch::channel(false);
+        live.tmux.pause_next(async move {
+            let _ = gate.wait_for(|open| *open).await;
+        });
+        let asked = live.asked_tmux();
+        assert_eq!(
+            live.w
+                .on_turn(pinned_turn(&live, "t1", "Fix the login page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the turn asks for its folder", || {
+            live.asked_tmux() == asked + 1
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        // Ended while tmux has not answered yet.
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "tmux fails {fails}: not ended at once, only (8 s on) by the Stop's grace: {:?}",
+            stopped.elapsed()
+        );
+        open.send(true).unwrap();
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        assert_eq!(live.report("t1").get("failure"), None);
+        assert_eq!(live.starts(), 0, "tmux fails {fails}: nothing started");
+    }
+
+    // Prevents: an ordinary turn stopped while the start after a trust card
+    // asks tmux for its account's folder ending only after the Stop's grace
+    // (8 s), where a failed start ended it at once: it ends cancelled at
+    // once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_the_trusted_start_asks_for_its_folder_ends_cancelled() {
+        // tmux fails, or answers (Claude Code must not start then either).
+        for fails in [true, false] {
+            stopped_while_the_trusted_start_asks(fails).await;
+        }
+    }
+
+    async fn stopped_while_the_trusted_start_asks(fails: bool) {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.account = SessAccount::from_turn(&pinned_turn(&live, "t1", "Fix it."));
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move {
+                w.trust_then_start("c1", "t1", &crate::cli::sess::Want::default())
+                    .await
+            })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // The answer's turn; tmux fails, and its answer about the turn's
+        // folder is held until the Stop.
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        if fails {
+            *listing.lock().unwrap() = None;
+        }
+        let (open, mut gate) = tokio::sync::watch::channel(false);
+        live.tmux.pause_next(async move {
+            let _ = gate.wait_for(|open| *open).await;
+        });
+        let asked = live.asked_tmux();
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        eventually("the start asks for its folder", || {
+            live.asked_tmux() == asked + 1
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        // Ended while tmux has not answered yet.
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || {
+            live.reports()
+                .contains(&("t2".to_string(), "cancelled".to_string()))
+        })
+        .await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "tmux fails {fails}: not ended at once, only (8 s on) by the Stop's grace: {:?}",
+            stopped.elapsed()
+        );
+        open.send(true).unwrap();
+        assert_eq!(starting.await.unwrap(), None);
+        assert!(
+            live.reports()
+                .contains(&("t2".to_string(), "cancelled".to_string())),
+            "{:?}",
+            live.reports()
+        );
+        assert_eq!(live.report("t2").get("failure"), None);
+        assert_eq!(live.starts(), 0);
+    }
+
+    // Prevents: a Claude Code its daemon lists idle restarted on its
+    // sign-in while its terminal, attached anew, shows nothing (a
+    // permission dialog may be there, still to be drawn), or cannot be
+    // read, as if it sat at its prompt: the restart looks again within its
+    // wait and holds, saying its terminal showed nothing (not that Claude
+    // Code is at work). One whose client, attached anew, shows its prompt
+    // restarts (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_claude_code_restarts_only_once_its_terminal_shows_its_prompt() {
+        for blank in [true, false] {
+            let live = Live::new();
+            live.refused("Fix the login page.").await;
+            live.w.set_pane("c1", None);
+            if blank {
+                live.set("blank", "");
+            } else {
+                // Drawn before the wait starts: a loaded machine's slow
+                // first draw does not eat the test's one second.
+                live.w.attach("c1", "fake1234").await.unwrap();
+                eventually("the new client shows the prompt", || {
+                    live.w
+                        .pane("c1")
+                        .is_some_and(|pane| pane.screen().contains("? for shortcuts"))
+                })
+                .await;
+            }
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            if blank {
+                eventually("the turn fails", || !live.reports().is_empty()).await;
+                assert_held(&live, restart_unread("Work"));
+                continue;
+            }
+            eventually("the turn runs again", || {
+                live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+            })
+            .await;
+            assert_eq!(live.starts(), 2, "started again");
+            assert!(live.reports().is_empty());
+        }
+    }
+
+    // Prevents: a restart after a sign-in error whose `claude stop` does
+    // not end holding the launch's lock for its 30 seconds, past the wait,
+    // then moving or starting Claude Code: the stop is given up at the
+    // wait's end (the session may stop later, or not), and the turn holds
+    // as on a session that could not be stopped (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_whose_stop_outlasts_the_wait_holds_it() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert!(!live.exists("go_stop"), "claude stop never ended");
+        assert_held(&live, restart_unstopped("Work"));
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the launch lets go", || launching.try_lock().is_ok()).await;
+        live.set("go_stop", "");
+    }
+
+    // Prevents: a restart after a sign-in error with no session to stop
+    // (none known, as after a start that refused the sign-in) starting
+    // Claude Code past its wait, once another launch of the conversation
+    // (or tmux) let it go: what it decided on is old by then, and nothing
+    // starts (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_that_gets_to_its_start_past_the_wait_starts_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // No session known to stop (as after a start that refused the
+        // sign-in): nothing is asked of its daemon, nothing holds it.
+        live.w.set_pane("c1", None);
+        live.w.with("c1", |s| s.bg = None);
+        // Another launch of the conversation holds it past the wait.
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        let other = launching.lock().await;
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        let wait = std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 150);
+        tokio::time::sleep(wait.saturating_sub(ended.elapsed())).await;
+        drop(other);
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_late("Work"));
+        assert_eq!(live.asked_tmux(), 1, "tmux not asked past the wait");
+    }
+
+    // Prevents: a Stop while Claude Code stops for the restart after a
+    // sign-in error ending the turn only once the Stop's grace (8 s) ran
+    // out, and the restart starting Claude Code after it: the turn ends
+    // cancelled at once, the stop still pending, and nothing starts (PR
+    // #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_while_claude_code_stops_for_the_restart_ends_the_turn_at_once() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "ended by the Stop's grace (8 s), not at once: {:?}",
+            stopped.elapsed()
+        );
+        assert!(
+            !live.exists("go_stop") && !live.exists("stopped"),
+            "the stop still pending"
+        );
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        live.set("go_stop", "");
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the launch ends", || launching.try_lock().is_ok()).await;
+        assert!(live.exists("stopped"));
+        assert_eq!(live.starts(), 1, "nothing started after");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+        assert_eq!(live.report("t1").get("failure"), None);
+    }
+
+    // Prevents: a Stop while the restart after a sign-in error moves the
+    // conversation to its account's folder (the old daemon asked, the
+    // transcript copied, the session forgotten) still starting Claude
+    // Code: the last check comes right before the start (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_while_the_restart_moves_the_conversation_starts_nothing() {
+        let listing = listing_of(Some("personal"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        // Work made global: the restart moves the conversation from the
+        // slot to Personal's folder.
+        assert_eq!(live.w.with("c1", |s| s.config_dir.clone()).unwrap(), None);
+        *listing.lock().unwrap() = Some((Some("work"), vec!["personal", "work"]));
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        // The move's first step, the old folder's daemon asked, is held.
+        live.set("hold", "");
+        live.set("go_stop", "");
+        eventually("the restart moves the conversation", || live.exists("held")).await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        // Ended while the move still waits, not after the Stop's grace.
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "ended by the Stop's grace (8 s), not at once: {:?}",
+            stopped.elapsed()
+        );
+        assert!(!live.exists("go"), "the move still waits");
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        // The daemon's answer comes; nothing moves or starts after it.
+        live.set("go", "");
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the launch ends", || launching.try_lock().is_ok()).await;
+        assert_eq!(live.report("t1").get("failure"), None);
+        assert_eq!(live.w.with("c1", |s| s.config_dir.clone()).unwrap(), None);
+        assert_eq!(live.starts(), 1, "nothing started after the move");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+    }
+
+    // Prevents: a pinned account found global when the restart after a
+    // sign-in error was decided, restarting Claude Code in the slot after
+    // another account became global (the slot's sign-in is the other
+    // account's then) under the pinned account's name: tmux is asked again
+    // right before the start, and the restart holds (PR #2313 review).
+    // With a move to the slot, it is asked before the conversation moves,
+    // which stays where it ran.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_no_longer_global_when_claude_code_restarts_in_the_slot_holds_it() {
+        for moving in [false, true] {
+            no_longer_global_in_the_slot(moving).await;
+        }
+    }
+
+    async fn no_longer_global_in_the_slot(moving: bool) {
+        // Global from the start (Claude Code ran in the slot), or made
+        // global after the turn ran in Personal's folder (it moves).
+        let global = if moving { "work" } else { "personal" };
+        let listing = listing_of(Some(global), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        let ran_in = live.w.with("c1", |s| s.config_dir.clone()).unwrap();
+        assert_eq!(ran_in.is_some(), moving);
+        *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        // Work made global while Claude Code stops.
+        *listing.lock().unwrap() = Some((Some("work"), vec!["personal", "work"]));
+        live.set("go_stop", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_relocated("Personal"));
+        assert_eq!(
+            live.w.with("c1", |s| s.config_dir.clone()).unwrap(),
+            ran_in,
+            "moving {moving}: the conversation stays where it ran"
+        );
+    }
+
+    // Prevents: a restart after a sign-in error moving a pinned account's
+    // conversation to where the account's sign-in went during the restart
+    // (its turn's end found it in one place, the launch in another): into
+    // the slot as the account became global, or out of it into the
+    // account's folder as another account became global, where tmux may
+    // switch again before Claude Code reads it. Both hold before anything
+    // changes: Claude Code is not stopped, and the conversation stays
+    // where it ran (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_that_changes_place_during_its_restart_holds_before_anything_changes()
+    {
+        for into_slot in [true, false] {
+            changes_place_during_its_restart(into_slot).await;
+        }
+    }
+
+    async fn changes_place_during_its_restart(into_slot: bool) {
+        // Personal in its folder (Work global), or global (in the slot).
+        let first = if into_slot { "work" } else { "personal" };
+        let listing = listing_of(Some(first), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        let ran_in = live.w.with("c1", |s| s.config_dir.clone()).unwrap();
+        assert_eq!(
+            ran_in.is_some(),
+            into_slot,
+            "ran where Personal's sign-in was"
+        );
+        // The turn's end finds Personal there; the other place is
+        // Personal's while the restart looks at Claude Code.
+        live.set("hold", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the restart looks at Claude Code", || live.exists("held")).await;
+        let then = if into_slot { "personal" } else { "work" };
+        *listing.lock().unwrap() = Some((Some(then), vec!["personal", "work"]));
+        live.set("go", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_relocated("Personal"));
+        assert_eq!(
+            live.w.with("c1", |s| s.config_dir.clone()).unwrap(),
+            ran_in,
+            "into the slot {into_slot}: the conversation stays where it ran"
+        );
+        assert!(!live.exists("stopped"), "Claude Code was not stopped");
+    }
+
+    // Prevents: a pinned account found in its own folder when the restart
+    // after a sign-in error was decided, restarting Claude Code in that
+    // folder after the account became the global one (its sign-in left
+    // the folder for the slot): tmux is asked again before the
+    // conversation moves there and right before the start, and the restart
+    // holds with nothing moved (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_made_global_before_claude_code_restarts_in_its_folder_holds_it() {
+        for moving in [false, true] {
+            made_global_before_it_restarts_in_its_folder(moving).await;
+        }
+    }
+
+    async fn made_global_before_it_restarts_in_its_folder(moving: bool) {
+        // In Personal's folder from the start; or in the slot while
+        // Personal was global, and Work made global before the turn's end
+        // (the conversation moves to Personal's folder).
+        let first = if moving { "personal" } else { "work" };
+        let listing = listing_of(Some(first), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        let ran_in = live.w.with("c1", |s| s.config_dir.clone()).unwrap();
+        assert_eq!(ran_in.is_none(), moving);
+        *listing.lock().unwrap() = Some((Some("work"), vec!["personal", "work"]));
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        // Personal made global while Claude Code stops.
+        *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+        live.set("go_stop", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_relocated("Personal"));
+        assert_eq!(
+            live.w.with("c1", |s| s.config_dir.clone()).unwrap(),
+            ran_in,
+            "moving {moving}: the conversation stays where it ran"
+        );
+    }
+
+    // Prevents: a restart after a sign-in error moving the conversation
+    // once the old folder's daemon confirmed the session ended, though
+    // something changed during that wait: a new message replaced the turn,
+    // the proxy saw a limit for it, or the pinned account's sign-in left
+    // the folder it moves to; or a new message or a limit came while tmux
+    // said, right after, where the account's sign-in is. The account's
+    // place, then the turn, are checked after both waits, right before the
+    // move, and nothing moves (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_changes_while_the_daemon_confirms_the_end_moves_nothing() {
+        for change in [
+            "replaced",
+            "limit",
+            "relocated",
+            "replaced while placed",
+            "limit while placed",
+        ] {
+            changes_while_the_daemon_confirms_the_end(change).await;
+        }
+    }
+
+    async fn changes_while_the_daemon_confirms_the_end(change: &str) {
+        // Ran in Personal's folder; Personal made global before the turn's
+        // end: the conversation moves into the slot.
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing.clone(), during.clone());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        let ran_in = live.w.with("c1", |s| s.config_dir.clone()).unwrap();
+        assert!(ran_in.is_some());
+        *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+        // The daemon's first listing once Claude Code stopped (the
+        // confirmation that the session ended) waits.
+        live.set("stopped_hold", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the daemon confirms the end", || live.exists("held")).await;
+        let limit = || Failure::Limit {
+            account: Some("personal".into()),
+            folder: None,
+            window: Some("five_hour"),
+            resets_at_ms: None,
+        };
+        match change {
+            // While tmux answers the question right before the move.
+            "replaced while placed" | "limit while placed" => {
+                let (w, replaced) = (live.w.clone(), change.starts_with("replaced"));
+                *during.lock().unwrap() = Some(Box::new(move || {
+                    w.with("c1", |s| {
+                        if replaced {
+                            s.turn = Some(crate::cli::sess::Turn::new(
+                                "t2",
+                                crate::cli::util::now_ms(),
+                            ));
+                        } else {
+                            s.failure = Some(limit());
+                        }
+                    });
+                }));
+            }
+            "replaced" => {
+                live.w.with("c1", |s| {
+                    s.turn = Some(crate::cli::sess::Turn::new(
+                        "t2",
+                        crate::cli::util::now_ms(),
+                    ));
+                });
+            }
+            "limit" => {
+                live.w.with("c1", |s| s.failure = Some(limit()));
+            }
+            _ => {
+                *listing.lock().unwrap() = Some((Some("work"), vec!["personal", "work"]));
+            }
+        }
+        live.set("go", "");
+        if change.starts_with("replaced") {
+            let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+            eventually("the launch ends", || launching.try_lock().is_ok()).await;
+            assert!(live.reports().is_empty(), "t2 runs on");
+        } else {
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+        }
+        assert_eq!(
+            live.w.with("c1", |s| s.config_dir.clone()).unwrap(),
+            ran_in,
+            "{change}: nothing moved"
+        );
+        assert_eq!(live.starts(), 1, "{change}: nothing started");
+        match change {
+            "limit" | "limit while placed" => {
+                assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+                assert_eq!(live.report("t1")["failure"]["code"], USAGE_LIMIT_CODE);
+            }
+            "relocated" => assert_held(&live, restart_relocated("Personal")),
+            _ => {}
+        }
+    }
+
+    // Prevents: a restart after a sign-in error whose launch asks tmux about
+    // the account late in its wait (the launch lock came late, tmux is
+    // slow) holding the lock through tmux's two attempts, past the wait:
+    // the question is bounded by what is left of the wait (tmux not asked
+    // once more after it), and the turn holds as late (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tmux_that_does_not_answer_within_the_restarts_wait_holds_it_late() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing, during.clone());
+        live.refused("Fix the login page.").await;
+        // Once the turn's end asked: the launch's questions answer only
+        // once the test is over.
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let tmux = live.tmux.clone();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            for _ in 0..2 {
+                let mut gate = gate.clone();
+                tmux.pause_next(async move {
+                    let _ = gate.wait_for(|open| *open).await;
+                });
+            }
+        }));
+        // Another launch of the conversation holds it until less is left
+        // of the wait than one question to tmux may take.
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        let other = launching.lock().await;
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        let late =
+            std::time::Duration::from_millis(SIGN_IN_IDLE_MS).saturating_sub(SIGNED_IN_CHECK / 2);
+        tokio::time::sleep(late.saturating_sub(ended.elapsed())).await;
+        drop(other);
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_late("Work"));
+        assert!(
+            live.asked_tmux() <= 2,
+            "tmux asked once more past the wait: {}",
+            live.asked_tmux()
+        );
+        // The questions were given up (none may wait any more).
+        let _ = open.send(true);
+    }
+
+    // Prevents: a Stop while the restart after a sign-in error asks Claude
+    // Code's daemon (whether the session is idle yet, whether it runs, what
+    // it does) ending the turn only once the daemon answers or the wait
+    // ends: it ends cancelled at once, and nothing restarts (PR #2313
+    // review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_while_the_restart_asks_the_daemon_ends_the_turn_at_once() {
+        for asked in ["idle", "runs", "look"] {
+            stopped_while_the_restart_asks_the_daemon(asked).await;
+        }
+    }
+
+    async fn stopped_while_the_restart_asks_the_daemon(asked: &'static str) {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        // With no pane of its own, the launch asks the daemon whether the
+        // session runs; with one, its first ask is its look.
+        if asked == "runs" {
+            live.w.set_pane("c1", None);
+        }
+        live.set("hold", "");
+        // A wait far longer than the test: only the Stop ends it.
+        let until = crate::cli::util::now_ms() + 60_000;
+        let w = live.w.clone();
+        let step = tokio::spawn(async move {
+            if asked == "idle" {
+                w.restart_way("c1", "t1", until).await.is_none()
+            } else {
+                let restart = crate::cli::turns::SignInRestart {
+                    turn_id: "t1".into(),
+                    label: "Work".into(),
+                    until,
+                    home: None,
+                };
+                matches!(
+                    w.ensure_claude_for(
+                        "c1",
+                        &crate::cli::sess::Want::default(),
+                        crate::cli::turns::Owner::Turn("t1"),
+                        Some(&restart),
+                    )
+                    .await,
+                    Err(crate::cli::turns::EnsureError::Stopped)
+                )
+            }
+        });
+        eventually("the daemon is asked", || live.exists("held")).await;
+        live.w.with("c1", |s| {
+            if let Some(turn) = s.turn.as_mut() {
+                turn.stopping = true;
+            }
+        });
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "{asked}: ended once the daemon answered, not at once: {:?}",
+            stopped.elapsed()
+        );
+        assert!(!live.exists("go"), "{asked}: the daemon still waits");
+        assert_eq!(
+            live.reports(),
+            [("t1".to_string(), "cancelled".to_string())]
+        );
+        live.set("go", "");
+        assert!(
+            step.await.unwrap(),
+            "{asked}: the step says the turn stopped"
+        );
+        assert_eq!(live.starts(), 1, "{asked}: nothing restarted");
+    }
+
+    // Prevents: a pinned account whose folder is the one harness.config_dir
+    // names (by another path to the same folder) restarted there after a
+    // sign-in error, which the worker never does in that folder; a pinned
+    // account in a folder of its own still restarts (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_in_the_folder_harness_config_dir_names_is_not_restarted_there() {
+        for same in [true, false] {
+            let listing = listing_of(Some("work"), &["personal", "work"]);
+            let live = Live::with_own(listing, During::default(), true);
+            live.w
+                .stream_on
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let own = live.root.join("own");
+            let _ = std::fs::remove_dir_all(&own);
+            std::fs::create_dir_all(live.root.join("accounts/personal")).unwrap();
+            if same {
+                std::os::unix::fs::symlink(live.root.join("accounts/personal"), &own).unwrap();
+            } else {
+                std::fs::create_dir_all(&own).unwrap();
+            }
+            live.refused_on(
+                pinned_turn(&live, "t1", "Fix the login page."),
+                "Fix the login page.",
+            )
+            .await;
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            if !same {
+                eventually("the turn runs again", || {
+                    live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+                })
+                .await;
+                assert_eq!(live.starts(), 2, "restarted in the account's folder");
+                assert!(live.reports().is_empty());
+                continue;
+            }
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+            assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+            let failed = live.report("t1");
+            assert_eq!(failed["reason"], own_folder_refused(&own));
+            assert_eq!(failed["failure"]["retryable"], true);
+            assert_eq!(live.starts(), 1, "nothing restarted");
+            assert_eq!(live.typed(), pasted("Fix the login page."));
+        }
+    }
+
+    // Prevents: an ordinary turn stopped while its launch asks Claude
+    // Code's daemon whether the session runs (a step no Stop cuts short)
+    // still starting Claude Code once it answers: checked again before
+    // anything changes, it starts nothing, and ends cancelled then (PR
+    // #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_while_its_launch_asks_the_daemon_starts_nothing() {
+        // The daemon answers, or fails (the turn ends cancelled all the
+        // same, not failed on the daemon's error).
+        for fails in [false, true] {
+            let live = Live::new();
+            assert_eq!(
+                live.w.on_turn(live.turn("c1", "t1", "Fix it.")).await,
+                json!({ "accepted": true })
+            );
+            eventually("the message is typed", || live.typed() == pasted("Fix it.")).await;
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            // Its client gone, the session ended: the next turn asks the
+            // daemon, held, and would start Claude Code again.
+            live.w.set_pane("c1", None);
+            live.set("stopped", "");
+            live.set("hold", "");
+            if fails {
+                live.set("fail_agents", "");
+            }
+            assert_eq!(
+                live.w.on_turn(live.turn("c1", "t2", "Go on.")).await,
+                json!({ "accepted": true })
+            );
+            eventually("the launch asks the daemon", || live.exists("held")).await;
+            assert_eq!(
+                live.w
+                    .on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+                    .await,
+                json!({ "cancelling": true })
+            );
+            // Ended at once, while the daemon is still asked.
+            let stopped = std::time::Instant::now();
+            eventually("the turn ends", || live.reports().len() == 2).await;
+            assert!(
+                stopped.elapsed() < std::time::Duration::from_secs(3),
+                "ended by the Stop's grace (8 s), not at once: {:?}",
+                stopped.elapsed()
+            );
+            assert!(!live.exists("go"), "the daemon is still asked");
+            live.set("go", "");
+            let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+            eventually("the launch ends", || launching.try_lock().is_ok()).await;
+            assert_eq!(live.exists("failed_agents"), fails);
+            assert_eq!(
+                live.reports(),
+                [
+                    ("t1".to_string(), "completed".to_string()),
+                    ("t2".to_string(), "cancelled".to_string())
+                ],
+                "fails {fails}"
+            );
+            assert_eq!(live.starts(), 1, "nothing started for the stopped turn");
+            assert_eq!(live.typed(), pasted("Fix it."));
+        }
+    }
+
+    // Prevents: a Stop while Claude Code stops for an ordinary turn's
+    // restart (another model) waiting out the Stop's grace (8 s), or
+    // leaving the conversation unable to start: the turn ends cancelled at
+    // once, the session is left stopped, and the next turn starts Claude
+    // Code as any (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_while_claude_code_stops_for_another_model_leaves_the_next_turn_to_start_it() {
+        let live = Live::new();
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t1", "Fix it.")).await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed", || live.typed() == pasted("Fix it.")).await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        live.set("hold_stop", "");
+        let mut other_model = live.turn("c1", "t2", "Now the tests.");
+        other_model["model"] = json!("claude-opus-5-5");
+        assert_eq!(
+            live.w.on_turn(other_model).await,
+            json!({ "accepted": true })
+        );
+        eventually("Claude Code stops for the new model", || {
+            live.exists("stopping")
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+                .await,
+            json!({ "cancelling": true })
+        );
+        let stopped = std::time::Instant::now();
+        eventually("the turn ends", || {
+            live.reports()
+                .contains(&("t2".to_string(), "cancelled".to_string()))
+        })
+        .await;
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(3),
+            "ended by the Stop's grace (8 s), not at once: {:?}",
+            stopped.elapsed()
+        );
+        assert!(!live.exists("stopped"), "the stop still pending");
+        live.set("go_stop", "");
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the launch ends", || launching.try_lock().is_ok()).await;
+        assert!(live.exists("stopped"), "the session is left stopped");
+        assert_eq!(live.starts(), 1, "nothing started for the stopped turn");
+        // The next turn starts Claude Code and types its message.
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t3", "Go on.")).await,
+            json!({ "accepted": true })
+        );
+        eventually("the next turn's message is typed", || {
+            live.typed() == pasted("Fix it.") + &pasted("Go on.")
+        })
+        .await;
+        assert_eq!(live.starts(), 2);
+    }
+
+    // Prevents: a launch whose turn was replaced before it began starting
+    // Claude Code with that turn's settings (model, effort, skip
+    // permissions) for the turn that replaced it: the launch is the
+    // turn's it was spawned for, and starts nothing (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_launch_whose_turn_was_replaced_starts_nothing() {
+        let live = Live::new();
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t2",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            ..Default::default()
+        };
+        let launched = live
+            .w
+            .ensure_claude_for("c1", &want, crate::cli::turns::Owner::Turn("t1"), None)
+            .await;
+        assert!(
+            matches!(launched, Err(crate::cli::turns::EnsureError::Stopped)),
+            "{launched:?}"
+        );
+        assert_eq!(live.starts(), 0, "nothing started with t1's settings");
+    }
+
+    // Prevents: the trust card's answer turn, replaced while the folder was
+    // trusted, having Claude Code started with that answer's settings for
+    // the turn that replaced it: the launch is the answer's turn's, and
+    // starts nothing (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trust_answer_replaced_while_the_folder_is_trusted_starts_nothing() {
+        let live = Live::new();
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move {
+                w.trust_then_start("c1", "t1", &crate::cli::sess::Want::default())
+                    .await
+            })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        // Replaced while Claude Code trusts the folder.
+        eventually("the folder is trusted", || live.exists("trusting")).await;
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t3",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        assert_eq!(starting.await.unwrap(), None);
+        assert_eq!(live.starts(), 0, "nothing started for the answer's turn");
+    }
+
+    // Prevents: a trust card answered on the card (no turn runs: the
+    // asking one ended when the card opened) having Claude Code started
+    // with the card's settings for a message's turn that came while the
+    // folder was trusted: that turn starts it with its own, and the answer
+    // starts nothing (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_while_a_card_answer_trusts_the_folder_starts_claude_code_with_its_own_settings()
+     {
+        let live = Live::new();
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            ..Default::default()
+        };
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move { w.trust_then_start("c1", "t1", &want).await })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // The asking turn ended when the card opened; answered on the card.
+        eventually("the asking turn ends", || {
+            live.w.with("c1", |s| s.turn.is_none()) == Some(true)
+        })
+        .await;
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        // A message's turn runs while Claude Code trusts the folder.
+        eventually("the folder is trusted", || live.exists("trusting")).await;
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        assert_eq!(starting.await.unwrap(), None);
+        assert_eq!(live.starts(), 0, "nothing started with the card's settings");
+        // Only the asking turn's end: t2 runs on.
+        assert_eq!(
+            live.reports(),
+            vec![("t1".to_string(), "completed".to_string())]
+        );
+    }
+
+    // Prevents: a trust card's answer starting Claude Code with the asking
+    // turn's settings for a message's turn that runs as the answer comes
+    // (sent once the card was answered, with a message and settings of its
+    // own): that turn starts Claude Code itself, and the answer only
+    // trusts the folder (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trust_answer_that_finds_a_messages_turn_running_starts_nothing_for_it() {
+        let live = Live::new();
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.turn = Some(crate::cli::sess::Turn::new(
+            "t1",
+            crate::cli::util::now_ms(),
+        ));
+        live.w.world().sessions.insert("c1".into(), sess);
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            ..Default::default()
+        };
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move { w.trust_then_start("c1", "t1", &want).await })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        eventually("the asking turn ends", || {
+            live.w.with("c1", |s| s.turn.is_none()) == Some(true)
+        })
+        .await;
+        // A message's turn, with its own settings, runs when the answer
+        // comes.
+        live.w.with("c1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t2", crate::cli::util::now_ms());
+            turn.want = Some(crate::cli::sess::Want {
+                model: Some("claude-sonnet-5".into()),
+                ..Default::default()
+            });
+            s.turn = Some(turn);
+        });
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        assert_eq!(starting.await.unwrap(), None);
+        assert!(live.exists("trusting"), "the answer trusts the folder");
+        assert_eq!(live.starts(), 0, "nothing started with the card's settings");
+        assert_eq!(
+            live.reports(),
+            vec![("t1".to_string(), "completed".to_string())],
+            "t2 runs on"
+        );
+    }
+
+    // Prevents: an agent's sub-agent's trust card, whose turn runs on
+    // through the card (only the person answers it, on the card), taken for
+    // a message's turn once answered and starting nothing: it is the turn
+    // that asked, and starts Claude Code with its settings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agents_trust_answer_starts_claude_code_for_the_turn_that_asked() {
+        let live = Live::new();
+        let mut sess = crate::cli::sess::Sess::new("c1", &live.root.join("work").to_string_lossy());
+        sess.delegated = true;
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            ..Default::default()
+        };
+        let mut turn = crate::cli::sess::Turn::new("t1", crate::cli::util::now_ms());
+        turn.want = Some(want.clone());
+        sess.turn = Some(turn);
+        live.w.world().sessions.insert("c1".into(), sess);
+        let starting = {
+            let w = live.w.clone();
+            tokio::spawn(async move { w.trust_then_start("c1", "t1", &want).await })
+        };
+        let opened = || {
+            crate::cli::worker::tests_support::calls(&live.w)
+                .into_iter()
+                .find(|(f, _)| f == "harness::ask::open")
+                .map(|(_, p)| p)
+        };
+        eventually("the trust card opens", || opened().is_some()).await;
+        let question = opened().unwrap()["question_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(live.w.turn_is("c1", "t1"), "a sub-agent's turn runs on");
+        assert_eq!(
+            live.w
+                .on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+                    "dismissed": false,
+                }))
+                .await,
+            json!({ "delivered": true })
+        );
+        assert_eq!(starting.await.unwrap(), Some("t1".to_string()));
+        assert_eq!(live.starts(), 1, "started for the turn that asked");
+        assert!(read(&live.root.join("out/starts")).contains("claude-opus-5-5"));
+    }
+
+    // Prevents: a check of the account question for a turn replaced while
+    // it waited recording its folder's failure on the turn that replaced it
+    // (which would end on it), and stopping the session that turn runs in:
+    // it is the turn's it was for, and does nothing once that turn is gone
+    // (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_question_checked_for_a_replaced_turn_touches_nothing() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            live.w
+                .on_turn(pinned_turn(&live, "t1", "Fix the login page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed", || {
+            live.typed() == pasted("Fix the login page.")
+        })
+        .await;
+        assert_eq!(live.w.with("c1", |s| s.failure.clone()).unwrap(), None);
+        // The account question shows, tmux fails, and t2 replaced t1.
+        live.draw(&crate::cli::pane::tests::drawn(
+            "{rule}\n This session belongs to another account\n\n Started as    another account\n Logged in as  dev@example.com\n\n ❯ Exit Claude Code\n   Change login\n   Copy to dev@example.com and continue\n\n enter to confirm · esc to exit",
+        ))
+        .await;
+        *listing.lock().unwrap() = None;
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        live.w.answer_or_fail("c1", "t1").await;
+        assert_eq!(live.w.with("c1", |s| s.failure.clone()).unwrap(), None);
+        assert!(!live.exists("stopped"), "t2's session is not stopped");
+        assert!(live.w.pane("c1").is_some());
+        assert!(live.reports().is_empty(), "{:?}", live.reports());
+    }
+
+    // Prevents: a restart after a sign-in error stopping Claude Code while
+    // one of its sub-agents started as its terminal was read (a client
+    // attached anew draws a moment later): counted again after the look,
+    // the sub-agent holds the restart (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agent_that_starts_while_the_terminal_is_read_holds_the_restart() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.w.set_pane("c1", None);
+        live.set("draw_later", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the restart attaches to read the terminal", || {
+            live.exists("attaching")
+        })
+        .await;
+        // A sub-agent starts, writing, before the terminal draws.
+        let transcript = live.root.join("agent-a1.jsonl");
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+        let mut child =
+            crate::cli::sess::Sess::new("c1_a1", &live.root.join("work").to_string_lossy());
+        child.parent = Some("c1".into());
+        child.agent_id = Some("a1".into());
+        child.ready = true;
+        child.file = Some(transcript);
+        live.w.world().sessions.insert("c1_a1".into(), child);
+        live.w
+            .with("c1", |s| s.children.push(("a1".into(), "c1_a1".into())));
+        live.set("draw_go", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_held(&live, restart_held("Work"));
+    }
+
+    // Prevents: a pinned account found global restarting Claude Code in
+    // the slot on tmux's answer read after the wait (its session stopped in
+    // time, the answer late): an answer within the wait restarts it; none
+    // by then starts nothing, the turn held as late (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_in_the_slot_restarts_only_on_an_answer_within_the_wait() {
+        for late in [false, true] {
+            let listing = listing_of(Some("personal"), &["personal", "work"]);
+            let live = Live::with(listing, During::default());
+            live.w
+                .stream_on
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            live.refused_on(
+                pinned_turn(&live, "t1", "Fix the login page."),
+                "Fix the login page.",
+            )
+            .await;
+            live.set("hold_stop", "");
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("Claude Code stops for the restart", || {
+                live.exists("stopping")
+            })
+            .await;
+            // The launch asked tmux already; its next question (right
+            // before the start) answers only once the test is over.
+            let (open, gate) = tokio::sync::watch::channel(false);
+            if late {
+                let mut gate = gate.clone();
+                live.tmux.pause_next(async move {
+                    let _ = gate.wait_for(|open| *open).await;
+                });
+            }
+            live.set("go_stop", "");
+            if late {
+                eventually("the turn fails", || !live.reports().is_empty()).await;
+                assert!(live.exists("stopped"), "stopped in time");
+                assert_held(&live, restart_late("Personal"));
+                let _ = open.send(true);
+                continue;
+            }
+            eventually("the turn runs again", || {
+                live.typed() == pasted("Fix the login page.") + &pasted(RETRY_PROMPT)
+            })
+            .await;
+            assert_eq!(live.starts(), 2);
+            assert!(live.reports().is_empty());
+        }
+    }
+
+    // Prevents: a restart after a sign-in error that moves the conversation
+    // holding the launch's lock for minutes when the old folder's daemon
+    // stops answering after a `claude stop` that worked (the move asks it
+    // ten times, 20 s each): asked within what is left of the wait, the
+    // restart holds, with nothing moved (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_whose_move_the_daemon_does_not_answer_holds_within_the_wait() {
+        let listing = listing_of(Some("personal"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        assert_eq!(live.w.with("c1", |s| s.config_dir.clone()).unwrap(), None);
+        // Work made global: the restart moves it to Personal's folder.
+        *listing.lock().unwrap() = Some((Some("work"), vec!["personal", "work"]));
+        live.set("slow_after_stop", "");
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        // Within the wait, with a margin for a loaded machine.
+        assert!(
+            ended.elapsed() < std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 5_000),
+            "{:?}",
+            ended.elapsed()
+        );
+        assert!(live.exists("stopped"));
+        assert_held(&live, restart_unseen("Personal"));
+        assert_eq!(
+            live.w.with("c1", |s| s.config_dir.clone()).unwrap(),
+            None,
+            "nothing moved"
+        );
+        assert_eq!(live.starts(), 1);
+    }
+
+    // Prevents: a Claude Code listed idle whose terminal showed nothing,
+    // then a daemon that stopped answering, held as "still at work": a look
+    // with no answer says nothing new and keeps what the last one read; an
+    // answer that lists it at work says so (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unread_terminal_then_a_silent_daemon_still_says_the_terminal_was_unread() {
+        for at_work in [false, true] {
+            let live = Live::new();
+            live.refused("Fix the login page.").await;
+            live.w.set_pane("c1", None);
+            // No client stays to draw the terminal.
+            live.set("attach_exits", "");
+            // Idle until the launch first reads the terminal (however many
+            // times the daemon was asked by then); then no answer, or at
+            // work.
+            let _ = std::fs::remove_file(live.root.join("out/attached"));
+            if at_work {
+                live.set("attached_status", "busy");
+            } else {
+                live.set("attached_fail_agents", "");
+            }
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("the turn fails", || !live.reports().is_empty()).await;
+            if at_work {
+                assert_held(&live, restart_held("Work"));
+            } else {
+                assert!(live.exists("failed_agents"), "a later look had no answer");
+                assert_held(&live, restart_unread("Work"));
+            }
+        }
+    }
+
+    // Prevents: a launch waiting for its turn's prompt, the turn replaced
+    // meanwhile, settling the account question for the turn that replaced
+    // it: a folder lookup that fails is recorded on that turn, which ends on
+    // it. It is settled for the launch's turn, and records nothing once that
+    // turn no longer runs (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_account_question_while_a_replaced_turn_waits_for_its_prompt_records_nothing() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Its terminal draws nothing: the launch waits for the prompt.
+        live.set("blank", "");
+        assert_eq!(
+            live.w
+                .on_turn(pinned_turn(&live, "t1", "Fix the login page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("Claude Code starts", || live.starts() == 1).await;
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        *listing.lock().unwrap() = None;
+        live.draw(&crate::cli::pane::tests::drawn(
+            "{rule}\n This session belongs to another account\n\n Started as    another account\n Logged in as  dev@example.com\n\n ❯ Exit Claude Code\n   Change login\n   Copy to dev@example.com and continue\n\n enter to confirm · esc to exit",
+        ))
+        .await;
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the launch ends", || launching.try_lock().is_ok()).await;
+        assert_eq!(live.w.with("c1", |s| s.failure.clone()).unwrap(), None);
+        assert!(live.w.turn_is("c1", "t2"));
+        assert_eq!(live.typed(), "", "nothing typed");
+    }
+
+    // Prevents: a turn replaced while the account question's folder lookup
+    // was pending still copying the conversation (the copy's state set,
+    // keys typed into a dialog the next turn may be handling): checked
+    // again after the lookup, in the same state update as the copy's claim,
+    // the dialog and the copy's state are left as they are (PR #2313
+    // review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_question_whose_turn_is_replaced_during_its_lookup_types_nothing() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let live = Live::with(listing.clone(), During::default());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            live.w
+                .on_turn(pinned_turn(&live, "t1", "Fix the login page."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed", || {
+            live.typed() == pasted("Fix the login page.")
+        })
+        .await;
+        // The account question's folder lookup answers only once t2
+        // replaced t1.
+        let (open, mut gate) = tokio::sync::watch::channel(false);
+        live.tmux.pause_next(async move {
+            let _ = gate.wait_for(|open| *open).await;
+        });
+        let asked = live.asked_tmux();
+        live.draw(&crate::cli::pane::tests::drawn(
+            "{rule}\n This session belongs to another account\n\n Started as    another account\n Logged in as  dev@example.com\n\n ❯ Exit Claude Code\n   Change login\n   Copy to dev@example.com and continue\n\n enter to confirm · esc to exit",
+        ))
+        .await;
+        let answering = {
+            let w = live.w.clone();
+            tokio::spawn(async move { w.answer_or_fail("c1", "t1").await })
+        };
+        eventually("the folder is asked", || live.asked_tmux() == asked + 1).await;
+        live.w.with("c1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t2",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        open.send(true).unwrap();
+        answering.await.unwrap();
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        eventually("the answer ends", || launching.try_lock().is_ok()).await;
+        assert_eq!(live.w.with("c1", |s| s.copy_pending), Some(false));
+        assert_eq!(
+            live.typed(),
+            pasted("Fix the login page."),
+            "no key typed into the dialog"
+        );
+        assert_eq!(live.w.with("c1", |s| s.failure.clone()).unwrap(), None);
+        assert!(!live.exists("stopped"));
+    }
+
+    /// The harness's turn `turn_id` of `c1` in `live`, pinned to Personal.
+    // Prevents: a turn whose account has no sign-in ending on words read
+    // again as Claude Code's own sign-in error when the account's label
+    // quotes one ("Invalid API Key Lab"): tmux was asked once more at the
+    // turn's end and, the account signed in by then, the turn said Claude
+    // Code restarted and was refused again, which it never did. The
+    // worker's words stay (PR #2313 review).
+    #[tokio::test]
+    async fn an_account_with_no_sign_in_keeps_its_words_whatever_its_label_says() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let label = "Invalid API Key Lab";
+        // Signed in right after the turn's end asked.
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let engine = {
+            let (accounts, asked) = (root.join("accounts"), asked.clone());
+            FakeEngine::new(move |function_id, _| {
+                assert_eq!(function_id, crate::accounts::ACCOUNTS_LIST_FN);
+                let signed_in = asked.swap(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({ "global": "work", "accounts": [
+                    { "id": "personal", "name": label, "dir": accounts.join("personal"), "signed_in": signed_in },
+                    { "id": "work", "name": "Work", "dir": accounts.join("work"), "signed_in": true },
+                ] }))
+            })
+        };
+        let w = Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            crate::cli::worker::tests_support::worker(root)
+                .config
+                .clone(),
+            Arc::new(TmuxAccounts::new(engine.clone())),
+        );
+        running(
+            &w,
+            ("personal", "project"),
+            Some(root.join("accounts/personal")),
+        );
+        record_calls(&w);
+        w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let report = calls(&w)
+            .into_iter()
+            .find(|(f, _)| f == "harness::turn::report")
+            .map(|(_, p)| p)
+            .expect("the turn ended");
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["reason"], signed_out(label));
+        assert_eq!(report["failure"]["retryable"], true);
+        assert_eq!(engine.count(crate::accounts::ACCOUNTS_LIST_FN), 1);
+    }
+
+    // Prevents: a restart after a sign-in error asking tmux where a pinned
+    // account runs for tmux's ordinary 15 seconds before its bounded
+    // question under the launch's lock: past the wait, it held the turn
+    // that long (or failed it on the account). Every question the launch
+    // asks is under its lock, within its wait, and the turn holds as late
+    // at its end (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_asks_where_its_account_runs_only_within_its_wait() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing, during.clone());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        // Once the turn's end asked: every question after it notes whether
+        // the launch held its lock then, and answers only once the test is
+        // over.
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let under_lock = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        let (tmux, noted) = (live.tmux.clone(), under_lock.clone());
+        *during.lock().unwrap() = Some(Box::new(move || {
+            for _ in 0..3 {
+                let (mut gate, noted, launching) = (gate.clone(), noted.clone(), launching.clone());
+                tmux.pause_next(async move {
+                    noted.lock().unwrap().push(launching.try_lock().is_err());
+                    let _ = gate.wait_for(|open| *open).await;
+                });
+            }
+        }));
+        let ended = std::time::Instant::now();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        // The launch's first question (the ordinary lookup would come
+        // before the lock), then the hold, well within tmux's 15 seconds.
+        eventually("the launch asks tmux", || {
+            !under_lock.lock().unwrap().is_empty()
+        })
+        .await;
+        assert_eq!(
+            under_lock.lock().unwrap().first(),
+            Some(&true),
+            "the launch asked tmux outside its lock"
+        );
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert!(
+            ended.elapsed() < std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 8_000),
+            "held only after {:?}",
+            ended.elapsed()
+        );
+        assert_held(&live, restart_late("Personal"));
+        let noted = under_lock.lock().unwrap().clone();
+        assert!(
+            noted.iter().all(|held| *held),
+            "a question outside the launch's lock: {noted:?}"
+        );
+        let _ = open.send(true);
+    }
+
+    // Prevents: a restart after a sign-in error that has the daemon forget
+    // the session (to start it with the permission flag its turn asks),
+    // then holds (tmux answers past the wait where the account is): the
+    // next turn asking what the old start recorded resumed it with no flag
+    // at all, as if the daemon still held its options, and Claude Code
+    // would run without the worker's settings. It starts with every flag
+    // (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_that_holds_after_the_daemon_forgot_the_session_leaves_every_flag_to_the_next()
+     {
+        let live = Live::with(
+            listing_of(Some("work"), &["personal", "work"]),
+            During::default(),
+        );
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut t1 = pinned_turn(&live, "t1", "Fix the login page.");
+        t1["skip_permissions"] = json!({ "on": true, "source": "project" });
+        live.refused_on(t1, "Fix the login page.").await;
+        // Claude Code runs without the flag as far as its start recorded
+        // (the turn turned it on while Claude Code was busy), with a
+        // transcript.
+        let uuid = live
+            .w
+            .with("c1", |s| s.claude_session_id.clone())
+            .flatten()
+            .unwrap();
+        let transcript = live
+            .root
+            .join("accounts/personal/projects")
+            .join(crate::cli::worker::slug_for(
+                &live.root.join("work").to_string_lossy(),
+            ))
+            .join(format!("{uuid}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        assert!(live.w.jsonl_path("c1").is_some());
+        live.w.with("c1", |s| {
+            s.launch.as_mut().unwrap().skip_permissions = Some(false);
+        });
+        live.set("hold_stop", "");
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code stops for the restart", || {
+            live.exists("stopping")
+        })
+        .await;
+        // The launch asked tmux already; its question right before the
+        // start answers only once the test is over.
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let mut paused = gate.clone();
+        live.tmux.pause_next(async move {
+            let _ = paused.wait_for(|open| *open).await;
+        });
+        live.set("go_stop", "");
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_eq!(live.starts(), 1, "nothing restarted");
+        assert_eq!(
+            live.w
+                .with("c1", |s| s.launch.as_ref().map(|l| l.forgotten())),
+            Some(Some(true)),
+            "the daemon forgot it"
+        );
+        let _ = open.send(true);
+        drop(gate);
+
+        // Off, as its start recorded: every flag again.
+        let mut t2 = pinned_turn(&live, "t2", "Ship it.");
+        t2["skip_permissions"] = json!({ "on": false, "source": "project" });
+        assert_eq!(live.w.on_turn(t2).await, json!({ "accepted": true }));
+        eventually("Claude Code starts again", || live.starts() == 2).await;
+        let starts = read(&live.root.join("out/starts"));
+        let last = starts.lines().last().unwrap();
+        assert!(
+            last.starts_with(&format!("--bg --resume {uuid} --settings ")),
+            "{last}"
+        );
+        assert!(!last.contains("--dangerously-skip-permissions"), "{last}");
+    }
+
+    // Prevents: a turn with no Chat setting of its own (a prompt typed in
+    // Claude Code's terminal) that runs again after a sign-in error taking
+    // the flag its Claude Code ran with for the person's consent: Claude
+    // Code's warning accepted for them in the folder it restarts in (PR
+    // #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_prompt_run_again_consents_to_nothing() {
+        let live = Live::new();
+        live.refused("Fix the login page.").await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn runs again", || {
+            live.typed().ends_with(&pasted(RETRY_PROMPT))
+        })
+        .await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code runs without permission prompts, as its start
+        // recorded (`harness.claude_args`, say); a prompt typed in its
+        // terminal has its sign-in refused.
+        live.w.with("c1", |s| {
+            s.launch.as_mut().unwrap().skip_permissions = Some(true);
+            s.external.push_back("k1".into());
+        });
+        let mut typed_there = live.turn("c1", "t2", "Ship it.");
+        typed_there["user_entry_id"] = json!("e_idem_cc_k1");
+        assert_eq!(
+            live.w.on_turn(typed_there).await,
+            json!({ "accepted": true })
+        );
+        live.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+        let starts = live.starts();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("Claude Code starts again", || live.starts() == starts + 1).await;
+        let settings = live.w.config.config_dir.join("settings.json");
+        assert!(
+            !read(&settings).contains(crate::cli::skip::ACCEPTED_KEY),
+            "{}",
+            read(&settings)
+        );
+    }
+
+    // Prevents: a restart on its sign-in of a Claude Code that ended, whose
+    // daemon no longer lists the session at all (the person ran `claude
+    // rm`, or the daemon lost it), resuming it with no flag: no daemon
+    // keeps its options, and Claude Code would run without the worker's
+    // settings and its permission flag. One its daemon lists ended resumes
+    // as it was (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_of_a_session_its_daemon_no_longer_lists_starts_with_every_flag() {
+        for (ended_listed, flagged) in [(true, false), (false, true)] {
+            let live = Live::new();
+            live.w
+                .stream_on
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // The turn turns Skip permission prompts on: its start records
+            // the flag.
+            let mut t1 = pinned_turn(&live, "t1", "Fix the login page.");
+            t1["skip_permissions"] = json!({ "on": true, "source": "project" });
+            live.refused_on(t1, "Fix the login page.").await;
+            assert_eq!(
+                live.w
+                    .with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions)),
+                Some(Some(true))
+            );
+            let uuid = live
+                .w
+                .with("c1", |s| s.claude_session_id.clone())
+                .flatten()
+                .unwrap();
+            let transcript = live
+                .root
+                .join("accounts/personal/projects")
+                .join(crate::cli::worker::slug_for(
+                    &live.root.join("work").to_string_lossy(),
+                ))
+                .join(format!("{uuid}.jsonl"));
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "{}\n").unwrap();
+            // Claude Code ended by itself as the turn ended; its daemon
+            // lists it ended, or not at all.
+            live.w.set_pane("c1", None);
+            live.set("stopped", "");
+            if ended_listed {
+                live.set("ended_listed", "");
+            }
+            live.w.end_turn("c1", "completed", json!({}), false).await;
+            eventually("Claude Code starts again", || live.starts() == 2).await;
+            let starts = read(&live.root.join("out/starts"));
+            let last = starts.lines().last().unwrap();
+            if flagged {
+                assert!(
+                    last.starts_with(&format!("--bg --resume {uuid} --settings ")),
+                    "{last}"
+                );
+                assert!(last.ends_with(" --dangerously-skip-permissions"), "{last}");
+            } else {
+                assert_eq!(last, format!("--bg --resume {uuid}"));
+            }
+        }
+    }
+
+    fn pinned_turn(live: &Live, turn_id: &str, text: &str) -> Value {
+        let mut turn = live.turn("c1", turn_id, text);
+        turn["account"] = json!({ "id": "personal", "source": "project" });
+        turn
+    }
+
+    // Prevents: a conversation pinned to an account that became global
+    // after its turn's end checked it restarted in the folder
+    // harness.config_dir names (where the global account's conversations
+    // run), whose sign-in no one checked: the launch resolves and checks
+    // the account's folder anew, and that one fails the turn instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_account_made_global_is_not_restarted_in_the_folder_harness_config_dir_names()
+    {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with_own(listing.clone(), during.clone(), true);
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        // Personal made global once the turn's end asked.
+        *during.lock().unwrap() = Some(Box::new(move || {
+            *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+        }));
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert_eq!(live.reports(), [("t1".to_string(), "failed".to_string())]);
+        let failed = live.report("t1");
+        assert_eq!(failed["reason"], own_folder_refused(&live.root.join("own")));
+        assert_eq!(failed["failure"]["retryable"], true);
+        assert_eq!(live.starts(), 1, "nothing restarted");
+        assert_eq!(live.typed(), pasted("Fix the login page."));
+    }
+
+    // Prevents: a pinned turn that runs again after a sign-in error,
+    // replaced by a new message while its account's folder is asked of
+    // tmux (under the launch's lock, within its wait), recording that
+    // account's failure on the conversation: the new turn would end on it
+    // (an account it does not run on). Only the turn that asked ends on it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retry_replaced_while_its_account_folder_is_asked_leaves_the_new_turn_alone() {
+        let listing = listing_of(Some("work"), &["personal", "work"]);
+        let during = During::default();
+        let live = Live::with(listing.clone(), during.clone());
+        live.w
+            .stream_on
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        live.refused_on(
+            pinned_turn(&live, "t1", "Fix the login page."),
+            "Fix the login page.",
+        )
+        .await;
+        // Once the turn's end asked: tmux fails from then on, and the
+        // retry's question about its folder is held until the new turn runs.
+        let (open, gate) = tokio::sync::watch::channel(false);
+        let tmux = live.tmux.clone();
+        *during.lock().unwrap() = Some(Box::new(move || {
+            *listing.lock().unwrap() = None;
+            let mut gate = gate.clone();
+            tmux.pause_next(async move {
+                let _ = gate.wait_for(|open| *open).await;
+            });
+        }));
+        let asked = live.asked_tmux();
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        eventually("the retry asks for its folder", || {
+            live.asked_tmux() == asked + 2
+        })
+        .await;
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t2", "Ship it.")).await,
+            json!({ "accepted": true })
+        );
+        eventually("the new message is typed", || {
+            live.typed().ends_with(&pasted("Ship it."))
+        })
+        .await;
+        // The retry's question answers (its account has no folder now), or
+        // was given up at its wait's end.
+        let _ = open.send(true);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(
+            live.reports(),
+            [
+                ("t1".to_string(), "failed".to_string()),
+                ("t2".to_string(), "completed".to_string())
+            ]
+        );
+        assert_eq!(live.report("t2").get("failure"), None);
+    }
+
     // Prevents: a conversation pinned to an account tmux no longer lists
     // told to sign that account in, when there is none: it fails as a turn
     // on any account that is gone does, saying to choose another.
@@ -2487,7 +4842,8 @@ esac
             w.sign_in_end("c1", false).await,
             SignInEnd::RunAgain {
                 label: "Personal".into(),
-                moved: false
+                moved: false,
+                home: Some(root.path().join("accounts/personal")),
             }
         );
     }

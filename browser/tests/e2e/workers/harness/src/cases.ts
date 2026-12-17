@@ -602,6 +602,22 @@ export const CASES: TestCase[] = [
     },
   },
   {
+    name: 'crawl: a redirect to a robots.txt-disallowed URL is not followed, for every fetcher',
+    async run({ call, origin }) {
+      // /to-private answers 302 to /private, which the origin's /robots.txt disallows.
+      for (const fetcher of ['http', 'dynamic', 'stealthy'] as const) {
+        const request = { url: `${origin}/to-private`, fetcher, max_depth: 0 }
+        const obeyed = await call('browser::crawl', request)
+        expectEqual(obeyed.stats, { crawled: 0, items: 0, errors: 0, stopped: 'done' }, `${fetcher} redirect crawl stats`)
+        expectEqual(obeyed.robots_skipped, [`${origin}/private`], `${fetcher} robots_skipped`)
+
+        const ignored = await call('browser::crawl', { ...request, ignore_robots: true })
+        expectEqual(ignored.stats.crawled, 1, `${fetcher} ignore_robots follows the redirect`)
+        expect(!('robots_skipped' in ignored), `unexpected robots_skipped: ${JSON.stringify(ignored.robots_skipped)}`)
+      }
+    },
+  },
+  {
     name: 'session: dynamic and stealthy browser backends fetch and close',
     async run({ call, origin }) {
       for (const type of ['dynamic', 'stealthy'] as const) {

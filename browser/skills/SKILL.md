@@ -204,9 +204,10 @@ all but `browser::auto-fetch` also take a bulk `urls` list.
   events (`seq` gaps, `dropped_events`) are read back with
   `browser::crawl::items`.
   `stream_name` is deprecated and ignored (a `warnings` entry says so).
-  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`): skipped
-  URLs come back in `robots_skipped`, and an unreachable robots.txt skips its
-  whole origin. Pass `ignore_robots: true` only when the user asks for it.
+  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`), redirect
+  targets included: skipped URLs come back in `robots_skipped`, and an
+  unreachable robots.txt skips its whole origin. Pass `ignore_robots: true`
+  only when the user asks for it.
 - `browser::map` — a site's URLs without fetching each page: the start
   page's links, then robots.txt `Sitemap:` lines and `/sitemap.xml` (index
   files followed; `.xml.gz` read, in compat mode only when sent with

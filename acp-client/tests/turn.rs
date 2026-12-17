@@ -522,9 +522,14 @@ async fn a_sign_in_failure_names_the_agents_terminal_command() {
     let described = s.host.invoke("acp-fake::harness::describe", json!({}));
     let detail = described.await.unwrap()["detail"].clone();
     let entry = s.host.transcript("s1")[0]["message"].clone();
+    let run = if cfg!(unix) {
+        "Sign in from Settings › Harnesses in the ADE, or run `"
+    } else {
+        "Run `"
+    };
     for text in [&entry["content"][0]["text"], &detail] {
         let text = text.as_str().unwrap_or_default();
-        assert!(text.starts_with("Run `"), "text: {text}");
+        assert!(text.starts_with(run), "text: {text}");
         assert!(
             text.ends_with(" --cli login` in a terminal"),
             "text: {text}"

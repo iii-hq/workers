@@ -890,7 +890,6 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let outcome = navigation.map_err(handler_err)?;
                 let (error, timed_out) = (outcome.error, outcome.timed_out);
 
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -902,6 +901,9 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
+                // After the title: a page busy past its load answers it only
+                // once done, and may have left (pushState) by then.
+                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
@@ -3448,9 +3450,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                // The url after the title, as in `browser::navigate`.
+                let title = if moved {
+                    session.page.get_title().await.ok().flatten()
+                } else {
+                    None
+                };
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 if moved {
-                    let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
                         sx.persist();
