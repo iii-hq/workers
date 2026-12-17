@@ -17,7 +17,7 @@ export type AgentOptionsClient = Pick<
 
 export interface AgentOptionsHandle {
   view: AgentOptionsView
-  /** The changes still out; rejects when the worker refused any of them. */
+  /** The changes still out, also those made until it settles; rejects when the worker refused any of them. */
   pending: Promise<void> | null
   error: string | null
   refresh(): void
@@ -43,6 +43,15 @@ interface Link {
   batch: Promise<void>
 }
 
+/** Settles once no change is out, also one made while it waits. */
+async function drained(link: Link): Promise<void> {
+  let waited: Promise<void> | null = null
+  while (waited !== link.batch) {
+    waited = link.batch
+    await waited
+  }
+}
+
 function withValue(
   view: AgentOptionsView,
   id: string,
@@ -59,24 +68,30 @@ function withValue(
 /**
  * An ACP agent's options in one chat: read when the chat opens, when its
  * harness changes and when the connection comes back, and kept current
- * with `on-changed`. Null with no harness, or when the agent lists none.
+ * with `on-changed`. Null with no harness, or when the agent lists none and
+ * the chat has no pick to reset.
  */
 export function useAgentOptions({
   sessionId,
   harness,
   running,
+  ready,
   client,
 }: {
   sessionId: string | null
   harness: string | null
   /** A turn of the chat runs. */
   running: boolean
+  /** The agent can take a turn: it was probed, so its options are known. */
+  ready: boolean
   client?: AgentOptionsClient
 }): AgentOptionsHandle | null {
   const [view, setView] = useState<AgentOptionsView | null>(null)
   const [pending, setPending] = useState<Promise<void> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const linkRef = useRef<Link | null>(null)
+  const shown = useRef({ sessionId, harness })
+  shown.current = { sessionId, harness }
 
   const take = useCallback((link: Link, raw: unknown) => {
     const next = parseAgentOptions(raw)
@@ -185,6 +200,15 @@ export function useAgentOptions({
       const run = link.tail
         .catch(() => {})
         .then(async () => {
+          // The chat moved to another harness while this waited: sent now, it
+          // would replace what the person picked there.
+          const now = shown.current
+          if (
+            now.sessionId === link.sessionId &&
+            now.harness &&
+            now.harness !== link.harness
+          )
+            return
           take(
             link,
             await link.client.call(`${link.harness}${functionSuffix}`, {
@@ -196,8 +220,9 @@ export function useAgentOptions({
       link.tail = run
       link.batch =
         link.out++ > 0 ? Promise.all([link.batch, run]).then(() => {}) : run
-      link.batch.catch(() => {})
-      setPending(link.batch)
+      const pending = drained(link)
+      pending.catch(() => {})
+      setPending(pending)
       run
         .catch((err: unknown) => {
           if (link.alive) setError(errText(err))
@@ -227,17 +252,19 @@ export function useAgentOptions({
     if (linkRef.current) read(linkRef.current)
   }, [read])
 
-  // An agent installed, or a first read that failed, while the chat was open.
-  const wasRunning = useRef(running)
+  // An agent installed or signed in, or a first read that failed, while the
+  // chat was open.
+  const was = useRef({ running, ready })
   useEffect(() => {
-    const ended = wasRunning.current && !running
-    wasRunning.current = running
-    if (ended && !view?.options.length) refresh()
-  }, [running, view, refresh])
+    const ended = was.current.running && !running
+    const gotReady = !was.current.ready && ready
+    was.current = { running, ready }
+    if ((ended || gotReady) && !view?.options.length) refresh()
+  }, [running, ready, view, refresh])
 
   return useMemo(
     () =>
-      harness && view && view.options.length > 0
+      harness && view && (view.options.length > 0 || view.chosen)
         ? { view, pending, error, refresh, pick, reset }
         : null,
     [harness, view, pending, error, refresh, pick, reset],

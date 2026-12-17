@@ -168,7 +168,7 @@ export function AgentOptionsMenu({
               <ChoiceText name={option.name} description={option.description} />
             </DropdownMenuCheckboxItem>
           ))}
-        <DropdownMenuSeparator />
+        {view.options.length > 0 ? <DropdownMenuSeparator /> : null}
         {view.chosen ? (
           <DropdownMenuItem onSelect={options.reset}>
             {RESET_LABEL}

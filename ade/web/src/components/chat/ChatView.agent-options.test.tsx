@@ -225,6 +225,7 @@ describe("a send and the agent's options", () => {
       sessionId: 's_1',
       harness: 'acp-codex',
       running: false,
+      ready: true,
     })
     expect(harnessOf({ ...chat, harness: 'acp-opencode' })?.harness).toBeNull()
     expect(

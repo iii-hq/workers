@@ -116,6 +116,7 @@ async function mount(
     sessionId?: string | null
     harness?: string | null
     running?: boolean
+    ready?: boolean
   } = {},
 ) {
   const render = (next: typeof props = {}) =>
@@ -125,6 +126,7 @@ async function mount(
           sessionId="s1"
           harness="acp-codex"
           running={false}
+          ready
           client={client}
           {...props}
           {...next}
@@ -342,6 +344,89 @@ describe('useAgentOptions', () => {
     act(() => handle?.reset())
     expect(handle?.error).toBeNull()
     await settle()
+  })
+
+  it('a_send_also_waits_for_a_change_made_while_it_waits', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    let sent = ''
+    handle?.pending?.then(
+      () => {
+        sent = 'yes'
+      },
+      () => {
+        sent = 'refused'
+      },
+    )
+    act(() => handle?.pick('mode', 'auto'))
+    answers[0].resolve(wire(3, 'plan'))
+    await settle()
+    expect(sent).toBe('')
+    answers[1].reject({ code: 'invocation_failed', message: 'auto refused' })
+    await settle()
+    expect(sent).toBe('refused')
+  })
+
+  it('a_queued_change_is_dropped_when_the_chat_moves_to_another_harness', async () => {
+    const first = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => first.promise,
+      'acp-opencode::harness::options::get': () => wire(1, 'build'),
+    })
+    const render = await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    await settle()
+    await render({ harness: 'acp-opencode' })
+    first.resolve(wire(3, 'plan'))
+    await settle()
+    expect(fake.called(SET)).toHaveLength(1)
+    expect(modeOf()).toBe('build')
+  })
+
+  it('a_queued_change_still_goes_out_when_the_person_opens_another_chat', async () => {
+    const first = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => first.promise,
+    })
+    const render = await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    await settle()
+    await render({ sessionId: 's2' })
+    first.resolve(wire(3, 'plan'))
+    await settle()
+    expect(fake.called(SET)).toEqual([
+      { session_id: 's1', id: 'mode', value: 'plan' },
+      { session_id: 's1', id: 'mode', value: 'auto' },
+    ])
+  })
+
+  it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {
+    let view: object = { ...wire(0), options: [] }
+    const fake = fakeClient({ [GET]: () => view })
+    const render = await mount(fake.client, { ready: false })
+    expect(handle).toBeNull()
+    // The person signed in, and the agent was probed.
+    view = wire(0)
+    await render({ ready: true })
+    await settle()
+    expect(modeOf()).toBe('default')
+    expect(fake.called(GET)).toHaveLength(2)
+  })
+
+  it('a_pick_the_agent_no_longer_offers_any_option_for_can_be_reset', async () => {
+    const fake = fakeClient({ [GET]: () => ({ ...wire(3), options: [] }) })
+    await mount(fake.client)
+    expect(handle?.view).toMatchObject({ options: [], chosen: true })
   })
 
   it('reads_again_when_a_turn_ends_and_it_has_no_options', async () => {

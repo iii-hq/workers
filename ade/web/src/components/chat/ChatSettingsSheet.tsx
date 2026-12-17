@@ -414,18 +414,24 @@ export function ChatSettingsSheet({
           </SheetPage>
         ) : null}
 
-        {navigation.page === 'agent-options' && agentOptions ? (
+        {navigation.page === 'agent-options' ? (
           <SheetPage
             title="Mode"
             description="How the agent works in this chat."
             onBack={navigation.back}
             backLabel="Back to chat settings"
           >
-            <AgentOptionsPanel
-              options={agentOptions}
-              running={running}
-              disabled={agentOptionsDisabled}
-            />
+            {agentOptions ? (
+              <AgentOptionsPanel
+                options={agentOptions}
+                running={running}
+                disabled={agentOptionsDisabled}
+              />
+            ) : (
+              <p className="px-5 pb-4 text-sm text-ink-faint">
+                This agent has no options now.
+              </p>
+            )}
           </SheetPage>
         ) : null}
 

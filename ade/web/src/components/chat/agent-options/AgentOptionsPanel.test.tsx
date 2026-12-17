@@ -56,12 +56,10 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function sheet(
+function draw(
   agentOptions: AgentOptionsHandle | null,
   extra: { running?: boolean; agentOptionsDisabled?: boolean } = {},
 ) {
-  const container = document.body.appendChild(document.createElement('div'))
-  root = createRoot(container)
   act(() =>
     root?.render(
       <ChatSettingsSheet
@@ -82,6 +80,11 @@ function sheet(
   )
 }
 
+function sheet(...args: Parameters<typeof draw>) {
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  draw(...args)
+}
+
 const modeRow = () =>
   [
     ...document.querySelectorAll<HTMLButtonElement>(
@@ -93,6 +96,19 @@ describe('the agent options on a phone', () => {
   it('has no Mode row without options', () => {
     sheet(null)
     expect(modeRow()).toBeUndefined()
+  })
+
+  it('keeps the way back when the options go away on the page', () => {
+    sheet(handle())
+    act(() => modeRow()?.click())
+    draw(null)
+    const page = document.querySelector<HTMLElement>('[role="dialog"]')
+    expect(page?.textContent).toContain('This agent has no options now.')
+    const back = page?.querySelector<HTMLElement>(
+      '[aria-label="Back to chat settings"]',
+    )
+    act(() => back?.click())
+    expect(page?.textContent).toContain('Chat settings')
   })
 
   it('is a Mode row in Behavior that opens a page with the same content', () => {

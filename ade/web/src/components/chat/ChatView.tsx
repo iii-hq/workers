@@ -1119,6 +1119,7 @@ export function ChatView({
         ? harnessId
         : null,
     running: streamingIndicator,
+    ready: harness.state === 'ready',
   })
   const agentOptionsRef = useRef(agentOptions)
   agentOptionsRef.current = agentOptions
