@@ -132,6 +132,10 @@ process starts.
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are
   refused; see Known limits.
+- **Packages.** A sealed worker from the registry (a Compose package,
+  `<project>/.iii/workers/<c>`) takes folders and exact files like any other
+  source. No grant may be, hold by another name, or show `.iii/workers` or a
+  package folder in it: each grant reserves them by identity.
 - **Between live runs and builds.** The first one wins. A run is refused when
   a writable exact file of it is in a live run's writable folder, or a
   writable folder of it holds a live run's writable exact file, or is in, at

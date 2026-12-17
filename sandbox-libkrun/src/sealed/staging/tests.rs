@@ -65,12 +65,12 @@ fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
     let alias = project.join("shortcut");
     std::os::unix::fs::symlink(&pkg, &alias).unwrap();
     assert!(no_grants.pin_source(&alias, &manager).is_err());
-    assert!(
-        ProjectMountRoot::for_source(&roots, &pkg, true, None)
-            .unwrap()
-            .pin_source(&pkg, &manager)
-            .is_err()
-    );
+    // A run with grants takes the package too; its grants reserve it.
+    let with_grants = ProjectMountRoot::for_source(&roots, &pkg, true, None)
+        .unwrap()
+        .pin_source(&pkg, &manager)
+        .unwrap();
+    assert_eq!(with_grants.package_state().unwrap().len(), 2);
     let admitted = no_grants.pin_source(&pkg, &manager).unwrap();
     fs::rename(&pkg, workers.join("retained")).unwrap();
     fs::create_dir(&pkg).unwrap();

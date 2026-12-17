@@ -66,6 +66,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   (`null` = no fixed cap). A run the host cannot serve (too few descriptors)
   is a typed refusal before any process starts. A writable grant needs the
   project token (S505 for a scoped one).
+- **Grants for sealed packages.** A sealed Compose package source
+  (`.iii/workers/<c>`) now takes folders and exact files; before, any grant
+  refused it. Every grant reserves the package folder and `.iii/workers` by
+  identity, so a bind mount of either is refused or hidden.
 - **`adapter::info.seal_unavailable`.** Present exactly when `worker.seal` is
   not advertised: one line per failed check, prefixed `vm:`, `jail:` or
   `cgroup:` (for example `"vm: missing KVM device"`). The legacy mode says

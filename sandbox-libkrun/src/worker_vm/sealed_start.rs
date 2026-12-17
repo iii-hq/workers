@@ -897,6 +897,8 @@ impl WorkerVms {
         if let Some(managed) = managed {
             return Ok((source, managed));
         }
+        // A package source: no grant may be or reach its folder.
+        let package = source.package_state().map_err(denied)?;
         let root = roots.mount_root();
         #[cfg(target_os = "linux")]
         let (files, authority) = {
@@ -932,6 +934,7 @@ impl WorkerVms {
             for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
                 other.push(File::open(dir).map_err(boot_error)?);
             }
+            other.extend(package);
             // R2: the host is the limit. A pin and an owner copy per file.
             crate::sealed::exact_file::reserve_descriptors(files.len())
                 .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
@@ -949,6 +952,7 @@ impl WorkerVms {
         }
         let mut reserved = vec![state];
         reserved.extend(roots.merged_state().map_err(denied)?);
+        reserved.extend(package);
         Ok((
             source,
             Pins::Direct(grants.pin(root, &reserved).map_err(denied)?),

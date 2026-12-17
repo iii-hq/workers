@@ -257,6 +257,42 @@ fn compose_roots_only_not_found_is_skipped() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// B3: a sealed Compose package (`.iii/workers/<n>`) takes grants. Each
+/// grant reserves the package folder and `.iii/workers` by identity.
+#[test]
+fn a_package_source_takes_grants_that_reserve_the_package() {
+    let p = Project::new();
+    let label = &p.root.label;
+    let workers = label.join(".iii/workers");
+    let pkg = workers.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    let manager = Project::new();
+    let roots = [label.clone()];
+    let source = ProjectMountRoot::for_source(&roots, &pkg, true, Some(label))
+        .unwrap()
+        .pin_source(&pkg, &manager.root.dir)
+        .unwrap();
+    let package = source.package_state().unwrap();
+    let ids: Vec<_> = package.iter().map(|f| identity(f).unwrap()).collect();
+    let id = |path: &Path| identity(&File::open(path).unwrap()).unwrap();
+    assert_eq!(ids, [id(&workers), id(&pkg)]);
+    let item = p.mount("data/item", "/item", SealMountKind::File, true);
+    let set = PinnedMountSet::admit(&p.root, &[item], MountAuthority::Project, &package).unwrap();
+    let hidden: Vec<_> = set.hidden_directories().collect();
+    assert!(hidden.contains(&id(&workers)) && hidden.contains(&id(&pkg)));
+    fs::write(pkg.join("file"), b"x").unwrap();
+    let in_package = p.mount(".iii/workers/pkg/file", "/p", SealMountKind::File, true);
+    assert!(
+        PinnedMountSet::admit(&p.root, &[in_package], MountAuthority::Project, &package).is_err()
+    );
+    // Any other source reserves nothing more.
+    let plain = ProjectMountRoot::for_source(&roots, &label.join("data"), true, Some(label))
+        .unwrap()
+        .pin_source(&label.join("data"), &manager.root.dir)
+        .unwrap();
+    assert!(plain.package_state().unwrap().is_empty());
+}
+
 #[test]
 fn admission_invariant_exact_files_have_one_link() {
     let p = Project::new();

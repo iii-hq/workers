@@ -132,6 +132,69 @@ async fn the_project_root_admits_mounts_among_many_roots() {
     );
 }
 
+/// B3: a sealed Compose package with read-only and writable folders and an
+/// exact file. The proxy hides `.iii/workers` and the package by identity.
+#[tokio::test]
+async fn a_package_source_takes_folders_and_files() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    let workers = f.root.join(".iii/workers");
+    let pkg = workers.join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(
+        f.root.join("src/iii.worker.yaml"),
+        pkg.join("iii.worker.yaml"),
+    )
+    .unwrap();
+    for dir in ["ro", "rw"] {
+        std::fs::create_dir(f.root.join(dir)).unwrap();
+    }
+    let state = mount_claims::fixture::area();
+    let manager = WorkerVms::new(
+        state.path().join("manager"),
+        Some(TOKEN.into()),
+        vec![f.root.clone()],
+    );
+    let folder = |name: &str, read_only| SealMount {
+        host_path: f.root.join(name).to_str().unwrap().into(),
+        guest_path: format!("/{}", name.replace('/', "-")),
+        kind: SealMountKind::Directory,
+        read_only,
+    };
+    let (ro, rw) = (folder("ro", true), folder("rw", false));
+    let (admitted, reserved) = manager.admit_folders(&[&ro, &rw]).unwrap();
+    assert_eq!(admitted.len(), 2);
+    let id = |path: &Path| {
+        let m = std::fs::metadata(path).unwrap();
+        (m.dev(), m.ino())
+    };
+    assert!(reserved.contains(&id(&workers)) && reserved.contains(&id(&pkg)));
+    assert!(
+        manager
+            .admit_folders(&[&folder(".iii/workers/pkg", true)])
+            .is_err()
+    );
+    let process = Process::new().0;
+    let mounts = [SealMount {
+        host_path: f.root.join("a").to_str().unwrap().into(),
+        guest_path: "/grant".into(),
+        kind: SealMountKind::File,
+        read_only: true,
+    }];
+    let (source, pins) = manager
+        .pin_grants(
+            BootFileGrants::check(&mounts, MountAuthority::Project).unwrap(),
+            &pkg,
+            true,
+            None,
+            &process,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(pins, Pins::Exact(_)));
+    assert_eq!(source.package_state().unwrap().len(), 2);
+}
+
 /// Runs the test `name` of this module alone in a fresh copy of this test
 /// binary, with the same environment. `true` in that copy.
 ///

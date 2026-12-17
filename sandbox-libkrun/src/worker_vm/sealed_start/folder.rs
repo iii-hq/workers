@@ -138,6 +138,38 @@ pub(super) struct FolderPolicy {
     pub(super) reserved_paths: Vec<PathBuf>,
 }
 
+/// `workers` (a host root's `.iii/workers`) and each folder in it, by
+/// identity and canonical path. None when `workers` is missing; any other
+/// failure refuses.
+fn package_dirs(workers: &Path) -> Result<Vec<(ObjectIdentity, PathBuf)>, SandboxError> {
+    let folder = |path: &Path| -> Result<Option<(ObjectIdentity, PathBuf)>, SandboxError> {
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_dir() => Ok(Some((
+                (m.dev(), m.ino()),
+                path.canonicalize().map_err(boot_error)?,
+            ))),
+            Ok(_) => Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(boot_error(e)),
+        }
+    };
+    let Some(top) = folder(workers)? else {
+        return Ok(Vec::new());
+    };
+    let mut dirs = vec![top];
+    for entry in std::fs::read_dir(workers).map_err(boot_error)? {
+        dirs.extend(folder(&entry.map_err(boot_error)?.path())?);
+    }
+    Ok(dirs)
+}
+
 /// R10 rev 3.1: whether the folder root `root` holds a reserved object with
 /// no `.iii` part from `root` to the object, the object's own name included.
 /// In a writable folder the worker could rename such an ancestor away (an
@@ -529,6 +561,11 @@ impl WorkerVms {
                 .into_iter()
                 .map(|(path, id)| (id, path.canonicalize().unwrap_or(path))),
         );
+        // Compose's packages (a sealed source may be one): no folder or
+        // managed file may be or alias `.iii/workers` or a package in it.
+        for root in &self.roots {
+            reserved.extend(package_dirs(&root.join(".iii/workers"))?);
+        }
         if let Some(project) = &self.project_placement {
             let path = std::fs::read_link(format!("/proc/self/fd/{}", project.as_raw_fd()))
                 .map_err(boot_error)?;

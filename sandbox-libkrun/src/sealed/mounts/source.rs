@@ -13,7 +13,6 @@ pub(crate) struct SourceRoots {
     /// Roots under the project root: part of it, but their own state stays
     /// reserved.
     merged: Vec<File>,
-    without_mounts: bool,
 }
 
 impl ProjectMountRoot {
@@ -79,7 +78,6 @@ impl ProjectMountRoot {
             selected,
             mount: mount.unwrap_or(selected),
             merged,
-            without_mounts: !has_mounts,
         })
     }
 }
@@ -178,15 +176,16 @@ impl SourceRoots {
                 Component::Normal(i),
                 Component::Normal(w),
                 Component::Normal(n),
-            ] if self.without_mounts
-                && *i == OsStr::new(".iii")
+            ] if *i == OsStr::new(".iii")
                 && *w == OsStr::new("workers")
                 && !n.as_bytes().starts_with(b".")
                 && !n.as_bytes().contains(&b'\\') =>
             {
                 // Resolve each fixed component separately without links or mount crossings.
                 // Only this root's own .iii may be an ancestor; it may not alias
-                // another project's protected object. Never expose this exception to grants.
+                // another project's protected object. The exception stays in this
+                // source's own reserved set: grants build theirs and also reserve
+                // the package folder and `.iii/workers` (`package_state`).
                 let iii = child(&root.dir, Path::new(".iii"))?;
                 if state.hidden.contains_key(&identity(&iii)?) {
                     return Err(MountError::Reserved);
@@ -215,6 +214,15 @@ impl SourceRoots {
 impl PinnedSource {
     pub(crate) fn dir(&self) -> &File {
         &self.file
+    }
+
+    /// A Compose package source: its folder and `.iii/workers`, for every
+    /// grant of the run to reserve. Empty for any other source.
+    pub(crate) fn package_state(&self) -> Result<Vec<File>> {
+        match &self.package {
+            Some(p) => Ok(vec![duplicate(&p.workers)?, duplicate(&self.file)?]),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn not_reserved(&self, id: ObjectIdentity) -> Result<()> {
