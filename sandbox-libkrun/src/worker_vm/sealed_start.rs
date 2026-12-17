@@ -884,13 +884,15 @@ impl WorkerVms {
                 boot_error("sealed readiness timed out")
             }).and_then(|r| r),
         };
-        if result.is_err() {
-            process.stop();
-            process.wait().await?;
-        } else if leased {
-            self.lease_sealed(vm, &run.vm_id);
+        match result {
+            Err(e) => Err(process.fail_start(e).await),
+            Ok(receipt) => {
+                if leased {
+                    self.lease_sealed(vm, &run.vm_id);
+                }
+                Ok(receipt)
+            }
         }
-        result
     }
 
     /// Rev 3.4, the managed route (no provisioned placement): each exact

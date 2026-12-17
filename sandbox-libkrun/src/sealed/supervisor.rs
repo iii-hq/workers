@@ -293,15 +293,23 @@ impl Link {
         notices: broadcast::Sender<WorkerSealBreach>,
         end: watch::Sender<Final>,
     ) -> Result<()> {
-        let started = tokio::select! {
-            biased;
-            r = &mut self.teardown.reaped => {
-                let failure = if r.is_ok() { Error::Closed } else { Error::Unreaped };
-                self.reaped = Some(r);
-                Err(failure)
+        // The handshake (and its control stream) ends with this block.
+        let started = {
+            tokio::pin!(handshake);
+            tokio::select! {
+                biased;
+                r = &mut self.teardown.reaped => {
+                    let failure = if r.is_ok() { Error::Closed } else { Error::Unreaped };
+                    self.reaped = Some(r);
+                    // A handshake failure ready by now is the first cause: keep it.
+                    match futures::FutureExt::now_or_never(&mut handshake) {
+                        Some(Err(e)) => Err(e),
+                        _ => Err(failure),
+                    }
+                }
+                _ = &mut self.cancelled => Err(Error::Closed),
+                result = &mut handshake => result,
             }
-            _ = &mut self.cancelled => Err(Error::Closed),
-            result = handshake => result,
         };
         let (parent, mut history) = match started {
             Ok(started) => {
@@ -312,6 +320,7 @@ impl Link {
                 started
             }
             Err(failure) => {
+                tracing::warn!(error = %failure, "sealed start failed");
                 self.end_serving();
                 let _ = ready.send(Err(failure));
                 return self.close(false, None, &end).await;

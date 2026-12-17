@@ -51,6 +51,8 @@ async fn trusted_child() {
         }
     };
     if !plan.folders.is_empty() && plan.selected == SealBoundary::Jail {
+        let withhold = plan.workload.env.contains_key(WITHHOLD)
+            || std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_some();
         let scratch = plan.workload.scratch.clone();
         let run = plan.run.clone();
         let mounted = crate::cli::sealed_jail::drain::inert_completion(&scratch, &run).unwrap();
@@ -65,7 +67,7 @@ async fn trusted_child() {
             () = stopped => false,
         };
         leaf.finish(Ok(())).unwrap();
-        if std::env::var_os("PRIVATE_TEST_WITHHOLD_DRAIN").is_none() {
+        if !withhold {
             mounted().unwrap();
         }
         return exit(by_itself);
@@ -90,6 +92,9 @@ type Proof = Box<dyn FnOnce() -> io::Result<()> + Send>;
 /// In the request's env: the inert boot refuses as `GuestCommandLine` does,
 /// after the lanes reached it and before any VMM.
 const REFUSAL: &str = "INERT_GUEST_COMMAND_LINE";
+/// In the request's env: a jail boot with folders never writes its drain
+/// witness, so the manager's stop stays unconfirmed.
+const WITHHOLD: &str = "INERT_WITHHOLD_DRAIN";
 
 async fn inert_boot(
     plan: BootPlan,
@@ -985,6 +990,48 @@ async fn a_guest_command_line_refusal_with_exact_files_keeps_its_reason() {
                 "round {round}: {error}"
             );
         }
+    })
+    .await
+    .unwrap();
+}
+
+/// C4 (try-9): a jail boot with a folder fails, then its drain is
+/// unconfirmed. The start reports the boot's refusal first, with its code
+/// (S305); the stop's stage follows it.
+#[tokio::test]
+async fn a_failed_jail_boot_with_an_unconfirmed_drain_reports_the_boot_error_first() {
+    if !isolated("a_failed_jail_boot_with_an_unconfirmed_drain_reports_the_boot_error_first") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        std::fs::create_dir(f.root.join("notes")).unwrap();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut req = f.req("refused", None, false);
+        req.seal.mounts = vec![SealMount {
+            host_path: f.root.join("notes").to_str().unwrap().into(),
+            guest_path: "/notes".into(),
+            kind: SealMountKind::Directory,
+            read_only: true,
+        }];
+        req.env.insert(REFUSAL.into(), "1".into());
+        req.env.insert(WITHHOLD.into(), "1".into());
+        let mut start = launch_on(&vms, &req, &listener, SealBoundary::Jail);
+        let mut peer = tokio::select! {
+            result = &mut start => panic!("start ended before the boot: {:?}", result.map(|r| r.map(|_| ()))),
+            peer = listener.accept() => peer.unwrap().0,
+        };
+        assert_eq!(peer.read_u8().await.unwrap(), 0);
+        let error = start.await.unwrap().unwrap_err();
+        let first = format!(
+            "{}; then: sealed-stop/filtered-witness",
+            control::GUEST_COMMAND_LINE
+        );
+        assert!(
+            matches!(&error, SandboxError::BoundaryUnavailable(r) if r.starts_with(&first)),
+            "{error}"
+        );
     })
     .await
     .unwrap();
