@@ -24,6 +24,10 @@ struct Fake {
     /// When not empty, the active path once the probe is served: a branch
     /// switch while the read runs.
     switched: Vec<Value>,
+    /// The `runtime_context` lookup fails, or is answered by a
+    /// session-manager that ignores `start_at` (swapped in since the probe).
+    aid_lookup_fails: bool,
+    aid_lookup_ignores_start_at: bool,
     served: Mutex<Served>,
 }
 
@@ -90,6 +94,11 @@ impl Fake {
             return Ok(json!({ "entry": found.then(|| json!({ "id": id })) }));
         }
         assert_eq!(function_id, "session::messages");
+        if self.aid_lookup_fails && !payload["start_at"]["first_custom_type"].is_null() {
+            return Err(HarnessError::Dependency(
+                "session::messages: timed out".into(),
+            ));
+        }
         let include_custom = payload["include_custom"].as_bool().unwrap_or(false);
         let types = payload["custom_types"].as_array();
         let filtered: Vec<(usize, &Value)> = path
@@ -101,9 +110,12 @@ impl Fake {
                         && types.is_none_or(|t| t.contains(&e["custom"]["custom_type"])))
             })
             .collect();
-        let start_at = payload
-            .get("start_at")
-            .filter(|s| !self.old && !s.is_null() && payload["cursor"].is_null());
+        let start_at = payload.get("start_at").filter(|s| {
+            !self.old
+                && !(self.aid_lookup_ignores_start_at && !s["first_custom_type"].is_null())
+                && !s.is_null()
+                && payload["cursor"].is_null()
+        });
         let of_type = |e: &Value, t: &Value| e["custom"]["custom_type"] == *t;
         let offset = start_at.map(|s| {
             if let Some(t) = s.get("latest_custom_type") {
@@ -414,6 +426,47 @@ async fn a_branch_switch_between_pages_reads_the_new_path_whole() {
         .map(|e| e["entry_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids(&context), switched_ids);
+}
+
+#[tokio::test]
+async fn an_order_before_the_slice_never_reaches_into_it() {
+    // o0 names u3, which is logged after it: an order moves only what came
+    // before it, so the slice from c1's kept tail u2 sees what the whole
+    // path does.
+    let path = vec![
+        runtime_context(),
+        user("u1"),
+        custom(
+            "o0",
+            crate::window::MESSAGE_ORDER,
+            json!({ "after": "u1", "moved": ["u3"] }),
+        ),
+        user("u2"),
+        user("u3"),
+        compaction("c1", json!("u2")),
+    ];
+    let fake = Fake::new(path);
+    let context = read_and_compare(&fake, Some("u3")).await;
+    assert!(context.partial);
+    assert_eq!(ids(&context), ["rc", "u2", "u3", "c1"]);
+}
+
+#[tokio::test]
+async fn a_failed_or_unplaced_aid_lookup_reads_the_whole_path() {
+    for (fails, ignores_start_at) in [(true, false), (false, true)] {
+        let mut path = vec![runtime_context()];
+        path.extend(turns(1, 4));
+        path.push(compaction("c1", Value::Null));
+        path.extend(turns(5, 6));
+        let fake = Fake {
+            aid_lookup_fails: fails,
+            aid_lookup_ignores_start_at: ignores_start_at,
+            ..Fake::new(path)
+        };
+        let context = read_and_compare(&fake, Some("u6")).await;
+        assert!(!context.partial, "fails: {fails}");
+        assert_eq!(context.entries[0].entry_id, "rc");
+    }
 }
 
 #[tokio::test]

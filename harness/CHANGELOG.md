@@ -262,7 +262,9 @@
   hook is bound, and with a session-manager that predates `start_at`. A compacted window
   without the todo call checks the log for a `harness::todo` result only when an open list
   would be told back. That lookup and the `runtime_context` one read the branch the step read,
-  and a branch switch between the read's pages reads the new path whole. A chat never
+  and a branch switch between the read's pages, a failed `runtime_context` lookup or one a
+  session-manager answered without `start_offset` reads the path whole. A `message_order` moves
+  only messages logged before it, so one before the cut never reaches into it. A chat never
   compacted takes one call per page, as before. Compaction, titles, hand-off and the other
   readers still read the whole path.
 

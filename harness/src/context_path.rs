@@ -17,8 +17,12 @@
 //! - the session's first `runtime_context` entry (the frozen system-prompt
 //!   aid) is fetched on its own and put first when the slice lacks it. The
 //!   lookup reads the path that ends at the slice's last entry, so a branch
-//!   switch since cannot pair the slice with another branch's aid; a last
-//!   entry deleted since reads the whole path;
+//!   switch since cannot pair the slice with another branch's aid. A last
+//!   entry deleted since, a failed lookup, or an answer without
+//!   `start_offset` (a session-manager without `start_at` swapped in since
+//!   the probe) reads the whole path;
+//! - a `message_order` moves only messages logged before it
+//!   (`crate::window::build`), so one before the slice never reaches into it;
 //! - a `message_order` in the slice naming an entry outside it (it could move
 //!   a message across the window start), the previous step's watermark
 //!   outside it (the window moves what arrived after it), or, with no
@@ -52,10 +56,9 @@ use crate::window::{MESSAGE_ORDER, RUNTIME_CONTEXT};
 pub(crate) const COMPACTION: &str = "compaction";
 const MESSAGES: &str = "session::messages";
 const PAGE_LIMIT: u64 = 500;
-/// The error codes session-manager answers for a cursor whose entry left
-/// the path, and for a `from_entry_id` that no longer exists.
+/// The error code session-manager answers for a cursor whose entry left
+/// the path.
 const INVALID_CURSOR: &str = "session/invalid_cursor";
-const ENTRY_NOT_FOUND: &str = "session/entry_not_found";
 
 fn is_code(error: &HarnessError, code: &str) -> bool {
     matches!(error, HarnessError::Dependency(message) if message.contains(code))
@@ -136,12 +139,17 @@ async fn from_slice<S: PathSource + Sync>(
         return Ok(None);
     };
     match first_runtime_context(source, session_id, &last).await {
-        Ok(Some(first)) if !slice.iter().any(|e| e.entry_id == first.entry_id) => {
+        Ok(Some(Some(first))) if !slice.iter().any(|e| e.entry_id == first.entry_id) => {
             slice.insert(0, first);
         }
-        Ok(_) => {}
-        Err(e) if is_code(&e, ENTRY_NOT_FOUND) => return Ok(None),
-        Err(e) => return Err(e),
+        Ok(Some(_)) => {}
+        // The whole path holds the aid: read it rather than guess, when the
+        // answer is unverified, the last entry is gone or the lookup failed.
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::debug!(session_id, error = %e, "runtime_context lookup failed; reading the whole path");
+            return Ok(None);
+        }
     }
     tracing::debug!(
         session_id,
@@ -344,27 +352,32 @@ async fn complete<S: PathSource + Sync>(
     Ok(Some(slice))
 }
 
-/// The first `runtime_context` entry on the path that ends at `last`, if
-/// any.
+/// The first `runtime_context` entry on the path that ends at `last`:
+/// `Some(None)` when it has none, `None` when the answer does not show the
+/// lookup was placed (no `start_offset`: a session-manager without
+/// `start_at` answers from the root, which may hold a message first).
 async fn first_runtime_context<S: PathSource + Sync>(
     source: &S,
     session_id: &str,
     last: &str,
-) -> Result<Option<LoadedEntry>, HarnessError> {
+) -> Result<Option<Option<LoadedEntry>>, HarnessError> {
     let mut payload = page_payload(session_id, None);
     payload["from_entry_id"] = json!(last);
     payload["limit"] = json!(1);
     payload["custom_types"] = json!([RUNTIME_CONTEXT]);
     payload["start_at"] = json!({ "first_custom_type": RUNTIME_CONTEXT });
     let page = source.call(MESSAGES, payload).await?;
+    if page.get("start_offset").and_then(Value::as_u64).is_none() {
+        return Ok(None);
+    }
     let mut entries = Vec::new();
     push_page(session_id, &page, &mut entries);
     // None on the path: the read started at the root's first entry.
-    Ok(entries.into_iter().next().filter(|e| {
+    Ok(Some(entries.into_iter().next().filter(|e| {
         e.custom
             .as_ref()
             .is_some_and(|c| c.custom_type == RUNTIME_CONTEXT)
-    }))
+    })))
 }
 
 fn page_payload(session_id: &str, cursor: Option<&str>) -> Value {
