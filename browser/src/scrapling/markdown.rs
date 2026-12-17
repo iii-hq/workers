@@ -381,10 +381,7 @@ fn parse_markdown_tree(input: &str) -> Result<MarkdownTree, String> {
     while i < bytes.len() {
         // Text of a page can read as more tags than the first parse counted.
         if tree.nodes.len() > dom::MAX_NODES {
-            return Err(format!(
-                "HTML not parsed: more than {} nodes and attributes",
-                dom::MAX_NODES
-            ));
+            return Err(format!("{NOT_RENDERED}more than {} nodes", dom::MAX_NODES));
         }
         if bytes[i] != b'<' {
             let end = input[i..]
@@ -1370,9 +1367,10 @@ mod tests {
     fn text_that_reads_as_too_many_tags_fails() {
         let tags = "<br>".repeat(dom::MAX_NODES + 1);
         let doc = dom::parse(&format!("<p title='{tags}'>")).unwrap();
+        // The page itself was parsed: the crawl follows its links, as for `too_large`.
         assert_eq!(
             render(&doc, "markdown", Some("p::attr(title)"), false).unwrap_err(),
-            dom::parse(&tags).unwrap_err()
+            format!("{NOT_RENDERED}more than 2000000 nodes")
         );
     }
 

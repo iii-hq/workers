@@ -423,7 +423,9 @@ engine connection takes. A page that repeats its text, such as deeply nested
 quotes, can pass that limit while it is small itself. The call, the URL's entry
 in a bulk fetch or the item of the crawl then fails with
 `HTML not rendered: the markdown needs more than 64 MiB` (or `the text`, `the
-html`). A crawl still follows the links of that page.
+html`), and text that reads as more than 2,000,000 tags with
+`HTML not rendered: more than 2000000 nodes`. A crawl still follows the links
+of that page.
 
 ### Fetching, sessions and crawl
 

@@ -1436,6 +1436,13 @@ mod tests {
         let payload = json!({"format": "markdown", "css_selector": "["});
         let out = run_on(&o, &[(a, &large), (b, "<p>b</p>")], &payload).await;
         assert_eq!((out.crawled, out.errors), (1, 1));
+
+        // Text that reads as too many tags is an error of that page alone.
+        let tags = "<br>".repeat(crate::scrapling::dom::MAX_NODES + 1);
+        let page = format!("<a href='/b'>b</a><p title='{tags}'>");
+        let payload = json!({"format": "markdown", "css_selector": "p::attr(title)"});
+        let out = run_on(&o, &[(a, &page), (b, "<p>b</p>")], &payload).await;
+        assert_eq!((out.crawled, out.errors), (2, 1));
     }
 
     #[test]
