@@ -108,6 +108,30 @@ fn host_walk(
     above_name: &str,
     rules: bool,
 ) -> Result<(File, PathBuf), SandboxError> {
+    match resolve(host, nearest, above_name, rules, true)? {
+        (Leaf::Folder(dir), path) => Ok((dir, path)),
+        (Leaf::Name(_), path) => Err(refused(nearest, &path, "is not a directory".into())),
+    }
+}
+
+/// Where `resolve` ends.
+enum Leaf {
+    /// The last folder, opened from its proven parent.
+    Folder(File),
+    /// With `folder` false: the last name, not a link, stat'd from the
+    /// proven folder that holds it.
+    Name(nix::sys::stat::FileStat),
+}
+
+/// The walk of `host_walk`. With `folder` false, the last name may be any
+/// file: once it is no link, it is stat'd from its holder and not entered.
+fn resolve(
+    host: &Path,
+    nearest: &str,
+    above_name: &str,
+    rules: bool,
+    folder: bool,
+) -> Result<(Leaf, PathBuf), SandboxError> {
     use nix::sys::stat::{SFlag, fstatat};
     use std::collections::VecDeque;
     // The kernel's own limit on links in one path.
@@ -166,6 +190,9 @@ fn host_walk(
             }
             continue;
         }
+        if !folder && todo.is_empty() {
+            return Ok((Leaf::Name(st), next_path));
+        }
         let next = enter(Some((dir, &part)), name, &next_path, HOST)?;
         if rules {
             above(&next, name, &next_path, euid)?;
@@ -173,7 +200,25 @@ fn host_walk(
         path = next_path;
         held.push(next);
     }
-    Ok((held.pop().expect("`/` stays"), path))
+    Ok((Leaf::Folder(held.pop().expect("`/` stays")), path))
+}
+
+/// Round 4 review: the file `path` names, by the walk of `host_walk`: every
+/// folder that holds a name of `path` or of a link target takes the 3.6d
+/// rule, and the last name, once no link, is stat'd from the proven folder
+/// that holds it. `nearest` names that file in an error, `above` the
+/// folders; the text names no path.
+pub(crate) fn host_file(
+    path: &Path,
+    nearest: &str,
+    above: &str,
+) -> Result<nix::sys::stat::FileStat, SandboxError> {
+    match resolve(path, nearest, above, true, false)? {
+        (Leaf::Name(st), _) => Ok(st),
+        (Leaf::Folder(dir), shown) => {
+            nix::sys::stat::fstat(&dir).map_err(|e| io(nearest, &shown, "cannot be read", e.into()))
+        }
+    }
 }
 
 /// The names of `path` to resolve: `..` kept, `/` and `.` dropped.
@@ -195,7 +240,7 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
 /// Round 4: the 3.6d rule for `dir` (which exists) and every folder above
 /// it; `nearest` and `above` name them in the error text, which names no
 /// path.
-pub(crate) fn host_folders(dir: &Path, nearest: &str, above: &str) -> std::io::Result<File> {
+fn host_folders(dir: &Path, nearest: &str, above: &str) -> std::io::Result<File> {
     host_walk(dir, nearest, above, true)
         .map(|(dir, _)| dir)
         .map_err(|e| match e {
