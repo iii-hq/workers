@@ -153,7 +153,7 @@ def test_lock_readers(tmp_path: Path) -> None:
 
 # `feat/effects` only: `state` runs the iii alpha of iii fx. Remove this when
 # `state` moves back to the release pin.
-ALPHA = {"0.27.1-alpha.1": {"state/Cargo.toml"}}
+ALPHA = {"0.28.0-alpha.1": {"state/Cargo.toml"}}
 
 
 def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
@@ -163,6 +163,16 @@ def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
     for version, paths in ALPHA.items():
         assert versions.pop(version, set()) <= paths
     assert len(versions) == 1
+
+
+def test_each_cargo_lock_has_one_iii_sdk() -> None:
+    # `feat/effects` only: console-ui's iii-sdk range spans 0.27 and the 0.28 alpha, two
+    # Cargo compatibility groups, so a fresh resolve could lock both. One copy per build.
+    locks = pin.git_files(ROOT, "*Cargo.lock", "**/Cargo.lock")
+    assert locks
+    many = {lock: names for lock in locks
+            if len((names := pin.lock_names(ROOT / lock, ["iii-sdk"])).get("iii-sdk", [])) > 1}
+    assert many == {}
 
 
 def test_kit_lists_its_workers() -> None:
