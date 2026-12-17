@@ -272,24 +272,47 @@ mod tests {
         r.err().and_then(|e| e.raw_os_error())
     }
 
-    /// Rev 3.5: chmod 04755 (or any set-ID mode) of a read-write exact file
-    /// is EPERM, and the host mode stays.
+    /// One SETATTR of `mode` (and size 0) on `ino`: its errno.
+    fn setattr(fs: &dyn DynFileSystem, ino: u64, mode: u32, valid: SetattrValid) -> Option<i32> {
+        // SAFETY: stat64 is a plain C aggregate.
+        let mut attr: stat64 = unsafe { std::mem::zeroed() };
+        attr.st_mode = libc::S_IFREG | mode;
+        code(fs.setattr(ctx(), ino, attr, None, valid))
+    }
+
+    /// Rev 3.5d: on any host mode, a chmod with a set-ID bit of a
+    /// read-write exact file is EPERM, also with SIZE in the same request.
+    /// One that clears or has no set-ID bit is ENOSYS. The host file never
+    /// changes.
     #[test]
-    fn a_set_id_chmod_is_eperm_and_the_host_mode_stays() -> io::Result<()> {
+    fn every_set_id_chmod_is_eperm_on_any_host_mode() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let file = tempfile::tempfile()?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        file.write_all_at(b"kept", 0)?;
         let g = [5; 32];
         let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
         let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
-        // SAFETY: stat64 is a plain C aggregate.
-        let mut attr: stat64 = unsafe { std::mem::zeroed() };
-        for mode in [0o4755, 0o2755, 0o6755] {
-            attr.st_mode = libc::S_IFREG | mode;
-            let changed = fs.setattr(ctx(), LEAF, attr, None, SetattrValid::MODE);
-            assert_eq!(code(changed), Some(libc::EPERM), "{mode:o}");
+        let both = SetattrValid::MODE | SetattrValid::SIZE;
+        for host in [0o644, 0o2755, 0o4755, 0o6755] {
+            file.set_permissions(std::fs::Permissions::from_mode(host))?;
+            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, host);
+            for (mode, answer) in [
+                (0o4755, libc::EPERM),
+                (0o2755, libc::EPERM),
+                (0o6755, libc::EPERM),
+                (0o2775, libc::EPERM),
+                (0o755, libc::ENOSYS),
+                (0o644, libc::ENOSYS),
+            ] {
+                for valid in [SetattrValid::MODE, both] {
+                    let got = setattr(&*fs, LEAF, mode, valid);
+                    assert_eq!(got, Some(answer), "{host:o} to {mode:o}, {valid:?}");
+                    let meta = file.metadata()?;
+                    assert_eq!(meta.permissions().mode() & 0o7777, host);
+                    assert_eq!(meta.len(), 4);
+                }
+            }
         }
-        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o644);
         owner.revoke()?;
         owner.drain()
     }
