@@ -424,6 +424,23 @@ impl Drop for Helper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Spawns `cmd`, again on ETXTBSY for up to 2 s: another test thread
+    /// that forks while `std::fs::write` holds the stand-in script open for
+    /// write gives its child a copy of that descriptor until the child execs.
+    fn spawn(cmd: &mut Command) -> std::process::Child {
+        let start = std::time::Instant::now();
+        loop {
+            match cmd.spawn() {
+                Err(e)
+                    if e.raw_os_error() == Some(libc::ETXTBSY)
+                        && start.elapsed() < std::time::Duration::from_secs(2) =>
+                {
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+                spawned => return spawned.unwrap(),
+            }
+        }
+    }
     /// A FUSE connection the kernel already ended.
     struct Unmounted;
     impl fuse_dev::Device for Unmounted {
@@ -547,7 +564,7 @@ mod tests {
         assert_eq!(of(watch.as_raw_fd()), lanes[0]);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(args, [VIEW_MODE, FILES, &"07".repeat(32), "3"]);
-        let mut child = cmd.spawn().unwrap();
+        let mut child = spawn(&mut cmd);
         drop(cmd); // the helper is the device's only holder
         let proc = std::path::Path::new("/proc").join(child.id().to_string());
         // Until sleep runs: exec names the process before it closes the
@@ -655,7 +672,7 @@ mod tests {
         assert_eq!(of(watch.as_raw_fd()), lane);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(args, [VIEW_MODE, FOLDERS]);
-        let mut child = cmd.spawn().unwrap();
+        let mut child = spawn(&mut cmd);
         drop(cmd);
         let proc = std::path::Path::new("/proc").join(child.id().to_string());
         let mut seen = None;
