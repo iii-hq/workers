@@ -643,11 +643,13 @@ impl WorkerVms {
                 },
             ));
         }
-        Ok(if below.as_os_str().is_empty() {
+        let planned = if below.as_os_str().is_empty() {
             existing
         } else {
             existing.join(below)
-        })
+        };
+        self.refuse_adapter_state(&planned, &format!("output_dir {output_dir}"))?;
+        Ok(planned)
     }
 
     /// Create the directory `plan_output` planned for `output_dir`, one
@@ -1312,6 +1314,7 @@ impl WorkerVms {
     /// by name below its root only, and a build copies that root into the image.
     fn admit_source(&self, host_path: &str) -> Result<PathBuf, SandboxError> {
         let dir = self.admit(host_path)?;
+        self.refuse_adapter_state(&dir, &format!("host_path {host_path}"))?;
         let states = self.compose_states();
         if in_compose_state(&dir, &states) && !self.is_package_dir(&dir, &states) {
             return Err(SandboxError::SourceRejected(format!(
@@ -1557,37 +1560,13 @@ impl WorkerVms {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             )
         };
-        let mut state = Vec::new();
-        if let Some(root) = self.home.as_ref().map(|home| home.join(".iii")) {
-            state.push(root.clone());
-            match std::fs::read_dir(&root) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry?;
-                        if entry.file_type()?.is_symlink() {
-                            state.push(entry.path());
-                        }
-                    }
-                }
-                Err(e) if missing(&e) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        state.push(self.base.clone());
-        let state = state
-            .iter()
-            .map(|p| reach(p))
-            .collect::<std::io::Result<Vec<_>>>()?;
+        let (state, state_ids) = self.own_state()?;
         let files =
             (self.own_files.iter().map(|p| reach(p))).collect::<std::io::Result<Vec<_>>>()?;
-        let ids = |reaches: &[Reach]| -> std::io::Result<Vec<(u64, u64)>> {
-            let mut ids = Vec::new();
-            for reach in reaches {
-                ids.extend(folder_identity(&reach.last)?);
-            }
-            Ok(ids)
-        };
-        let (state_ids, file_ids) = (ids(&state)?, ids(&files)?);
+        let mut file_ids = Vec::new();
+        for file in &files {
+            file_ids.extend(folder_identity(&file.last)?);
+        }
         let mut compose = Vec::new();
         for root in &self.roots {
             let dir = root.join(".iii/compose");
@@ -1611,6 +1590,66 @@ impl WorkerVms {
             file_ids,
             compose,
         })
+    }
+
+    /// The adapter's own state ([`MountGuard::state`]), resolved, and the
+    /// device and inode of each of it that is a folder. Fails closed: any
+    /// error other than a missing part.
+    fn own_state(&self) -> std::io::Result<OwnState> {
+        let missing = |e: &std::io::Error| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        };
+        let mut state = Vec::new();
+        if let Some(root) = self.home.as_ref().map(|home| home.join(".iii")) {
+            state.push(root.clone());
+            match std::fs::read_dir(&root) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry?;
+                        if entry.file_type()?.is_symlink() {
+                            state.push(entry.path());
+                        }
+                    }
+                }
+                Err(e) if missing(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        state.push(self.base.clone());
+        let state = (state.iter().map(|p| reach(p))).collect::<std::io::Result<Vec<_>>>()?;
+        let mut ids = Vec::new();
+        for reach in &state {
+            ids.extend(folder_identity(&reach.last)?);
+        }
+        Ok((state, ids))
+    }
+
+    /// S501 when the canonical `path`, made or not, is at or under this
+    /// adapter's own state: by the device and inode of an existing ancestor,
+    /// or by the place of a state folder not made yet. For a source and an
+    /// output folder, which a scoped token, so a running worker, may name.
+    /// Fails closed ([`own_state`](Self::own_state)).
+    fn refuse_adapter_state(&self, path: &Path, what: &str) -> Result<(), SandboxError> {
+        let (state, ids) = self.own_state().map_err(|e| {
+            SandboxError::SourceRejected(format!(
+                "{what}: this adapter cannot read what it checks a path against ({e}), so it \
+                 admits none"
+            ))
+        })?;
+        if ids.iter().any(|id| is_in(path, *id)) || state.iter().any(|r| path.starts_with(&r.last))
+        {
+            let home = self.home.as_ref().and_then(|home| home.canonicalize().ok());
+            let name =
+                named(path, None, home.as_deref()).map_or(String::new(), |n| format!(" ({n})"));
+            return Err(SandboxError::SourceRejected(format!(
+                "{what} is in this adapter's state{name}, its image cache, firmware and VM \
+                 folders: choose a folder outside the adapter state"
+            )));
+        }
+        Ok(())
     }
 
     /// Compose's state folders of every host root ([`compose_state_dirs`]).
@@ -1779,6 +1818,10 @@ fn named(place: &Path, rest: Option<&Path>, home: Option<&Path>) -> Option<Strin
         }),
     }
 }
+
+/// The adapter's own state, resolved, and the identity of each folder of it
+/// ([`WorkerVms::own_state`]).
+type OwnState = (Vec<Reach>, Vec<(u64, u64)>);
 
 /// What the mounts of one request are checked against
 /// ([`WorkerVms::mount_guard`]).
@@ -5418,6 +5461,58 @@ mod tests {
                 admit(vms, &t.join("work"), read_only).unwrap();
             }
         }
+    }
+
+    /// A source or an output folder, which a scoped token, so a running
+    /// worker, may name, is S501 in this adapter's state: a source in
+    /// `~/.iii` (by its own path, or by its target's name when `~/.iii` is a
+    /// symlink), an output folder under `~/.iii/cache/<slug>`, made or not,
+    /// and one under a `~/.iii` not made yet. A project's pass.
+    #[test]
+    fn no_source_or_output_dir_is_in_the_adapter_state() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        for dir in ["home", "store/cache/slug/rootfs", "fresh", "project/out"] {
+            std::fs::create_dir_all(t.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(t.join("store"), t.join("home/.iii")).unwrap();
+        let vms = vms(&t, Some("t"), vec![t.clone()]).with_home(t.join("home"));
+        let fresh = vms_with_home(&t, "fresh");
+        let in_state = "is in this adapter's state";
+        let advice = "choose a folder outside the adapter state";
+        let check = |err: SandboxError| {
+            assert_eq!(err.code().as_str(), "S501", "{err}");
+            let err = err.to_string();
+            assert!(err.contains(in_state) && err.contains(advice), "{err}");
+            // The name given, then no host path.
+            let tail = err
+                .split_once(" is in ")
+                .map_or(err.as_str(), |(_, tail)| tail);
+            assert!(!tail.contains(&t.display().to_string()), "{err}");
+        };
+        for source in [t.join("store/cache/slug"), t.join("home/.iii/cache")] {
+            check(vms.admit_source(&source.display().to_string()).unwrap_err());
+        }
+        for (vms, out) in [
+            (&vms, t.join("home/.iii/cache/slug")),
+            (&vms, t.join("store/cache/slug/new")),
+            (&fresh, t.join("fresh/.iii/cache/slug")),
+        ] {
+            check(vms.plan_output(&out.display().to_string()).unwrap_err());
+        }
+        let project = t.join("project");
+        assert_eq!(
+            vms.admit_source(&project.display().to_string()).unwrap(),
+            project
+        );
+        for vms in [&vms, &fresh] {
+            let out = project.join("out/image");
+            assert_eq!(vms.plan_output(&out.display().to_string()).unwrap(), out);
+        }
+    }
+
+    fn vms_with_home(t: &Path, home: &str) -> WorkerVms {
+        vms(t, Some("t"), vec![t.to_path_buf()]).with_home(t.join(home))
     }
 
     /// A `~/.iii` the adapter cannot list refuses every mount: no error counts

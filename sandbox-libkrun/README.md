@@ -413,6 +413,8 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   Every mount at or under it, by device and inode (so under another name
   too), is S001, checked first; and a read-only one that holds it where no
   `.iii` name hides it (`~/.iii` a symlink to a folder of another name). A
+  source `host_path` or an `output_dir` in that state, made or not, is S501:
+  a scoped token, so a running worker, may name one. A
   read-only `$HOME` passes, as its share hides `.iii`, but only when no
   symlink of `~/.iii` leads to a folder in `$HOME` outside a `.iii`. A
   writable mount must not hold `.iii` or the adapter's state: S001 when it
