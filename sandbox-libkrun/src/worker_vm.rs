@@ -1025,7 +1025,7 @@ impl WorkerVms {
             })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
-            dir,
+            dir: vm,
             file: Some(console),
             len: 0,
             base: 0,
@@ -2865,25 +2865,6 @@ impl Vm {
     }
 }
 
-/// Opens a control file with `O_NOFOLLOW`: a planted
-/// symlink fails the open instead of redirecting it. A write truncates, mode 0600.
-fn open_private(path: &Path, write: bool) -> io::Result<File> {
-    let mut opts = OpenOptions::new();
-    if write {
-        opts.write(true).create(true).truncate(true).mode(0o600);
-    } else {
-        // Rev 3.6h: a FIFO never blocks a read of a state file.
-        opts.read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let file = opts.open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("not a regular file"));
-        }
-        return Ok(file);
-    }
-    opts.custom_flags(libc::O_NOFOLLOW).open(path)
-}
-
 /// As `stored_instance`, from the proven state folder `base` (review H1): no
 /// link at any level, no FIFO, a regular file of at most 4 KiB.
 fn stored_instance_at(base: &File, id: &str) -> io::Result<u64> {
@@ -3162,7 +3143,9 @@ fn spawn(
 /// A log offset counts every byte this instance logged, across rotations: the
 /// current file holds the offsets from `base` on, the rotated one those below.
 struct Console {
-    dir: PathBuf,
+    /// The proven VM folder: every open and the rotation go through it
+    /// (review L5), never by path.
+    dir: File,
     file: Option<File>,
     len: u64,
     base: u64,
@@ -3188,9 +3171,8 @@ impl Console {
             .write_all(&record)?;
         self.len += record.len() as u64;
         if self.len > CONSOLE_LOG_CAP {
-            let path = self.dir.join(CONSOLE_LOG);
-            std::fs::rename(&path, self.dir.join(CONSOLE_LOG_OLD))?;
-            self.file = Some(open_private(&path, true)?);
+            nix::fcntl::renameat(&self.dir, CONSOLE_LOG, &self.dir, CONSOLE_LOG_OLD)?;
+            self.file = Some(at::fresh_file(&self.dir, CONSOLE_LOG, 0o600)?);
             self.base += self.len;
             self.len = 0;
         }
@@ -3243,9 +3225,9 @@ fn read_records(console: &Mutex<Console>, from: u64) -> io::Result<(Vec<LogRecor
     let (rotated, current, base) = {
         let console = console.lock().unwrap_or_else(PoisonError::into_inner);
         let rotated = (console.base > 0)
-            .then(|| open_private(&console.dir.join(CONSOLE_LOG_OLD), false))
+            .then(|| at::regular_file(&console.dir, CONSOLE_LOG_OLD.as_ref()))
             .transpose()?;
-        let current = open_private(&console.dir.join(CONSOLE_LOG), false)?;
+        let current = at::regular_file(&console.dir, CONSOLE_LOG.as_ref())?;
         (rotated, current, console.base)
     };
     let mut from = if from > base + current.metadata()?.len() {
@@ -4519,7 +4501,7 @@ mod tests {
         }
         std::fs::write(dir.join(CONSOLE_LOG), current).unwrap();
         Mutex::new(Console {
-            dir: dir.to_path_buf(),
+            dir: File::open(dir).unwrap(),
             file: Some(File::open(dir.join(CONSOLE_LOG)).unwrap()),
             len: current.len() as u64,
             base: rotated.len() as u64,
@@ -4554,9 +4536,12 @@ mod tests {
     #[test]
     fn a_reader_behind_a_rotation_loses_no_record() {
         let t = state_dir::private_tempdir();
+        let vm = t.path().join("vm");
+        std::fs::create_dir(&vm).unwrap();
+        let dir = File::open(&vm).unwrap();
         let console = Mutex::new(Console {
-            dir: t.path().to_path_buf(),
-            file: Some(open_private(&t.path().join(CONSOLE_LOG), true).unwrap()),
+            file: Some(at::fresh_file(&dir, CONSOLE_LOG, 0o600).unwrap()),
+            dir,
             len: 0,
             base: 0,
         });
@@ -4566,6 +4551,13 @@ mod tests {
         };
         append("first");
         let (_, cursor) = read_records(&console, 0).unwrap();
+        // Review L5: the folder moves and a link takes its name; the rotation
+        // and the reads stay in the folder the console was opened on.
+        let moved = t.path().join("moved");
+        let other = t.path().join("other");
+        std::fs::rename(&vm, &moved).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &vm).unwrap();
         // About 11.5 MB: past CONSOLE_LOG_CAP once.
         let filler = "x".repeat(1000);
         let n = 11_000;
@@ -4578,6 +4570,8 @@ mod tests {
         assert_eq!(recs.len(), n);
         assert!(recs[0].line.starts_with("0 "));
         assert!(recs[n - 1].line.starts_with(&format!("{} ", n - 1)));
+        assert!(moved.join(CONSOLE_LOG).is_file() && moved.join(CONSOLE_LOG_OLD).is_file());
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
     }
 
     #[tokio::test]
