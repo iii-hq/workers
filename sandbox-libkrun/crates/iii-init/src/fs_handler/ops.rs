@@ -1030,8 +1030,13 @@ pub fn sed(
 
     for file in files {
         let p = Path::new(&file);
-        let original = match open_regular(p, 0).and_then(|f| read_text(f, SED_MAX_BYTES)) {
-            Ok(s) => s,
+        // The owner and mode of the file read, not of the path later.
+        let read = open_regular(p, 0).and_then(|f| {
+            let md = f.metadata()?;
+            Ok((read_text(f, SED_MAX_BYTES)?, md))
+        });
+        let (original, original_md) = match read {
+            Ok(read) => read,
             Err(e) => {
                 results.push(FsSedFileResult {
                     path: file.clone(),
@@ -1091,7 +1096,6 @@ pub fn sed(
         // per-file failure and leave the original intact.
         let tmp = temp_sibling(p);
         let write_result: Result<(), std::io::Error> = (|| {
-            let original_md = std::fs::metadata(p)?;
             // Private until complete, like an upload's temp file.
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
