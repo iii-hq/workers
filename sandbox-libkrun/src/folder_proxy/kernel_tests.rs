@@ -142,6 +142,8 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
     // A set-ID chmod is EPERM and the host mode stays (rev 3.5). The view
     // reports owner 0: as a non-root user the kernel refuses every chmod
     // here first; as root the proxy answers, and a plain chmod works.
+    // `kernel_set_id_bits_are_kept_or_cleared_never_added` reaches the
+    // proxy as the reported owner.
     let host_mode = || fs::metadata(rw.join("suid")).unwrap().mode() & 0o7777;
     let before = host_mode();
     for set_id in [0o4755, 0o2755] {
@@ -320,4 +322,131 @@ fn the_reported_owner_gets_the_owner_bits() {
         drop(manager);
         served.join().unwrap().unwrap();
     }
+}
+
+/// Rev 3.6b: a read-only folder shows the host mode, write bits too, so a
+/// mode-checking kernel lets the owner's write reach the mount's or the
+/// proxy's EROFS (not EACCES). With the `ro` mount flag the kernel refuses
+/// first; on a `rw` mount the proxy does. A host file that is really 0444
+/// stays EACCES where the kernel checks the mode first.
+#[test]
+#[ignore]
+fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    let truncate = |p: &Path| {
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid C path.
+        if unsafe { libc::truncate(c.as_ptr(), 0) } == 0 {
+            None
+        } else {
+            Some(io::Error::last_os_error().raw_os_error().unwrap())
+        }
+    };
+    let write_open = |p: &Path| errno(OpenOptions::new().write(true).open(p));
+    for (options, locked) in [
+        ("ro,nosuid,nodev,noexec,default_permissions", libc::EROFS),
+        ("rw,nosuid,nodev,noexec,default_permissions", libc::EACCES),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ro, mnt) = (dir.path().join("ro"), dir.path().join("mnt"));
+        fs::create_dir(&ro).unwrap();
+        fs::create_dir(&mnt).unwrap();
+        open_to_all(&ro, 0o755);
+        fs::write(ro.join("f"), b"data").unwrap();
+        open_to_all(&ro.join("f"), 0o644);
+        fs::write(ro.join("g"), b"lock").unwrap();
+        open_to_all(&ro.join("g"), 0o444);
+
+        let (view, manager, served) = proxy(&[(&ro, true)]);
+        let fs = TreeViewFs::new(view).unwrap().owned_by(me.0, me.1);
+        let (mut mount, device) = FuseMount::new(&mnt, options);
+        let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+        let top = mnt.join("0");
+
+        let shown = fs::metadata(top.join("f")).unwrap().mode() & 0o7777;
+        assert_eq!(shown, 0o644, "{options}");
+        assert_eq!(fs::metadata(&top).unwrap().mode() & 0o7777, 0o755);
+        assert_eq!(fs::read(top.join("f")).unwrap(), b"data");
+        assert_eq!(truncate(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("f")), Some(libc::EROFS), "{options}");
+        assert_eq!(write_open(&top.join("g")), Some(locked), "{options}");
+        assert_eq!(fs::read(ro.join("f")).unwrap(), b"data");
+
+        mount.unmount();
+        kernel.join().unwrap().unwrap();
+        drop(manager);
+        served.join().unwrap().unwrap();
+    }
+}
+
+/// Rev 3.5 set-ID rule through a real kernel. The view reports the test
+/// user as the owner, so the kernel passes each chmod on to the proxy: a
+/// chmod may keep or clear the object's own set-ID bits, never add one.
+/// CREATE strips them.
+#[test]
+#[ignore]
+fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
+    // SAFETY: plain id queries.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    let dir = tempfile::tempdir().unwrap();
+    let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
+    fs::create_dir(&rw).unwrap();
+    fs::create_dir(&mnt).unwrap();
+    open_to_all(&rw, 0o755);
+    fs::write(rw.join("plain"), b"data").unwrap();
+    open_to_all(&rw.join("plain"), 0o755);
+    fs::write(rw.join("suid"), b"").unwrap();
+    open_to_all(&rw.join("suid"), 0o4755);
+    fs::create_dir(rw.join("shared")).unwrap();
+    open_to_all(&rw.join("shared"), 0o2755);
+
+    let (view, manager, served) = proxy(&[(&rw, false)]);
+    let fs = TreeViewFs::new(view).unwrap().owned_by(me.0, me.1);
+    let options = "rw,nosuid,nodev,noexec,default_permissions";
+    let (mut mount, device) = FuseMount::new(&mnt, options);
+    let kernel = thread::spawn(move || iii_filesystem::fuse_dev::serve(&device, Arc::new(fs)));
+    let top = mnt.join("0");
+    let host = |name: &str| fs::metadata(rw.join(name)).unwrap().mode() & 0o7777;
+    let chmod = |name: &str, mode: u32| {
+        errno(fs::set_permissions(
+            top.join(name),
+            fs::Permissions::from_mode(mode),
+        ))
+    };
+
+    // Adding a bit: EPERM, nothing changes.
+    assert_eq!(chmod("plain", 0o4755), Some(libc::EPERM));
+    assert_eq!(host("plain"), 0o755);
+    assert_eq!(fs::read(rw.join("plain")).unwrap(), b"data");
+    // A g+s directory shows its bit; a chmod that keeps it passes, so does
+    // one that clears it; adding it back is EPERM.
+    assert_eq!(
+        fs::metadata(top.join("shared")).unwrap().mode() & 0o7777,
+        0o2755
+    );
+    assert_eq!(chmod("shared", 0o2775), None);
+    assert_eq!(host("shared"), 0o2775);
+    assert_eq!(chmod("shared", 0o755), None);
+    assert_eq!(host("shared"), 0o755);
+    assert_eq!(chmod("shared", 0o2755), Some(libc::EPERM));
+    assert_eq!(host("shared"), 0o755);
+    // A set-user-ID file keeps its bit.
+    assert_eq!(chmod("suid", 0o4700), None);
+    assert_eq!(host("suid"), 0o4700);
+    // CREATE strips the bits.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o4755)
+        .open(top.join("new"))
+        .unwrap();
+    assert_eq!(host("new"), 0o755);
+
+    mount.unmount();
+    kernel.join().unwrap().unwrap();
+    drop(manager);
+    served.join().unwrap().unwrap();
 }

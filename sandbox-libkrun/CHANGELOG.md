@@ -78,16 +78,24 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   identity. In a folder, symlinks, special files, inner mounts and any `.iii`
   entry are hidden; hard links read. Every object shows the worker as its
   owner (uid and gid 65534 in a VM, 0 in a jail), never the host's owner; a
-  chown to another id is EPERM. The worker cannot create links, device
-  files, FIFOs or `.iii` names; set-user-ID and set-group-ID bits are
-  cleared; an open for write or an attribute change of a file with more than
+  chown to another id is EPERM. A read-only folder shows the host modes, and
+  every write in it is EROFS. The worker cannot create links, device
+  files, FIFOs or `.iii` names. A new file never gets set-user-ID or
+  set-group-ID bits, and a new folder keeps only a set-group-ID bit it
+  inherits from its parent. A chmod of a file whose mode has a set-ID bit is
+  EPERM (clearing works); a chmod of a folder that adds one is EPERM (in the
+  jail, the guest filter also refuses a folder chmod that keeps one). An open for write or an attribute change of a file with more than
   one link is EPERM. Writes are write-through and `fsync` reaches the host.
   A file the worker unlinks or renames over stays usable through its open
   descriptors when it has no other link.
   A stop revokes the proxy: it starts no new request (a queued request does
   not run), finishes the operations it started, closes every host descriptor
   and exits; after 5 s the manager kills
-  it and reports the run as not drained.
+  it and reports the run as not drained. The proxy exits 0 when the view
+  closed the stream or a revoke drained it, and 3 when it ended the stream
+  itself (a malformed frame, a protocol error, or the view's `ABORT`, which
+  TreeViewFs sends before it closes on a fault). Only 0 ends a live run in
+  order; 3 is a provider loss, though the drain accepts both.
 - **Folder admission.** A writable folder that is, or holds, another folder
   or an exact file of the run is refused (a read-only folder may hold
   others), and so is a writable folder that holds iii state outside a `.iii`

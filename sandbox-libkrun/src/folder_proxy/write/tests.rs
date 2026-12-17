@@ -345,7 +345,7 @@ fn setattr_sets_size_mode_and_times() {
     let node = lookup(&e.t, RW, b"f").unwrap();
     assert_eq!(attr(size(&e.t, node, 4)).size, 4);
     assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"0123");
-    // A set-ID bit is EPERM, and nothing changes (rev 3.5).
+    // Adding a set-ID bit is EPERM, and nothing changes (rev 3.5).
     let before = mode(&e.rw.join("f"));
     for set_id in [0o4755, 0o2755, 0o6777] {
         assert_eq!(err(chmod_node(&e.t, node, set_id)), libc::EPERM);
@@ -400,6 +400,48 @@ fn setattr_sets_size_mode_and_times() {
     assert_eq!(mode(&e.rw), 0o750);
     assert_eq!(err(size(&e.t, RW, 0)), libc::EISDIR);
     assert_eq!(err(setattr(&e.t, node, 64, 0, 0, NOW, NOW)), libc::EINVAL);
+}
+
+/// Rev 3.5: a MODE may keep or clear the object's own set-ID bits (the
+/// attributes show them, and chmod tools send them back), never add one.
+#[test]
+fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
+    let e = env();
+    let perm = |a: Attr| a.mode & 0o7777;
+    // A shared project directory with g+s: `chmod u+x` keeps g+s.
+    fs::create_dir(e.rw.join("g")).unwrap();
+    fs::set_permissions(e.rw.join("g"), fs::Permissions::from_mode(0o2655)).unwrap();
+    let g = lookup(&e.t, RW, b"g").unwrap();
+    let shown = perm(attr(setattr(&e.t, g, 0, 0, 0, NOW, NOW)));
+    assert_eq!(shown, 0o2655);
+    assert_eq!(perm(attr(chmod_node(&e.t, g, shown | 0o100))), 0o2755);
+    assert_eq!(mode(&e.rw.join("g")), 0o2755);
+    assert_eq!(perm(attr(chmod_node(&e.t, g, 0o2775))), 0o2775);
+    assert_eq!(mode(&e.rw.join("g")), 0o2775);
+    // Clearing g+s passes; adding it back is EPERM.
+    assert_eq!(perm(attr(chmod_node(&e.t, g, 0o755))), 0o755);
+    assert_eq!(mode(&e.rw.join("g")), 0o755);
+    assert_eq!(err(chmod_node(&e.t, g, 0o2755)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("g")), 0o755);
+
+    // A plain 0755 file: 04755 is EPERM, nothing changes.
+    fs::write(e.rw.join("f"), b"data").unwrap();
+    fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o755)).unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    assert_eq!(err(chmod_node(&e.t, f, 0o4755)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("f")), 0o755);
+    assert_eq!(fs::read(e.rw.join("f")).unwrap(), b"data");
+
+    // A set-user-ID file keeps its bit; one more bit is EPERM.
+    fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o4755)).unwrap();
+    assert_eq!(perm(attr(chmod_node(&e.t, f, 0o4700))), 0o4700);
+    assert_eq!(err(chmod_node(&e.t, f, 0o6700)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("f")), 0o4700);
+
+    // A plain directory: adding g+s is EPERM.
+    let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
+    assert_eq!(err(chmod_node(&e.t, d, 0o2755)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("d")), 0o755);
 }
 
 #[test]
@@ -611,8 +653,13 @@ fn every_mutation_in_a_read_only_folder_is_erofs() {
     for flags in [WR, RDWR, RDONLY | TRUNC] {
         assert_eq!(open(&e.t, file, flags), Err(libc::EROFS));
     }
-    // Not mutations: a getattr-only setattr and fsync.
-    assert_eq!(attr(setattr(&e.t, file, 0, 0, 0, NOW, NOW)).mode & 0o222, 0);
+    // Not mutations: a getattr-only setattr (the host mode, rev 3.6b) and
+    // fsync.
+    let host_mode = mode(&e.ro.join("file"));
+    assert_eq!(
+        attr(setattr(&e.t, file, 0, 0, 0, NOW, NOW)).mode & 0o7777,
+        host_mode
+    );
     assert_eq!(fsync(&e.t, h, true), Ok(Reply::Empty));
     assert_eq!(fs::read(e.ro.join("file")).unwrap(), b"ro data");
     assert!(e.ro.join("dir").is_dir() && !e.ro.join("new").exists());

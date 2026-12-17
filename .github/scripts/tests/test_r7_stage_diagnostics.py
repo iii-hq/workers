@@ -206,6 +206,50 @@ class StageDiagnostics(unittest.TestCase):
             self.assertEqual(os.read(read, 100), b'')
             os.close(read)
 
+    def test_the_drain_note_crosses_only_after_its_record(self):
+        note = ('drain pid=4242 errno=EACCES name=sleep state=S\\x20(sleeping) uid=1000\\x091000\\x091000\\x091000 '
+                'nspid=4242 ppid=1 cmdline=sleep\\x0030\\x00')
+        record = 'phase=76 check=a-process-of-the-unit-could-not-be-inspected step=drain harness=exit:0 transcript=ok bytes=9'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'accept.detail'
+            for error, text, written in [(OBS.Check('a process of the unit could not be inspected'), note, note),
+                                         (OBS.Check('a process of the unit could not be inspected'), note + ' #x', None),
+                                         (OBS.Check('a process of the unit could not be inspected'), 'pid=1', None),
+                                         (OBS.Check('a process of the unit could not be inspected'), note * 3, None),
+                                         (OBS.Check('a process of the unit could not be inspected'),
+                                          note + ' x=' + 'a' * 800, None),
+                                         (ValueError('x'), note, None)]:
+                with self.subTest(text=text[:40], error=type(error).__name__):
+                    error.note = text
+                    with open(path, 'wb') as out:
+                        def fail(*_, mark, facts):
+                            mark(76)
+                            facts.step = 'drain'
+                            raise error
+                        with patch.dict(sys.modules, observations=OBS), patch.object(EXEC, 'main', side_effect=fail):
+                            self.assertEqual(EXEC.exit_status('tree-ro', 'x', detail_fd=out.fileno()), 76)
+                    lines = path.read_text().splitlines()
+                    self.assertEqual(lines[1:], [written] if written else [])
+            # The controller prints the note behind its own prefix, after a valid record only.
+            # One line, or a record and a note: printed.
+            path.write_text(record + '\n')
+            self.assertEqual(detail(path, 76).stdout, f'R7 accept detail (diagnostic, not evidence): {record}\n')
+            path.write_text(record + '\n' + note + '\n')
+            r = detail(path, 76)
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (0, f'R7 accept detail (diagnostic, not evidence): {record}\n'
+                                 f'R7 accept note (unit process facts, not evidence): {note}\n', ''))
+            for raw in [record + '\n' + note + ' x=##[group]\n', record + '\n' + note + '\nextra\n',
+                        record + '\n' + note.replace('drain', 'drained') + '\n', 'x' + record + '\n' + note + '\n',
+                        record + '\n' + note + ' x=' + 'a' * 800 + '\n', record + '\n::error::x\n',
+                        record + '\n' + note + '\nX', record + '\n\n', record + '\n \n',
+                        record.replace('step=drain', 'step=none') + '\n' + note + '\n',
+                        record.replace('a-process-of-the-unit-could-not-be-inspected', 'wrong-stop-receipt') + '\n'
+                        + note + '\n']:
+                with self.subTest(raw=raw[-40:]):
+                    path.write_text(raw)
+                    self.assertEqual(detail(path, 76).stdout, 'R7 accept detail: unavailable\n')
+
     def test_the_controller_knows_exactly_the_keys_the_verifier_can_name(self):
         text = (INFRA / 'diagnostics.sh').read_text()
         listed = text[text.index('r7_accept_checks=(\n') + 18:text.index('\n)\n', text.index('r7_accept_checks=('))].split()

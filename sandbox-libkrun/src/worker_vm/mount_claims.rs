@@ -15,7 +15,10 @@ use std::os::fd::AsFd;
 pub(super) mod fixture;
 mod index;
 mod ledger;
-use index::Witness;
+#[cfg(test)]
+pub(super) use index::FOREIGN_FS;
+pub(super) use index::FolderRoot;
+use index::{RootSet, Witness};
 use ledger::Record;
 pub(super) use ledger::{Marker, launch_key, wait_build_child};
 
@@ -62,6 +65,16 @@ pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError 
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
+/// Rev 3.6: the object at the end of `chain` is in, at or above one of `roots`.
+fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id]) -> bool {
+    roots.iter().any(|r| r.holds(chain) || r.within(chain))
+}
+/// Rev 3.6: the first run wins. Never names the other run's path or worker.
+pub(super) fn live_overlap() -> SandboxError {
+    SandboxError::SourceRejected(
+        "a writable grant overlaps a live sealed run's writable grant".into(),
+    )
+}
 fn state_io(e: io::Error) -> SandboxError {
     SandboxError::FsIo(format!("cannot verify mount reservation state: {e}"))
 }
@@ -69,6 +82,8 @@ fn state_io(e: io::Error) -> SandboxError {
 pub(super) struct Exclusions {
     held: Vec<Witness>,
     index: index::Held,
+    /// Rev 3.6: the live runs' writable folder roots.
+    roots: Vec<FolderRoot>,
 }
 
 impl Exclusions {
@@ -76,7 +91,41 @@ impl Exclusions {
         Self {
             held: vec![],
             index: index::Held::default(),
+            roots: vec![],
         }
+    }
+    /// Rev 3.6: a build writes neither in nor above a live run's writable
+    /// folder, by the build path's chain. A missing suffix is made below the
+    /// chain's end, never above a root.
+    fn check_roots(&self, chain: &[index::Id], missing: bool) -> Result<(), SandboxError> {
+        if self
+            .roots
+            .iter()
+            .any(|r| r.holds(chain) || (!missing && r.within(chain)))
+        {
+            return Err(live_overlap());
+        }
+        Ok(())
+    }
+    /// Rev 3.6 when only folder runs are live: a proved containment is the
+    /// one refusal. No proof runs; a path whose chain cannot be read is no
+    /// overlap.
+    fn check_roots_only(&self, path: &Path, may_create: bool) -> Result<(), SandboxError> {
+        let mut existing = path;
+        while may_create && std::fs::symlink_metadata(existing).is_err() {
+            let Some(parent) = existing.parent() else {
+                return Ok(());
+            };
+            existing = parent;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(lineage) = File::open(existing)
+            .ok()
+            .and_then(|dir| FolderRoot::of(&dir).ok())
+        {
+            return self.check_roots(lineage.chain(), existing != path);
+        }
+        Ok(())
     }
     fn hold(&mut self, w: Witness) {
         self.index.insert(&w);
@@ -104,7 +153,10 @@ impl Exclusions {
         may_create: bool,
     ) -> Result<(), SandboxError> {
         if self.held.is_empty() {
-            return Ok(());
+            if self.roots.is_empty() {
+                return Ok(());
+            }
+            return self.check_roots_only(path, may_create);
         }
         let mut existing = path;
         if may_create {
@@ -125,6 +177,7 @@ impl Exclusions {
         }
         let (w, _) = Witness::locate(existing)?;
         self.compare(&w, existing != path)?;
+        self.check_roots(w.chain(), existing != path)?;
         if path == existing {
             self.audit(vms, &w)?;
         }
@@ -225,6 +278,7 @@ impl WorkerVms {
             if record.vm == vm_id(key) && own.is_none() {
                 return Err(refused("state key is reserved by a sealed generation"));
             }
+            seals.roots.extend_from_slice(record.roots()?);
             for w in record.scopes()? {
                 seals.audit(self, &w)?;
                 seals.hold(w);
@@ -308,15 +362,19 @@ impl WorkerVms {
             state_key,
             ReservationPins::Direct(mounts),
             labels,
+            &[],
             None,
         )
     }
+    /// `roots`: the run's writable folder roots (Rev 3.6), held in its
+    /// record until the generation ends.
     pub(super) fn reserve_sealed_generation(
         &self,
         auth: &str,
         state_key: &str,
         mounts: ReservationPins<'_>,
         labels: &[PathBuf],
+        roots: &[FolderRoot],
         process: Option<Arc<sealed_start::Process>>,
     ) -> Result<SealedWriteReservation<'_>, SandboxError> {
         self.authorize(auth, Some(state_key))?;
@@ -324,10 +382,13 @@ impl WorkerVms {
             .mounts()
             .iter()
             .any(|p| p.mode != GrantMode::ReadOnly);
-        if writes {
+        if writes || !roots.is_empty() {
             self.authorize(auth, None)?;
         }
-        if mounts.mounts().len() != labels.len() || labels.len() > scope_limit() {
+        if mounts.mounts().len() != labels.len()
+            || labels.len().saturating_add(roots.len()) > scope_limit()
+            || !roots.iter().all(FolderRoot::valid)
+        {
             return Err(refused("missing or excessive sealed mount evidence"));
         }
         let vm = vm_id(state_key);
@@ -397,9 +458,26 @@ impl WorkerVms {
             pins.push(pin.as_fd().try_clone_to_owned().map_err(state_io)?);
             batch.hold(scope);
         }
+        let mine = RootSet::of(roots);
         for record in records.into_iter().chain(ledger::writers(&self.base)?) {
             if record.vm == vm {
                 return Err(refused("state key already has a write generation"));
+            }
+            if !writes && roots.is_empty() {
+                continue;
+            }
+            // Rev 3.6, the first run wins, on a proved containment only: no
+            // writable exact file of one live run in another's writable
+            // folder; nor a live build's proved writable directory in, at or
+            // above this run's folders. An unproved footprint is no overlap.
+            let seal = record.is_seal();
+            let theirs = RootSet::of(record.roots()?);
+            let proved = record.proved();
+            if batch.held.iter().any(|w| theirs.holds(w.chain()))
+                || (seal && proved.iter().any(|w| mine.holds(w.chain())))
+                || (!seal && proved.iter().any(|w| holds_or_within(roots, w.chain())))
+            {
+                return Err(live_overlap());
             }
             if !writes {
                 continue;
@@ -407,6 +485,20 @@ impl WorkerVms {
             for w in record.scopes()? {
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
+            }
+        }
+        // Rev 3.6: a recorded build directory in, at or above this run's
+        // folders, by its chain; one that cannot be read is no overlap.
+        #[cfg(target_os = "linux")]
+        if !roots.is_empty() {
+            let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
+            for (_, dir) in dirs {
+                let lineage = File::open(&dir)
+                    .ok()
+                    .and_then(|dir| FolderRoot::of(&dir).ok());
+                if lineage.is_some_and(|l| holds_or_within(roots, l.chain())) {
+                    return Err(live_overlap());
+                }
             }
         }
         if writes {
@@ -438,7 +530,7 @@ impl WorkerVms {
             .map_err(state_io)?;
         let marker = Marker::create(
             &self.base,
-            Record::new(vm.clone(), Some(start), Some(batch.held)),
+            Record::new(vm.clone(), Some(start), Some(batch.held)).with_roots(roots.to_vec()),
             pins,
             false,
         )?;

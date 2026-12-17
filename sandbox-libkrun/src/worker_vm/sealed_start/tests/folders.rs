@@ -110,17 +110,20 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         Some(TOKEN.into()),
         vec![f.root.clone()],
     );
-    let admit = |m: &WorkerVms| {
+    let source = f.root.join("src");
+    let process = Process::new().0;
+    let admit = async |m: &WorkerVms| {
         let mounts = &req.seal.mounts;
         m.pin_grants(
             BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
-            &f.root.join("src"),
+            &source,
             !mounts.is_empty(),
-            &Process::new().0,
+            &process,
         )
+        .await
     };
     // Rev 3.4: with no placement, the host folder rules admit the file.
-    let (_, Pins::Exact(host)) = admit(&manager).unwrap() else {
+    let (_, Pins::Exact(host)) = admit(&manager).await.unwrap() else {
         panic!("expected host files")
     };
     assert!(host.is_host());
@@ -128,10 +131,10 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     let manager = manager
         .with_exact_project(File::open(&f.root).unwrap())
         .unwrap();
-    let (_, Pins::Exact(set)) = admit(&manager).unwrap() else {
+    let (_, Pins::Exact(set)) = admit(&manager).await.unwrap() else {
         panic!("expected eligible files")
     };
-    assert!(admit(&manager).is_err());
+    assert!(admit(&manager).await.is_err());
     let labels = [f.root.join("a")];
     let reservation = manager
         .reserve_sealed_generation(
@@ -139,6 +142,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             &req.state_key,
             mount_claims::ReservationPins::Eligible(&set),
             &labels,
+            &[],
             None,
         )
         .unwrap();
@@ -154,11 +158,11 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
         tree: None,
     };
     assert!(grants.drain().await);
-    assert!(admit(&manager).is_err());
+    assert!(admit(&manager).await.is_err());
     drop(grants);
     drop(reservation);
     // The drop releases the lock at once: no other test forks in this process.
-    assert!(admit(&manager).is_ok());
+    assert!(admit(&manager).await.is_ok());
 }
 
 #[tokio::test]
