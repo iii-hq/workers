@@ -314,11 +314,14 @@ mod tests {
             for lax in [0o775, 0o757] {
                 chmod(&file, lax);
                 assert_ne!(resolve_libkrunfw_dir(), Some(lib.clone()), "{lax:o}");
+                // The copy of this pass: a freed inode of an earlier pass may
+                // be given to the new copy, but not this live one.
+                let before = std::fs::metadata(&file).unwrap().ino();
                 assert_eq!(
                     block_on(ensure_libkrunfw_from(b"new firmware")).unwrap(),
                     lib
                 );
-                assert_ne!(std::fs::metadata(&file).unwrap().ino(), ino, "{lax:o}");
+                assert_ne!(std::fs::metadata(&file).unwrap().ino(), before, "{lax:o}");
                 assert_eq!(mode(&file), 0o755);
             }
             chmod(&file, 0o757);
