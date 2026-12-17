@@ -765,9 +765,9 @@ dependencies = [
 
 [[package]]
 name = "iii-filter"
-version = "0.27.1-alpha.1"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee5dc763670a6b015f29ba6af3db2ed29f43af41a88611d684437586dfc04a11"
+checksum = "1e05aecf25a9f1f9bffd99e27d53cb26cb9c6c3ce696a3264d5c359697037857"
 dependencies = [
  "serde",
  "serde_json",
@@ -775,9 +775,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.27.1-alpha.1"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f161f914ded383965888c028ebd0787cd386844941f5f28d0018bb718a5c8def"
+checksum = "5ced8c1b3016c904b7c940b90adac3cd3e94805c1ebdb44d409111bc0e37d278"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -796,9 +796,9 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk"
-version = "0.27.1-alpha.1"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bc9c9d8d6ae68ca081b27a5ac9c273874ba8ddb494bb3da34658a675fcae0b6"
+checksum = "c5e11a52e4e2010d94c6c93f350ac1ba2ddfe43974dd254e90a63dbf1f09f48c"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -808,6 +808,8 @@ dependencies = [
  "hostname",
  "iii-filter",
  "iii-helpers",
+ "iii-sdk-macros",
+ "inventory",
  "reqwest",
  "schemars",
  "serde",
@@ -817,6 +819,17 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-sdk-macros"
+version = "0.28.0-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6184e877fcebc9f80753b22b4f0b0bda08f6611d0376201651ffae4dd2ed60a0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -858,6 +871,15 @@ dependencies = [
  "hashbrown",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
