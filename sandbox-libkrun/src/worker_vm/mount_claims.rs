@@ -119,10 +119,7 @@ impl Exclusions {
             existing = parent;
         }
         #[cfg(target_os = "linux")]
-        if let Some(lineage) = File::open(existing)
-            .ok()
-            .and_then(|dir| FolderRoot::of(&dir).ok())
-        {
+        if let Some(lineage) = FolderRoot::at(existing) {
             return self.check_roots(lineage.chain(), existing != path);
         }
         Ok(())
@@ -498,10 +495,7 @@ impl WorkerVms {
         if !roots.is_empty() {
             let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
             for (_, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
-                let lineage = File::open(&dir)
-                    .ok()
-                    .and_then(|dir| FolderRoot::of(&dir).ok());
-                if lineage.is_some_and(|l| holds_or_within(roots, l.chain())) {
+                if FolderRoot::at(&dir).is_some_and(|l| holds_or_within(roots, l.chain())) {
                     return Err(live_overlap());
                 }
             }

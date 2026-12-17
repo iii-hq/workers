@@ -1075,3 +1075,65 @@ fn probe_own_build_dir_under_own_folder() {
     drop(a);
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// `f` returns before a FIFO at `fifo` gets a writer: it never opens the
+/// FIFO for read. A helper gives it a writer after 2 s, so a blocked open
+/// fails the test instead of hanging it.
+fn without_fifo_open<T>(fifo: &Path, f: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = fifo.to_path_buf();
+    let helper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for _ in 0..20 {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+            if writer.is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    let started = std::time::Instant::now();
+    let out = f();
+    let took = started.elapsed();
+    helper.join().unwrap();
+    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+    out
+}
+
+/// Rev 3.6: the containment checks read a lineage with `O_PATH`: a FIFO at
+/// a build's writable mount or at a recorded build directory never blocks
+/// the check (it holds the claims lock and the base flock).
+#[test]
+fn a_fifo_never_blocks_the_containment_check() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let fifo = p.roots.join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = p.roots.join("out");
+    let mounts = [WorkerMount {
+        host_path: fifo.to_str().unwrap().into(),
+        guest_path: "/fifo".into(),
+        read_only: false,
+    }];
+    let _ = without_fifo_open(&fifo, || {
+        p.vms
+            .claim_build_output("project", "b", &out, out.to_str().unwrap(), &mounts)
+            .map(|_| ())
+    });
+    drop(a);
+    // A recorded build directory that the host replaced with a FIFO.
+    let built = p.roots.join("built");
+    fixture::directory(&built);
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(&scoped, "builder", &built, "build_dir", None, None)
+        .unwrap();
+    std::fs::remove_dir(&built).unwrap();
+    nix::unistd::mkfifo(&built, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    drop(without_fifo_open(&built, || run(&p, "a", &[], &[&notes])).unwrap());
+}

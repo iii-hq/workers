@@ -169,6 +169,16 @@ impl FolderRoot {
         Err(unknown())
     }
 
+    /// The chain of the directory at `path`, opened with no read access
+    /// (never a blocking FIFO open); `None` if it cannot be read.
+    #[cfg(target_os = "linux")]
+    pub(in crate::worker_vm) fn at(path: &Path) -> Option<Self> {
+        use nix::fcntl::{OFlag, open};
+        let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let dir = open(path, flags, nix::sys::stat::Mode::empty()).ok()?;
+        Self::of(&File::from(dir)).ok()
+    }
+
     /// A chain as `of` makes it; a stored one is refused otherwise.
     pub(super) fn valid(&self) -> bool {
         (1..=LEVELS).contains(&self.chain.len())
