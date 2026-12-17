@@ -138,7 +138,7 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
     {
-        return Err(refused("untrusted mount claim record"));
+        return Err(damaged("untrusted mount claim record"));
     }
     // Never past the checked length: a file that grew is refused below.
     let mut data = Vec::new();
@@ -146,7 +146,7 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         .read_to_end(&mut data)
         .map_err(state_io)?;
     if data.len() as u64 != m.len() {
-        return Err(refused("changed mount claim record"));
+        return Err(damaged("changed mount claim record"));
     }
     Ok((m, data))
 }
@@ -154,16 +154,16 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     let (_, b) = bytes(path)?;
     let r: Record = serde_json::from_slice(&b)
-        .map_err(|_| refused("unrecognized or incomplete mount claim"))?;
+        .map_err(|_| damaged("unrecognized or incomplete mount claim"))?;
     if !r.fits(b.len()) {
-        return Err(refused("mount claim record larger than its count"));
+        return Err(damaged("mount claim record larger than its count"));
     }
     if r.version != 1
         || r.vm.len() != 32
         || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())
         || r.path(base) != path
     {
-        return Err(refused(
+        return Err(damaged(
             "mount claim does not match its generation or location",
         ));
     }
@@ -172,7 +172,9 @@ fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
 
 pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     if exists(&base.join(OLD_SEAL))? {
-        return Err(refused("legacy sealed reservation requires reconciliation"));
+        return Err(state_fault(
+            "legacy sealed reservation requires reconciliation",
+        ));
     }
     let dir = base.join(SEALS);
     if !exists(&dir)? {
@@ -180,7 +182,7 @@ pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     }
     let m = std::fs::symlink_metadata(&dir).map_err(state_io)?;
     if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
-        return Err(refused("untrusted mount ledger directory"));
+        return Err(damaged("untrusted mount ledger directory"));
     }
     let mut records = vec![];
     for item in std::fs::read_dir(dir).map_err(state_io)? {
@@ -252,13 +254,14 @@ impl Marker {
             }
         }
         let mut data =
-            serde_json::to_vec(&record).map_err(|_| refused("invalid mount ledger entry"))?;
+            serde_json::to_vec(&record).map_err(|_| state_fault("invalid mount ledger entry"))?;
         if data.len() > ceiling() {
             if !allow_unknown {
                 return Err(refused("mount ledger entry exceeds limit"));
             }
             record.scopes = None;
-            data = serde_json::to_vec(&record).map_err(|_| refused("invalid writer generation"))?;
+            data = serde_json::to_vec(&record)
+                .map_err(|_| state_fault("invalid writer generation"))?;
         }
         let mut file = OpenOptions::new()
             .write(true)
@@ -393,6 +396,11 @@ pub(super) fn has_room(records: &[Record]) -> bool {
 }
 
 /// `RECORD_LIMIT` reached, for `what`.
+/// A damaged or foreign ledger file: the adapter's state, not a grant (S216).
+fn damaged(reason: &str) -> SandboxError {
+    SandboxError::FsIo(reason.to_owned())
+}
+
 pub(super) fn full(what: &str) -> SandboxError {
     state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }

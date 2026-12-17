@@ -696,6 +696,46 @@ fn a_fresh_home_under_umask_002_gets_private_adapter_folders() {
     drop(seal);
 }
 
+/// L1: faults of the adapter's own state are not grant refusals: S216 for a
+/// damaged ledger, S300 for the rest, never the BuildDirRefused a sealed
+/// start reports as S501.
+#[cfg(target_os = "linux")]
+#[test]
+fn adapter_state_faults_are_not_grant_refusals() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let vms = manager(&root);
+    let seals = vms.base.join(".sealed-write-claims-v1");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&seals)
+        .unwrap();
+    std::fs::set_permissions(&seals, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::FsIo(m) if m == "untrusted mount ledger directory"),
+        "{e}"
+    );
+    std::fs::remove_dir(&seals).unwrap();
+    let legacy = vms.base.join(".sealed-write-reservation");
+    std::fs::write(&legacy, b"").unwrap();
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::BootFailed(m)
+            if m == "legacy sealed reservation requires reconciliation"),
+        "{e}"
+    );
+    std::fs::remove_file(&legacy).unwrap();
+    vms.shutting_down.store(true, Ordering::Release);
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::BootFailed(m) if m == "manager is shutting down"),
+        "{e}"
+    );
+}
+
 /// Rev 3.6d: builds take the same state folder. One under a folder others
 /// can write without the sticky bit is refused with the state folder's own
 /// error, not S501, for a build as for a sealed write.
@@ -782,7 +822,7 @@ fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
     stored_record(&base, &"b".repeat(32), 0, 200 * 1024);
     let refused = ledger::seals(&base).err().unwrap();
     assert!(
-        matches!(&refused, SandboxError::BuildDirRefused(m)
+        matches!(&refused, SandboxError::FsIo(m)
             if m == "mount claim record larger than its count"),
         "{refused}"
     );

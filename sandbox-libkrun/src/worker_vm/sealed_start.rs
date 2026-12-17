@@ -612,7 +612,8 @@ impl WorkerVms {
         #[cfg(not(target_os = "linux"))]
         let roots = vec![];
         // A refused write reservation is about the run's grants, not a
-        // build directory: S501 with the same reason.
+        // build directory: S501 with the same reason. A fault of the
+        // adapter's own state is S300 or S216 already (`state_fault`).
         let reservation = blocking(|| {
             self.reserve_sealed_generation(
                 &req.auth,
