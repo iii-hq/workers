@@ -732,6 +732,7 @@ class Guest:
     def mixed(self, stack):
         ro, rw, files = self.host.tree / 'ro', self.host.tree / 'rw', self.host.files
         b = stack.enter_context((files / 'b').open('r+b', buffering=0))
+        assert stat.S_IMODE(os.fstat(b.fileno()).st_mode) == w.MIXED_B_MODE == 0o660  # Group-writable grant.
         self.listing('ro-tree', [(ro, '')])
         self.ok('ro-create')
         self.at('rw-create')
