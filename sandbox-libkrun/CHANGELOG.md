@@ -140,7 +140,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   is group-writable back to 0700, with a warning. One of them that others can
   write, that is a link or not a folder, or that is another user's is refused. A folder above
   them is refused only when another user than the adapter's or root owns it,
-  or when others can write it without the sticky bit. Both refusals are S300
+  or when others can write it without the sticky bit, and a link in a sticky
+  folder that others can write is followed only when the adapter's user,
+  root or that folder's owner owns it. Both refusals are S300
   `adapter state folder refused: ...`. A writable exact file of a sealed start
   and the folders above it can be group-writable: S501 only for another owner
   or write by others (a sticky folder above excepted). While a sealed write

@@ -767,7 +767,10 @@ another user owns it, the adapter refuses it (S300, `adapter state folder
 refused`); the text names the folder as `~/...`, never the expanded path, and
 the host log has the path. A folder above
 them is refused (S300) only when a user other than the adapter's user or root
-owns it, or when others can write it without the sticky bit. Group write on those
+owns it, or when others can write it without the sticky bit. A link on that
+path in a sticky folder that others can write (such as `/tmp`) is followed
+only when the adapter's user, root or that folder's owner owns it, as the
+kernel's `protected_symlinks`. Group write on those
 folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
