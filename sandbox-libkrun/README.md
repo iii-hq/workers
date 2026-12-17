@@ -571,8 +571,11 @@ On a Linux host where the adapter cannot boot a build VM (no usable
 `/dev/kvm`, or no embedded iii-init) and the jail works, `worker::build` runs
 the build in a jail. It also needs a delegated cgroup v2 parent with
 `cgroup.kill` that the adapter can write, and an adapter that does not run as
-root; otherwise the build takes the VM path, as before. A host with KVM always
-builds in a VM.
+root; otherwise the build takes the VM path when the host has KVM, and fails
+with S305 (`BoundaryUnavailable`) when the host has neither, naming the
+reason. The adapter proves the cgroup before each build: it makes and removes
+an empty leaf `iii-build-probe-<uuid>`. A host with KVM and an embedded
+iii-init always builds in a VM.
 
 - The adapter copies the worker's code to a private folder in the build
   scratch, with the same names left out as the VM copy (`.iii` in any case,
