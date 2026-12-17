@@ -114,7 +114,7 @@ pub(in crate::worker_vm) async fn build_binary(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     // stdout is the libtest transcript the verifier reads: the build's lines
     // go to the error only.
-    let mut said = Vec::new();
+    let (mut said, mut errors) = (Vec::new(), Vec::new());
     let (mut out_pipe, mut err_pipe) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let status = tokio::time::timeout(BUILD_LIMIT, async {
         let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -125,29 +125,17 @@ pub(in crate::worker_vm) async fn build_binary(
         );
         ra?;
         rb?;
-        said = [a, b].concat();
+        said = [&a[..], &b[..]].concat();
+        errors = b;
         status
     })
     .await
     .context("the jail build did not finish in time")??;
     drop(leaf);
     if !status.success() {
-        // The cause first: R7 prints two lines of a panic.
-        let text = String::from_utf8_lossy(&said);
-        let mut last: Vec<&str> = text
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .rev()
-            .take(2)
-            .collect();
-        last.reverse();
-        let start = (text.len().saturating_sub(2048)..text.len())
-            .find(|&i| text.is_char_boundary(i))
-            .unwrap_or(text.len());
-        let tail = &text[start..];
         bail!(
-            "the jail build failed ({status}): {}\n{tail}",
-            last.join(" | ")
+            "the jail build failed ({status}): {}",
+            failure(&errors, &said)
         );
     }
     leaves_gone(&parent).await?;
@@ -167,6 +155,66 @@ pub(in crate::worker_vm) async fn build_binary(
         .map_err(anyhow::Error::msg)?;
     crate::sandbox_daemon::overlay::remove_tree(scratch.path())?;
     Ok(build_id)
+}
+
+/// Longest line of the build's output in a failure.
+const LINE_MAX: usize = 200;
+/// Words of a line that names a failure.
+const FAILURE_WORDS: &[&str] = &[
+    "unrecognized",
+    "ERROR",
+    "error",
+    "cannot",
+    "can't",
+    "denied",
+    "No such",
+    "not found",
+];
+
+/// A failed build's output for a panic, the cause first (R7 prints two
+/// lines): the first line of `errors` (stderr) that names a failure, then its
+/// last line, each at most [`LINE_MAX`] bytes; then the last 2 KiB of `all`.
+/// The adapter's own log lines (a timestamp first) are not the build's.
+fn failure(errors: &[u8], all: &[u8]) -> String {
+    let errors = String::from_utf8_lossy(errors);
+    let lines: Vec<&str> = errors
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !is_log(l))
+        .collect();
+    let mut head: Vec<&str> = lines
+        .iter()
+        .find(|l| FAILURE_WORDS.iter().any(|w| l.contains(w)))
+        .into_iter()
+        .copied()
+        .collect();
+    if let Some(last) = lines.last()
+        && head.first() != Some(last)
+    {
+        head.push(last);
+    }
+    let head: Vec<&str> = head.into_iter().map(|l| cut(l, LINE_MAX)).collect();
+    let all = String::from_utf8_lossy(all);
+    let start = (all.len().saturating_sub(2048)..all.len())
+        .find(|&i| all.is_char_boundary(i))
+        .unwrap_or(all.len());
+    format!("{}\n{}", head.join(" | "), &all[start..])
+}
+
+/// A tracing line: `2026-12-17T01:16:00.881916Z ...`, or one in color.
+fn is_log(line: &str) -> bool {
+    let b = line.as_bytes();
+    line.starts_with('\x1b')
+        || (b.len() > 11 && b[0].is_ascii_digit() && b[4] == b'-' && b[10] == b'T')
+}
+
+/// `line` cut to at most `max` bytes, on a character boundary.
+fn cut(line: &str, max: usize) -> &str {
+    let mut end = line.len().min(max);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
 }
 
 /// Wait until no `iii-build-*` leaf is left under `parent`: the verifier
@@ -208,4 +256,34 @@ pub(in crate::worker_vm) async fn rebuild_in_jail(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_names_the_cause_first_and_stays_short() {
+        let errors = "2026-12-17T01:16:00.881916Z ERROR iii_network::dns: failed to create DNS resolver\n\
+            iii: build: copying the worker's code into /workspace\n\
+            tar: unrecognized option '--exclude=.iii'\n\
+            Usage: tar c|x|t [-ZzJjahmvokO] [-f TARFILE] [-C DIR] [FILE]...\n\
+            \t--to-command COMMAND\tPipe files to COMMAND\n\
+            tar: short read\n\
+            iii: ERROR workspace copy-in failed\n";
+        let text = failure(errors.as_bytes(), errors.as_bytes());
+        let first = text.lines().next().unwrap();
+        assert_eq!(
+            first,
+            "tar: unrecognized option '--exclude=.iii' | iii: ERROR workspace copy-in failed"
+        );
+        // One long line with no newline (a progress bar) stays cut.
+        let long = format!("{}\r{}", "x".repeat(5000), "é".repeat(5000));
+        let text = failure(long.as_bytes(), long.as_bytes());
+        let first = text.lines().next().unwrap();
+        assert!(first.len() <= 2 * LINE_MAX + 3, "{}", first.len());
+        assert!(text.len() <= 2 * LINE_MAX + 3 + 1 + 2048, "{}", text.len());
+        // No failure word: the last line alone.
+        assert!(failure(b"a\nb\n", b"").starts_with("b\n"));
+    }
 }
