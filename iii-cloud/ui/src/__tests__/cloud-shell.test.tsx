@@ -1,6 +1,6 @@
 // The cloud's frame around the worker's places: Home's tabs and their counts, an environment's tabs, Find, the bell,
 // the account menu (what the old top bar, sidebar and Home's Account panel offered, in one place).
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { alerts } from '../fixtures/alerts'
 import { routeFromContext } from '../route'
 import { board, btn, byText, click, ctx, el, flush, mount, place, tab, text, usePage, where } from './util'
@@ -97,7 +97,8 @@ describe('an environment', () => {
 })
 
 describe('the bell and the account', () => {
-  it('the bell counts the alerts of the worker and lists them; the account menu has Sign out and Switch account', async () => {
+  it('the bell lists alerts; the account menu opens the isolated walkthrough and keeps account actions', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     await mount((await import('../fixtures/index')).boards['manage-home'].status, ctx({ at: 'env', env: '' }), {
       'iii-cloud::alerts': { alerts },
     })
@@ -111,6 +112,13 @@ describe('the bell and the account', () => {
     const items = [...el.querySelectorAll('[role=menu][aria-label="Account menu"] [role=menuitem]')].map(
       (i) => i.textContent,
     )
-    expect(items).toEqual(['Switch account', 'Sign out'])
+    expect(items).toEqual(['First deploy walkthrough', 'Switch account', 'Sign out'])
+    await click(byText('[role=menuitem]', 'First deploy walkthrough'))
+    expect(open).toHaveBeenCalledWith(
+      'https://cloud.iii.dev/sign-in/first-deploy?from=harness',
+      '_blank',
+      'noopener,noreferrer',
+    )
+    open.mockRestore()
   })
 })

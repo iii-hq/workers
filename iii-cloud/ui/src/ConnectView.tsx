@@ -4,7 +4,7 @@ import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronRight, Copy } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { useActions } from './hub'
-import { deviceLabel, getSwitchedFrom, parseEnvironmentIds, setSwitchedFrom } from './model'
+import { deviceLabel, firstDeployUrl, getSwitchedFrom, parseEnvironmentIds, setSwitchedFrom } from './model'
 import { Dot, ErrorPanel, NewTabHint, StepLink, useNow } from './parts'
 import type { Connection } from './types'
 
@@ -187,6 +187,7 @@ export function ConnectView({
     }
   }
 
+  const demo = !waiting && !shown && !keyless && !blocked && !error
   return (
     <section className="iii-cloud-signin" aria-labelledby="iii-cloud-signin">
       <h2 id="iii-cloud-signin" className="iii-cloud-signin-head">
@@ -333,6 +334,21 @@ export function ConnectView({
         </div>
         {error && viaKey.current && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
       </div>
+      {demo ? (
+        <a
+          className="iii-cloud-first-deploy"
+          href={firstDeployUrl(connection.cloud_url)}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <span>
+            <b>Try a first deploy</b>
+            <span>Open or resume the hello-api walkthrough. It creates no resources.</span>
+          </span>
+          <NewTabHint />
+          <ChevronRight aria-hidden />
+        </a>
+      ) : null}
     </section>
   )
 }

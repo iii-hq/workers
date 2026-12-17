@@ -61,6 +61,27 @@ const _takesUp = (s: Status, env: { id: string; name: string; production: boolea
 const _primary = () => el.querySelector('button[data-variant=primary]') as HTMLButtonElement | null
 
 describe('sign in (First1)', () => {
+  it('offers the isolated hello-api walkthrough before sign-in, but not during approval or an error', async () => {
+    await mount({ ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } })
+    const demo = el.querySelector('a.iii-cloud-first-deploy')
+    expect(demo?.textContent).toContain('Try a first deploy')
+    expect(demo?.textContent).toContain('creates no resources')
+    expect(demo?.getAttribute('href')).toBe('https://cloud.iii.dev/sign-in/first-deploy?from=harness')
+    expect(demo?.getAttribute('target')).toBe('_blank')
+
+    await board('setup-signin')
+    expect(el.querySelector('.iii-cloud-first-deploy')).toBeNull()
+
+    const error = Object.assign(new Error('failed'), { code: 'UNAVAILABLE' })
+    await mount(
+      { ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } },
+      {},
+      { 'iii-cloud::connect': error },
+    )
+    await click(btn('Sign in with your browser'))
+    expect(el.querySelector('.iii-cloud-first-deploy')).toBeNull()
+  })
+
   it('an expired code offers a new sign-in with a new code, not the same page again', async () => {
     const s = boards['setup-signin'].status
     const h = await mount(
