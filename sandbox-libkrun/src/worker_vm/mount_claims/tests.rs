@@ -741,6 +741,35 @@ fn adapter_state_faults_are_not_grant_refusals() {
     );
 }
 
+/// A shutdown while a reservation runs its audits (here: waits for
+/// `claims`) refuses it under the final `slots`, and frees its key: the
+/// shutdown stops only the preparations it found.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shutdown_during_the_audits_refuses_the_reservation() {
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let vms = manager(&root);
+    let id = vm_id("late");
+    std::thread::scope(|s| {
+        let claims = vms.claims.lock().unwrap();
+        let run = s.spawn(|| reserve(&vms, &root, "late", &file).map(drop));
+        while !vms.slots().contains_key(&id) {
+            std::thread::yield_now();
+        }
+        vms.shutting_down.store(true, Ordering::Release);
+        drop(claims);
+        let e = run.join().unwrap().unwrap_err();
+        assert!(
+            matches!(&e, SandboxError::BootFailed(m) if m == "manager is shutting down"),
+            "{e}"
+        );
+    });
+    assert!(!vms.slots().contains_key(&id));
+    assert!(ledger::seals(&vms.base).unwrap().is_empty());
+}
+
 /// Rev 3.6d: builds take the same state folder. One under a folder others
 /// can write without the sticky bit is refused with the state folder's own
 /// error, not S501, for a build as for a sealed write.

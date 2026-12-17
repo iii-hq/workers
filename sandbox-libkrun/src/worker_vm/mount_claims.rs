@@ -658,6 +658,12 @@ impl WorkerVms {
         )?;
         drop(lock);
         let mut slots = self.slots();
+        // `WorkerVms::drop` may have run since the key was reserved: it
+        // stops only the preparations it finds under `slots`.
+        if self.shutting_down.load(Ordering::Acquire) {
+            drop(slots);
+            return Err(state_fault("manager is shutting down"));
+        }
         if let Some(process) = process {
             self.preparations
                 .lock()
