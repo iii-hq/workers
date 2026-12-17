@@ -151,7 +151,7 @@ pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
 }
 
 /// How long `claude agents --json` may take.
-pub(crate) const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
+const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `claude agents --json`'s rows, as the daemon printed them, within
 /// `limit` (the command is killed past it).
@@ -211,16 +211,23 @@ pub async fn find_strict_within(
 /// [`find_strict`], also for a session that ended and the daemon still
 /// lists (`claude agents --all`): its row as the daemon keeps it.
 pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    find_strict_all_within(config, id, AGENTS_TIMEOUT).await
+    pick_strict(agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
 }
 
-/// [`find_strict_all`], answered within `limit`: past it, an error.
-pub async fn find_strict_all_within(
-    config: &Config,
-    id: &str,
-    limit: Duration,
-) -> Result<Option<AgentRow>> {
-    pick_strict(agent_rows(config, true, limit).await?, id)
+/// [`find`], read from every row the daemon keeps (`claude agents --all`,
+/// one call), with whether it lists the session at all, running or ended
+/// (and its saved options with it): `Some(false)` when no row is about it
+/// (the daemon forgot it, or never ran it), None when a row that may be
+/// about it cannot be read.
+pub async fn find_known(config: &Config, id: &str) -> Result<(Option<AgentRow>, Option<bool>)> {
+    let rows = agent_rows(config, true, AGENTS_TIMEOUT).await?;
+    let known = pick_strict(rows.clone(), id).ok().map(|row| row.is_some());
+    let running = rows
+        .into_iter()
+        .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
+        .filter(|r| r.kind.as_deref() != Some("interactive"))
+        .find(|r| r.id == id && r.running());
+    Ok((running, known))
 }
 
 /// The background row of `id` (running ones first), every row that may be

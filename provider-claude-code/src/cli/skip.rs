@@ -967,7 +967,9 @@ case "$1" in
     me='{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e-0d4b-4c1e-9a77-3b5f0e8d2c11","startedAt":1765800000000,"status":"busy"}'
     # Ended: listed only with --all, with its folder and no pid.
     if [ -e "$OUT/stopped" ]; then
-      if [ "$3" = --all ] && [ ! -e "$OUT/removed" ]; then
+      if [ "$3" = --all ] && [ -e "$OUT/bad_row" ]; then
+        echo "[$me,{\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"state\":\"stopped\"}]"
+      elif [ "$3" = --all ] && [ ! -e "$OUT/removed" ]; then
         echo "[$me,{\"id\":\"0b1c2d3e\",\"cwd\":\"$(cat "$OUT/cwd")\",\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"state\":\"stopped\"}]"
       else
         echo "[$me]"
@@ -1276,9 +1278,11 @@ esac
     // Prevents: a session the daemon no longer lists at all (it ended, and
     // the person ran `claude rm`) resumed with no flag by the next turn
     // that asks what its start recorded: no daemon keeps those options, and
-    // Claude Code would run without the worker's settings and the flag.
-    // Asked right before such a resume, it starts with every flag (PR
-    // #2313 review).
+    // Claude Code would run without the worker's settings and the flag. The
+    // launch's one lookup (with ended sessions) says so, and it starts with
+    // every flag; one it lists ended, or a row about it the lookup cannot
+    // read, resumes as before, with no other call to the daemon (PR #2313
+    // review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_the_daemon_no_longer_lists_starts_with_every_flag() {
         let root = tempfile::tempdir().unwrap();
@@ -1286,7 +1290,7 @@ esac
         let cwd = work(&root);
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
-        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let (starts, typed, calls) = (out.join("starts"), out.join("typed"), out.join("calls"));
         let settings = w.config.settings_file().to_string_lossy().into_owned();
         w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
         eventually("the first message", || file(&typed).contains("first")).await;
@@ -1297,28 +1301,36 @@ esac
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
         w.end_turn("c1", "completed", json!({}), false).await;
-        // Claude Code ended; the daemon lists it ended, then not at all.
-        w.set_pane("c1", None);
-        std::fs::write(out.join("stopped"), "").unwrap();
-        for (removed, resumed) in [
-            (false, format!("--bg --resume {UUID}")),
-            (
-                true,
-                format!(
-                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
-                ),
-            ),
+        // Claude Code ended each time: the daemon lists it ended, lists a
+        // row about it the lookup cannot read, then does not list it.
+        let plain = format!("--bg --resume {UUID}");
+        let flagged =
+            format!("--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions");
+        for (listed, turn_id, resumed) in [
+            ("ended", "t2", &plain),
+            ("unreadable", "t3", &plain),
+            ("removed", "t4", &flagged),
         ] {
-            if removed {
-                w.set_pane("c1", None);
-                std::fs::write(out.join("stopped"), "").unwrap();
-                std::fs::write(out.join("removed"), "").unwrap();
+            w.set_pane("c1", None);
+            std::fs::write(out.join("stopped"), "").unwrap();
+            let _ = std::fs::remove_file(out.join("bad_row"));
+            match listed {
+                "unreadable" => std::fs::write(out.join("bad_row"), "").unwrap(),
+                "removed" => std::fs::write(out.join("removed"), "").unwrap(),
+                _ => {}
             }
-            let n = lines(&starts).len();
-            let turn_id = if removed { "t3" } else { "t2" };
+            let (n, before) = (lines(&starts).len(), lines(&calls).len());
             w.on_turn(turn(turn_id, &cwd, turn_id, Some(true))).await;
             eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
-            assert_eq!(lines(&starts).last(), Some(&resumed), "removed {removed}");
+            assert_eq!(lines(&starts).last(), Some(resumed), "{listed}");
+            // One question to the daemon before the start: the lookup.
+            let made = lines(&calls)[before..].to_vec();
+            let start = made.iter().position(|c| c.starts_with("--bg")).unwrap();
+            let asked: Vec<&String> = made[..start]
+                .iter()
+                .filter(|c| c.starts_with("agents"))
+                .collect();
+            assert_eq!(asked, ["agents --json --all"], "{listed}: {made:?}");
             eventually("the message", || file(&typed).contains(turn_id)).await;
             w.end_turn("c1", "completed", json!({}), false).await;
         }

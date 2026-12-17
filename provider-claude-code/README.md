@@ -423,10 +423,12 @@ harness) changes nothing.
   recorded, since no daemon keeps those options any more (resumed with no
   flag, Claude Code would run without the worker's settings). So does a
   session its daemon no longer lists at all (the person ran `claude rm`,
-  or the daemon lost it): the daemon is asked once, right before a resume
-  with no flag, and a session it does not list, or no answer, starts with
-  every flag (a daemon that did keep it then starts a copy, under a new
-  id).
+  or the daemon lost it), as the launch's lookup reads it: the one
+  `claude agents --json --all` that already says whether the session runs
+  (no other call, no other wait). A row about it that lookup cannot read
+  changes nothing (it resumes as before), and a lookup that fails fails
+  the turn, as before. A restart on its sign-in looks only at running
+  sessions (within its wait), so it does not see this.
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
   turn (`claude agents` lists it `busy`), waits on the person (a permission,
@@ -730,12 +732,15 @@ again to cancel" took, its options numbered or not (the account question's
 "❯ Go Back" is no prompt: only a prompt whose box closes under it, right
 under it or under more lines of a draft (several lines, or one a narrow
 pane wraps) when the box's frame is right over it, Claude Code's mode and
-status lines below, is; a draft whose `❯` is on a numbered line with
-another numbered line in the box holds, as a dialog framed so would),
-or Claude Code at work (work that began after the listing): its running
-spinner over the prompt's box, its glyph at the line's start, or indented
-with its clock or "esc to interrupt" right after the "…" (a code block's
-"* item…" in a reply is indented under it, and no spinner), tips under it
+status lines below, is; a trade-off: a draft whose `❯` is on a numbered
+line with another numbered line in the box, such as "❯ 1. Fix the login
+page" over "2. Run the tests", holds the restart as a dialog framed the
+same way does, since the two cannot be told apart, and holding is the
+safe side), or Claude Code at work (work that began after the listing):
+its running spinner over the prompt's box, its glyph at the line's
+start, or indented with one of its own glyphs (never "*") and its clock
+or "esc to interrupt" right after the "…" (a code block's "* item…" or
+"* step… (5s)" in a reply is no spinner), tips under it
 ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)"; a
 finished turn's "✻ Sautéed for 0s" is none), or "esc to interrupt" in
 the footer under the box, which a narrow pane may cut (a line of the

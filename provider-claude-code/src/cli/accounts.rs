@@ -4450,11 +4450,27 @@ esac
                 });
             }
         }));
+        let ended = std::time::Instant::now();
         live.w.end_turn("c1", "completed", json!({}), false).await;
+        // The launch's first question (the ordinary lookup would come
+        // before the lock), then the hold, well within tmux's 15 seconds.
+        eventually("the launch asks tmux", || {
+            !under_lock.lock().unwrap().is_empty()
+        })
+        .await;
+        assert_eq!(
+            under_lock.lock().unwrap().first(),
+            Some(&true),
+            "the launch asked tmux outside its lock"
+        );
         eventually("the turn fails", || !live.reports().is_empty()).await;
+        assert!(
+            ended.elapsed() < std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 8_000),
+            "held only after {:?}",
+            ended.elapsed()
+        );
         assert_held(&live, restart_late("Personal"));
         let noted = under_lock.lock().unwrap().clone();
-        assert!(!noted.is_empty(), "the launch asked tmux");
         assert!(
             noted.iter().all(|held| *held),
             "a question outside the launch's lock: {noted:?}"

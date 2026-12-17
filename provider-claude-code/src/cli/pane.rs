@@ -402,11 +402,12 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
         regex::Regex::new(r"^[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…(?:\s*\(.*)?$").unwrap()
     });
     // The same spinner indented (another version, a narrow pane), only in
-    // its working shape: its clock, or "esc to interrupt", right after the
-    // "…". A code block's "* item…" in a reply has neither.
+    // its working shape: one of its own glyphs (never "*", a list's or a
+    // code block's), and its clock, or "esc to interrupt", right after the
+    // "…". A reply's "* step… (5s)" is none.
     static SPINNER_INDENTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)^\s+[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…\s*\((?:\d+[smh]\b|esc to interrupt\b)",
+            r"(?i)^\s+[·✢✳✶✻✽]\s*[^\s(…][^(…]*…\s*\((?:\d+[smh]\b|esc to interrupt\b)",
         )
         .unwrap()
     });
@@ -1019,11 +1020,17 @@ pub(crate) mod tests {
         let wrapped_numbered =
             DRAFT_WRAPPED.replace("  notes in the docs folder and tell me", "  2. Add a test");
         assert_ne!(wrapped_numbered, DRAFT_WRAPPED);
-        // A code block's "* item…" with words in parentheses after it.
-        let code_with_note =
-            REPLY_WITH_CODE.replace("  * inside code…", "  * inside code… (see notes)");
-        assert_ne!(code_with_note, REPLY_WITH_CODE);
-        assert_eq!(quiet_for_restart(&drawn(&code_with_note)), Some(true));
+        // A code block's "* item…" with words, or a clock, in parentheses
+        // after it; an indented spinner glyph with no clock.
+        for instead in [
+            "  * inside code… (see notes)",
+            "  * step… (5s)",
+            "  ✢ step…",
+        ] {
+            let screen = REPLY_WITH_CODE.replace("  * inside code…", instead);
+            assert_ne!(screen, REPLY_WITH_CODE);
+            assert_eq!(quiet_for_restart(&drawn(&screen)), Some(true), "{screen}");
+        }
         // A numbered line typed alone in the box.
         let one_numbered = "● ok\n{frame}\n❯ 1. Fix the login page\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
         for draft in [

@@ -405,6 +405,10 @@ impl Worker {
         let config = self.config.on(folder.as_deref());
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
+        // Whether the daemon still lists the session, running or ended, as
+        // the ordinary lookup below read it (None: not asked, or a row about
+        // it it could not read).
+        let mut listed: Option<bool> = None;
         let running = match (&bg_id, self.pane(id)) {
             (Some(bg_id), Some(pane)) if &pane.id == bg_id && pane.alive() => true,
             (Some(bg_id), _) => match restart {
@@ -434,14 +438,14 @@ impl Worker {
                 // whatever it answers.
                 None => {
                     let (found, ended) = self
-                        .watching_stop(id, asking.as_deref(), bg::find(&config, bg_id))
+                        .watching_stop(id, asking.as_deref(), bg::find_known(&config, bg_id))
                         .await;
                     if ended {
                         return Err(EnsureError::Stopped);
                     }
-                    found
-                        .map_err(|e| EnsureError::Failed(e.to_string()))?
-                        .is_some()
+                    let (row, known) = found.map_err(|e| EnsureError::Failed(e.to_string()))?;
+                    listed = known;
+                    row.is_some()
                 }
             },
             _ => false,
@@ -854,43 +858,16 @@ impl Worker {
         }
         // With no flag only while a daemon holds what its start recorded:
         // one forgot it since, and the start that was to follow did not
-        // happen (stopped, or held), every flag again.
-        let held_by_daemon = launch.as_ref().is_some_and(|l| !l.forgotten);
-        let mut resume_as_it_was =
-            fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
-        // Nor once the daemon no longer lists the session at all (the
-        // person ran `claude rm`, or the daemon lost it): asked once, right
-        // before a resume with no flag (a restart on its sign-in within
-        // what is left of its wait; a Stop meanwhile ends the turn at
-        // once). Not listed, or no answer, and every flag again: a daemon
-        // that did keep it then starts a copy, under a new id.
-        if resume_as_it_was
-            && has_transcript
-            && let Some(bg_id) = &bg_id
-        {
-            let limit = restart.map_or(bg::AGENTS_TIMEOUT, SignInRestart::left);
-            let (listed, ended) = self
-                .watching_stop(
-                    id,
-                    asking.as_deref(),
-                    bg::find_strict_all_within(&config, bg_id, limit),
-                )
-                .await;
-            if ended {
-                return Err(EnsureError::Stopped);
-            }
-            match listed {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    tracing::info!(session = %id, bg = %bg_id, "the daemon no longer lists the background session: Claude Code starts with every flag");
-                    resume_as_it_was = false;
-                }
-                Err(error) => {
-                    tracing::warn!(session = %id, bg = %bg_id, %error, "the daemon could not say whether it still holds the background session: Claude Code starts with every flag");
-                    resume_as_it_was = false;
-                }
-            }
+        // happen (stopped, or held), every flag again; so too when the
+        // lookup above found it listed nowhere in its daemon (the person ran
+        // `claude rm`, or the daemon lost it). A row about it the lookup
+        // could not read says nothing: as before.
+        let held_by_daemon = launch.as_ref().is_some_and(|l| !l.forgotten) && listed != Some(false);
+        if listed == Some(false) {
+            tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
+        let resume_as_it_was =
+            fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
         let plain_resume = has_transcript && resume_as_it_was;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else

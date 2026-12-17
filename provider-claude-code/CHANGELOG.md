@@ -174,9 +174,12 @@
   session (`launch.forgotten` in `sessions.json`, absent in older files),
   and the next start passes every flag. A session its daemon no longer
   lists at all (the person ran `claude rm`, or the daemon lost it) does
-  too: the daemon is asked once right before a resume with no flag, and
-  one it does not list, or no answer, starts with every flag (a copy,
-  under a new id, when the daemon did keep it) (PR #2313 review).
+  too, as the launch's one lookup of the session reads it (`claude agents
+  --json --all`, the call that already said whether it runs: no other
+  call, no other wait); a row about it the lookup cannot read changes
+  nothing, and a lookup that fails fails the turn, as before. A restart on
+  its sign-in looks only at running sessions, and does not see this (PR
+  #2313 review).
 
 - **No Claude Code conversation asks for `/login`: the worker recovers from a
   sign-in error by itself.** The sign-ins are tmux's Claude Code accounts,
@@ -270,12 +273,14 @@
   the account question's "❯ Go Back": a prompt is one whose box closes
   under it, right under it or under more lines of a draft, several lines
   or one a narrow pane wraps, when the box's frame is right over it,
-  Claude Code's mode and status lines below (a draft whose `❯` is on a
-  numbered line with another numbered line in the box holds, as a dialog
-  framed so would); or Claude Code at work, as work began after the
-  listing: its running spinner over the prompt's box, its glyph at the
-  line's start, or indented with its clock or "esc to interrupt" right
-  after the "…" (a code block's "* item…" in a reply is indented, and no
+  Claude Code's mode and status lines below (a trade-off: a draft whose
+  `❯` is on a numbered line with another numbered line in the box, "❯ 1.
+  …" over "2. …", holds the restart as a dialog framed the same way does,
+  the two being alike, holding the safe side); or Claude Code at work, as
+  work began after the listing: its running spinner over the prompt's
+  box, its glyph at the line's start, or indented with one of its own
+  glyphs (never "*") and its clock or "esc to interrupt" right after the
+  "…" (a code block's "* item…" or "* step… (5s)" in a reply is no
   spinner), tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
   ↓ 110.0k tokens)", read from Claude Code 2.1.348 and the tmux worker's
   screen, where "esc to interrupt" is only in the footer), or "esc to
