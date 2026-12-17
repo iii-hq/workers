@@ -1,0 +1,140 @@
+//! C: the proxy's start on fd 0: the `ProxyStart` frame, then the root fds
+//! in messages of one `ROOTS_BYTE` and at most `FDS_PER_MESSAGE` fds each.
+use super::{FDS_PER_MESSAGE, ProxyStart, ROOTS_BYTE};
+use std::io::{self, Read};
+use std::mem::zeroed;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+
+/// Most bytes of the start frame: derived, not a product cap. A folder
+/// needs one descriptor, and no process holds more than `nr_open` (at most
+/// 2^20 by default): 2^20 roots of ~250 JSON bytes each.
+const MAX_START: usize = 256 << 20;
+/// `CMSG_SPACE` of the kernel's SCM_MAX_FD (253) descriptors.
+const SPACE: usize = unsafe { libc::CMSG_SPACE((253 * size_of::<RawFd>()) as _) } as usize;
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("folder proxy start: {what}"),
+    )
+}
+
+/// `[u32 LE len][ProxyStart JSON]`, read with exact-size reads so no byte
+/// of a following fd message is taken (its fds would be lost).
+pub(super) fn read_start(control: &UnixStream) -> io::Result<ProxyStart> {
+    let mut len = [0; 4];
+    (&*control).read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if !(1..=MAX_START).contains(&len) {
+        return Err(invalid("frame length"));
+    }
+    let mut body = vec![0; len];
+    (&*control).read_exact(&mut body)?;
+    serde_json::from_slice(&body).map_err(|_| invalid("frame"))
+}
+
+/// One message: its data byte and its fds (close-on-exec). A truncated
+/// control part (more fds than room) is a start failure.
+fn receive_fds(control: &UnixStream) -> io::Result<(u8, Vec<OwnedFd>)> {
+    let mut byte = [0u8];
+    let mut space = vec![0usize; SPACE.div_ceil(size_of::<usize>())];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let mut fds = Vec::new();
+    // SAFETY: a zeroed msghdr with live, exclusively borrowed buffers; only
+    // the kernel writes the control messages walked below.
+    let (n, flags) = unsafe {
+        let mut msg: libc::msghdr = zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = space.as_mut_ptr().cast();
+        msg.msg_controllen = SPACE as _;
+        let n = libc::recvmsg(control.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(c).cast::<RawFd>();
+                let count =
+                    ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / size_of::<RawFd>();
+                for i in 0..count {
+                    fds.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+        (n, msg.msg_flags)
+    };
+    if flags & libc::MSG_CTRUNC != 0 {
+        return Err(invalid("truncated descriptors"));
+    }
+    if n != 1 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((byte[0], fds))
+}
+
+/// The `count` root fds, in order: ceil(count / 250) messages, each with
+/// exactly the expected number of fds.
+pub(super) fn receive_roots(control: &UnixStream, count: usize) -> io::Result<Vec<OwnedFd>> {
+    let mut roots = Vec::with_capacity(count);
+    while roots.len() < count {
+        let want = (count - roots.len()).min(FDS_PER_MESSAGE);
+        let (byte, fds) = receive_fds(control)?;
+        if byte != ROOTS_BYTE || fds.len() != want {
+            return Err(invalid("root message"));
+        }
+        roots.extend(fds);
+    }
+    Ok(roots)
+}
+
+/// Each root is a directory with the identity the manager admitted.
+pub(super) fn check_roots(
+    start: &ProxyStart,
+    roots: Vec<OwnedFd>,
+) -> io::Result<Vec<(OwnedFd, bool)>> {
+    if roots.len() != start.folders.len() || roots.is_empty() {
+        return Err(invalid("root count"));
+    }
+    start
+        .folders
+        .iter()
+        .zip(roots)
+        .map(|(want, fd)| {
+            let st = super::sys::stat(fd.as_fd()).map_err(io::Error::from_raw_os_error)?;
+            if !st.is_dir() || st.id != (want.device, want.inode) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "folder proxy start: a root is not the admitted directory",
+                ));
+            }
+            Ok((fd, want.read_only))
+        })
+        .collect()
+}
+
+/// The soft descriptor limit raised to the hard one: the host is the
+/// limit; past it an op fails with EMFILE.
+pub(super) fn raise_nofile() -> io::Result<()> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain get and set of this process's own limit.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        lim.rlim_cur = lim.rlim_max;
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}

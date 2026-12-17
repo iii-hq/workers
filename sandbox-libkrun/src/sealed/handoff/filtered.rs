@@ -1,113 +1,106 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-//! Separate from the file grant lane: exactly one filtered connected endpoint.
-//! The trusted manager retains authorization and revocation; no backing inode,
-//! project directory, issuer control or access-mode choice is carried here.
+//! Separate from the file grant lane: the run's ONE TreeFs stream for every
+//! folder (`FRV3`). The trusted manager and the folder proxy retain
+//! authorization and revocation; no backing inode, project directory or host
+//! name is carried here. Like `EFM1`, the packet carries a digest that binds
+//! the stream to the run and the plan's ordered `(guest_path, mode)`; the
+//! folders themselves travel in the boot plan.
 
-use super::{MAX_BYTES, invalid, packet};
-use crate::folder_host::client::ConfirmedRead;
+use super::{invalid, packet};
 use crate::folder_host::service::check_view_socket;
+use crate::sealed::boot_plan::FolderSlot;
 use crate::wire::{SealRun, WorkerMount, validate_mounts};
-use serde::{Deserialize, Serialize};
-use std::io::{self, Cursor};
+use sha2::{Digest, Sha256};
+use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::time::Duration;
 
-const MAGIC: &[u8; 4] = b"FRV1";
+/// 36 B (`FRV3` + SHA-256 over the run and the ordered `(guest_path, mode)`
+/// of every folder) and one fd.
+const TREE_MAGIC: &[u8; 4] = b"FRV3";
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    run: SealRun,
-    guest_path: String,
-}
-
-pub(crate) struct ReadView {
-    guest_path: String,
-    endpoint: UnixStream,
-}
-
-impl ReadView {
-    pub(crate) fn into_parts(self) -> (String, UnixStream) {
-        (self.guest_path, self.endpoint)
+fn tree_digest(run: &SealRun, folders: &[FolderSlot]) -> io::Result<[u8; 32]> {
+    let paths: Vec<&str> = folders.iter().map(|f| f.guest_path.as_str()).collect();
+    check_tree_targets(&paths)?;
+    let mut h = Sha256::new();
+    h.update(b"iii/private-folder-view/3\0");
+    h.update((run.vm_id.len() as u64).to_be_bytes());
+    h.update(run.vm_id.as_bytes());
+    h.update(run.instance.get().to_be_bytes());
+    h.update(run.seal_id.as_str().as_bytes());
+    h.update((folders.len() as u64).to_be_bytes());
+    for f in folders {
+        h.update((f.guest_path.len() as u64).to_be_bytes());
+        h.update(f.guest_path.as_bytes());
+        h.update([u8::from(f.read_only)]);
     }
+    Ok(h.finalize().into())
 }
 
-fn check_target(path: &str) -> io::Result<()> {
-    // The mount contract owns lexical validation. No host name is transported.
-    validate_mounts(&[WorkerMount {
-        host_path: "/".into(),
-        guest_path: path.into(),
-        read_only: true,
-    }])
+/// No count cap: the plan, not this packet, carries the folders.
+fn check_tree_targets(paths: &[&str]) -> io::Result<()> {
+    if paths.is_empty() {
+        return Err(invalid("invalid read-view count"));
+    }
+    validate_mounts(
+        &paths
+            .iter()
+            .map(|p| WorkerMount {
+                host_path: "/".into(),
+                guest_path: (*p).into(),
+                read_only: true,
+            })
+            .collect::<Vec<_>>(),
+    )
     .map_err(|_| invalid("invalid read-view destination"))?;
-    if path.as_bytes().contains(&0) || path == "/mnt" || path.starts_with("/mnt/") {
+    if paths
+        .iter()
+        .any(|p| p.as_bytes().contains(&0) || *p == "/mnt" || p.starts_with("/mnt/"))
+    {
         return Err(invalid("reserved read-view destination"));
     }
     Ok(())
 }
 
-pub(crate) fn send(
-    socket: UnixDatagram,
+/// One datagram: the run's TreeFs stream, bound to the plan's folders.
+pub(crate) fn send_tree(
+    socket: &UnixDatagram,
     run: &SealRun,
-    guest_path: &str,
-    lease: &ConfirmedRead,
+    folders: &[FolderSlot],
+    stream: &UnixStream,
 ) -> io::Result<()> {
-    send_endpoint(socket, run, guest_path, lease.endpoint_for(run)?)
+    let mut data = [0; 36];
+    data[..4].copy_from_slice(TREE_MAGIC);
+    data[4..].copy_from_slice(&tree_digest(run, folders)?);
+    packet::send(socket, &data, &[stream.as_raw_fd()])
 }
 
-fn send_endpoint(
-    socket: UnixDatagram,
+/// The TreeFs stream for exactly the plan's `folders`, in order.
+pub(crate) fn receive_tree(
+    socket: &UnixDatagram,
     run: &SealRun,
-    guest_path: &str,
-    view: &UnixStream,
-) -> io::Result<()> {
-    check_target(guest_path)?;
-    let mut data = vec![0; MAX_BYTES];
-    data[..4].copy_from_slice(MAGIC);
-    let mut out = Cursor::new(&mut data[4..]);
-    serde_json::to_writer(
-        &mut out,
-        &Manifest {
-            run: run.clone(),
-            guest_path: guest_path.into(),
-        },
-    )
-    .map_err(|_| invalid("read-view packet exceeds budget"))?;
-    let len = 4 + out.position() as usize;
-    packet::send(&socket, &data[..len], &[view.as_raw_fd()])
-}
-
-pub(crate) fn receive(
-    socket: UnixDatagram,
-    run: &SealRun,
-    guest_path: &str,
-) -> io::Result<ReadView> {
-    check_target(guest_path)?;
+    folders: &[FolderSlot],
+) -> io::Result<UnixStream> {
+    let expected = tree_digest(run, folders)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut data = vec![0; MAX_BYTES];
-    let (len, files) = packet::receive(&socket, &mut data)?;
-    let [file] = <[_; 1]>::try_from(files).map_err(|_| invalid("expected one read-view socket"))?;
-    if len <= 4 || &data[..4] != MAGIC {
-        return Err(invalid("invalid read-view packet"));
+    let mut data = [0; 36];
+    let (len, mut files) = packet::receive(socket, &mut data)?;
+    if len != data.len() || &data[..4] != TREE_MAGIC || data[4..] != expected {
+        return Err(invalid("unexpected folder stream identity"));
     }
-    let manifest: Manifest =
-        serde_json::from_slice(&data[4..len]).map_err(|_| invalid("invalid read-view manifest"))?;
-    if &manifest.run != run || manifest.guest_path != guest_path {
-        return Err(invalid("unexpected read-view identity"));
-    }
-    let endpoint = UnixStream::from(OwnedFd::from(file));
-    check_view_socket(&endpoint)?;
-    Ok(ReadView {
-        guest_path: manifest.guest_path,
-        endpoint,
-    })
+    let (Some(file), true) = (files.pop(), files.is_empty()) else {
+        return Err(invalid("expected one folder stream"));
+    };
+    let stream = UnixStream::from(OwnedFd::from(file));
+    check_view_socket(&stream)?;
+    Ok(stream)
 }
 
 #[cfg(test)]
-mod tests {
+mod tree_tests {
     use super::*;
     use std::io::{Read, Write};
     fn run(n: u64) -> SealRun {
@@ -117,29 +110,39 @@ mod tests {
             seal_id: "a".repeat(32).try_into().unwrap(),
         }
     }
-    #[test]
-    fn carries_only_a_live_endpoint_for_the_expected_run_and_target() {
-        let (p, c) = UnixDatagram::pair().unwrap();
-        let (mut host, view) = UnixStream::pair().unwrap();
-        send_endpoint(p, &run(1), "/notas", &view).unwrap();
-        drop(view);
-        let (path, mut reader) = receive(c, &run(1), "/notas").unwrap().into_parts();
-        assert_eq!(path, "/notas");
-        host.write_all(b"note").unwrap();
-        let mut bytes = [0; 4];
-        reader.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"note");
-        for (r, target) in [(run(2), "/notas"), (run(1), "/other")] {
-            let (p, c) = UnixDatagram::pair().unwrap();
-            send_endpoint(p, &run(1), "/notas", &reader).unwrap();
-            assert!(receive(c, &r, target).is_err());
-        }
+    fn slots(n: usize) -> Vec<FolderSlot> {
+        (0..n)
+            .map(|i| FolderSlot {
+                guest_path: format!("/data/{i}"),
+                read_only: i % 2 == 0,
+            })
+            .collect()
     }
     #[test]
-    fn file_grant_packets_are_not_filtered_views() {
+    fn one_stream_serves_many_folders_bound_to_run_paths_and_modes() {
+        let folders = slots(300);
         let (p, c) = UnixDatagram::pair().unwrap();
-        let file = tempfile::tempfile().unwrap();
-        packet::send(&p, b"MFD1\x01[]", &[file.as_raw_fd()]).unwrap();
-        assert!(receive(c, &run(1), "/notas").is_err());
+        let (mut proxy, view) = UnixStream::pair().unwrap();
+        send_tree(&p, &run(1), &folders, &view).unwrap();
+        drop(view);
+        let mut got = receive_tree(&c, &run(1), &folders).unwrap();
+        proxy.write_all(b"tree").unwrap();
+        let mut b = [0; 4];
+        got.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"tree");
+        let mut flipped = folders.clone();
+        flipped[7].read_only = !flipped[7].read_only;
+        let mut reversed = folders.clone();
+        reversed.reverse();
+        for (r, f) in [
+            (run(2), &folders),
+            (run(1), &flipped),
+            (run(1), &reversed),
+            (run(1), &folders[1..].to_vec()),
+        ] {
+            let (p, c) = UnixDatagram::pair().unwrap();
+            send_tree(&p, &run(1), &folders, &got).unwrap();
+            assert!(receive_tree(&c, &r, f).is_err());
+        }
     }
 }

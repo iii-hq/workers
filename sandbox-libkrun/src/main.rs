@@ -48,6 +48,18 @@ fn main() -> anyhow::Result<()> {
         return Ok(sandbox_libkrun::run_inherited_folder_host()?);
     }
     #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__folder-proxy")) {
+        anyhow::ensure!(
+            std::env::args_os().nth(2).is_none(),
+            "unexpected folder-proxy arguments"
+        );
+        // 0: the view closed or a revoke drained; 3: a stream fault.
+        match sandbox_libkrun::run_inherited_folder_proxy()? {
+            0 => return Ok(()),
+            code => std::process::exit(code),
+        }
+    }
+    #[cfg(target_os = "linux")]
     if let Some(code) = sandbox_libkrun::try_fuse_server_early() {
         std::process::exit(code);
     }
@@ -111,6 +123,16 @@ async fn async_main() -> anyhow::Result<()> {
                 .expect("failed to spawn jail-boot thread");
             let _ = handle.join();
             eprintln!("error: jail-boot returned without std::process::exit");
+            std::process::exit(1);
+        }
+        #[cfg(target_os = "linux")]
+        Some(Commands::JailBuild(args)) => {
+            let handle = std::thread::Builder::new()
+                .name("sandbox-libkrun-jail-build".to_string())
+                .spawn(move || sandbox_libkrun::cli::jail_build::run(&args))
+                .expect("failed to spawn jail-build thread");
+            let _ = handle.join();
+            eprintln!("error: jail-build returned without std::process::exit");
             std::process::exit(1);
         }
         Some(Commands::VmBoot(args)) => {

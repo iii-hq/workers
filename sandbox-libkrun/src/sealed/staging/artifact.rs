@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::linux::{Result, check, directory, io_error, limit, rejected, unsupported};
-use super::snapshot::{pin, private_file, readable, transfer};
+use super::snapshot::{pin, private_file, proc_fd, readable, transfer};
 use super::{SandboxError, SealBoundary};
 use crate::cli::project::WORKER_MANIFEST;
 use crate::cli::{
@@ -31,15 +31,15 @@ const MAX_CONFIG: u64 = 128 * 1024;
 
 use super::header::Header;
 
-// Native cache directories record their host owner in the base EROFS. A
-// managed jail maps the service uid/gid to guest root. A build's ids, on
-// the other hand, are already guest ids and must be representable as such.
-fn owner_supported(uid: u32, gid: u32, native_cache: bool) -> bool {
+// A jail lowers only owners it can show: 0:0, or the adapter's euid:egid,
+// which the managed jail maps to guest root. A VM build and the native cache
+// record that host owner for base files; a jail build writes 0:0. The adapter
+// creates every lowered file itself, so neither gives an id it does not have.
+// Any other owner is refused.
+fn owner_supported(uid: u32, gid: u32) -> bool {
     // SAFETY: getegid takes no arguments and has no preconditions.
     (uid == 0 && gid == 0)
-        || (native_cache
-            && uid == super::linux::effective_uid()
-            && gid == unsafe { libc::getegid() })
+        || (uid == super::linux::effective_uid() && gid == unsafe { libc::getegid() })
 }
 fn version(f: &File) -> Result<(u64, u64, i64, i64)> {
     let m = f.metadata().map_err(io_error)?;
@@ -56,6 +56,32 @@ fn digest(s: &str) -> bool {
     })
 }
 
+/// Rev 3.6f: a cache entry is this user's, with no group or other write. A
+/// sealed start cannot fetch or extract it again, so a group-writable one is
+/// set to `private` with a warning that names no path (the shared-group
+/// known limit). Another owner, or write by others, is refused.
+pub(super) fn cache_entry(f: &File, entry: &'static str, private: u32) -> bool {
+    let Ok(m) = f.metadata() else {
+        return false;
+    };
+    if m.uid() != super::linux::effective_uid() || m.mode() & 0o002 != 0 {
+        return false;
+    }
+    if m.mode() & 0o020 != 0 {
+        if fs::set_permissions(proc_fd(f), fs::Permissions::from_mode(private)).is_err() {
+            return false;
+        }
+        tracing::warn!(entry, "set a group-writable image cache entry private");
+    }
+    true
+}
+
+/// A folder's mode without group and other write: a rootfs folder's mode is
+/// the guest's `/`, so it stays readable.
+fn unwritable(f: &File) -> u32 {
+    f.metadata().map_or(0o700, |m| m.mode() & 0o7777 & !0o022)
+}
+
 // This is the adapter's own provisioned cache, not a user-supplied image
 // pathname. A completed pull's sidecar must vouch for the selected variant.
 // No pull, executable, extractor or fallback to another tag/kind on a miss.
@@ -65,15 +91,11 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
         return Err(unsupported());
     }
     let cache = home.join(".iii/cache");
-    let uid = super::linux::effective_uid();
-    let trusted = |f: &File| {
-        f.metadata()
-            .is_ok_and(|m| m.uid() == uid && m.mode() & 0o022 == 0)
-    };
-    for dir in [home, &home.join(".iii"), &cache] {
-        if !pin(dir, true).is_ok_and(|d| trusted(&d)) {
-            return Err(unsupported());
-        }
+    // Rev 3.6d: `~/.iii`, `$HOME` and the folders above them are the host's
+    // (`home_folders`, the one walk of that rule); group write is allowed.
+    crate::worker_vm::home_folders(&home.join(".iii")).map_err(|_| unsupported())?;
+    if !pin(&cache, true).is_ok_and(|d| cache_entry(&d, "image cache folder", 0o700)) {
+        return Err(unsupported());
     }
     let pin_digest = oci_ref::pinned_digest(&reference);
     for key in [oci_ref::canonical_cache_key(&reference), reference.as_str()] {
@@ -84,7 +106,10 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
         let Ok(sidecar) = pin(&cache.join(format!("{slug}.digest")), false) else {
             continue;
         };
-        if !trusted(&root) || !trusted(&sidecar) {
+        // Before `version`: a mode change is a ctime change.
+        if !cache_entry(&root, "rootfs folder", unwritable(&root))
+            || !cache_entry(&sidecar, "rootfs digest", 0o600)
+        {
             return Err(unsupported());
         }
         let (root_version, sidecar_version) = (version(&root)?, version(&sidecar)?);
@@ -101,7 +126,7 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
             continue;
         }
         let image = pin(&cache.join(format!("{slug}.erofs")), false).map_err(|_| unsupported())?;
-        if !trusted(&image)
+        if !cache_entry(&image, "rootfs image", 0o600)
             || image
                 .metadata()
                 .and_then(|m| m.modified())
@@ -215,21 +240,12 @@ pub(super) fn lower(
     }
     let jail = matches!(boundary, SealBoundary::Jail).then(|| stage.join("lower"));
     if let Some(root) = &jail {
-        if !owner_supported(header.uid, header.gid, build.is_none())
-            || header.mode & 0o6700 != 0o700
-        {
+        if !owner_supported(header.uid, header.gid) || header.mode & 0o6700 != 0o700 {
             return Err(unsupported());
         }
         directory(root)?;
     }
-    let env = inspect(
-        &mut reader,
-        &header,
-        jail.as_deref(),
-        build.is_none(),
-        stop,
-        package,
-    )?;
+    let env = inspect(&mut reader, &header, jail.as_deref(), stop, package)?;
     let lower = if let Some(root) = jail {
         fs::set_permissions(&root, fs::Permissions::from_mode(header.mode)).map_err(io_error)?;
         filetime::set_file_mtime(&root, header.mtime).map_err(io_error)?;
@@ -261,7 +277,6 @@ fn inspect(
     reader: &mut ErofsReader,
     header: &Header,
     jail: Option<&Path>,
-    native_cache: bool,
     stop: &AtomicBool,
     package: Package,
 ) -> Result<ImageEnv> {
@@ -334,7 +349,7 @@ fn inspect(
             let p = root.join(path);
             let mode = u32::from(e.metadata.mode) & 0o7777;
             if !e.xattrs.is_empty()
-                || !owner_supported(e.metadata.uid, e.metadata.gid, native_cache)
+                || !owner_supported(e.metadata.uid, e.metadata.gid)
                 || mode & 0o6000 != 0
             {
                 return Err(unsupported().into());

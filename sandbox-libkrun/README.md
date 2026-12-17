@@ -57,8 +57,10 @@ Every id is prefixed with `sandbox-libkrun::`.
 
 `adapter::info` reports wire contract 1.8. The overlay mode advertises
 `worker.seal` only when a sealed backend works on this host (the sealed VM's
-prerequisites, else the jail's); the legacy mode never does. The feature
-comes with two routes:
+prerequisites, else the jail's); the legacy mode never does. Without it,
+`adapter::info.seal_unavailable` lists why, one line per failed check,
+prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
+the overlay rootfs mode`). The feature comes with two routes:
 
 | Route | What it does |
 |-------|--------------|
@@ -89,13 +91,88 @@ The network layer restricts destinations and records refusals only for a
 sealed run; it does not change ordinary worker starts or ephemeral
 Allow/Observe traffic.
 
-The sealed path takes exact host files, read-only or read-write (read-write
-needs project authority; a scoped caller gets read-only only), in a VM or,
-on Linux, a jail. One host-side mediator serves them, with the same
-semantics on both. A read-write file allows positional reads and writes
-only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change,
-or shared writable `mmap`. **`fsync` is not durable on the host, on either
-boundary:** it succeeds, but the mediator never syncs the host file.
+The sealed path takes host folders and exact host files, mixed, with no
+fixed count, in a VM or, on Linux, a jail. With `worker.seal`,
+`adapter::info.seal_limits` says so: `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
+(`null` = no fixed cap). Each grant is read-only or read-write; read-write
+needs project authority (a scoped caller gets S505, `ScopeRefused`). A run
+the host cannot serve (too few descriptors) is a typed refusal before any
+process starts.
+
+- **Folders.** A folder is any existing directory inside the project root
+  (`III_SANDBOX_PROJECT_ROOT`, else the one host root; see
+  [Worker VMs](#worker-vms)), the whole tree. One folder proxy per run
+  (`__folder-proxy`) serves every folder over one private stream and keeps
+  nothing in memory: each operation opens the real path again beneath the
+  pinned root, with no symlinks, mount crossings or magic links. Symlinks,
+  special files, inner mounts and any `.iii` entry are hidden. Every object
+  shows the worker as its owner (uid and gid 65534 in a VM, 0 in a jail),
+  never the host's owner, so the owner mode bits apply; a chown to another
+  id is EPERM, and the host owner never changes. A read-only folder shows
+  the host modes, and every write in it is EROFS. The worker
+  cannot create links, device files, FIFOs or `.iii` names. A new file
+  never gets set-user-ID or set-group-ID bits; a new folder keeps only the
+  set-group-ID bit it inherits from a set-group-ID parent. Objects show the
+  host's set-ID bits. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM; clearing works. A chmod of a
+  folder that adds a set-ID bit is EPERM. In the jail the guest filter also
+  refuses every chmod whose mode has a set-ID bit: `chmod 02644` on a file
+  works in the VM and is EPERM in the jail, and a folder chmod that keeps a
+  bit is EPERM there too. A writable folder
+  grant lets the worker change the mode and times of every object in it,
+  its root included, within these set-ID rules; owner changes are refused.
+  A file with more than one hard link reads, but an open for write or an
+  attribute change of it is EPERM. Writes are
+  write-through: a `write()` returns after the host file has the bytes, and
+  `fsync` reaches the host's `fsync`. Data the worker has not written back
+  (for example dirty pages of a shared mapping) when a run stops is lost.
+  A file the worker unlinks or renames over stays usable through the
+  descriptors it holds, when it has no other link.
+- **Folder admission.** A writable folder must not be, or hold, another
+  folder or an exact file of the run (a read-only folder may hold others),
+  and must not hold iii state outside a `.iii` folder. Some file systems are
+  refused; see Known limits.
+- **Packages.** A sealed worker from the registry (a Compose package,
+  `<project>/.iii/workers/<c>`) takes folders and exact files like any other
+  source. No grant may be, hold by another name, or show `.iii/workers` or a
+  package folder in it: each grant reserves them by identity.
+- **Between live runs and builds.** The first one wins. A run is refused when
+  a writable exact file of it is in a live run's writable folder, or a
+  writable folder of it holds a live run's writable exact file, or is in, at
+  or above a live build's writable directory or another VM's recorded build
+  directory. A build is refused when it writes in, at or above a live run's
+  writable folder, and so is a `worker::start` whose `build_dir` is in, at
+  or above one. A run's own build may write in its own writable folders.
+  Records of earlier sessions (another project token, or another project
+  that shares `~/.iii`) count too: they reserve their directory against the
+  run's exact files. Only a record that cannot be read is S216. A recorded
+  directory that no longer exists refuses a run only when a writable grant of
+  the run is at or above its path (S505; the message names the VM and the
+  directory as `<host root>/...` or `~/...`), and never refuses the VM that
+  recorded it.
+  The error is S501
+  "a writable grant overlaps a live sealed run's writable grant"; it names
+  no path of the other run. The host log has the VM id of the live run or
+  build. Only a containment proved by identity chains
+  refuses: a footprint that cannot be proved is no overlap, and no folder
+  run adds a proof (audit or file system list) to a build. Writable folders
+  of two runs may overlap, and a read-only exact file may be in another
+  run's writable folder. Compose build state under `.iii` is never visible
+  to a writable folder grant and does not count as an overlap: a path in a
+  folder through a `.iii` name (any case, also with trailing dots or
+  spaces) is no overlap. A writable exact file, or a build next to a live
+  exact-file seal, takes the proof: it is also refused on the device of a
+  live writable folder through another mount (a bind view), as the Rev 3.4
+  host rule does. The ledger holds each live writable folder by the
+  identity chain from `/` to it: writable folder grants need Linux 5.8 or
+  newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
+  is refused with S501.
+- **Exact files.** One host-side mediator serves them, with the same
+  semantics on both boundaries. A read-write file allows positional reads
+  and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
+  time change, or shared writable `mmap`. **`fsync` on an exact file is not
+  durable on the host, on either boundary:** it succeeds, but the mediator
+  never syncs the host file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
@@ -149,6 +226,27 @@ worker VM (sandboxes ignore them):
   for VMs. A jail needs no KVM (see [Boundaries](#boundaries)).
 - Any other host gets a clear `UnsupportedPlatform` error from Compose when a
   project needs the adapter.
+- **Sealed workers (Linux) need a delegated cgroup v2 parent** with the
+  `cpu`, `memory` and `pids` controllers enabled: the parent of the
+  adapter's own cgroup, writable by the adapter's user. Each sealed run gets
+  a leaf there with its CPU, memory and pids limits. The adapter never
+  enables a controller or moves itself. Without it, `adapter::info` does not
+  advertise `worker.seal` and says why in `seal_unavailable`. From a login
+  shell under systemd (the user manager delegates `cpu memory pids`; check
+  `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.subtree_control`):
+
+  ```sh
+  systemd-run --user --scope -p Delegate=yes -- sh -c '
+    cg=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+    mkdir "$cg/adapter" && echo 0 > "$cg/adapter/cgroup.procs"
+    echo "+cpu +memory +pids" > "$cg/cgroup.subtree_control"
+    exec iii compose --up'
+  ```
+
+  The scope is delegated to the user; the shell moves itself into the leaf
+  `adapter` (a cgroup with controllers enabled for its children holds no
+  process), enables the three controllers on the scope, and starts Compose
+  there. A system service does the same with `Delegate=cpu memory pids`.
 
 ## Boundaries
 
@@ -170,7 +268,9 @@ network policy and its events are the VM's. Its root is an overlay on the
 image's rootfs cache; `/tmp`, `/run` and `/dev/shm` are fresh tmpfs of
 `memory_mb` each. One uid is mapped (root in the jail, the adapter's user on
 the host), and PID 1 drops every capability and sets `no_new_privs` before the
-first command. `worker::*` runs in VMs only.
+first command. `worker::*` runs in VMs, except a sealed start in a jail (see
+"Contract 1.8 and sealed workers") and `worker::build` on a Linux host with no
+KVM (see "Builds in a jail").
 
 On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
 jail, and a sealed worker in either boundary, need the launcher installed once
@@ -204,11 +304,18 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
 
 - **No memory or CPU limit.** There is no cgroup: `memory_mb` caps the size
   of `/tmp`, `/run` and `/dev/shm` only, not the memory of the processes, and
-  `cpus` is not enforced.
+  `cpus` is not enforced. A jail build has these limits (see "Builds in a
+  jail").
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
 - **Nested user namespaces.** A command in a jail can make a new user
-  namespace (there is no seccomp filter), which opens more of the kernel to it.
+  namespace, which opens more of the kernel to it. A jail build's seccomp
+  filter refuses new namespaces.
+- **One small filter.** The plain jail (`iii-jail run`) has one small seccomp
+  filter: an ioctl that injects terminal input (TIOCSTI) or controls the
+  console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
+  other syscall is allowed. Its PID 1 starts a new session, so the adapter's
+  terminal is never the jail's controlling tty.
 - **Any local user can run the installed copies.** The profiles grant user
   namespaces to the two files, not to the adapter's user: `iii-jail run`, and
   `iii-sealed-vmm` for the program that its caller gives it, work for every
@@ -249,6 +356,18 @@ environment, two guards apply:
   (`.iii/workers`, `.iii`, `.iii/compose`), and nothing below it. Nor does a
   folder of the default package cache, `~/.iii/compose/packages`: Compose
   copies a package into `.iii/workers/<container>` and sends that.
+- **Project root.** `III_SANDBOX_PROJECT_ROOT` names the one host root that
+  sealed mounts (folders and exact files) may be under: Compose sets it to
+  its Compose directory. It must be the same folder, by device and inode, as
+  one of `III_SANDBOX_HOST_ROOTS`; else every sealed start gets S501
+  `III_SANDBOX_PROJECT_ROOT is not a host root`. The source of a sealed start
+  may be in any host root. With it set, a host root that does not exist, or
+  that has a `.iii` part (the package cache in `~/.iii`), is skipped; a host
+  root under the project root (a VM worker's folder) is part of the project
+  root, and its own `.iii` state stays reserved; the other roots must not
+  nest, and any other failure to open a root is S501. When it
+  is not set, a sealed start with mounts needs exactly one host root (S501
+  `sealed mount is not a child of the trusted project root` otherwise).
 
 Compose also sets `III_DISABLE_TRACE_PAYLOADS=1` on the adapter, and every
 `worker::*` function is registered `observable: false`, so at the engine's default
@@ -498,6 +617,46 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
     next boot when it is a root `build`, `out`, `obj`, `coverage` or `deps`
     file.
 
+#### Builds in a jail
+
+On a Linux host where the adapter cannot boot a build VM (no usable
+`/dev/kvm`, or no embedded iii-init) and the jail works, `worker::build` runs
+the build in a jail. It also needs a delegated cgroup v2 parent with
+`cgroup.kill` that the adapter can write, and an adapter that does not run as
+root; otherwise the build takes the VM path when the host has KVM, and fails
+with S305 (`BoundaryUnavailable`) when the host has neither, naming the
+reason. The adapter proves the cgroup before each build: it makes and removes
+an empty leaf `iii-build-probe-<uuid>`. A host with KVM and an embedded
+iii-init always builds in a VM.
+
+- The adapter copies the worker's code to a private folder in the build
+  scratch, with the same names left out as the VM copy (`.iii` in any case,
+  Compose's state by identity, the dependency folders). The copy follows no
+  link and drops set-ID bits and special files. Each read-only mount gets the
+  same copy.
+- `iii-jail build` mounts an overlay root on the cached base image, binds the
+  copy at `/workspace` and each mount copy read-only at its guest path, and
+  runs `scripts.setup` and `scripts.install` with the request's `env`. The
+  script has no capabilities, `no_new_privs`, its own session, and a seccomp
+  filter: `setns`, `bpf`, `perf_event_open`, `userfaultfd`, the keyring calls
+  and new namespaces are EPERM; `clone3` and `io_uring` are ENOSYS. The
+  network is the build VM's (the adapter's smoltcp stack on the jail's TAP
+  device).
+- When the script exits 0, the jail writes the merged root, and the host
+  makes the same `image.erofs` and `image.id` as a VM build. A sealed jail
+  start runs that image: it accepts image files owned by root or by the
+  adapter's own user.
+- The build runs in the cgroup `iii-build-<uuid>` under the adapter's
+  delegated cgroup: `memory.max` is the VM's `memory_mb` with no swap,
+  `cpu.max` is its `cpus`, and `pids.max` is 4096. The build stops when the
+  scratch disk has less free space than 2 GiB or 5 % (whichever is larger, at
+  most 25 % of the filesystem), or less than 5 % free inodes.
+- A writable mount in a jail build is S305 (`BoundaryUnavailable`). The build
+  log names the boundary: `iii: build jail on <ref>` or `iii: build VM on
+  <ref>`.
+- 32-bit binaries cannot run in a jail build. Its seccomp filter also
+  refuses the TIOCSTI and TIOCLINUX ioctls (EPERM).
+
 ## Known limits
 
 The guards assume bus clients are trusted. A client that registers the
@@ -515,6 +674,41 @@ Two races of a build are accepted:
   find the new pair installed: the build still renames it and replies with
   its build id. A caller that gave up (its `build.json` still names the older
   build) then gets S508 on its next start, and builds again.
+
+Sealed folder grants:
+
+- Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any FUSE file
+  system are refused, read-only too, with an error that names the file
+  system type. On these, names have aliases (case, 8.3 short names, upcase
+  tables) or the server controls names, inode numbers and link counts, so
+  the hidden-name, reserved-identity and hard-link rules cannot hold.
+- Two grants on different devices count as disjoint. File systems that show
+  one object under two devices (NFS mounted twice with `nosharecache`, 9p,
+  stacked file systems such as ecryptfs or aufs) can therefore hide an
+  overlap; overlayfs, which does the same, is refused.
+- The adapter's write ledger holds at most 128 live sealed runs with a
+  writable grant (and 128 build writers), and its state directory at most
+  4096 entries (one per VM). One project token can reach either limit; the
+  sealed starts of other tokens on the same adapter are then refused until
+  those runs end or those VMs are destroyed.
+- The overlap check walks up from each pinned folder with `..`. A subfolder
+  that is also bind-mounted elsewhere, and granted at both paths (once inside
+  a writable folder and once at the bind path), is not seen as an overlap.
+  Both paths are granted, so nothing outside the grants is reachable.
+- Between live runs and builds, a folder run is compared by proved
+  containment only: a bind mount of part of a live writable folder, granted
+  as another folder, is not seen as an overlap.
+- The recorded chains are from admission. After the host renames an
+  ancestor of a live writable folder, the check can miss a build above the
+  root, or refuse one at the old place.
+- When a host process moves an object out of a granted folder, each request
+  already past its check still completes one action (at most 1 MiB) on it;
+  the next operation on it is ESTALE. The worker itself cannot move an
+  object out: its renames stay inside one folder.
+- The folder proxy has no parent-death signal: it stops when the manager's
+  control channel closes. A proxy thread blocked in a host call that never returns (for example on a hung
+  network file system) keeps the proxy and its folder descriptors until that
+  call returns.
 
 A mount whose `guest_path` the image holds as a file, or below one, is not
 mounted: iii-init logs the error and the VM boots without it.
@@ -559,6 +753,12 @@ directory: two Compose namespaces building one container at once can leave one
 build's image beside the other's id, so a start boots the wrong image or gets
 S508.
 
+A VM build copies the worker's code from a share of the real folder, and its tar
+must leave names out: the base image needs a tar with `--exclude` (the tar of
+Ubuntu's busybox-static has none). A jail build and a sealed run of a local
+worker copy from the host's private copy, which already left those names out,
+so any tar works there.
+
 The boot cleanup of `/workspace` trusts a manifest line only when it is one
 plain name, but busybox tar (alpine images) prints names raw. A name that holds
 a newline followed by `./` (`a<newline>./b`) prints as two lines that each look
@@ -589,6 +789,80 @@ A VM that ran on an adapter before 0.3.1 with `.iii` in its directory keeps the
 bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
+
+The adapter makes `~/.iii/sandbox` and `~/.iii/sandbox/workers` 0700 whatever
+the umask, and sets one it owns that is group-writable back to 0700, with a
+warning. If one of them is writable by others, is a link, is not a folder, or
+another user owns it, the adapter refuses it (S300, `adapter state folder
+refused`); the text names the folder as `~/...`, never the expanded path, and
+the host log has the path. A folder above
+them is refused (S300) only when a user other than the adapter's user or root
+owns it, or when others can write it without the sticky bit. A link on that
+path in a sticky folder that the group or others can write (such as `/tmp`)
+is followed only when the adapter's user, root or that folder's owner owns
+it, as the kernel's `protected_symlinks` (which covers only folders that
+others can write). Group write on those
+folders is allowed, so members of the group that owns `~/.iii` or a folder above
+it can replace the adapter's state folder. On hosts with shared groups, keep them
+0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
+there, while it was group-writable stays after the adapter makes the folder
+0700, but the adapter never follows it. A start, a destroy, `worker::prepare`,
+a build and a sealed start first prove the VM folder by its descriptor: the
+folder itself and each entry the adapter keeps in it (`root`, the data disk,
+`state.json`, `state_key`, `build-mode`, `build-dir`, the logs) must be a
+folder or a regular file of the adapter's user with one link, else S300
+(`VM <vm_id>: ... check and remove it`). The adapter then sets the VM folder
+to 0700 and the data disk to 0600, makes a small control file that the group
+or others can read or write again at 0600, and rotates such a log to
+`console.log.1` at 0600 (no line is lost; a descriptor opened before keeps
+the old file, which gets no new lines). A `root` that others can write, or
+that a group with other members can write, is moved aside once to
+`root.replaced` (a destroy removes it); a `root` that only your own private
+group can write is kept and set to 0755. A destroy removes or keeps a link,
+never its target. On a host where your primary group has other members, a
+file descriptor that a member opened on a worker's data disk before this
+version can still read and change it, and so can run code in that guest.
+Destroy the worker to end this.
+
+The image cache `~/.iii/cache` and the firmware folder `~/.iii/lib` take the
+rule of `~/.iii/sandbox`: 0700 under any umask, a group-writable one of the
+adapter's user set to 0700 with a warning, and one of another user or
+writable by others refused. `$HOME`, `~/.iii` and the folders above them, on
+the path as written and on each link target, take the rule of the folders
+above the state folder. On these paths, `$HOME`, `~/.iii`, the folder that
+holds the resolved `~/.iii` and each folder that holds a link on its way
+must not be writable by a group that other users share: the group must be
+the adapter user's private group (its gid and name are the user's uid and
+name, it is the user's primary group, and no other account has it, as a
+member or as its primary group; on macOS no group is private), or the folder
+must be sticky and root's or the adapter user's (such as `/tmp` as the home of a user with no passwd home). Else the
+cache or the firmware is refused with the remedy `chmod g-w` on that folder
+(the host log names it). A `~/.iii` that resolves to `/` is refused. A
+cached rootfs or `.digest` that another user owns, or that the group or
+others can write, is a miss, and the image is pulled again; a cached rootfs
+of another user is refused, never pulled over. Every
+entry in `~/.iii/lib` must be the adapter's user's with no group or other
+write. A link there may point to a file of root or of the adapter's user that
+the group and others cannot write, and every folder on the way to it takes
+the same folder rule. That rule allows group write, so members of the group
+of such a folder can change which file the link reaches; on hosts with shared
+groups, keep those folders 0755. The VM process loads libkrunfw only by the
+full path of that checked copy, or of the copy that `III_LIBKRUNFW_PATH` (an
+absolute path) or a system library folder holds. Those last two are not checked:
+whoever can write them, such as the user who installed Homebrew on a shared
+Mac, chooses code that the VM process runs.
+
+A writable exact file of a sealed start, and every folder above it, is refused
+(S501) only when another user than the adapter's or root owns one, when one is
+writable by others, or when the file is a link, a special file, or a file with
+more than one hard link. A sticky bit excepts a folder above the file. While a
+sealed write run is live, a `worker::build` output folder and the folders above
+it take the same rule (S505); the output folder itself is never a shared sticky
+folder. Folder grants have no owner or mode rule. Group write is allowed, so the
+0664 files and 0775 folders of a umask 002 host work. On a host where other
+users share the file's group, those users can change or replace a granted file
+or folder while a run uses it; the run sees ESTALE or the new content, never a
+path outside the grant.
 
 Sealed starts trust the adapter's base-image cache (`~/.iii/cache`), which
 your own user can write; do not give other programs write access to `~/.iii`.

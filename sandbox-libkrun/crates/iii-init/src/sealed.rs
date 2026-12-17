@@ -16,12 +16,12 @@ use crate::InitError;
 use iii_supervisor::{
     env_channel::{ENV_PORT_ENV, ENV_PORT_NAME},
     sealed_gate::{
-        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, decode_argv,
+        ARGV_ENV, BOOT_ID_ENV, GuestGate, InstallRefusal, MountSpec, PORT_NAME, VM_WORKER_ID,
+        decode_argv,
     },
 };
 
 pub(crate) use mounts::prepare_workspace;
-const VM_WORKER_ID: u32 = 65534;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn refused(reason: &'static str) -> InitError {
@@ -169,7 +169,7 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
         until: Instant::now() + TIMEOUT,
         received: false,
     };
-    let released = install_and_wait(stream, id, mounts::install, || {
+    let released = install_and_wait(stream, id, mounts::install_all, || {
         if std::env::var("III_BLOCK_ROOT_UPPER").as_deref() != Ok("tmpfs") {
             return Err((
                 InstallRefusal::Workspace,
@@ -192,11 +192,11 @@ fn run(id: &str, path: &Path) -> Result<(), InitError> {
 fn install_and_wait<S: Read + Write, T>(
     stream: S,
     id: &str,
-    mut install: impl FnMut(&MountSpec) -> io::Result<()>,
+    install: impl FnOnce(&[MountSpec]) -> io::Result<()>,
     prepare: impl FnOnce() -> Result<T, (InstallRefusal, InitError)>,
 ) -> Result<T, InitError> {
     let gate = GuestGate::receive(stream, id).map_err(InitError::Sealed)?;
-    if let Err(error) = gate.mounts().iter().try_for_each(&mut install) {
+    if let Err(error) = install(gate.mounts()) {
         let _ = gate.refuse(InstallRefusal::Mount);
         return Err(InitError::Sealed(error));
     }

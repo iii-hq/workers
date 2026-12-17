@@ -1,8 +1,8 @@
 use super::{
     cgroup::Group,
-    filtered::Helper,
+    filtered::{Helpers, Served},
     frame::{self, Work},
-    launcher,
+    groups, launcher,
     owner::{Guard, Owner, Stop},
     tap::Relay,
     unsupported,
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     cli::jail_boot,
     sealed::{
-        boot_plan::{BootPlan, ExactSlot, Lower},
+        boot_plan::{BootPlan, ExactSlot, FolderSlot, Lower},
         handoff::ReceivedGrants,
         runtime::InstalledBackend,
     },
@@ -39,6 +39,10 @@ use tokio::sync::oneshot;
 
 type Ready = oneshot::Sender<io::Result<HostGate<UnixStream>>>;
 const DEADLINE: Duration = Duration::from_secs(12);
+/// At most this much of the launcher's stderr reaches ours after the install.
+const SAID_LIMIT: usize = 64 * 1024;
+/// How long the launcher's stderr may stay open after its reap.
+const SAID_WAIT: Duration = Duration::from_secs(2);
 
 pub(super) async fn install(
     plan: BootPlan,
@@ -70,6 +74,14 @@ pub(super) async fn install(
             );
             let _ = ready.send(Err(error));
         } else {
+            // After the release: the run's end, with the launcher's status.
+            if let Err(e) = &result {
+                let _ = writeln!(
+                    io::stderr(),
+                    "iii jail: run ended: {}",
+                    e.to_string().replace('\n', " / ")
+                );
+            }
             let _ = ended.send(result);
         }
     });
@@ -142,18 +154,12 @@ fn run(
     }
     let id = plan.run.seal_id.as_str();
     journal.snapshot(&(&plan.run).try_into().map_err(io::Error::other)?, 0)?;
-    let (specs, served) = jail_slots(
-        plan.filtered_guest_path.as_ref(),
-        &plan.mediated_files,
-        mounts,
-    )?;
+    let (specs, served) = jail_slots(&plan.folders, &plan.mediated_files, mounts)?;
     // The mediated lanes outlive the view: the drain ticket holds them until
     // its witness. The manager's owner reads any earlier close as a loss.
-    let lanes = match &served {
-        Some(Served::Files(view)) => {
-            Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?))
-        }
-        _ => None,
+    let lanes = match served.as_ref().and_then(|s| s.files.as_ref()) {
+        Some(view) => Some((view.channels.0.try_clone()?, view.channels.1.try_clone()?)),
+        None => None,
     };
     let w = plan.workload;
     let Lower::Directory(lower) = w.lower else {
@@ -172,6 +178,8 @@ fn run(
         ));
     }
     let image = launcher::trusted()?;
+    // With extra groups: A asks for its gid map first (`groups::Plan`).
+    let gidmap = groups::plan()?;
     let slash = File::open("/")?;
     let scratch = staged(
         &slash,
@@ -229,6 +237,9 @@ fn run(
     let (ctl, child_ctl) = jail_boot::seqpacket_pair().map_err(io::Error::other)?;
     let ctl = UnixStream::from(ctl);
     deadline(&ctl)?;
+    if gidmap.is_some() {
+        groups::Plan::listen(&ctl)?;
+    }
     let (gate, child_gate) = UnixStream::pair()?;
     deadline(&gate)?;
     let (data, child_data) = UnixStream::pair()?;
@@ -256,15 +267,13 @@ fn run(
     } else {
         cmd.arg("-");
     }
-    match &served {
-        Some(Served::Folder(_)) => {
-            cmd.arg(frame::FILTERED);
-        }
-        Some(Served::Files(view)) => {
-            let modes: Vec<_> = view.slots.iter().map(|s| s.read_only).collect();
-            cmd.arg(format!("{}:{}", frame::EXACT, frame::exact_modes(&modes)));
-        }
-        None => (),
+    // R3: one folders stage, then one files stage, counts only. PID 1 takes
+    // each entry's mode from the gate plan.
+    if served.is_some() {
+        cmd.args(frame::view_args(
+            plan.folders.len(),
+            plan.mediated_files.len(),
+        ));
     }
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();
@@ -311,121 +320,182 @@ fn run(
     drop((
         child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace,
     ));
-    stop.attach(&running.child)?;
+    let mut helped = false;
     let handshake = (|| {
+        stop.attach(&running.child)?;
         running.group.verify(running.child.id())?;
+        if let Some(plan) = &gidmap {
+            plan.serve(&ctl, running.child.id())?;
+        }
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
-        let helper = served
-            .map(|served| match served {
-                Served::Folder(endpoint) => Helper::start(&ctl, endpoint, &stop),
-                Served::Files(view) => Helper::start_files(&ctl, view, &stop),
-            })
+        let helpers = served
+            .map(|served| Helpers::start(&ctl, served, &stop, &mut helped))
             .transpose()?;
         network.start(runtime);
         let relay = Relay::connect(tap, network.take_backend(), stop)?;
         let gate = frame::install_gate(gate, data, id, &specs, &workload)?;
-        Ok::<_, io::Error>((gate, relay, helper))
+        Ok::<_, io::Error>((gate, relay, helpers))
     })();
-    let (gate, _relay, helper) = match handshake {
+    let (gate, _relay, helpers) = match handshake {
         Ok(ok) => ok,
         Err(e) => {
             running.group.kill();
             let _ = running.child.kill();
-            let _ = running.child.wait();
+            let reaped = running.child.wait().is_ok();
             // Only the trusted launcher owns this pipe. Never capture the workload's stderr.
             let mut detail = String::new();
             if let Some(pipe) = running.child.stderr.take() {
                 let _ = pipe.take(2048).read_to_string(&mut detail);
             }
-            return Err(unsupported(format!(
-                "managed jail installation failed: {e}; {}",
-                detail.trim()
-            )));
+            let whole = super::drain::failed_install_whole(helped, reaped, || {
+                running.group.retire().is_ok()
+            });
+            end_failed_install(drain, whole);
+            let failed = format!("managed jail installation failed: {e}; {}", detail.trim());
+            // A failed group drop keeps its type: the manager names the groups.
+            if groups::is_failed(&e) {
+                let _ = writeln!(io::stderr(), "iii jail: {failed}");
+                return Err(groups::typed());
+            }
+            return Err(unsupported(failed));
         }
     };
+    // Only trusted code writes this pipe: the launcher and PID 1. PID 1 is
+    // not dumpable and gives the workload /dev/null (managed/mod.rs).
+    // No thread: keep the pipe open and copy what it holds after the reap.
+    // Closed, a write gets EPIPE (SIGPIPE is ignored) and `eprintln!` panics.
+    let said = running.child.stderr.take().map(|pipe| {
+        let pipe = Arc::new(File::from(OwnedFd::from(pipe)));
+        let (copied, said) = std::sync::mpsc::channel();
+        let reader = pipe.clone();
+        let copy = std::thread::Builder::new()
+            .name("jail-stderr".into())
+            .spawn(move || {
+                let _ = copy_said(&*reader, &mut io::stderr(), SAID_LIMIT);
+                let _ = copied.send(());
+            });
+        copy.map(|_| said).map_err(|_| pipe)
+    });
     ready
         .take()
         .ok_or_else(|| io::Error::other("duplicate jail install"))?
         .send(Ok(gate))
         .map_err(|_| io::Error::other("jail owner cancelled"))?;
     let status = running.child.wait();
-    match (helper, drain) {
-        (Some(helper), Some(drain)) => {
-            // PID 1 can have been intentionally killed. Its exit code is not
-            // an unmount receipt; only the reaped launcher's message is.
-            let proof = status
-                .as_ref()
-                .map_err(|_| super::drain::Failure::LauncherWait)
-                .and_then(|_| helper.finish(&ctl));
-            drain.finish(proof)?;
+    match said {
+        Some(Ok(copied)) => drop(copied.recv_timeout(SAID_WAIT)),
+        Some(Err(kept)) => drop(copy_held(&kept, &mut io::stderr())),
+        None => (),
+    }
+    let cleanup = (|| {
+        match (helpers, drain) {
+            (Some(helpers), Some(drain)) => {
+                // PID 1 can have been intentionally killed. Its exit code is not
+                // an unmount receipt; only the reaped launcher's message is.
+                let proof = status
+                    .as_ref()
+                    .map_err(|_| super::drain::Failure::LauncherWait)
+                    .and_then(|_| helpers.finish(&ctl));
+                drain.finish(proof)?;
+            }
+            (None, None) => (),
+            _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
         }
-        (None, None) => (),
-        _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
-    }
-    running.group.retire()?;
-    let status = status?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "managed jail workload exited: {status}"
-        )))
+        running.group.retire()
+    })();
+    run_end(&status, cleanup).map_or(Ok(()), |end| Err(io::Error::other(end)))
+}
+
+/// The run's end after the release: the launcher's status (its workload's,
+/// or 111 for a PID 1 failure), then the first cleanup failure. `None` for
+/// an exit 0 with a clean cleanup.
+fn run_end(
+    status: &io::Result<std::process::ExitStatus>,
+    cleanup: io::Result<()>,
+) -> Option<String> {
+    let launcher = match status {
+        Ok(s) if s.success() && cleanup.is_ok() => return None,
+        Ok(s) => format!("launcher {s}"),
+        Err(e) => format!("launcher wait failed: {e}"),
+    };
+    Some(match cleanup {
+        Ok(()) => launcher,
+        Err(e) => format!("{launcher}; then: {e}"),
+    })
+}
+
+/// What a kept pipe holds now, never waiting for a writer.
+fn copy_held(pipe: &File, to: &mut impl Write) -> io::Result<()> {
+    nix::fcntl::fcntl(pipe, nix::fcntl::FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    match copy_said(pipe, to, SAID_LIMIT) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        result => result,
     }
 }
 
-/// What the boot owner serves the launcher's private FUSE stages from.
-enum Served {
-    /// The live folder view's issuer endpoint.
-    Folder(UnixStream),
-    /// Exact files: the mediated lanes to the manager's owner.
-    Files(crate::sealed::handoff::exact::View),
+/// Copy at most `limit` bytes, then one truncation line; read on to EOF,
+/// also after a failed write, so that no writer blocks on a full pipe.
+fn copy_said(mut from: impl Read, to: &mut impl Write, limit: usize) -> io::Result<()> {
+    let (mut buf, mut left, mut cut) = ([0u8; 8192], limit, false);
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let take = n.min(left);
+        left -= take;
+        if to.write_all(&buf[..take]).is_err() {
+            (left, cut) = (0, true);
+        }
+        if take < n && !cut {
+            cut = true;
+            let _ = writeln!(
+                to,
+                "\niii jail: launcher stderr truncated after {limit} bytes"
+            );
+        }
+    }
 }
 
-/// The gate's slots and what serves them. Every slot is a private stage of
-/// the launcher; no host file or folder descriptor reaches it.
+/// A whole failed install (`drain::failed_install_whole`) writes a positive
+/// witness; otherwise it stays unconfirmed. The ticket ends its lanes after
+/// the witness.
+fn end_failed_install(drain: Option<super::drain::Pending>, whole: bool) {
+    if whole && let Some(ticket) = drain {
+        let _ = ticket.finish(Ok(()));
+    }
+}
+
+/// The gate's slots and what serves them (F2, F3): one `folders` stage for
+/// every folder and one `files` stage for every exact file, as on the VM.
+/// Every slot is a private stage of the launcher; no host file or folder
+/// descriptor reaches it.
 fn jail_slots(
-    filtered: Option<&String>,
+    folders: &[FolderSlot],
     mediated: &[ExactSlot],
     mounts: ReceivedGrants,
 ) -> io::Result<(Vec<MountSpec>, Option<Served>)> {
     match mounts {
-        ReceivedGrants::Files(files) if filtered.is_none() && mediated.is_empty() => {
+        ReceivedGrants::Files(files) if folders.is_empty() && mediated.is_empty() => {
             match files.first() {
                 Some(m) => Err(file_grant(m.slot().kind)),
                 None => Ok((vec![], None)),
             }
         }
-        ReceivedGrants::Filtered(view) => {
-            let (path, endpoint) = view.into_parts();
-            if filtered != Some(&path) || !mediated.is_empty() {
-                return Err(unsupported("wrong filtered jail destination"));
-            }
-            let spec = MountSpec {
-                tag: frame::FILTERED.into(),
-                guest_path: path,
-                file: false,
-                read_only: true,
+        // Each folder and each file in its own mode.
+        ReceivedGrants::Mediated(grants) => {
+            let planned = grants
+                .planned(folders, mediated)
+                .map_err(|_| unsupported("wrong authenticated jail view"))?;
+            let served = Served {
+                folders: planned.folders,
+                files: planned.files,
             };
-            Ok((vec![spec], Some(Served::Folder(endpoint))))
+            Ok((planned.specs, Some(served)))
         }
-        // Each slot in its own mode, read-only or read-write.
-        ReceivedGrants::Mediated(view)
-            if filtered.is_none() && !view.slots.is_empty() && view.slots == mediated =>
-        {
-            let specs = view
-                .slots
-                .iter()
-                .enumerate()
-                .map(|(i, slot)| MountSpec {
-                    tag: format!("grant{i}"),
-                    guest_path: slot.guest_path.clone(),
-                    file: true,
-                    read_only: slot.read_only,
-                })
-                .collect();
-            Ok((specs, Some(Served::Files(view))))
-        }
-        _ => Err(unsupported("missing authenticated jail view")),
+        ReceivedGrants::Files(_) => Err(unsupported("missing authenticated jail view")),
     }
 }
 
@@ -448,36 +518,142 @@ mod tests {
             assert!(expect_tap(msg).is_err());
         }
     }
+    /// The run's end names the launcher's exit or signal first, then the
+    /// first cleanup failure; only exit 0 with a clean cleanup is no end.
     #[test]
-    fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
-        let slot = |path: &str, read_only| ExactSlot {
+    fn the_run_end_names_the_launcher_status_then_the_cleanup() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let unmount = || Err(io::Error::other("sealed-stop/filtered-unmount"));
+        let end = |raw, cleanup| run_end(&Ok(ExitStatus::from_raw(raw)), cleanup);
+        assert_eq!(end(0, Ok(())), None);
+        assert_eq!(end(111 << 8, Ok(())).unwrap(), "launcher exit status: 111");
+        assert_eq!(end(9, Ok(())).unwrap(), "launcher signal: 9 (SIGKILL)");
+        assert_eq!(
+            end(0, unmount()).unwrap(),
+            "launcher exit status: 0; then: sealed-stop/filtered-unmount"
+        );
+        let lost = run_end(&Err(io::Error::from_raw_os_error(libc::ECHILD)), unmount());
+        assert!(lost.unwrap().starts_with("launcher wait failed: "));
+    }
+    /// At most the limit, one truncation line, and the rest read to EOF.
+    #[test]
+    fn the_launcher_stderr_copy_is_bounded() {
+        let mut out = Vec::new();
+        copy_said(&b"iii-jail: managed init: x\n"[..], &mut out, 64).unwrap();
+        assert_eq!(out, b"iii-jail: managed init: x\n");
+        let said = vec![b'a'; 20_000];
+        let mut rest = &said[..];
+        let mut out = Vec::new();
+        copy_said(&mut rest, &mut out, 10_000).unwrap();
+        assert!(rest.is_empty(), "read to EOF");
+        let line = "\niii jail: launcher stderr truncated after 10000 bytes\n";
+        assert_eq!(out.len(), 10_000 + line.len());
+        assert!(out.ends_with(line.as_bytes()));
+        let mut out = Vec::new();
+        copy_said(&said[..10_000], &mut out, 10_000).unwrap();
+        assert_eq!(out.len(), 10_000, "no line when nothing was cut");
+        // A closed stderr: nothing more is written, the pipe is still read.
+        let mut rest = &said[..];
+        let mut closed = [0u8; 0];
+        copy_said(&mut rest, &mut &mut closed[..], 10_000).unwrap();
+        assert!(rest.is_empty(), "read to EOF after a failed write");
+    }
+    /// A kept pipe gives what it holds while its writer is still open.
+    #[test]
+    fn a_kept_launcher_stderr_is_copied_without_waiting() {
+        let (read, mut write) = std::io::pipe().unwrap();
+        write.write_all(b"iii-jail: managed init: x\n").unwrap();
+        let mut out = Vec::new();
+        copy_held(&File::from(OwnedFd::from(read)), &mut out).unwrap();
+        assert_eq!(out, b"iii-jail: managed init: x\n");
+        drop(write);
+    }
+    /// A failed install's witness is positive only for a whole drain.
+    #[test]
+    fn a_failed_install_drains_only_when_no_helper_ran() {
+        use super::super::drain::{FilteredDrain, Pending};
+        use std::os::unix::fs::PermissionsExt;
+        for whole in [true, false] {
+            let d = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let witness = FilteredDrain::arm(d.path(), &run()).unwrap();
+            let ticket = Pending::take(&std::fs::File::open(d.path()).unwrap(), &run()).unwrap();
+            end_failed_install(Some(ticket), whole);
+            assert_eq!(witness.confirm().is_ok(), whole);
+        }
+    }
+    fn slot(path: &str, read_only: bool) -> ExactSlot {
+        ExactSlot {
             guest_path: path.into(),
             read_only,
+        }
+    }
+    fn run() -> crate::wire::SealRun {
+        serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
+        )
+        .unwrap()
+    }
+    /// The grants as the boot child receives them: FRV3 with the proxy's
+    /// stream for `folders`, then EFM1 with `files` (a view of those slots,
+    /// unchecked here). Also returns the proxy's end.
+    fn mediated(
+        folders: Option<&[FolderSlot]>,
+        files: Option<&[ExactSlot]>,
+    ) -> (ReceivedGrants, Option<UnixStream>) {
+        use crate::sealed::handoff::{self, MediatedGrants};
+        let (tree, proxy) = match folders {
+            Some(folders) => {
+                let (proxy, stream) = UnixStream::pair().unwrap();
+                let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+                handoff::filtered::send_tree(&tx, &run(), folders, &stream).unwrap();
+                let tree = handoff::filtered::receive_tree(&rx, &run(), folders).unwrap();
+                (Some(tree), Some(proxy))
+            }
+            None => (None, None),
         };
-        let mediated = |slots: &[ExactSlot]| {
-            let (control, data) = (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0);
-            ReceivedGrants::Mediated(crate::sealed::handoff::exact::View {
+        let grants = ReceivedGrants::Mediated(MediatedGrants {
+            folders: tree,
+            files: files.map(|slots| handoff::exact::View {
                 slots: slots.to_vec(),
                 generation: [0; 32],
-                channels: (control, data),
-            })
-        };
+                channels: (UnixStream::pair().unwrap().0, UnixStream::pair().unwrap().0),
+            }),
+        });
+        (grants, proxy)
+    }
+    fn files_only(files: Option<&[ExactSlot]>) -> ReceivedGrants {
+        mediated(None, files).0
+    }
+    fn spec(tag: &str, path: &str, file: bool, read_only: bool, entry: u32) -> MountSpec {
+        MountSpec {
+            tag: tag.into(),
+            guest_path: path.into(),
+            file,
+            read_only,
+            entry: Some(entry),
+        }
+    }
+    #[test]
+    fn mediated_exact_files_are_jail_slots_in_their_own_mode() {
         let planned = [slot("/data/a", true), slot("/data/b", true)];
-        let (specs, served) = jail_slots(None, &planned, mediated(&planned)).unwrap();
-        assert!(matches!(served, Some(Served::Files(v)) if v.slots == planned));
+        let (specs, served) = jail_slots(&[], &planned, files_only(Some(&planned))).unwrap();
+        let served = served.unwrap();
+        assert!(served.folders.is_none());
+        assert!(served.files.is_some_and(|v| v.slots == planned));
         assert_eq!(
             specs,
-            [("grant0", "/data/a"), ("grant1", "/data/b")].map(|(tag, path)| MountSpec {
-                tag: tag.into(),
-                guest_path: path.into(),
-                file: true,
-                read_only: true,
-            })
+            [
+                spec("files", "/data/a", true, true, 0),
+                spec("files", "/data/b", true, true, 1)
+            ]
         );
         // A writable file is a read-write slot of the same mediated view.
         let writable = [slot("/data/a", true), slot("/data/b", false)];
-        let (specs, served) = jail_slots(None, &writable, mediated(&writable)).unwrap();
-        assert!(matches!(served, Some(Served::Files(v)) if v.slots == writable));
+        let (specs, _) = jail_slots(&[], &writable, files_only(Some(&writable))).unwrap();
         assert_eq!(
             specs.iter().map(|s| s.read_only).collect::<Vec<_>>(),
             [true, false]
@@ -485,20 +661,75 @@ mod tests {
         assert!(specs.iter().all(|s| s.file));
         // Only the planned modes: a view that changes one is not this plan.
         let flipped = [slot("/data/a", true), slot("/data/b", true)];
-        assert!(jail_slots(None, &writable, mediated(&flipped)).is_err());
-        // Only the planned slots, and never with a folder or as raw files.
-        let folder = String::from("/notas");
-        for (filtered, plan, received) in [
-            (None, &planned[..1], mediated(&planned)),
-            (None, &planned[..], mediated(&planned[..1])),
-            (None, &[][..], mediated(&[])),
-            (Some(&folder), &planned[..], mediated(&planned)),
-            (None, &planned[..], ReceivedGrants::Files(vec![])),
+        assert!(jail_slots(&[], &writable, files_only(Some(&flipped))).is_err());
+        // Only the planned slots, and never as raw files.
+        let folder = [FolderSlot {
+            guest_path: "/notas".into(),
+            read_only: true,
+        }];
+        for (folders, plan, received) in [
+            (&[][..], &planned[..1], files_only(Some(&planned))),
+            (&[], &planned[..], files_only(Some(&planned[..1]))),
+            (&[], &[][..], files_only(Some(&[]))),
+            (&[], &[][..], files_only(None)),
+            (&folder, &planned[..], files_only(Some(&planned))),
+            (&[], &planned[..], ReceivedGrants::Files(vec![])),
         ] {
-            assert!(jail_slots(filtered, plan, received).is_err());
+            assert!(jail_slots(folders, plan, received).is_err());
         }
-        let (specs, served) = jail_slots(None, &[], ReceivedGrants::Files(vec![])).unwrap();
+        let (specs, served) = jail_slots(&[], &[], ReceivedGrants::Files(vec![])).unwrap();
         assert!(specs.is_empty() && served.is_none());
+    }
+    /// R3 on the jail: every folder entry of the one `folders` stage, each in
+    /// its own mode, then every file entry of the one `files` stage.
+    #[test]
+    fn a_mixed_jail_run_serves_one_folders_and_one_files_stage() {
+        let folders: Vec<_> = (0..3)
+            .map(|j| FolderSlot {
+                guest_path: format!("/notas/{j}"),
+                read_only: j != 1,
+            })
+            .collect();
+        let files = [slot("/data/a", true), slot("/data/b", false)];
+        let (received, proxy) = mediated(Some(&folders), Some(&files));
+        let (specs, served) = jail_slots(&folders, &files, received).unwrap();
+        assert_eq!(
+            specs,
+            [
+                spec("folders", "/notas/0", false, true, 0),
+                spec("folders", "/notas/1", false, false, 1),
+                spec("folders", "/notas/2", false, true, 2),
+                spec("files", "/data/a", true, true, 0),
+                spec("files", "/data/b", true, false, 1),
+            ]
+        );
+        let served = served.unwrap();
+        assert!(served.files.is_some_and(|v| v.slots == files));
+        // The folders stage gets the proxy's stream.
+        {
+            use std::io::{Read, Write};
+            (&proxy.unwrap()).write_all(b"tree").unwrap();
+            let mut b = [0; 4];
+            (&served.folders.unwrap()).read_exact(&mut b).unwrap();
+            assert_eq!(&b, b"tree");
+        }
+        // Folders alone, and every mismatch, as on the VM.
+        let (received, _proxy) = mediated(Some(&folders), None);
+        let (specs, served) = jail_slots(&folders, &[], received).unwrap();
+        assert_eq!(specs.len(), 3);
+        assert!(served.is_some_and(|s| s.folders.is_some() && s.files.is_none()));
+        let (both, _a) = mediated(Some(&folders), Some(&files));
+        let (both2, _b) = mediated(Some(&folders), Some(&files));
+        let (no_files, _c) = mediated(Some(&folders), None);
+        for (plan_folders, plan_files, received) in [
+            (&[][..], &files[..], both),
+            (&folders[..], &files[..], files_only(Some(&files))),
+            (&folders[..], &files[..], no_files),
+            (&folders[..], &[][..], both2),
+            (&folders[..], &files[..], ReceivedGrants::Files(vec![])),
+        ] {
+            assert!(jail_slots(plan_folders, plan_files, received).is_err());
+        }
     }
     #[test]
     fn the_jail_takes_no_raw_directory_or_file_grant() {

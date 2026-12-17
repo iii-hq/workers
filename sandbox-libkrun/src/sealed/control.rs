@@ -33,6 +33,10 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 /// checks give it: the jail backend's refusal of a raw file grant, and the
 /// manager's second check of the jail gate (`jail_mediates`).
 pub(crate) const EXACT_FILES_NEED_VM: &str = "exact files require VM";
+/// The VM's guest kernel command line would pass its limit (2048 bytes on
+/// x86). Refused before the VMM starts, never a readiness timeout.
+pub(crate) const GUEST_COMMAND_LINE: &str =
+    "sealed VM guest command line exceeds the guest kernel limit; reduce grants or environment";
 
 /// Last trusted operation attempted, never a claim of readiness. The names are
 /// private wire/log identifiers; no guest strings, paths, errno text or fd values.
@@ -116,6 +120,13 @@ pub(crate) enum StartupFailure {
     /// mediated.
     #[error("{}", EXACT_FILES_NEED_VM)]
     ExactFilesNeedVm,
+    /// Before the VMM starts: the computed guest command line is too long.
+    #[error("{}", GUEST_COMMAND_LINE)]
+    GuestCommandLine,
+    /// The jail could not drop the adapter's supplementary groups through
+    /// `newgidmap`. The manager names them (S300).
+    #[error("the jail could not drop the adapter's supplementary groups")]
+    GroupsDrop,
     #[error(
         "sealed network setup failed; check destination reachability and network prerequisites"
     )]
@@ -134,6 +145,9 @@ pub(crate) enum Error {
     Protocol,
     #[error("sealed restrictions not installed")]
     Installation,
+    /// The boot owner's own exit after the release; never sent.
+    #[error("sealed run ended after its release")]
+    Ended,
     #[error(transparent)]
     Startup(#[from] StartupFailure),
     #[error("sealed event journal incomplete")]

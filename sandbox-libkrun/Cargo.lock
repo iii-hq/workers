@@ -1427,6 +1427,7 @@ dependencies = [
  "iii-sdk",
  "libc",
  "msb_krun",
+ "sandbox-libkrun",
  "serde",
  "serde_json",
  "serde_yaml_ng",

@@ -4,7 +4,7 @@
 //! Bootstrap metadata only. All file contents use the separate SDK byte lane.
 //! A digest correlates the ordered slots to a run; authority is the live host
 //! owner and the two private endpoints, never knowledge of this digest.
-use super::{MAX_MOUNTS, invalid, packet};
+use super::{invalid, packet};
 use crate::{
     folder_host::service::check_view_socket,
     sealed::boot_plan::ExactSlot,
@@ -28,7 +28,8 @@ pub(crate) struct View {
 }
 
 pub(crate) fn generation(run: &SealRun, slots: &[ExactSlot]) -> io::Result<[u8; 32]> {
-    if !(1..=MAX_MOUNTS).contains(&slots.len())
+    // No count cap: the digest covers every slot.
+    if slots.is_empty()
         || slots.iter().any(|s| {
             s.guest_path.contains('\0')
                 || s.guest_path == "/mnt"
@@ -76,7 +77,7 @@ fn check(channels: &Channels) -> io::Result<()> {
 }
 
 pub(crate) fn send(
-    socket: UnixDatagram,
+    socket: &UnixDatagram,
     run: &SealRun,
     slots: &[ExactSlot],
     channels: &Channels,
@@ -86,21 +87,21 @@ pub(crate) fn send(
     metadata[..4].copy_from_slice(b"EFM1");
     metadata[4..].copy_from_slice(&generation(run, slots)?);
     packet::send(
-        &socket,
+        socket,
         &metadata,
         &[channels.0.as_raw_fd(), channels.1.as_raw_fd()],
     )
 }
 
 pub(crate) fn receive(
-    socket: UnixDatagram,
+    socket: &UnixDatagram,
     run: &SealRun,
     slots: Vec<ExactSlot>,
 ) -> io::Result<View> {
     let generation = generation(run, &slots)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut metadata = [0; 36];
-    let (n, rights) = packet::receive(&socket, &mut metadata)?;
+    let (n, rights) = packet::receive(socket, &mut metadata)?;
     if n != metadata.len() || &metadata[..4] != b"EFM1" || metadata[4..] != generation {
         return Err(invalid("inconsistent mediated grant handoff"));
     }
@@ -142,8 +143,8 @@ mod tests {
         let channels = (ctrl, data);
         for (instance, ro) in [(1, true), (2, true), (1, false)] {
             let (p, c) = UnixDatagram::pair()?;
-            send(p, &run(1), &slots(true), &channels)?;
-            let view = receive(c, &run(instance), slots(ro));
+            send(&p, &run(1), &slots(true), &channels)?;
+            let view = receive(&c, &run(instance), slots(ro));
             if instance != 1 || !ro {
                 assert!(view.is_err());
                 continue;
@@ -162,7 +163,7 @@ mod tests {
         let (p, _) = UnixDatagram::pair()?;
         assert!(
             send(
-                p,
+                &p,
                 &run(1),
                 &slots(true),
                 &(channels.0.try_clone()?, channels.0)
@@ -172,13 +173,37 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn one_handoff_carries_50k_exact_files() -> io::Result<()> {
+        let many = |n: usize| -> Vec<ExactSlot> {
+            (0..n)
+                .map(|i| ExactSlot {
+                    guest_path: format!("/data/f{i}"),
+                    read_only: i % 64 != 0,
+                })
+                .collect()
+        };
+        let (host, ctrl) = UnixStream::pair()?;
+        let (source, data) = UnixStream::pair()?;
+        let (p, c) = UnixDatagram::pair()?;
+        send(&p, &run(1), &many(50_000), &(ctrl, data))?;
+        let view = receive(&c, &run(1), many(50_000))?;
+        assert_eq!(view.slots.len(), 50_000);
+        drop((host, source));
+        assert!(generation(&run(1), &many(0)).is_err());
+        // Each slot counts: one mode more or less is another generation.
+        let mut other = many(50_000);
+        other[49_999].read_only = !other[49_999].read_only;
+        assert_ne!(generation(&run(1), &other)?, view.generation);
+        Ok(())
+    }
+    #[test]
     fn ordinary_files_are_never_accepted_as_data_channels() -> io::Result<()> {
         let file = tempfile::tempfile()?;
         let (p, c) = UnixDatagram::pair()?;
         let mut metadata = b"EFM1".to_vec();
         metadata.extend_from_slice(&generation(&run(1), &slots(false))?);
         packet::send(&p, &metadata, &[file.as_raw_fd(), file.as_raw_fd()])?;
-        assert!(receive(c, &run(1), slots(false)).is_err());
+        assert!(receive(&c, &run(1), slots(false)).is_err());
         Ok(())
     }
 }

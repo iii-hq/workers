@@ -57,20 +57,125 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   guest env and rights, signals between execs, 19 probes of ways around the
   stack, 64 MiB each way, and `npm install` with the network open.
 
+- **Host folders in sealed runs, read-only or writable, the whole tree.** A
+  sealed worker takes any number of host directories (inside the project
+  root, `III_SANDBOX_PROJECT_ROOT`) and any number of exact files in one start,
+  mixed, on the VM and on the jail. `adapter::info.seal_limits` says so, with
+  `worker.seal`:
+  `{"files":null,"folders":null,"mixed":true,"writable_folders":true}`
+  (`null` = no fixed cap). A run the host cannot serve (too few descriptors)
+  is a typed refusal before any process starts. A writable grant needs the
+  project token (S505 for a scoped one).
+- **Grants for sealed packages.** A sealed Compose package source
+  (`.iii/workers/<c>`) now takes folders and exact files; before, any grant
+  refused it. Every grant reserves the package folder and `.iii/workers` by
+  identity, so a bind mount of either is refused or hidden.
+- **`adapter::info.seal_unavailable`.** Present exactly when `worker.seal` is
+  not advertised: one line per failed check, prefixed `vm:`, `jail:` or
+  `cgroup:` (for example `"vm: missing KVM device"`). The legacy mode says
+  `"worker.seal needs the overlay rootfs mode"`. Optional and additive on
+  the wire.
+- **One folder proxy per run** (`__folder-proxy`) serves every folder over
+  one private stream. It keeps nothing of the folders in memory: each
+  operation opens the real path again from the pinned root, beneath it, with
+  no symlinks, mount crossings or magic links, and checks the object's
+  identity. In a folder, symlinks, special files, inner mounts and any `.iii`
+  entry are hidden; hard links read. Every object shows the worker as its
+  owner (uid and gid 65534 in a VM, 0 in a jail), never the host's owner; a
+  chown to another id is EPERM. A read-only folder shows the host modes, and
+  every write in it is EROFS. The worker cannot create links, device
+  files, FIFOs or `.iii` names. A new file never gets set-user-ID or
+  set-group-ID bits, and a new folder keeps only a set-group-ID bit it
+  inherits from its parent. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM (clearing works); a chmod of a
+  folder that adds one is EPERM. In the jail the guest filter also refuses
+  every chmod whose mode has a set-ID bit. An open for write or an attribute
+  change of a file with more than one link is EPERM. Writes are write-through and `fsync` reaches the host.
+  A file the worker unlinks or renames over stays usable through its open
+  descriptors when it has no other link.
+  A stop revokes the proxy: it starts no new request (a queued request does
+  not run), finishes the operations it started, closes every host descriptor
+  and exits; after 5 s the manager kills
+  it and reports the run as not drained. The proxy exits 0 when the view
+  closed the stream or a revoke drained it, and 3 when it ended the stream
+  itself (a malformed frame, a protocol error, or the view's `ABORT`, which
+  TreeViewFs sends before it closes on a fault). Only 0 ends a live run in
+  order; 3 is a provider loss, though the drain accepts both.
+- **Folder admission.** A writable folder that is, or holds, another folder
+  or an exact file of the run is refused (a read-only folder may hold
+  others), and so is a writable folder that holds iii state outside a `.iii`
+  folder. Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any
+  FUSE file system are refused, with an error that names the file system
+  type. A `.iii` name matches in any ASCII case and with trailing dots or
+  spaces. A name longer than 255 bytes is `ENAMETOOLONG` and a host name
+  that long is hidden.
+- **Two grant devices.** The VM gets one virtio-fs device for every exact
+  file (`files`) and one for every folder (`folders`); the jail gets one FUSE
+  stage of each kind, and PID 1 binds each entry onto its target (`ro` for a
+  read-only grant). Each x86 virtio-mmio device adds about 37 bytes to the
+  guest kernel command line, which the guest kernel cuts at 2048 bytes
+  without an error; the boot owner checks the command line before the VMM
+  starts (`GuestCommandLine`, a typed refusal).
+- **`worker::build` in a jail.** On a Linux host with no usable KVM where the
+  jail works and the adapter's cgroup is delegated, `worker::build` runs in a
+  jail (`iii-jail build`) on a private copy of the worker's code and
+  read-only mounts. The build has the VM's memory (no swap) and CPU limits,
+  `pids.max` 4096, a disk guard and a seccomp deny-list, and it writes the
+  same `image.erofs` and `image.id`. A writable mount in such a build is S305.
+  The build log line `iii: build jail on <ref>` names the boundary. The jail
+  build, and a sealed run of a local worker, copy the code with a plain `tar`
+  (the host's private copy already left the excluded names out), so a base
+  image with busybox `tar` works.
+
 ### Changed
+
+- **A sealed jail start accepts an image that the adapter owns.** The image's
+  files can be owned by root or by the adapter's own uid and gid (a jail build
+  makes them as the adapter's user). Any other owner is S305, as before.
 
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.
-- **No Python for live folders.** The jail's read view and the folder host's
-  notes mount are served by this binary (`__jail-view`,
-  `__folder-publisher`) with the VMM's own virtio-fs request decoder over
+- **Hosts with umask 002.** The adapter makes `~/.iii/sandbox` and
+  `~/.iii/sandbox/workers` 0700 whatever the umask, and sets one it owns that
+  is group-writable back to 0700, with a warning. One of them that others can
+  write, that is a link or not a folder, or that is another user's is refused. A folder above
+  them is refused only when another user than the adapter's or root owns it,
+  or when others can write it without the sticky bit, and a link in a sticky
+  folder that the group or others can write is followed only when the
+  adapter's user, root or that folder's owner owns it. Both refusals are S300
+  `adapter state folder refused: ...`. A writable exact file of a sealed start
+  and the folders above it can be group-writable: S501 only for another owner
+  or write by others (a sticky folder above excepted). While a sealed write
+  run is live, a `worker::build` output takes the same rule (S505). An exact
+  file in a provisioned `/dev/shm` placement may be group-readable and
+  group-writable (0660, 0664): its 0700 placement keeps the group out. A
+  destroy works from descriptors under `~/.iii/sandbox/workers` and removes or
+  moves nothing through a link there. Every start opens the VM folder the same
+  way, with the same owner and mode rules; a start with `build` also opens its
+  `build-mode` seal and its data disk without following a link. Data that a
+  destroy or a start keeps is moved aside and never replaces a name (with a
+  hard link where the file system has no no-replace rename, as on NFS).
+- **Guest file operations.** `fs::grep`, `fs::sed`, `fs::mv` across file
+  systems, and `fs::read` open a file without a controlling tty, and without
+  blocking on a FIFO. `fs::grep`, `fs::sed` and the copy of `fs::mv` take
+  regular files only. `fs::sed` reads at most 32 MiB of a file and makes a
+  result of at most 32 MiB (a larger one fails that file's entry, and the file
+  is not changed); `fs::grep` skips a line longer than 4 MiB without its line
+  ending. The copy of `fs::mv` does not follow a link. It creates its target
+  0600 first, and leaves no file when it fails. When it cannot give the target
+  the source's owner (not root, or an owner the jail does not map), the target
+  keeps PID 1's owner and loses its set-ID bits; `fs::sed` does the same. A
+  command's tty is taken with `TIOCGPTPEER` where the kernel has it.
+- **No Python for live folders.** The jail's views are served by this binary
+  (`__jail-view`) with the VMM's own virtio-fs request decoder over
   `/dev/fuse`, in place of the `pyfuse3`/`trio` scripts. `python3`, `pyfuse3`
   and `trio` are no longer host prerequisites; `fusermount3` still is. The
   read view now answers `statfs`, which the jail launcher checks.
-- **The jail view is confined.** After the issuer admits it and before the
-  first kernel request, `__jail-view` installs a deny-by-default syscall
-  filter (x86-64 and aarch64): IO on its device and issuer socket, futex
-  wait and wake, memory that is never executable, and exit. Any other call,
+- **The jail view is confined.** After it greets its peer (the folder proxy
+  or the file owner) and before the first kernel request, `__jail-view`
+  installs a deny-by-default syscall filter (x86-64 and aarch64): IO on its
+  devices and its peer's stream or lanes, futex wait and wake, memory that is
+  never executable, and exit. Any other call,
   every path-based call included, fails with `EPERM`. Landlock with no rule
   is a second layer: no reading, writing, creating, removing or executing
   by path, no TCP bind or connect. Without Landlock (`ENOSYS`, `EOPNOTSUPP`,
@@ -80,8 +185,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **Exact files on the jail.** A sealed worker on a jail can take exact host
   files, read-only or read-write, through the same mediator as the VM: the
   manager's owner serves each file over the two private lanes, and
-  `__jail-view files` runs the VM's client and export, one FUSE stage per
-  file that the launcher mounts in the file's mode and binds onto its target
+  `__jail-view files` runs the VM's client and export on one FUSE stage for
+  every file, and PID 1 binds each entry onto its target
   (`nodev,nosuid,noexec`, and `ro` for a read-only file). No host file
   descriptor reaches the jail; the direct bind of a pinned file is gone. The
   export caches nothing (direct IO, zero entry and attribute timeouts). A
@@ -96,6 +201,52 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
 
+### Security
+
+- The plain jail starts a new session, and the plain jail and the jail build
+  refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
+  inject input into the adapter's terminal (the bubblewrap CVE-2017-5226
+  class).
+- **A worker VM's state folder is proven before it is used.** A start, a
+  destroy, `worker::prepare`, a build and a sealed start open the VM folder
+  by descriptor and check each entry the adapter keeps there (`root`, the
+  data disk, the control files, the logs): a link, another owner, more than
+  one link or the wrong type is S300 (`VM <vm_id>: ... check and remove it`).
+  No step follows a link planted in the folder. The folder is set to 0700
+  and the data disk to 0600; a control file the group or others could read
+  or write is made again at 0600, and such a log is rotated to
+  `console.log.1` at 0600 with no line lost. A `root` that others, or a
+  group with other members, can write is moved aside once to
+  `root.replaced`; one that only your private group can write is kept and
+  set to 0755. Every new `root` gets an explicit mode under any umask.
+- **The image cache and `~/.iii/lib` take the state folder's rules.**
+  `~/.iii/cache` and `~/.iii/lib` are made 0700 under any umask. One of the
+  adapter's user that is group-writable is set to 0700 with a warning; one of
+  another user, or that others can write, is refused, and the text names the
+  folder, never the host path. `$HOME`, `~/.iii` and the folders above them,
+  on the path as written and on each link target, take the rule of the
+  folders above the state folder. `$HOME`, `~/.iii`, the folder that holds
+  the resolved `~/.iii` and each folder that holds a link on its way must not
+  be writable by a group that other users share (a private group, or a
+  sticky folder of root or the adapter's user, passes); else they are
+  refused with the remedy `chmod g-w` on that folder, and a `~/.iii` that
+  resolves to `/` is refused. A cached rootfs or `.digest` that another
+  user owns, or that the group or others can write, is a miss, and the image
+  is pulled again with strict modes; a cached rootfs of another user is
+  refused, never pulled over. Every entry in `~/.iii/lib` must be the
+  adapter's user's with no group or other write. A link there may point to a
+  file of root or of the adapter's user that the group and others cannot
+  write, and every folder on the way to it takes the same folder rule. A copy
+  that breaks these rules is never loaded: the embedded copy replaces it, or
+  the boot is refused when the build embeds none.
+- **libkrunfw is loaded only by its full path.** The VM process gets no
+  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` and never loads libkrunfw by its
+  bare name. It loads the copy that `III_LIBKRUNFW_PATH` names (an absolute
+  path of the file or its folder; a relative one is refused, an empty one is
+  ignored), else the checked copy in `~/.iii/lib`, else one in `/usr/lib` or
+  `/usr/local/lib` (and `/opt/homebrew/opt/libkrun/lib` on macOS). With none,
+  the boot fails with the reason and no host path.
+
 ### Fixed
 
 - **Sealed starts through Compose.** The engine adds `_caller_worker_id` to
@@ -104,6 +255,67 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   from Compose failed with S001 (`unknown field`). Every handler now drops
   that one top-level field before it decodes; any other unknown field is
   still S001.
+- **Sealed starts through Compose: the host roots.** A sealed start with
+  mounts needed exactly one host root, and Compose sends two or more (its
+  directory, the package cache and each VM worker's folder), so every such
+  start failed with S501 (`sealed mount is not a child of the trusted project
+  root`). The package cache (missing, or present under `~/.iii`), or a
+  worker folder inside the Compose directory, failed every sealed start too.
+  `III_SANDBOX_PROJECT_ROOT` now names the root that takes mounts; it must be
+  one of `III_SANDBOX_HOST_ROOTS` by device and inode (else S501
+  `III_SANDBOX_PROJECT_ROOT is not a host root`), and the source may be in
+  any host root. With it set, a host root that does not exist or has a `.iii`
+  part (the package cache) is skipped, and one under the project root is
+  part of it. Unset, the one-root rule stays.
+- **Build-directory records of earlier sessions.** A sealed start with an
+  exact file or a write grant reads every VM's `build-dir` record, and a
+  record written under an earlier session's project token failed its MAC
+  check, so every such start failed with S216 (`cannot verify build
+  directory records`). A record that does not verify now still reserves its
+  folder: an exact file or a write grant in that folder is refused, and
+  nothing else. Only a record that cannot be read (not a regular file, over
+  64 KiB, not JSON) is S216. A recorded folder that no longer exists refuses
+  a start only when one of its write grants is at or above that path (S505,
+  naming the VM and the folder). A VM's own record is still trusted only
+  when it verifies.
+- **A failed sealed start names its first cause.** When a sealed start
+  failed and the stop after it failed too, the stop's text (for example
+  `sealed-stop/filtered-witness`) replaced the start's error. The error is
+  now `<first error>; then: <stop stage>`, with the first error's code.
+- **The jail and supplementary groups.** The jail launcher refuses a service
+  user with supplementary groups, so a jail start by a usual desktop or CI
+  user failed with only `sealed-stop/filtered-witness`. A jail start now
+  checks the adapter's groups before any pin or spawn, and refuses with S300
+  that names the groups and the remedy: run Compose as a dedicated service
+  user, or start it with `setpriv --reuid=<user> --regid=<group>
+  --clear-groups`.
+- **The jail drops the adapter's supplementary groups.** With `uidmap`
+  installed and an `/etc/subgid` range for the user, the launcher now drops
+  them before its namespaces, as rootless Podman does: the boot owner runs
+  `/usr/bin/newgidmap` on its own launcher child with the primary group and
+  one subgid id, reads the map back, and the launcher keeps only its primary
+  group. The S300 refusal now comes only when the drop cannot work here, and
+  names one more remedy: install uidmap and give the user a `/etc/subgid`
+  range; the manager's log names why the drop cannot work. A drop that fails
+  at launch (a refused request, the helper or its read-back) gives the same
+  S300. PID 1 refuses any group but the jail's. `--clear-groups` still
+  works.
+- **A refused jail start no longer locks its key.** When the launcher
+  refused the install, the boot owner never wrote the drain witness, so the
+  next start of the same key failed with S502 in the same process, and with
+  "already has a write generation" after a restart. The boot owner now
+  writes it when no stage helper started, the launcher was reaped and the
+  run's cgroup was retired; once a helper started, the key stays held.
+- **Shells, CPython and musl threads run in the managed jail.** Its syscall
+  filter refused `getpgrp` on x86_64 (bash exited 1: "initialize_job_control:
+  getpgrp failed"), the `FIOCLEX` and `FIONCLEX` ioctls (CPython exited 2: it
+  could not open its script), and the `CLONE_DETACHED` flag that musl's
+  `pthread_create` passes to `clone` (a static musl worker could not start a
+  thread). The filter now allows these three, and nothing more: each is the
+  same as a call it already allowed (`getpgid(0)`, `fcntl(F_SETFD)`, and a
+  thread `clone`, which ignores the flag). Tests sweep the clone flags, the
+  ioctl requests and the syscall numbers against fixed sets, and run bash,
+  Python and a musl thread under the real filter.
 - **A writable mount must not hold `.iii` or the adapter's state.** Only a
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a

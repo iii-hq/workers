@@ -376,6 +376,36 @@ async fn lost_waiter_is_not_a_normal_close() {
     assert!(matches!(owner.close().await, Err(Error::Unreaped)));
 }
 
+/// C4 (try-9): the boot owner's typed refusal and a lost reap are both ready
+/// at the first poll. The refusal is the first cause and stays the error.
+#[tokio::test]
+async fn a_refusal_ready_with_a_lost_reap_stays_the_start_error() {
+    let (p, c) = duplex(4096);
+    let (guard, process) = stopper();
+    let start = Supervisor::start(
+        p,
+        run(1),
+        SealBoundary::Jail,
+        deadline(),
+        guard,
+        broadcast::channel(2).0,
+    );
+    // On this one thread the supervisor sends Begin while the child waits;
+    // the child then refuses and returns before the supervisor runs again.
+    let child = control::install_and_wait(c, (&run(1)).try_into().unwrap(), |_| async {
+        Err(control::StartupFailure::JailUnsupported.into())
+    })
+    .await;
+    assert!(child.is_err());
+    drop(process.reaped);
+    assert!(matches!(
+        start.await,
+        Err(Error::Control(control::Error::Startup(
+            control::StartupFailure::JailUnsupported
+        )))
+    ));
+}
+
 #[tokio::test]
 async fn positive_exit_revokes_live_control_without_signalling_again() {
     let (owner, process, _, child) =

@@ -1,9 +1,10 @@
 //! No host file or folder descriptor becomes a guest mount. Each slot must
-//! come from a private stage this launcher mounted for its own FUSE device:
-//! the one folder view, or one stage per exact file, in the file's mode.
-use super::{Args, View, frame, step, unsupported, view};
+//! be an entry of a private stage this launcher mounted for its own FUSE
+//! device: a folder of the folders stage, or an exact file of the files
+//! stage, in the file's mode.
+use super::{Args, View, step, unsupported, view};
 use crate::jail::sys;
-use iii_supervisor::sealed_gate::MountSpec;
+use iii_supervisor::sealed_gate::{FILES_TAG, FOLDERS_TAG, MountSpec};
 use std::os::fd::AsRawFd;
 use std::os::fd::RawFd;
 use std::{
@@ -96,24 +97,24 @@ fn target(root: &Path, name: &str, file: bool) -> io::Result<PathBuf> {
     Ok(at)
 }
 
-/// The gate's slots must be exactly the stages: none, the one read-only
-/// folder, or N files tagged `grant0`..`grantN-1` in order, each with its
-/// stage's mode.
-fn check_slots(view: View, specs: &[MountSpec], stages: usize) -> io::Result<()> {
-    let ok = match view {
-        View::None => specs.is_empty() && stages == 0,
-        View::Filtered => {
-            stages == 1
-                && matches!(specs, [s] if !s.file && s.read_only && s.tag == frame::FILTERED)
-        }
-        View::Files { count, .. } => {
-            stages == count
-                && specs.len() == count
-                && specs.iter().enumerate().all(|(i, s)| {
-                    s.file && s.read_only == view.read_only(i) && s.tag == format!("grant{i}")
-                })
-        }
-    };
+/// The gate's slots must be exactly the view's entries, in the gate's order:
+/// folders `0..K` (tag `folders`, directories), then files `0..N` (tag
+/// `files`), each in its own mode, and a stage root for each kind that has
+/// entries.
+fn check_slots(view: &View, specs: &[MountSpec], roots: &view::Roots) -> io::Result<()> {
+    let folders = (0..view.folders).map(|j| (FOLDERS_TAG, j, false));
+    let files = (0..view.files).map(|i| (FILES_TAG, i, true));
+    let ok = specs.len() == view.folders.saturating_add(view.files)
+        && specs
+            .iter()
+            .zip(folders.chain(files))
+            .all(|(s, (tag, i, file))| {
+                s.tag == tag
+                    && s.entry.and_then(|e| usize::try_from(e).ok()) == Some(i)
+                    && s.file == file
+            })
+        && roots.folders.is_some() == (view.folders > 0)
+        && roots.files.is_some() == (view.files > 0);
     if !ok {
         return Err(unsupported(
             "jail slots do not match the launcher's private stages",
@@ -122,8 +123,8 @@ fn check_slots(view: View, specs: &[MountSpec], stages: usize) -> io::Result<()>
     Ok(())
 }
 
-pub fn build(args: &Args, specs: &[MountSpec], stages: &[fs::File]) -> io::Result<()> {
-    check_slots(args.view, specs, stages.len())?;
+pub fn build(args: &Args, specs: &[MountSpec], roots: &view::Roots) -> io::Result<()> {
+    check_slots(&args.view, specs, roots)?;
     mount(
         "none",
         Path::new("/"),
@@ -196,27 +197,32 @@ pub fn build(args: &Args, specs: &[MountSpec], stages: &[fs::File]) -> io::Resul
             SAFE | libc::MS_NOEXEC | libc::MS_RDONLY,
         )?;
     }
-    match args.view {
-        View::Filtered => {
-            let dst = target(&root, &specs[0].guest_path, false)?;
-            attach(&descriptor(stages[0].as_raw_fd()), &dst, view::FLAGS)?;
-            view::verify_bind(&stages[0], &dst)?;
+    // As the VM guest: each entry bound onto its target in its own mode from
+    // the gate plan, and its identity verified.
+    for spec in specs {
+        let index = spec
+            .entry
+            .ok_or_else(|| unsupported("slot without entry"))?;
+        let stage = if spec.file {
+            &roots.files
+        } else {
+            &roots.folders
+        };
+        let stage = stage
+            .as_ref()
+            .ok_or_else(|| unsupported("slot without stage"))?;
+        let entry = view::entry(stage, index, spec.file)?;
+        let dst = target(&root, &spec.guest_path, spec.file)?;
+        attach(
+            &descriptor(entry.as_raw_fd()),
+            &dst,
+            view::flags(spec.read_only),
+        )?;
+        if spec.file {
+            view::verify_leaf_bind(&entry, &dst, spec.read_only)?;
+        } else {
+            view::verify_bind(&entry, &dst, spec.read_only)?;
         }
-        // As the VM guest: the stage's one leaf, bound onto the file target
-        // in the slot's mode (`check_slots`: the spec's is the stage's).
-        View::Files { .. } => {
-            for (spec, stage) in specs.iter().zip(stages) {
-                let leaf = view::leaf(stage)?;
-                let dst = target(&root, &spec.guest_path, true)?;
-                attach(
-                    &descriptor(leaf.as_raw_fd()),
-                    &dst,
-                    view::flags(spec.read_only),
-                )?;
-                view::verify_leaf_bind(&leaf, &dst, spec.read_only)?;
-            }
-        }
-        View::None => (),
     }
     // pivot_root(".", ".") stacks the old root at the CWD; detach precisely
     // that mount. No old-root directory needs to be created in an image.
@@ -252,58 +258,87 @@ pub fn build(args: &Args, specs: &[MountSpec], stages: &[fs::File]) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn slot(tag: &str, file: bool, read_only: bool) -> MountSpec {
+    fn entry(tag: &str, i: u32, file: bool, read_only: bool) -> MountSpec {
         MountSpec {
             tag: tag.into(),
-            guest_path: format!("/data/{tag}"),
+            guest_path: format!("/data/{tag}/{i}"),
             file,
             read_only,
+            entry: Some(i),
+        }
+    }
+    fn roots(folders: bool, files: bool) -> view::Roots {
+        let dir = || Some(fs::File::open("/").unwrap());
+        view::Roots {
+            folders: folders.then(dir).flatten(),
+            files: files.then(dir).flatten(),
         }
     }
     #[test]
-    fn every_slot_must_be_one_of_the_launchers_stages_in_its_mode() {
-        let ro = |count| View::Files { count, writable: 0 };
-        let files = [slot("grant0", true, true), slot("grant1", true, true)];
-        check_slots(ro(2), &files, 2).unwrap();
-        // Slot 1 read-write: the spec and the stage agree.
-        let mixed = [slot("grant0", true, true), slot("grant1", true, false)];
-        let rw1 = View::Files {
-            count: 2,
-            writable: 0b10,
-        };
-        check_slots(rw1, &mixed, 2).unwrap();
-        check_slots(View::None, &[], 0).unwrap();
-        let folder = [slot(frame::FILTERED, false, true)];
-        check_slots(View::Filtered, &folder, 1).unwrap();
-        for (view, specs, stages) in [
-            // A slot with no stage of its own: no host file is mounted.
-            (View::None, &files[..1], 0),
-            (ro(2), &files[..1], 2),
-            (ro(2), &files[..], 1),
-            (ro(1), &files[..], 1),
-            // A read-write spec on a read-only stage, and the reverse.
-            (ro(1), &[slot("grant0", true, false)][..], 1),
-            (ro(2), &mixed[..], 2),
-            (rw1, &files[..], 2),
+    fn every_slot_must_be_its_stages_entry_in_the_gate_order() {
+        let view = |folders, files| View { folders, files };
+        let folder = |j, ro| entry(FOLDERS_TAG, j, false, ro);
+        let file = |i, ro| entry(FILES_TAG, i, true, ro);
+        // Each entry in its own mode, folders included.
+        let mixed = [
+            folder(0, true),
+            folder(1, false),
+            file(0, true),
+            file(1, false),
+        ];
+        let both = roots(true, true);
+        check_slots(&view(2, 2), &mixed, &both).unwrap();
+        check_slots(&view(0, 0), &[], &roots(false, false)).unwrap();
+        check_slots(&view(2, 0), &mixed[..2], &roots(true, false)).unwrap();
+        check_slots(&view(0, 2), &mixed[2..], &roots(false, true)).unwrap();
+        let specs: Vec<_> = (0..50_000u32).map(|i| file(i, i % 64 != 0)).collect();
+        check_slots(&view(0, 50_000), &specs, &roots(false, true)).unwrap();
+        let mut snapshot = MountSpec::source_snapshot();
+        snapshot.entry = Some(0);
+        let mut old = file(0, true);
+        old.tag = "grant0".into();
+        let mut no_entry = file(0, true);
+        no_entry.entry = None;
+        for (v, specs, stages) in [
+            // A slot with no stage of its own, or a stage with no slot.
+            (view(0, 0), vec![file(0, true)], roots(false, false)),
+            (view(0, 1), vec![], roots(false, true)),
+            (view(1, 0), vec![folder(0, true)], roots(false, false)),
+            (view(0, 1), vec![file(0, true)], roots(true, true)),
+            // Files before folders, entries out of order or missing.
             (
-                View::Files {
-                    count: 2,
-                    writable: 0b01,
-                },
-                &mixed[..],
-                2,
+                view(1, 1),
+                vec![file(0, true), folder(0, true)],
+                roots(true, true),
             ),
-            (ro(1), &[slot("grant0", false, true)][..], 1),
-            (ro(1), &[slot("grant1", true, true)][..], 1),
-            (ro(2), &[files[1].clone(), files[0].clone()][..], 2),
-            (ro(1), &folder[..], 1),
-            (View::Filtered, &files[..1], 1),
-            (View::Filtered, &folder[..], 0),
+            (
+                view(0, 2),
+                vec![file(1, true), file(0, true)],
+                roots(false, true),
+            ),
+            (view(0, 2), vec![file(0, true)], roots(false, true)),
+            (
+                view(0, 1),
+                vec![file(0, true), file(1, true)],
+                roots(false, true),
+            ),
+            // A folder as a file, a file as a folder.
+            (
+                view(1, 0),
+                vec![entry(FOLDERS_TAG, 0, true, true)],
+                roots(true, false),
+            ),
+            (
+                view(0, 1),
+                vec![entry(FILES_TAG, 0, false, true)],
+                roots(false, true),
+            ),
+            // Old tags, device mounts, the snapshot.
+            (view(0, 1), vec![old], roots(false, true)),
+            (view(0, 1), vec![no_entry], roots(false, true)),
+            (view(1, 0), vec![snapshot], roots(true, false)),
         ] {
-            assert!(
-                check_slots(view, specs, stages).is_err(),
-                "{view:?} {specs:?}"
-            );
+            assert!(check_slots(&v, &specs, &stages).is_err(), "{v:?} {specs:?}");
         }
     }
     #[test]

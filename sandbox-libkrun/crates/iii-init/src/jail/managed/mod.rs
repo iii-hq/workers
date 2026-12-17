@@ -3,6 +3,7 @@
 mod filesystem;
 #[allow(dead_code)] // The host shares this codec and uses the encoder.
 mod frame;
+mod groups;
 mod security;
 mod view;
 
@@ -21,58 +22,48 @@ fn step<T>(r: sys::Res<T>) -> io::Result<T> {
     r.map_err(|e| io::Error::other(e.to_string()))
 }
 
-/// The private FUSE stages A mounts for the guest. No host file or folder
-/// descriptor is ever an input: grants reach the guest only through these.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum View {
-    None,
-    /// The live folder view: one read-only directory.
-    Filtered,
-    /// `count` exact files (1 to 64), one stage each. Bit `i` of
-    /// `writable` set: slot `i` is read-write.
-    Files {
-        count: usize,
-        writable: u64,
-    },
+/// The private FUSE stages A mounts for the guest: at most one `folders`
+/// stage and one `files` stage. No host file or folder descriptor is ever an
+/// input: grants reach the guest only through these. Counts only: each
+/// entry's mode is in the gate plan.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct View {
+    /// Entries of the folders stage.
+    folders: usize,
+    /// Entries of the files stage.
+    files: usize,
 }
 impl View {
+    /// Zero, one or two words, in this order: `folders-v3:<K>`, then
+    /// `exact-files-v4:<N>`, each count at least 1. Nothing else, nothing
+    /// twice.
     fn parse(tail: &[String]) -> io::Result<Self> {
-        match tail {
-            [] => Ok(Self::None),
-            [v] if v == frame::FILTERED => Ok(Self::Filtered),
-            [v] => v
-                .strip_prefix(frame::EXACT)
-                .and_then(|m| m.strip_prefix(':'))
-                .and_then(frame::parse_exact_modes)
-                .map(|modes| Self::files(&modes))
-                .ok_or_else(|| unsupported("invalid managed view")),
-            _ => Err(unsupported("invalid managed view")),
+        let count = |word: Option<&String>, name: &str| -> Option<io::Result<usize>> {
+            let text = word?.strip_prefix(name)?.strip_prefix(':')?;
+            Some(
+                text.parse::<usize>()
+                    .ok()
+                    .filter(|&n| n >= 1 && n.to_string() == text)
+                    .ok_or_else(|| unsupported("invalid managed view count")),
+            )
+        };
+        let mut view = Self::default();
+        let mut words = tail.iter().peekable();
+        if let Some(k) = count(words.peek().copied(), frame::FOLDERS_V3) {
+            view.folders = k?;
+            words.next();
         }
+        if let Some(n) = count(words.peek().copied(), frame::EXACT_V4) {
+            view.files = n?;
+            words.next();
+        }
+        if words.next().is_some() {
+            return Err(unsupported("invalid managed view"));
+        }
+        Ok(view)
     }
-    /// `read_only` has 1 to 64 slots (`frame::parse_exact_modes`).
-    fn files(read_only: &[bool]) -> Self {
-        let writable = read_only
-            .iter()
-            .enumerate()
-            .filter(|(_, ro)| !**ro)
-            .fold(0u64, |w, (i, _)| {
-                w | 1u64.checked_shl(i as u32).unwrap_or(0)
-            });
-        Self::Files {
-            count: read_only.len(),
-            writable,
-        }
-    }
-    /// The mode of stage `i`: the folder view and every unset bit are read-only.
-    fn read_only(self, i: usize) -> bool {
-        match self {
-            // Never a masked shift: a slot past 64 is read-only.
-            Self::Files { writable, .. } => u32::try_from(i)
-                .ok()
-                .and_then(|i| writable.checked_shr(i))
-                .is_none_or(|w| w & 1 == 0),
-            _ => true,
-        }
+    fn is_empty(&self) -> bool {
+        self.folders == 0 && self.files == 0
     }
 }
 
@@ -187,10 +178,13 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
     }
     keep.extend([0, 1, 2]);
     step(sys::close_other_fds(&keep))?;
-    security::verify_entry(&std::fs::read_to_string("/proc/self/status")?)?;
+    let deferred = security::deferred_groups(&std::fs::read_to_string("/proc/self/status")?)?;
     verify_parent_signal()?;
     let parent_pid = unsafe { libc::getppid() };
     let before = ns()?;
+    if let Some(gid) = deferred {
+        groups::drop_extra(args.ctl, gid)?;
+    }
     step(super::enter_namespaces())?;
     step(sys::check(
         unsafe { libc::unshare(libc::CLONE_NEWCGROUP) },
@@ -209,8 +203,8 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
     step(net::configure(&args.net))?;
     sys::send_fd(args.ctl, frame::TAP, tap.as_raw_fd())?;
     drop(tap);
-    let stage = (args.view != View::None)
-        .then(|| view::Stage::create(args.scratch, args.ctl, args.view))
+    let stage = (!args.view.is_empty())
+        .then(|| view::Stage::create(args.scratch, args.ctl, &args.view))
         .transpose()?;
     if stage.is_none() {
         unsafe { libc::close(args.ctl) };
@@ -306,7 +300,7 @@ fn init(
         s.enter_guest(args)?
     } else {
         view::Stage::prepare_dirs(args)?;
-        Vec::new()
+        view::Roots::default()
     };
     let gate_stream = unsafe { UnixStream::from_raw_fd(args.gate) };
     let mut data = unsafe { UnixStream::from_raw_fd(args.data) };
@@ -368,23 +362,43 @@ fn init(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Extra groups are dropped after the entry rules and before the jail's
+    /// own namespaces; `groups::drop_extra` ends with `verify_entry` unchanged.
+    #[test]
+    fn the_launcher_drops_extra_groups_before_its_namespaces() {
+        let src = include_str!("mod.rs");
+        let launch =
+            &src[src.find("pub(super) fn launch").unwrap()..src.find("\nfn init(").unwrap()];
+        let at = |step: &str| launch.find(step).unwrap_or_else(|| panic!("{step}"));
+        // `?`: a failed drop stops the launcher; PID 1's `verify_drop` checks again.
+        let drop =
+            "if let Some(gid) = deferred {\n        groups::drop_extra(args.ctl, gid)?;\n    }";
+        assert!(at("security::deferred_groups(") < at(drop));
+        assert!(at(drop) < at("super::enter_namespaces()"));
+        let init = &src[src.find("\nfn init(").unwrap()..];
+        assert!(
+            init.contains(
+                "security::verify_drop(&std::fs::read_to_string(\"/proc/self/status\")?)?;"
+            )
+        );
+    }
     #[test]
     fn managed_launcher_accepts_only_distinct_private_descriptors() {
         let mut args="0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 -".split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        assert_eq!(Args::parse(&args).unwrap().view, View::None);
+        assert_eq!(Args::parse(&args).unwrap().view, View::default());
         assert_eq!(Args::parse(&args).unwrap().fds(), [3, 4, 5, 6, 7]);
         *args.last_mut().unwrap() = "8".into();
         assert_eq!(Args::parse(&args).unwrap().fds(), [3, 4, 5, 6, 7, 8]);
         *args.last_mut().unwrap() = "4".into();
         assert!(Args::parse(&args).is_err());
         *args.last_mut().unwrap() = "-".into();
-        args.push(frame::FILTERED.into());
-        assert_eq!(Args::parse(&args).unwrap().view, View::Filtered);
+        args.push("folders-v3:1".into());
+        assert_eq!(Args::parse(&args).unwrap().view.folders, 1);
         args.push("8".into());
         assert!(Args::parse(&args).is_err());
     }
     #[test]
-    fn the_launcher_takes_no_host_file_and_one_to_64_exact_stages() {
+    fn the_view_is_one_folders_count_then_one_files_count() {
         let base = "0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 -";
         let parse = |tail: &str| {
             let args = format!("{base} {tail}")
@@ -393,41 +407,42 @@ mod tests {
                 .collect::<Vec<_>>();
             Args::parse(&args).map(|a| a.view)
         };
-        let files = |count, writable| View::Files { count, writable };
-        assert_eq!(parse("exact-files-v2:ro").unwrap(), files(1, 0));
-        assert_eq!(parse("exact-files-v2:rw").unwrap(), files(1, 1));
+        let view = |folders, files| View { folders, files };
+        assert_eq!(parse("").unwrap(), view(0, 0));
+        assert_eq!(parse("folders-v3:1").unwrap(), view(1, 0));
+        assert_eq!(parse("exact-files-v4:1").unwrap(), view(0, 1));
+        assert_eq!(parse("folders-v3:2 exact-files-v4:2").unwrap(), view(2, 2));
+        // No cap: the counts of a plan of 50 000 files and 300 folders.
         assert_eq!(
-            parse("exact-files-v2:ro,rw,ro,rw").unwrap(),
-            files(4, 0b1010)
+            parse(&frame::view_args(300, 50_000).join(" ")).unwrap(),
+            view(300, 50_000)
         );
-        let all = vec!["rw"; 64].join(",");
-        assert_eq!(
-            parse(&format!("exact-files-v2:{all}")).unwrap(),
-            files(64, u64::MAX)
-        );
-        let view = parse("exact-files-v2:rw,ro").unwrap();
-        assert!(!view.read_only(0) && view.read_only(1));
-        // A slot outside the 64 bits is read-only, never a wrapped one.
-        let all = View::files(&[false; 64]);
-        assert!(!all.read_only(63) && all.read_only(64) && all.read_only(usize::MAX));
-        let many = vec!["ro"; 65].join(",");
-        // A pinned host file descriptor is no longer a grant.
         for tail in [
-            "8".to_owned(),
-            "8 9".into(),
-            "exact-read-v1:1".into(),
-            "exact-files-v2".into(),
-            "exact-files-v2:".into(),
-            "exact-files-v2:1".into(),
-            "exact-files-v2:ro,".into(),
-            "exact-files-v2:ro,,rw".into(),
-            "exact-files-v2:wo".into(),
-            format!("exact-files-v2:{many}"),
-            "exact-files-v2:ro exact-files-v2:ro".into(),
-            "exact-files-v2:ro 8".into(),
-            "filtered-read-v1 exact-files-v2:ro".into(),
+            // The order, each word once, nothing else.
+            "exact-files-v4:1 folders-v3:1",
+            "folders-v3:1 folders-v3:1",
+            "exact-files-v4:1 exact-files-v4:1",
+            "folders-v3:1 exact-files-v4:1 8",
+            "8",
+            // A count: at least 1, plain decimal, no modes.
+            "folders-v3:0",
+            "folders-v3:01",
+            "folders-v3:+1",
+            "folders-v3:",
+            "folders-v3",
+            "folders-v3x:1",
+            "exact-files-v4:0",
+            "exact-files-v4:ro",
+            "exact-files-v4:1,1",
+            "exact-files-v4:99999999999999999999999",
+            // The old words: modes in argv, one folder view, one stage per file.
+            "folders-v2:1",
+            "exact-files-v3:ro",
+            "filtered-read-v1",
+            "exact-files-v2:ro",
+            "filtered-read-v1 exact-files-v4:1",
         ] {
-            assert!(parse(&tail).is_err(), "{tail}");
+            assert!(parse(tail).is_err(), "{tail}");
         }
     }
 }

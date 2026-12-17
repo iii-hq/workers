@@ -16,9 +16,22 @@ const NOSUID: libc::c_ulong = libc::MS_NOSUID;
 const NODEV: libc::c_ulong = libc::MS_NODEV;
 const NOEXEC: libc::c_ulong = libc::MS_NOEXEC;
 
+/// A host folder a build jail sees at `guest` (`iii-jail build`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bind {
+    pub host: String,
+    pub guest: String,
+    pub read_only: bool,
+}
+
 /// Mount the root of the jail under `state` and pivot into it. `tmpfs_mb`
 /// caps each tmpfs, as the VM's RAM caps its own.
 pub fn build(rootfs: &Path, state: &Path, tmpfs_mb: u32) -> Res<()> {
+    build_with(rootfs, state, tmpfs_mb, &[])
+}
+
+/// [`build`], with `binds` mounted in the root before the pivot.
+pub fn build_with(rootfs: &Path, state: &Path, tmpfs_mb: u32, binds: &[Bind]) -> Res<()> {
     let state = state
         .to_str()
         .ok_or_else(|| fail("--state", std::io::Error::other("not UTF-8")))?;
@@ -59,6 +72,10 @@ pub fn build(rootfs: &Path, state: &Path, tmpfs_mb: u32) -> Res<()> {
             NOSUID | NODEV | NOEXEC | libc::MS_RDONLY,
             None,
         );
+    }
+
+    for b in binds {
+        bind(&root, b)?;
     }
 
     let old = target(&root, "/.old")?;
@@ -104,6 +121,68 @@ fn target(root: &str, path: &str) -> Res<String> {
     }
     std::fs::create_dir(&full).map_err(|e| fail(format!("mkdir {full}"), e))?;
     Ok(full)
+}
+
+/// Bind `b.host` at `b.guest` in `root`, `nosuid,nodev`, and `ro` when asked.
+/// A remount keeps a `noexec` the kernel locked on the host's mount.
+fn bind(root: &str, b: &Bind) -> Res<()> {
+    let at = bind_target(root, &b.guest)?;
+    mount(&b.host, &at, None, libc::MS_BIND, None)?;
+    let held = statvfs_flags(&at)?;
+    let mut flags = libc::MS_BIND | libc::MS_REMOUNT | NOSUID | NODEV;
+    if b.read_only {
+        flags |= libc::MS_RDONLY;
+    }
+    if held & libc::ST_NOEXEC != 0 {
+        flags |= NOEXEC;
+    }
+    mount("none", &at, None, flags, None)
+}
+
+/// `root` + `guest` as a real folder: each missing part is made, and a part
+/// that is a link or not a folder stops the build. No command runs yet, but
+/// the host's root is still `/`: no link of the image may be followed here.
+fn bind_target(root: &str, guest: &str) -> Res<String> {
+    let mut at = root.to_string();
+    for part in guest.strip_prefix('/').unwrap_or(guest).split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(fail(
+                format!("bind target {guest}"),
+                std::io::Error::other("not a plain absolute path"),
+            ));
+        }
+        at.push('/');
+        at.push_str(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(fail(
+                    format!("bind target {guest}"),
+                    std::io::Error::other(format!(
+                        "the image has a link or a file at {}",
+                        &at[root.len()..]
+                    )),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&at).map_err(|e| fail(format!("mkdir {at}"), e))?;
+            }
+            Err(e) => return Err(fail(format!("stat {at}"), e)),
+        }
+    }
+    Ok(at)
+}
+
+fn statvfs_flags(path: &str) -> Res<libc::c_ulong> {
+    let c = cstr(path)?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a valid path and a pointer to one statvfs.
+    check(
+        unsafe { libc::statvfs(c.as_ptr(), s.as_mut_ptr()) },
+        format!("statvfs {path}"),
+    )?;
+    // SAFETY: statvfs succeeded and filled it.
+    Ok(unsafe { s.assume_init() }.f_flag)
 }
 
 fn tmpfs(root: &str, path: &str, flags: libc::c_ulong, data: &str) -> Res<()> {
@@ -155,4 +234,41 @@ fn devices(root: &str, size: &str) -> Res<()> {
         libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY | NOSUID,
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bind_target_makes_its_missing_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().to_str().unwrap();
+        std::fs::create_dir(t.path().join("mnt")).unwrap();
+        let at = bind_target(root, "/mnt/host-src").unwrap();
+        assert_eq!(at, format!("{root}/mnt/host-src"));
+        assert!(t.path().join("mnt/host-src").is_dir());
+        // Again: the folder is there and stays.
+        assert_eq!(bind_target(root, "/mnt/host-src").unwrap(), at);
+        bind_target(root, "/a/b/c").unwrap();
+        assert!(t.path().join("a/b/c").is_dir());
+    }
+
+    /// The image's own links are never followed: before the pivot, an
+    /// absolute link would point into the host.
+    #[test]
+    fn a_bind_target_through_a_link_or_a_file_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().to_str().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), t.path().join("opt")).unwrap();
+        let err = bind_target(root, "/opt/iii").unwrap_err().to_string();
+        assert!(err.contains("link or a file at /opt"), "{err}");
+        assert!(!outside.path().join("iii").exists());
+        std::fs::write(t.path().join("file"), "x").unwrap();
+        assert!(bind_target(root, "/file/x").is_err());
+        for bad in ["/", "/a/../b", "/a//b", "/a/./b"] {
+            assert!(bind_target(root, bad).is_err(), "{bad}");
+        }
+    }
 }

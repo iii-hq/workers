@@ -126,34 +126,56 @@ mod tests {
     async fn a_copy_that_exits_before_the_frame_still_names_its_stage() {
         use std::process::{Command, Stdio};
         use tokio::net::unix::pipe::{Receiver, Sender};
-        for (script, stage) in [
-            ("printf u; exit 111", VmStage::NamespaceCreation),
-            ("printf m; exit 111", VmStage::IdentityMaps),
-            ("printf c; exit 111", VmStage::InheritedCapabilities),
-            ("exit 2", VmStage::SetupPipe),
-        ] {
-            let mut child = Command::new("/bin/sh")
-                .args(["-c", script])
-                .env_clear()
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let input = child.stdin.take().unwrap();
-            let status = child.stdout.take().unwrap();
-            // The copy is gone before the frame: the first write gets EPIPE.
-            child.wait().unwrap();
-            let input = Sender::from_owned_fd(input.into()).unwrap();
-            let status = Receiver::from_owned_fd(status.into()).unwrap();
-            let reported = observe_install(async {
-                attempting(VmStage::SetupPipe);
-                let sent = deliver(input, b"{}", status).await;
-                let error = sent.expect_err("frame write after exit");
-                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-                Err::<(), _>(StartupFailure::Preparation)
-            })
-            .await;
-            assert_eq!(reported.err(), Some(StartupFailure::VmStage(stage)));
+        // `held`: another process still holds the read end. A spawn in a
+        // parallel test (or in the adapter) can hold a copy of every
+        // descriptor until its exec. Then the write succeeds, and the
+        // progress bytes name the stage: the same failure byte, or no byte
+        // at all (the frame was not confirmed).
+        for held in [false, true] {
+            for (script, stage) in [
+                ("printf u; exit 111", VmStage::NamespaceCreation),
+                ("printf m; exit 111", VmStage::IdentityMaps),
+                ("printf c; exit 111", VmStage::InheritedCapabilities),
+                ("exit 2", VmStage::SetupPipe),
+            ] {
+                let (reader, input) = std::io::pipe().unwrap();
+                let copy = held.then(|| reader.try_clone().unwrap());
+                let mut child = Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .env_clear()
+                    .stdin(Stdio::from(reader))
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let status = child.stdout.take().unwrap();
+                // The copy is gone before the frame.
+                child.wait().unwrap();
+                let input = Sender::from_owned_fd(std::os::fd::OwnedFd::from(input)).unwrap();
+                let status = Receiver::from_owned_fd(status.into()).unwrap();
+                let mut raced = false;
+                let reported = observe_install(async {
+                    attempting(VmStage::SetupPipe);
+                    let sent = deliver(input, b"{}", status).await;
+                    let error = sent.expect_err("frame write after exit");
+                    raced = error.kind() != io::ErrorKind::BrokenPipe;
+                    if raced {
+                        assert!(matches!(
+                            error.kind(),
+                            io::ErrorKind::Other | io::ErrorKind::UnexpectedEof
+                        ));
+                    }
+                    Err::<(), _>(StartupFailure::Preparation)
+                })
+                .await;
+                // Unheld, only a parallel spawn can make the write succeed.
+                assert!(raced || !held, "{script}: a held read end gives no EPIPE");
+                let stage = match (raced, stage) {
+                    (true, VmStage::SetupPipe) => VmStage::ChildFrame,
+                    (_, stage) => stage,
+                };
+                assert_eq!(reported.err(), Some(StartupFailure::VmStage(stage)));
+                drop(copy);
+            }
         }
     }
 

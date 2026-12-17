@@ -116,9 +116,6 @@ pub(crate) struct Owner {
 }
 impl Owner {
     pub(crate) fn new(g: [u8; 32], files: Slots) -> io::Result<(Self, (UnixStream, UnixStream))> {
-        if files.len() > 64 {
-            return Err(ERR(libc::E2BIG));
-        }
         for (file, mode) in &files {
             if !file.metadata()?.is_file() {
                 return Err(ERR(libc::EINVAL));
@@ -224,6 +221,23 @@ impl Drop for Owner {
     }
 }
 
+/// The owner's first frame on the control lane, before any request:
+/// `EFH1`, the generation, the slot count (u64 LE), then one access byte
+/// per slot (0 read-only, 2 read-write: the `flags` of op 1). A client
+/// takes every slot's mode from it, so no mode list travels in argv.
+pub(super) const HELLO: &[u8; 4] = b"EFH1";
+pub(super) fn access_of(mode: GrantMode) -> u8 {
+    if mode == GrantMode::ReadOnly { 0 } else { 2 }
+}
+fn hello(g: &[u8; 32], files: &Slots) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(44 + files.len());
+    frame.extend(HELLO);
+    frame.extend(g);
+    frame.extend((files.len() as u64).to_le_bytes());
+    frame.extend(files.iter().map(|(_, mode)| access_of(*mode)));
+    frame
+}
+
 fn reply(ctrl: &mut UnixStream, g: &[u8; 32], seq: u64, result: io::Result<u64>) -> io::Result<()> {
     let (status, value) = match result {
         Ok(n) => (0, n),
@@ -300,6 +314,8 @@ async fn serve(
     let output = OutputStream::to_writer(tx);
     let mut handles = HashMap::new();
     let mut next = 1u64;
+    // Blocking here never holds up a revoke: it shuts the lane down.
+    ctrl.write_all(&hello(&g, &files))?;
     for expected in 1..=u64::MAX {
         let mut frame = [0; 88];
         ctrl.read_exact(&mut frame)?;
@@ -333,7 +349,7 @@ async fn serve(
             .map(|&(_, a)| a);
         let result = match op {
             1 if (handle, offset, size) == (0, 0, 0) => {
-                if flags != if *mode == GrantMode::ReadOnly { 0 } else { 2 } {
+                if flags != u64::from(access_of(*mode)) {
                     Err(ERR(libc::EACCES))
                 } else {
                     file.metadata().map(|m| m.len())

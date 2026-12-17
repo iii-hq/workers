@@ -44,15 +44,253 @@ fn admission_invariant_source_root_selection() {
     let q = Project::new();
     let source = p.root.label.join("data");
     let roots = [q.root.label.clone(), p.root.label.clone()];
-    let root = ProjectMountRoot::for_source(&roots, &source, false).unwrap();
+    let root = ProjectMountRoot::for_source(&roots, &source, false, None).unwrap();
     let pinned = root.pin_source(&source, &q.root.dir).unwrap();
     assert_eq!(
         identity(pinned.dir()).unwrap(),
         identity(&File::open(&source).unwrap()).unwrap()
     );
-    assert!(ProjectMountRoot::for_source(&roots, &source, true).is_err());
+    assert!(ProjectMountRoot::for_source(&roots, &source, true, None).is_err());
     let nested = [p.root.label.clone(), source.clone()];
-    assert!(ProjectMountRoot::for_source(&nested, &source, false).is_err());
+    assert!(ProjectMountRoot::for_source(&nested, &source, false, None).is_err());
+}
+
+/// `III_SANDBOX_PROJECT_ROOT`: Compose sends two or more roots; the project
+/// root is the mount authority, and the source may be in another root.
+#[test]
+fn the_project_root_is_the_mount_authority_among_many_roots() {
+    let project = Project::new();
+    let packages = Project::new();
+    let other = Project::new();
+    let roots = [project.root.label.clone(), packages.root.label.clone()];
+    let source = packages.root.label.join("data");
+    let project_root = Some(project.root.label.as_path());
+    let selected = ProjectMountRoot::for_source(&roots, &source, true, project_root).unwrap();
+    let id = |r: &ProjectMountRoot| identity(&r.dir).unwrap();
+    assert_eq!(id(selected.mount_root()), id(&project.root));
+    assert_eq!(id(selected.selected()), id(&packages.root));
+    selected.pin_source(&source, &other.root.dir).unwrap();
+    // A mount in the package root is outside the mount authority.
+    let in_packages = packages.mount("data/item", "/item", SealMountKind::File, true);
+    assert_eq!(
+        PinnedMountSet::admit(
+            selected.mount_root(),
+            &[in_packages],
+            MountAuthority::Project,
+            &[]
+        )
+        .err(),
+        Some(MountError::OutsideRoot)
+    );
+    // Not a host root, by identity: refused for every run with mounts.
+    let not_root = Some(other.root.label.as_path());
+    let refused = ProjectMountRoot::for_source(&roots, &source, true, not_root).err();
+    assert_eq!(refused, Some(MountError::ProjectRootNotHostRoot));
+    assert_eq!(
+        refused.unwrap().to_string(),
+        "III_SANDBOX_PROJECT_ROOT is not a host root"
+    );
+    let missing = other.root.label.join("absent");
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, true, Some(&missing)).err(),
+        Some(MountError::ProjectRootNotHostRoot)
+    );
+    // Also without mounts: the variable is set by Compose, never wrong.
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, false, not_root).err(),
+        Some(MountError::ProjectRootNotHostRoot)
+    );
+    let selected = ProjectMountRoot::for_source(&roots, &source, false, project_root).unwrap();
+    assert_eq!(id(selected.selected()), id(&packages.root));
+    // Unset: a run with mounts needs exactly one root, as before.
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, true, None).err(),
+        Some(MountError::OutsideRoot)
+    );
+}
+
+/// With `III_SANDBOX_PROJECT_ROOT` only: Compose's roots are the project,
+/// the package cache (often missing) and each VM worker's folder (often
+/// inside the project).
+#[test]
+fn compose_roots_a_missing_root_is_skipped_and_a_nested_one_merged() {
+    let project = Project::new();
+    let label = &project.root.label;
+    let worker = label.join("data");
+    let gone = tempfile::tempdir().unwrap();
+    let missing = gone.path().canonicalize().unwrap().join("no-such-packages");
+    let id = |r: &ProjectMountRoot| identity(&r.dir).unwrap();
+    for roots in [
+        vec![label.clone(), missing.clone(), worker.clone()],
+        vec![worker.clone(), missing.clone(), label.clone()],
+    ] {
+        // With and without mounts: Compose sends these roots for both.
+        for has_mounts in [true, false] {
+            let selected =
+                ProjectMountRoot::for_source(&roots, &worker, has_mounts, Some(label)).unwrap();
+            assert_eq!(id(selected.mount_root()), id(&project.root));
+            assert_eq!(id(selected.selected()), id(&project.root));
+            selected
+                .pin_source(&worker, &Project::new().root.dir)
+                .unwrap();
+        }
+    }
+    // Unset: both stay errors, as before.
+    let nested = [label.clone(), worker.clone()];
+    assert_eq!(
+        ProjectMountRoot::for_source(&nested, &worker, false, None).err(),
+        Some(MountError::Reserved)
+    );
+    let absent = [label.clone(), missing];
+    assert_eq!(
+        ProjectMountRoot::for_source(&absent, &worker, false, None).err(),
+        Some(MountError::Unavailable)
+    );
+}
+
+/// A merged worker root keeps its own state reserved: a `.iii` that is a
+/// symlink to another name refuses, as it does for the project root.
+#[test]
+fn compose_roots_a_merged_root_keeps_its_state_reserved() {
+    let project = Project::new();
+    let label = &project.root.label;
+    let worker = label.join("worker");
+    fs::create_dir_all(worker.join(".iii/compose/ns")).unwrap();
+    let roots = [label.clone(), worker.clone()];
+    let source = label.join("data");
+    let selected = ProjectMountRoot::for_source(&roots, &source, true, Some(label)).unwrap();
+    let id = |path: &Path| identity(&File::open(path).unwrap()).unwrap();
+    let merged: Vec<_> = selected
+        .merged_state()
+        .unwrap()
+        .iter()
+        .map(|f| identity(f).unwrap())
+        .collect();
+    for state in [".iii", ".iii/compose", ".iii/compose/ns"] {
+        assert!(merged.contains(&id(&worker.join(state))), "{state}");
+    }
+    let manager = Project::new();
+    selected.pin_source(&source, &manager.root.dir).unwrap();
+    // `.iii` a symlink to `real`: `real` would be the state under another name.
+    fs::rename(worker.join(".iii"), worker.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", worker.join(".iii")).unwrap();
+    let selected = ProjectMountRoot::for_source(&roots, &source, true, Some(label)).unwrap();
+    assert_eq!(
+        selected.merged_state().err(),
+        Some(MountError::StateUnavailable)
+    );
+    assert!(selected.pin_source(&source, &manager.root.dir).is_err());
+}
+
+/// A host root with a `.iii` part (Compose's package cache in `~/.iii`)
+/// holds no sealed source or mount: skipped when the project root is set.
+#[test]
+fn compose_roots_a_root_in_iii_state_is_skipped() {
+    let project = Project::new();
+    let label = &project.root.label;
+    let home = tempfile::tempdir().unwrap();
+    let packages = home
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".iii/compose/packages");
+    fs::create_dir_all(&packages).unwrap();
+    let roots = [label.clone(), packages];
+    let source = label.join("data");
+    assert!(ProjectMountRoot::for_source(&roots, &source, true, Some(label)).is_ok());
+    assert!(ProjectMountRoot::for_source(&roots, &source, false, Some(label)).is_ok());
+    // Unset: refused, as before.
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, false, None).err(),
+        Some(MountError::OutsideRoot)
+    );
+}
+
+#[test]
+fn compose_roots_a_root_nested_in_another_root_still_fails_closed() {
+    let project = Project::new();
+    let other = Project::new();
+    let label = &project.root.label;
+    let source = label.join("data");
+    let roots = [
+        label.clone(),
+        other.root.label.clone(),
+        other.root.label.join("data"),
+    ];
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, true, Some(label)).err(),
+        Some(MountError::Reserved)
+    );
+}
+
+#[test]
+fn compose_roots_only_not_found_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let label = &project.root.label;
+    let source = label.join("data");
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let file = base.join("file");
+    fs::write(&file, b"x").unwrap();
+    let dangling = base.join("dangling");
+    std::os::unix::fs::symlink(base.join("absent"), &dangling).unwrap();
+    let mut bad = vec![file, dangling, base.join("file/below")];
+    let locked = base.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads through a mode-0 folder; the case needs another user.
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        bad.push(locked.join("packages"));
+    }
+    for root in bad {
+        let roots = [label.clone(), root.clone()];
+        let refused = ProjectMountRoot::for_source(&roots, &source, true, Some(label));
+        assert_eq!(
+            refused.err(),
+            Some(MountError::Unavailable),
+            "{}",
+            root.display()
+        );
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// B3: a sealed Compose package (`.iii/workers/<n>`) takes grants. Each
+/// grant reserves the package folder and `.iii/workers` by identity.
+#[test]
+fn a_package_source_takes_grants_that_reserve_the_package() {
+    let p = Project::new();
+    let label = &p.root.label;
+    let workers = label.join(".iii/workers");
+    let pkg = workers.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    let manager = Project::new();
+    let roots = [label.clone()];
+    let source = ProjectMountRoot::for_source(&roots, &pkg, true, Some(label))
+        .unwrap()
+        .pin_source(&pkg, &manager.root.dir)
+        .unwrap();
+    let package = source.package_state().unwrap();
+    let ids: Vec<_> = package.iter().map(|f| identity(f).unwrap()).collect();
+    let id = |path: &Path| identity(&File::open(path).unwrap()).unwrap();
+    assert_eq!(ids, [id(&workers), id(&pkg)]);
+    let item = p.mount("data/item", "/item", SealMountKind::File, true);
+    let set = PinnedMountSet::admit(&p.root, &[item], MountAuthority::Project, &package).unwrap();
+    let hidden: Vec<_> = set.hidden_directories().collect();
+    assert!(hidden.contains(&id(&workers)) && hidden.contains(&id(&pkg)));
+    fs::write(pkg.join("file"), b"x").unwrap();
+    let in_package = p.mount(".iii/workers/pkg/file", "/p", SealMountKind::File, true);
+    assert!(
+        PinnedMountSet::admit(&p.root, &[in_package], MountAuthority::Project, &package).is_err()
+    );
+    // Any other source reserves nothing more.
+    let plain = ProjectMountRoot::for_source(&roots, &label.join("data"), true, Some(label))
+        .unwrap()
+        .pin_source(&label.join("data"), &manager.root.dir)
+        .unwrap();
+    assert!(plain.package_state().unwrap().is_empty());
 }
 
 #[test]
@@ -73,9 +311,13 @@ fn admission_invariant_manager_below_source_is_unsupported_even_under_excluded_n
     let manager = p.root.label.join(".iii/manager");
     fs::create_dir_all(&manager).unwrap();
     let manager = File::open(manager).unwrap();
-    let root =
-        ProjectMountRoot::for_source(std::slice::from_ref(&p.root.label), &p.root.label, false)
-            .unwrap();
+    let root = ProjectMountRoot::for_source(
+        std::slice::from_ref(&p.root.label),
+        &p.root.label,
+        false,
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         root.pin_source(&p.root.label, &manager),
         Err(MountError::Reserved)

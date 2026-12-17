@@ -4,14 +4,20 @@ use std::io::{self, Read, Write};
 
 pub const ISOLATED: &[u8] = b"iii-jail/isolated/1\n";
 pub const TAP: &[u8] = b"iii-jail/tap/1";
-// Internal launcher-only variant, never accepted as a file descriptor number.
-pub const FILTERED: &str = "filtered-read-v1";
-// `exact-files-v2:<modes>`: one private FUSE stage per exact file. `<modes>`
-// is `ro` or `rw` per slot, in slot order, joined by commas (1 to 64).
-pub const EXACT: &str = "exact-files-v2";
+// The view tail is zero, one or two words, in this order: `folders-v3:<K>`
+// for the one folders stage, then `exact-files-v4:<N>` for the one files
+// stage. Counts only, each at least 1 and with no cap: every entry's mode
+// travels in the gate plan.
+pub const FOLDERS_V3: &str = "folders-v3";
+pub const EXACT_V4: &str = "exact-files-v4";
 pub const DEVICE: &[u8] = b"iii-jail/view-device/1";
 pub const INIT_PID: &[u8] = b"iii-jail/view-init/1";
 pub const UNMOUNTED: &[u8] = b"iii-jail/view-unmounted/1";
+/// A asks its parent to map A's group ids, before A's own namespaces; no
+/// descriptor. The parent maps only its own child A.
+pub const GIDMAP: &[u8] = b"iii-jail/gidmap/1";
+/// The parent's reply: the map is written and read back.
+pub const GIDMAP_DONE: &[u8] = b"iii-jail/gidmap-done/1";
 const MAX: usize = 2 * 1024 * 1024;
 
 pub struct Work {
@@ -106,26 +112,17 @@ impl Work {
     }
 }
 
-/// The `<modes>` of `EXACT` (and of the files view argv): `true` is read-only.
-pub fn exact_modes(read_only: &[bool]) -> String {
-    let words: Vec<_> = read_only
-        .iter()
-        .map(|&ro| if ro { "ro" } else { "rw" })
-        .collect();
-    words.join(",")
-}
-
-/// Strict: 1 to 64 items, each `ro` or `rw`; nothing else.
-pub fn parse_exact_modes(modes: &str) -> Option<Vec<bool>> {
-    let read_only = modes
-        .split(',')
-        .map(|word| match word {
-            "ro" => Some(true),
-            "rw" => Some(false),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (1..=64).contains(&read_only.len()).then_some(read_only)
+/// The launcher's view tail for `folders` folders and `files` exact files,
+/// in the frozen order.
+pub fn view_args(folders: usize, files: usize) -> Vec<String> {
+    let mut args = Vec::new();
+    if folders > 0 {
+        args.push(format!("{FOLDERS_V3}:{folders}"));
+    }
+    if files > 0 {
+        args.push(format!("{EXACT_V4}:{files}"));
+    }
+    args
 }
 
 /// Host half. Both private streams must have deadlines set by the installer.
@@ -160,24 +157,26 @@ pub fn install_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Each ctl tag is distinct and fits the receivers' 64-byte buffers.
     #[test]
-    fn exact_modes_are_one_strict_word_per_slot() {
-        for modes in [
-            vec![true],
-            vec![false],
-            vec![true, false, true],
-            vec![false; 64],
-        ] {
-            let text = exact_modes(&modes);
-            assert_eq!(parse_exact_modes(&text), Some(modes));
+    fn the_ctl_tags_are_distinct_and_short() {
+        let tags = [TAP, DEVICE, INIT_PID, UNMOUNTED, GIDMAP, GIDMAP_DONE];
+        for (i, a) in tags.iter().enumerate() {
+            assert!(a.len() < 64 && a.starts_with(b"iii-jail/"));
+            assert!(tags[i + 1..].iter().all(|b| a != b));
         }
-        assert_eq!(exact_modes(&[true, false]), "ro,rw");
-        let many = vec!["ro"; 65].join(",");
-        for bad in [
-            "", ",", "ro,", ",ro", "ro,,rw", "RO", "r", "rwx", "ro rw", " ro", "1", &many,
-        ] {
-            assert_eq!(parse_exact_modes(bad), None, "{bad:?}");
-        }
+        assert_eq!(GIDMAP, b"iii-jail/gidmap/1");
+        assert_eq!(GIDMAP_DONE, b"iii-jail/gidmap-done/1");
+    }
+    #[test]
+    fn the_view_tail_lists_folders_then_files() {
+        assert!(view_args(0, 0).is_empty());
+        assert_eq!(view_args(2, 0), ["folders-v3:2"]);
+        assert_eq!(view_args(0, 2), ["exact-files-v4:2"]);
+        assert_eq!(
+            view_args(300, 50_000),
+            ["folders-v3:300", "exact-files-v4:50000"]
+        );
     }
     #[test]
     fn mock_pid1_receives_work_only_after_isolation_and_waits_for_release() {

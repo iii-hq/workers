@@ -13,11 +13,13 @@ pub(crate) mod drain;
 #[cfg(target_os = "linux")]
 mod filtered;
 #[cfg(target_os = "linux")]
-pub(crate) use filtered::{VIEW_MODE, serve_files, serve_view};
+pub(crate) use filtered::{VIEW_MODE, serve_files, serve_folders};
 #[cfg(target_os = "linux")]
 #[allow(dead_code)] // Shared encoder/decoder; each endpoint uses one direction.
 #[path = "../../crates/iii-init/src/jail/managed/frame.rs"]
 mod frame;
+#[cfg(target_os = "linux")]
+pub(crate) mod groups;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
@@ -31,20 +33,30 @@ fn unsupported(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason.into())
 }
 
-pub(crate) fn supported() -> bool {
+/// The first check that fails, or `None` when the jail can run here. The
+/// last check is `cgroup::delegated()`, with its own text.
+pub(crate) fn unavailable() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        cfg!(all(
+        if !cfg!(all(
             target_endian = "little",
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
-        )) && !iii_filesystem::init::JAIL_BYTES.is_empty()
-            && unsafe { libc::geteuid() } != 0
-            && cgroup::delegated().is_ok()
+        )) {
+            return Some("needs 64-bit little-endian x86_64 or aarch64".into());
+        }
+        if iii_filesystem::init::JAIL_BYTES.is_empty() {
+            return Some("this build has no embedded iii-jail".into());
+        }
+        // SAFETY: no arguments.
+        if unsafe { libc::geteuid() } == 0 {
+            return Some("refuses to run as root".into());
+        }
+        cgroup::delegated().err().map(|e| e.to_string())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        false
+        Some("needs Linux".into())
     }
 }
 
