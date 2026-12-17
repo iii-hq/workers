@@ -43,9 +43,11 @@ pub(super) fn entry_from_metadata(name: String, _path: &Path, md: &std::fs::Meta
 /// memory, and a VM has 512 MiB by default.
 pub(super) const SED_MAX_BYTES: u64 = 32 << 20;
 
-/// The longest line grep matches: a match goes back whole (when
-/// `max_line_bytes` is 0) in a reply of at most one frame. Longer lines are
-/// skipped, as lines that are not UTF-8 are.
+/// The longest line grep reads, its ending not counted. A longer line could
+/// never go back whole in a reply of one frame, so grep skips it, as it
+/// skips lines that are not UTF-8, and does not hold it in memory. A line at
+/// the limit can still make a reply too large for a frame (with the path,
+/// the JSON and other matches); that grep then fails.
 pub(super) const GREP_MAX_LINE: usize = iii_shell_proto::MAX_FRAME_SIZE;
 
 /// Opens a host-named file to read. `O_NOCTTY`: in the jail, PID 1 leads a
@@ -681,23 +683,26 @@ pub fn grep(
             .map_err(|e| FsError::from_io(&file_path.to_string_lossy(), e))?;
         let mut reader = std::io::BufReader::new(f);
         for idx in 0u64.. {
-            // A line without its `\n` or `\r\n`, as `BufRead::lines` gives it.
-            // A read error ends the file.
+            // A line without its `\n` or `\r\n`, as `BufRead::lines` gives it;
+            // the limit counts neither. A read error ends the file.
             let mut buf = Vec::new();
             match (&mut reader)
-                .take(GREP_MAX_LINE as u64 + 1)
+                .take(GREP_MAX_LINE as u64 + 2)
                 .read_until(b'\n', &mut buf)
             {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            if buf.last() == Some(&b'\n') {
+            let ended = buf.last() == Some(&b'\n');
+            if ended {
                 buf.pop();
                 if buf.last() == Some(&b'\r') {
                     buf.pop();
                 }
-            } else if buf.len() > GREP_MAX_LINE {
-                if reader.skip_until(b'\n').is_err() {
+            }
+            if buf.len() > GREP_MAX_LINE {
+                // The read stopped inside the line: skip its rest.
+                if !ended && reader.skip_until(b'\n').is_err() {
                     break;
                 }
                 continue;

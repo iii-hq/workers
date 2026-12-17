@@ -1927,3 +1927,29 @@ fn mv_reads_through_open_read() {
         "a temp file is left"
     );
 }
+
+/// The line limit counts no line ending: a line of exactly the limit is
+/// matched with an LF or a CRLF ending, and one byte more is skipped.
+#[test]
+fn grep_keeps_a_line_of_exactly_the_limit_with_either_ending() {
+    let dir = tmpdir();
+    let line = |len: usize| format!("needle{}", "a".repeat(len - "needle".len()));
+    let max = ops::GREP_MAX_LINE;
+    let body = [
+        line(max) + "\n",
+        line(max) + "\r\n",
+        line(max + 1) + "\r\n",
+        line(max + 1) + "\n",
+        "needle".to_string(),
+    ]
+    .concat();
+    write_file(dir.path(), "f", &body);
+    let path = dir.path().join("f").to_string_lossy().into_owned();
+    let Ok(FsResult::Grep { matches, .. }) =
+        ops::grep(path, "needle".into(), false, false, vec![], vec![], 0, 0)
+    else {
+        panic!("grep failed");
+    };
+    let got: Vec<_> = matches.iter().map(|m| (m.line, m.content.len())).collect();
+    assert_eq!(got, [(1, max), (2, max), (5, 6)]);
+}
