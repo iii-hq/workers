@@ -134,7 +134,7 @@ fn a_linked_home_iii_takes_the_rule_on_both_chains() {
     assert!(home_folders(&iii).is_err());
 }
 
-/// Review round 4: a link in a sticky folder that others can write is
+/// Review round 5: a link in a sticky folder that others can write is
 /// followed only when this user, root or the folder's owner owns it (the
 /// kernel's `protected_symlinks` rule). Links in other folders are not
 /// held to their owner.
@@ -156,9 +156,11 @@ fn link_owner_fault_mirrors_protected_symlinks() {
     }
 }
 
-/// Review round 4: the walk holds each link in a shared sticky folder to
-/// `link_owner_fault`: an own link passes, another user's is refused, and a
-/// refusal names no path.
+/// Review round 5: the walk holds each link in a shared sticky folder to
+/// `link_owner_fault`, by the records of the link and of its folder: an
+/// own link, root's and the folder owner's pass, another user's is refused,
+/// and a refusal names no path. The folder's owner is also set to one that
+/// is not this user, so the walk must pass each record to its own argument.
 #[test]
 fn a_link_in_a_shared_sticky_folder_takes_its_owner_rule() {
     let t = private_tempdir();
@@ -173,21 +175,37 @@ fn a_link_in_a_shared_sticky_folder_takes_its_owner_rule() {
     assert_eq!(walk().unwrap().1, real);
     assert!(host_walk(&link, "n", "a", false).is_ok());
     let me = unsafe { libc::geteuid() };
-    LINK_UID.set(Some(me + 1));
-    let refused = home_folders(&link).map(drop).map_err(|e| e.to_string());
-    let unruled = host_walk(&link, "n", "a", false).map(drop);
-    chmod(&shared, 0o755);
-    let private = walk().map(drop);
-    LINK_UID.set(None);
-    assert_eq!(
-        refused,
+    let (other, owner) = (me + 1, me + 2);
+    let refusal = |uid: u32| {
         Err(format!(
             "`~/.iii` is reached through a link in a shared sticky folder that another \
-             user (uid {}) owns; use a path without that link",
-            me + 1
+             user (uid {uid}) owns; use a path without that link"
         ))
-    );
-    assert!(unruled.is_ok() && private.is_ok());
+    };
+    // (the link's owner, the folder's owner, refused)
+    for (link_uid, folder_uid, refused) in [
+        (Some(other), None, true),
+        (Some(0), None, false),
+        (None, Some(owner), false),
+        (Some(owner), Some(owner), false),
+        (Some(other), Some(owner), true),
+        (Some(0), Some(owner), false),
+    ] {
+        LINK_UID.set(link_uid);
+        LINK_FOLDER_UID.set(folder_uid);
+        let ruled = home_folders(&link).map(drop).map_err(|e| e.to_string());
+        let unruled = host_walk(&link, "n", "a", false).map(drop);
+        LINK_UID.set(None);
+        LINK_FOLDER_UID.set(None);
+        let want = if refused { refusal(other) } else { Ok(()) };
+        assert_eq!(ruled, want, "{link_uid:?} {folder_uid:?}");
+        assert!(unruled.is_ok(), "{link_uid:?} {folder_uid:?}");
+    }
+    chmod(&shared, 0o755);
+    LINK_UID.set(Some(other));
+    let private = walk().map(drop);
+    LINK_UID.set(None);
+    assert!(private.is_ok());
 }
 
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
