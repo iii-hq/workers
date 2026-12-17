@@ -3205,7 +3205,11 @@ mod tests {
                             "",
                             "<meta http-equiv=\"refresh\" content=\"0;url=/private\">",
                         ),
-                        "/frame" => ("200 OK", "", "<iframe src=\"/private\"></iframe>"),
+                        "/frame" => (
+                            "200 OK",
+                            "",
+                            "<iframe src=\"/private\"></iframe><img src=\"/private\">",
+                        ),
                         _ => ("200 OK", "", "<p>page</p>"),
                     };
                     // Chromium may also ask for the icon of the page it shows.
@@ -3253,8 +3257,10 @@ mod tests {
                 assert_eq!(requested, [path], "stealth {stealth}");
             }
         }
-        // Robots is about pages: an iframe is not checked.
+        // Robots is about pages: an iframe or an image is not checked, even
+        // when disable_resources makes Chromium pause every request.
         seen.lock().unwrap().clear();
+        options.disable_resources = true;
         let browser = RawBrowser::start(&config, &options, false, false)
             .await
             .unwrap();

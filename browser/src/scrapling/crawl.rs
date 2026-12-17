@@ -540,7 +540,7 @@ where
     let (mut concurrency, mut delay) = (opts.concurrency, opts.download_delay);
     let mut rules: HashMap<String, Arc<Result<Robots, String>>> = HashMap::new();
     let (mut robots_skipped, mut warnings) = (Vec::new(), Vec::new());
-    let (mut skipped, mut capped, mut slowed) = (0usize, false, false);
+    let (mut skipped, mut capped, mut slowed) = (HashSet::new(), false, false);
     // A round ended, so the next page that starts waits `delay` first (rule 22).
     let mut round_ended = false;
 
@@ -594,8 +594,8 @@ where
                     }
                 };
                 if !allowed {
-                    skipped += 1;
-                    if robots_skipped.len() < ROBOTS_SKIPPED_MAX {
+                    // Many pages can redirect to the same URL.
+                    if skipped.insert(url.clone()) && robots_skipped.len() < ROBOTS_SKIPPED_MAX {
                         robots_skipped.push(cut(&url, 500).to_string());
                     }
                     // A page can queue many disallowed URLs; let other tasks run.
@@ -674,9 +674,10 @@ where
         }
         round_ended = true;
     }
-    if skipped > ROBOTS_SKIPPED_MAX {
+    if skipped.len() > ROBOTS_SKIPPED_MAX {
         warnings.push(format!(
-            "robots.txt skipped {skipped} URLs; robots_skipped lists the first {ROBOTS_SKIPPED_MAX}"
+            "robots.txt skipped {} URLs; robots_skipped lists the first {ROBOTS_SKIPPED_MAX}",
+            skipped.len()
         ));
     }
 
@@ -1040,6 +1041,26 @@ mod tests {
         assert_eq!(requested, ["https://e.com/"]);
         assert_eq!(out.robots_skipped, ["https://www.e.com/"]);
         assert_eq!(out.crawled, 0);
+    }
+
+    #[tokio::test]
+    async fn a_disallowed_url_reached_from_many_pages_is_listed_once() {
+        let o = opts(json!({"url": "https://e.com/"}));
+        let site = [(
+            "https://e.com/",
+            r#"<a href="/s1">1</a><a href="/s2">2</a><a href="/private">p</a>"#,
+        )];
+        let redirects = [
+            ("https://e.com/s1", "https://e.com/private"),
+            ("https://e.com/s2", "https://e.com/private"),
+        ];
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /private\n"),
+        )];
+        let (out, _, _) = run_redirects(&o, &site, &redirects, &answers).await;
+        assert_eq!(out.robots_skipped, ["https://e.com/private"]);
+        assert_eq!(out.crawled, 1);
     }
 
     #[tokio::test]
