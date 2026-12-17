@@ -104,6 +104,34 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   from Compose failed with S001 (`unknown field`). Every handler now drops
   that one top-level field before it decodes; any other unknown field is
   still S001.
+- **A writable mount must not hold `.iii` or the adapter's state.** Only a
+  read-only mount hides `.iii`; a writable one is the plain share, which
+  hides nothing. `worker::build` and `worker::start` now refuse (S001) a
+  writable mount that holds a host root's `.iii` (made or not, so a host
+  root itself), Compose's state, the adapter's own state (`~/.iii`: the
+  image cache sealed starts boot on, the firmware and the VM folders; each
+  symlink directly in it; the VM folders' `base`), or a file the adapter
+  loads (`III_LIBKRUNFW_PATH`, `III_INIT_PATH`, the libkrunfw it found, its
+  own binary). Each path is resolved one part at a time, so a mount that
+  holds a link or folder on the way, or the place of a path not made yet,
+  is refused too; more than 40 links, or an error other than a missing part,
+  refuse every mount. A mount that is another name of a parent of such a
+  place (a bind mount of `$HOME`) is refused too; a state bind-mounted below
+  the mount is not (see Known limits). The error says what to do: mount a
+  folder that does not hold it, or, where a `.iii` name hides it, mount it
+  read-only.
+- **No mount shows the adapter's state.** A mount, read-only too, at or
+  under that state by device and inode (under another name too), or that
+  holds it where no `.iii` name hides it, is S001: a read-only view of the VM
+  folders showed other workers' console logs and state keys.
+  The error names that folder as `~/<path>` or by its path in the mount, not
+  by its host path. A read-only `$HOME` still passes, its `.iii` hidden, when no symlink
+  of `~/.iii` leads to a folder in `$HOME` outside a `.iii`.
+- **No source or `output_dir` in the adapter's state.** One, made or not, in
+  the VM folders, `~/.iii/cache`, `~/.iii/lib` or a file the adapter loads is
+  S501, and an `output_dir` is checked again once it is created: a scoped
+  token, so a running worker, could name one and write a build into the
+  image cache.
 
 ## 0.5.3
 
