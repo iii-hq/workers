@@ -608,35 +608,51 @@ async fn stage_log(
     id: &str,
     source: Option<&str>,
 ) -> Vec<String> {
-    let mut req =
-        Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
-    if let Some(source) = source {
-        req = req.query("source", source);
-    }
-    let body = ctx.call(&req).await.unwrap_or(Value::Null);
     let secrets = crate::handoff::env_values(ctx);
-    let lines: Vec<(Option<String>, String)> = body
-        .get("lines")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|line| {
-            let worker = s(line, "worker");
-            let line_source = s(line, "source");
-            let origin = worker.clone().or_else(|| line_source.clone());
-            let message = s(line, "message")?;
-            let label = worker.as_deref().or_else(|| {
-                if source.is_none() {
-                    line_source.as_deref()
-                } else {
-                    None
-                }
-            });
-            let shown = label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
-            let redacted = crate::run::redact(&crate::run::redact_urls(&shown), &secrets);
-            Some((origin, crate::error::cut(&redacted, 300)))
-        })
-        .collect();
+    let mut lines = vec![];
+    let mut cursor = None;
+    // Four API pages cover 4,000 newest-first lines while bounding a failure read.
+    for _ in 0..4 {
+        let mut req =
+            Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
+        if let Some(source) = source {
+            req = req.query("source", source);
+        }
+        if let Some(cursor) = &cursor {
+            req = req.query("cursor", cursor);
+        }
+        let body = ctx.call(&req).await.unwrap_or(Value::Null);
+        lines.extend(
+            body.get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|line| {
+                    let worker = s(line, "worker");
+                    let line_source = s(line, "source");
+                    let origin = worker.clone().or_else(|| line_source.clone());
+                    let message = s(line, "message")?;
+                    let label = worker.as_deref().or_else(|| {
+                        if source.is_none() {
+                            line_source.as_deref()
+                        } else {
+                            None
+                        }
+                    });
+                    let shown =
+                        label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
+                    let redacted = crate::run::redact(&crate::run::redact_urls(&shown), &secrets);
+                    Some((origin, crate::error::cut(&redacted, 300)))
+                }),
+        );
+        cursor = body
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
     diagnostic_lines(&lines, 40)
 }
 

@@ -1134,18 +1134,36 @@ async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
         .respond_with(ResponseTemplate::new(200).set_body_json(failed))
         .mount(&s.server)
         .await;
-    // Newest first, as the cloud sends them. Both causes precede the old 40-line tail.
-    let mut lines: Vec<Value> = (1..=391)
+    // Newest first, as the cloud sends them. The causes are on separate pages.
+    let mut newer: Vec<Value> = (392..=1391)
+        .rev()
         .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
         .collect();
-    lines[54] = json!({"source": "worker", "worker": "auth", "message": "SQLSTATE 42P01: relation accounts does not exist"});
-    lines[205] = json!({"source": "worker", "worker": "web", "message": "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters"});
+    newer[205] = json!({"source": "worker", "worker": "web", "message": "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters"});
+    let mut older: Vec<Value> = (1..=391)
+        .rev()
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    older[54] = json!({"source": "worker", "worker": "auth", "message": "SQLSTATE 42P01: relation accounts does not exist"});
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .and(wiremock::matchers::query_param("cursor", "older"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"lines": older, "next_cursor": null})),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&s.server)
+        .await;
     Mock::given(method("GET"))
         .and(path_regex(r"/logs$"))
         .and(wiremock::matchers::query_param("source", "worker"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"lines": lines, "next_cursor": null})),
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"lines": newer, "next_cursor": "older"})),
         )
+        .expect(1)
         .mount(&s.server)
         .await;
     Mock::given(method("GET"))
@@ -1169,18 +1187,18 @@ async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
     .unwrap();
     assert_eq!(failure.log_tail.len(), 40);
     assert!(
-        failure.log_tail[0].contains("[web] RuntimeError: EXAMPLE_SESSION_SECRET"),
+        failure.log_tail[0].contains("[auth] SQLSTATE 42P01"),
         "{:?}",
         failure.log_tail
     );
     assert!(
-        failure.log_tail[1].contains("[auth] SQLSTATE 42P01"),
+        failure.log_tail[1].contains("[web] RuntimeError: EXAMPLE_SESSION_SECRET"),
         "{:?}",
         failure.log_tail
     );
     assert_eq!(
         failure.log_tail.last().map(String::as_str),
-        Some("[worker-1] line 1")
+        Some("[worker-23] line 1391")
     );
 }
 
