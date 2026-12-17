@@ -735,3 +735,40 @@ fn a_scope_outside_this_managers_roots_is_refused_without_its_path() {
     assert!(!refused.to_string().contains(root.to_str().unwrap()));
     drop(held);
 }
+
+/// A reservation holds `slots` only to reserve the key, not while it waits
+/// for the claims lock or runs its audits: the key shows as preparing and
+/// `slots` is free meanwhile. A refused reservation leaves no slot.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reservation_frees_the_slots_while_it_runs() {
+    let (_t, root) = root();
+    fixture::directory(root.join("a"));
+    let vms = manager(&root);
+    let vm = vm_id("k");
+    let claims = vms.claims.lock().unwrap();
+    std::thread::scope(|s| {
+        let reserving = s.spawn(|| reserve(&vms, &root, "k", &root.join("a")).map(drop));
+        let deadline = std::time::Instant::now() + HANG;
+        loop {
+            assert!(std::time::Instant::now() < deadline, "slots held");
+            if let Ok(slots) = vms.slots.try_lock()
+                && matches!(slots.get(&vm), Some(Slot::Preparing(..)))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(matches!(
+            reserve(&vms, &root, "k", &root.join("a")).map(drop),
+            Err(SandboxError::StateBusy { .. })
+        ));
+        drop(claims);
+        reserving.join().unwrap().unwrap();
+    });
+    assert!(vms.slots().get(&vm).is_none());
+    // Refused (the adapter state as a writable scope): no slot is left.
+    let control = root.join("control");
+    assert!(reserve(&vms, &root, "k", &control).is_err());
+    assert!(vms.slots().get(&vm).is_none());
+}
