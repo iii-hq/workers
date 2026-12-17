@@ -114,6 +114,10 @@ export function buildWriteCases(providers: readonly Provider[]): TestCase[] {
       assertEqual(moved.size, 6, 'moved.size');
       assertEqual(moved.server_side, true, 'server_side');
       assertEqual(moved.source_deleted, true, 'source_deleted');
+      // MinIO (behind s3 and r2 here) ignores If-Match on DeleteObject: the
+      // worker's probe finds it and says the source was checked by a HEAD.
+      assertEqual(moved.source_check, ctx.provider === 'local' ? 'conditional' : 'head', 'source_check');
+      assertEqual(moved.source_error, undefined, 'no source_error');
       assertTruthy(typeof moved.etag === 'string' && moved.etag.length > 0, 'etag');
       const got = await ctx.call('storage::getObject', { bucket: ctx.bucket, key: `${base}/to.txt` });
       assertEqual(ctx.fromB64(got.body_base64), 'moving', 'moved body');
@@ -227,6 +231,12 @@ export function buildReadOnlyCases(): TestCase[] {
           await ctx.call('storage::putObject', {
             bucket: name, key: 'kept.txt', body_base64: ctx.b64('kept'), content_type: 'text/plain',
           });
+          // Handed out while the bucket was writable: refused once it is not.
+          const early = await ctx.call('storage::presignUrl', {
+            bucket: name, key: 'early.txt', method: 'PUT', content_type: 'text/plain', expires_in_seconds: 60,
+          });
+          const relay = await ctx.call('storage::uploadStart', { bucket: name, key: 'relay.txt', size: 2 });
+          await ctx.call('storage::uploadChunk', { upload_id: relay.upload_id, offset: 0, body_base64: ctx.b64('r') });
           const saved = await ctx.call('storage::saveBucket', {
             name, previous_name: name, bucket: { ...entry, read_only: true },
           });
@@ -254,6 +264,17 @@ export function buildReadOnlyCases(): TestCase[] {
           for (const [id, payload] of writes) {
             await ctx.expectError(() => ctx.call(id, payload), 'BUCKET_READ_ONLY');
           }
+          const late = await fetch(early.url, { method: 'PUT', body: 'late', headers: early.headers });
+          assertEqual(late.status, 403, 'a PUT URL signed before read_only');
+          await ctx.expectError(() => ctx.call('storage::headObject', { bucket: name, key: 'early.txt' }), 'OBJECT_NOT_FOUND');
+          await ctx.expectError(
+            () => ctx.call('storage::uploadChunk', { upload_id: relay.upload_id, offset: 1, body_base64: ctx.b64('s') }),
+            'BUCKET_READ_ONLY',
+          );
+          await ctx.expectError(
+            () => ctx.call('storage::uploadFinish', { upload_id: relay.upload_id }),
+            'UPLOAD_NOT_FOUND',
+          );
           // Copying out of a read-only bucket is a read.
           await ctx.call('storage::copyObject', {
             source_bucket: name, source_key: 'kept.txt', bucket: 'scratch-local', key: `harness/writes/${run}/from-ro.txt`,

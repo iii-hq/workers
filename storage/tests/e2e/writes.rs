@@ -361,6 +361,17 @@ async fn relay_refused(p: &str, state: &AppState) {
 
 /// S3 only: create-only presigned PUTs and multipart completion.
 async fn s3_extras(state: &AppState) {
+    // A relay part is at most 64 MiB: an object past 10,000 of them is
+    // refused at the start, before anything is opened on the provider.
+    let error = upload::start(
+        state,
+        from(json!({"bucket": BUCKET, "key": "w2/huge.bin", "size": 10_000_u64 * 64 * 1024 * 1024 + 1})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&error), "OBJECT_TOO_LARGE", "{error}");
+    assert!(state.uploads.is_empty());
+
     let signed = presign_url::handle(
         state,
         from(json!({"bucket": BUCKET, "key": "w1/signed.txt", "method": "PUT", "content_type": "text/plain", "if_none_match": "*"})),
