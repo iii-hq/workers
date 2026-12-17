@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::{Credential, Ctx};
 use crate::error::{CloudError, Res, cut};
-use crate::types::{StarterPrepareRequest, StarterPrepared};
+use crate::types::{Method, StarterPrepareRequest, StarterPrepared};
 
 const MANIFEST: &str = r#"containers:
   api:
@@ -91,6 +91,13 @@ fn message(request: &StarterPrepareRequest) -> Res<String> {
 
 async fn call(ctx: &Ctx, credential: &Credential, request: Req) -> Res<Value> {
     let (status, body) = ctx.send(credential, &request).await?;
+    if status == 401
+        && request.path == "/me"
+        && credential.method == Method::Browser
+        && ctx.credential().await?.token == credential.token
+    {
+        return Err(ctx.expire(credential.method).await);
+    }
     if (200..300).contains(&status) {
         Ok(body)
     } else {

@@ -261,6 +261,30 @@ async fn it_refuses_an_invisible_response_message() {
 }
 
 #[tokio::test]
+async fn a_revoked_device_can_be_authorized_again() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    successful_upload(&server, 0).await;
+
+    let error = prepare(&h.ctx, request()).await.unwrap_err();
+
+    assert_eq!(error.code, "NOT_CONNECTED");
+    let config = h.ctx.config().await;
+    assert_eq!(
+        h.ctx.connection(&config).status,
+        iii_cloud::types::ConnStatus::Expired
+    );
+    assert!(!config.data_path().join("starters").exists());
+}
+
+#[tokio::test]
 async fn it_rechecks_the_account_after_local_verification() {
     let server = MockServer::start().await;
     let h = connected(&server, environment(false, serde_json::Value::Null)).await;
