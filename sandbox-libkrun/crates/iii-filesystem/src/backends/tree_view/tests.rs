@@ -651,3 +651,123 @@ fn a_reader_fault_mid_frame_sends_abort_after_the_frame_and_reads_on() {
     drop(peer);
     assert_eq!(errno(view.getattr(CTX, 6, None).unwrap_err()), libc::EIO);
 }
+
+/// Review M1: a frame cut by a failed send keeps its real tail; the ABORT
+/// goes after it, so the proxy reads one whole frame, then ABORT, never
+/// ABORT's bytes as the cut frame's rest. A panic mid-frame (a poisoned
+/// lock) the same, on the reader's fault.
+#[test]
+fn an_abort_after_a_cut_frame_follows_its_real_tail() {
+    let cut = |view: &TreeViewFs| {
+        let mut bytes = Vec::new();
+        tree_proto::write_request(&mut bytes, 42, &Request::Getattr { node: 7 }).unwrap();
+        io::Write::write_all(&mut &view.shared.stream, &bytes[..5]).unwrap();
+        let mut frame = lock(&view.shared.write);
+        frame.bytes = bytes;
+        frame.sent = 5;
+    };
+    // A caller's fault after a send that failed part way.
+    let (view, peer) = Peer::new(1);
+    cut(&view);
+    view.shared.fault();
+    assert_eq!(peer.next(), (42, Request::Getattr { node: 7 }));
+    assert_eq!(peer.next().1, Request::Abort);
+    assert!(peer.quiet());
+
+    // A panic mid-frame, then the reader's fault.
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view);
+    let v = view.clone();
+    let panicked = thread::spawn(move || {
+        cut(&v);
+        let _held = v.shared.write.lock();
+        panic!("mid-frame");
+    });
+    assert!(panicked.join().is_err());
+    assert!(view.shared.write.is_poisoned());
+    peer.reply(9_999, Ok(&Reply::Empty));
+    assert_eq!(peer.next(), (42, Request::Getattr { node: 7 }));
+    assert_eq!(peer.next().1, Request::Abort);
+}
+
+/// Review L3: the reader's ABORT never blocks on a full stream. Whole
+/// requests fill the send buffer (no caller holds the stream); the peer
+/// reads none and sends 3 MiB of replies. The reader drops them while it
+/// waits to send ABORT (the peer's writes time out if it blocked).
+#[test]
+fn the_readers_abort_never_blocks_on_a_full_stream() {
+    let (view, mut peer) = UnixStream::pair().unwrap();
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&view);
+    let int = size_of::<libc::c_int>() as libc::socklen_t;
+    let small: libc::c_int = 4096;
+    // SAFETY: a valid socket and an int option of its size.
+    let set = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&small as *const libc::c_int).cast(),
+            int,
+        )
+    };
+    assert_eq!(set, 0);
+    let hello = thread::spawn(move || {
+        let (id, _) = tree_proto::read_request(&mut peer).unwrap().unwrap();
+        tree_proto::write_reply(&mut peer, id, Ok(&Reply::Hello { folders: 1 })).unwrap();
+        peer
+    });
+    let view = Arc::new(TreeViewFs::new(view).unwrap());
+    let mut peer = hello.join().unwrap();
+    peer.set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let (mut sndbuf, mut len): (libc::c_int, libc::socklen_t) = (0, int);
+    // SAFETY: a valid socket and an int option of its size.
+    let got = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&mut sndbuf as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(got, 0);
+    let queued = || {
+        let mut n: libc::c_int = 0;
+        // SAFETY: TIOCOUTQ writes one int: the bytes the send buffer holds.
+        assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) }, 0);
+        n
+    };
+    let mut calls = Vec::new();
+    while queued() < sndbuf {
+        let before = queued();
+        let v = view.clone();
+        calls.push(thread::spawn(move || v.getattr(CTX, 6, None).unwrap_err()));
+        let start = std::time::Instant::now();
+        while queued() == before {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "a request is sent"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    tree_proto::write_reply(&mut peer, 9_999, Ok(&Reply::Empty)).unwrap();
+    for id in 0..3 {
+        let data = Reply::Data(vec![1; tree_proto::MAX_DATA]);
+        tree_proto::write_reply(&mut peer, id, Ok(&data)).unwrap();
+    }
+    let mut getattrs = 0;
+    loop {
+        match tree_proto::read_request(&mut peer).unwrap().unwrap().1 {
+            Request::Getattr { node: 6 } => getattrs += 1,
+            Request::Abort => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(getattrs, calls.len());
+    assert!(tree_proto::read_request(&mut peer).unwrap().is_none());
+    for call in calls {
+        assert_eq!(errno(call.join().unwrap()), libc::EIO);
+    }
+}

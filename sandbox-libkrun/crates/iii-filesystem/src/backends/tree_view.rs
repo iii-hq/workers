@@ -16,7 +16,9 @@
 //! later request fails with EIO. Callers and the reader use the one stream
 //! descriptor (no clone): a confinement can name it. On its own fault (a
 //! send error, an undecodable reply, a reply to no request) the view sends
-//! `ABORT` (best effort) and shuts its write side only. The reader reads
+//! `ABORT` (best effort) and shuts its write side only. A frame cut part
+//! way gets its real rest first, so the proxy reads `ABORT` as a frame;
+//! the reader never blocks on that write (poll). The reader reads
 //! on and drops every reply until the proxy ends the stream: no reply
 //! write of the proxy fails before it reads the `ABORT`, so the proxy
 //! never takes the end for an orderly close.
@@ -30,9 +32,13 @@ use std::{
     ffi::CStr,
     fs::File,
     io,
-    io::Read,
+    io::{Read, Write},
     net::Shutdown,
-    os::{fd::FromRawFd, unix::fs::FileExt, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::FileExt,
+        unix::net::UnixStream,
+    },
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicU64, Ordering},
@@ -62,15 +68,86 @@ struct Waiting {
     closed: bool,
 }
 
+/// The frame on the stream now. A send that fails or panics part way
+/// keeps its unsent tail here: the `ABORT` that follows goes after the
+/// real rest of that frame, so the proxy never reads it as frame bytes.
+#[derive(Default)]
+struct Frame {
+    bytes: Vec<u8>,
+    sent: usize,
+}
+
+impl Frame {
+    fn unsent(&self) -> &[u8] {
+        &self.bytes[self.sent..]
+    }
+
+    /// Write the unsent bytes (blocking).
+    fn flush(&mut self, mut stream: &UnixStream) -> io::Result<()> {
+        while self.sent < self.bytes.len() {
+            match stream.write(&self.bytes[self.sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => self.sent += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.bytes.clear();
+        self.sent = 0;
+        Ok(())
+    }
+}
+
+/// `ABORT`'s bytes.
+fn abort_frame() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    tree_proto::write_request(&mut bytes, 0, &Request::Abort).expect("ABORT encodes");
+    bytes
+}
+
+/// Bytes per write in the reader's `ABORT`. After poll says the stream
+/// takes writes (at most a quarter of its send buffer in use), one write
+/// of this many goes in one buffer and never blocks (the smallest send
+/// buffer takes about 2.2 KiB in one buffer).
+const NO_WAIT: usize = 2048;
+
 struct Shared {
     stream: UnixStream,
     /// One frame at a time on the stream.
-    write: Mutex<()>,
-    /// The reader's `ABORT` that waits for a caller mid-frame: that caller
-    /// sends it after its frame. Taken after `write`, never before.
+    write: Mutex<Frame>,
+    /// An `ABORT` the reader left for the holder of `write`. Lock order:
+    /// a blocking lock takes `write` before `abort`; the reader holds
+    /// `abort` and only tries `write`.
     abort: Mutex<bool>,
     waiting: Mutex<Waiting>,
     next: AtomicU64,
+}
+
+/// `write`, held for one frame. Its drop (also on a panic) sends the
+/// `ABORT` the reader left, then lets `write` go while it still holds
+/// `abort`: the reader's try never falls between that check and the
+/// release.
+struct Held<'a> {
+    shared: &'a Shared,
+    frame: Option<MutexGuard<'a, Frame>>,
+}
+
+impl Held<'_> {
+    fn frame(&mut self) -> &mut Frame {
+        self.frame.as_mut().expect("held until drop")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut pending = lock(&self.shared.abort);
+        if std::mem::take(&mut *pending) {
+            let shared = self.shared;
+            shared.abort(self.frame());
+        }
+        drop(self.frame.take());
+        drop(pending);
+    }
 }
 
 impl Shared {
@@ -90,10 +167,61 @@ impl Shared {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
-    /// `ABORT` (best effort; it may follow a cut frame), then the end of
-    /// the write side. The caller holds `write`.
-    fn abort(&self) {
-        let _ = tree_proto::write_request(&mut &self.stream, 0, &Request::Abort);
+    /// The real tail of a cut frame, then `ABORT`, then the end of the
+    /// write side (best effort). The caller holds `write`. It blocks: never
+    /// on the reader's thread. If the tail cannot be written the stream is
+    /// lost, and no `ABORT` follows (the proxy would read it as frame
+    /// bytes).
+    fn abort(&self, frame: &mut Frame) {
+        if frame.flush(&self.stream).is_ok() {
+            frame.bytes = abort_frame();
+            let _ = frame.flush(&self.stream);
+        }
+        let _ = self.stream.shutdown(Shutdown::Write);
+    }
+
+    /// The reader's `abort`. The proxy may wait for this reader to take a
+    /// reply before it reads on, so it never blocks on a write: `NO_WAIT`
+    /// bytes at a time when poll says the stream takes them, and the
+    /// replies in between are dropped. Where poll is refused (the jail's
+    /// folder filter), the blocking `abort`: the jail's one FUSE thread has
+    /// one request in flight, so the proxy never waits for this reader.
+    fn abort_reading(&self, frame: &mut Frame) {
+        frame.bytes.extend_from_slice(&abort_frame());
+        let mut scratch = [0; 4096];
+        while !frame.unsent().is_empty() {
+            let mut p = libc::pollfd {
+                fd: self.stream.as_raw_fd(),
+                events: libc::POLLIN | libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd.
+            if unsafe { libc::poll(&mut p, 1, -1) } < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                let _ = frame.flush(&self.stream);
+                break;
+            }
+            if p.revents & libc::POLLOUT != 0 {
+                let end = frame.bytes.len().min(frame.sent + NO_WAIT);
+                match (&self.stream).write(&frame.bytes[frame.sent..end]) {
+                    Ok(0) => break,
+                    Ok(n) => frame.sent += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            } else {
+                match (&self.stream).read(&mut scratch) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        frame.bytes.clear();
+        frame.sent = 0;
         let _ = self.stream.shutdown(Shutdown::Write);
     }
 
@@ -101,9 +229,7 @@ impl Shared {
     /// a caller that holds `write` mid-frame finishes.
     fn fault(&self) {
         if self.fail_all() {
-            let _one = lock(&self.write);
-            *lock(&self.abort) = false;
-            self.abort();
+            self.abort(&mut lock(&self.write));
         }
     }
 
@@ -114,30 +240,37 @@ impl Shared {
         if self.fail_all() {
             let mut pending = lock(&self.abort);
             match self.write.try_lock() {
-                Ok(_one) => self.abort(),
-                Err(TryLockError::Poisoned(_one)) => self.abort(),
+                Ok(mut frame) => self.abort_reading(&mut frame),
+                Err(TryLockError::Poisoned(e)) => self.abort_reading(&mut e.into_inner()),
                 Err(TryLockError::WouldBlock) => *pending = true,
             }
         }
         let mut scratch = [0; 4096];
-        while matches!((&self.stream).read(&mut scratch), Ok(n) if n > 0) {}
+        loop {
+            match (&self.stream).read(&mut scratch) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
         self.close();
     }
 
     fn send(&self, id: u64, req: &Request) -> io::Result<()> {
-        let one = lock(&self.write);
-        let sent =
-            tree_proto::write_request(&mut &self.stream, id, req).map_err(|_| err(libc::EIO));
-        // The reader's `ABORT` after this whole frame. `write` goes while
-        // `abort` is held: the reader's try then finds `write` free, or a
-        // caller that checks again after its frame.
-        let mut pending = lock(&self.abort);
-        if std::mem::take(&mut *pending) {
-            self.abort();
-        }
-        drop(one);
-        drop(pending);
-        sent
+        let mut bytes = Vec::new();
+        tree_proto::write_request(&mut bytes, id, req).map_err(|_| err(libc::EIO))?;
+        let mut held = Held {
+            shared: self,
+            frame: Some(lock(&self.write)),
+        };
+        let frame = held.frame();
+        // A tail a panic left: the rest of a whole frame, so it goes first.
+        let sent = frame.flush(&self.stream).and_then(|()| {
+            frame.bytes = bytes;
+            frame.flush(&self.stream)
+        });
+        sent.map_err(|_| err(libc::EIO))
     }
 
     fn call(&self, req: &Request) -> io::Result<Reply> {
@@ -207,7 +340,7 @@ impl TreeViewFs {
     pub fn new(stream: UnixStream) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             stream,
-            write: Mutex::new(()),
+            write: Mutex::default(),
             abort: Mutex::new(false),
             waiting: Mutex::default(),
             next: AtomicU64::new(1),
