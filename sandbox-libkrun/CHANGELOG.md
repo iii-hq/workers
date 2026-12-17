@@ -284,6 +284,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   that names the groups and the remedy: run Compose as a dedicated service
   user, or start it with `setpriv --reuid=<user> --regid=<group>
   --clear-groups`.
+- **The jail drops the adapter's supplementary groups.** With `uidmap`
+  installed and an `/etc/subgid` range for the user, the launcher now drops
+  them before its namespaces, as rootless Podman does: the boot owner runs
+  `/usr/bin/newgidmap` on its own launcher child with the primary group and
+  one subgid id, reads the map back, and the launcher keeps only its primary
+  group. The S300 refusal now comes only when the drop cannot work here, and
+  names one more remedy: install uidmap and give the user a `/etc/subgid`
+  range. A drop that fails at launch gives the same S300. `--clear-groups`
+  still works.
 - **A refused jail start no longer locks its key.** When the launcher
   refused the install, the boot owner never wrote the drain witness, so the
   next start of the same key failed with S502 in the same process, and with
