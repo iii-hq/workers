@@ -35,12 +35,9 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn resolve_libkrunfw_dir_finds_local_firmware() {
     let _guard = ENV_LOCK.lock().unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let lib_dir = tmp.path().join(".iii").join("lib");
-    std::fs::create_dir_all(&lib_dir).unwrap();
-
-    let filename = libkrunfw_filename();
-    std::fs::write(lib_dir.join(&filename), b"fake-firmware").unwrap();
+    let tmp = common::home::private_tempdir();
+    // 0700 with a 0755 copy under any umask: a lax one is never loaded.
+    let lib_dir = common::home::seed_lib(tmp.path(), &libkrunfw_filename(), b"fake-firmware");
 
     let original_home = std::env::var("HOME").ok();
     // SAFETY: test-only, serialized via ENV_LOCK
