@@ -765,6 +765,7 @@ impl Turn {
     /// Sets the model and effort the turn asks for, then the chat's
     /// options, each where it differs from the session's.
     async fn apply(&mut self, live: &mut Live) -> Result<(), Failure> {
+        self.read_queued(live).await;
         let wanted = [
             (OptionKind::Model, self.req.model.clone()),
             (OptionKind::Effort, self.req.thinking_level.clone()),
@@ -895,6 +896,7 @@ impl Turn {
     /// levels, so what comes next is checked against them.
     async fn set(&mut self, live: &mut Live, method: &str, params: Value) -> Result<bool, Failure> {
         let answer = self.call(&live.process, method, params).await?;
+        self.read_queued(live).await;
         if !live.values.absorb_config_answer(&answer) {
             return Ok(false);
         }
@@ -906,6 +908,18 @@ impl Turn {
             })
             .await;
         Ok(true)
+    }
+
+    /// What the agent sent so far, read as between turns: it is older than
+    /// what the turn sets next. Only what is queued now: a busy child must
+    /// not hold off the turn.
+    async fn read_queued(&self, live: &mut Live) {
+        for _ in 0..live.inbound.len() {
+            let Ok(message) = live.inbound.try_recv() else {
+                break;
+            };
+            between::handle(&self.manager, &self.entry.key, live, message).await;
+        }
     }
 
     /// A stopped turn sends `session/cancel` once, and stops the process
@@ -951,14 +965,8 @@ impl Turn {
         };
         let live = slot.as_mut().expect("the turn's process is up");
         // Read before the prompt goes out, so the between-turn side's; what
-        // comes after it is this turn's. Only what is queued now: a busy
-        // child must not hold off the prompt.
-        for _ in 0..live.inbound.len() {
-            let Ok(message) = live.inbound.try_recv() else {
-                break;
-            };
-            between::handle(&self.manager, &self.entry.key, live, message).await;
-        }
+        // comes after it is this turn's.
+        self.read_queued(live).await;
         live.between.close().await;
         self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.

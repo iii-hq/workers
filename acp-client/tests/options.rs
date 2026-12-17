@@ -407,6 +407,82 @@ async fn what_the_agent_changed_itself_stays_on_v2() {
     the_agents_change_stays(&s, "session/set_config_option").await;
 }
 
+/// `options` as an update the agent sends in session `fake-1`.
+fn session_update(options: Value) -> Value {
+    let mut update = option_update(options);
+    update["session"] = json!("fake-1");
+    update
+}
+
+#[tokio::test]
+async fn what_the_agent_said_while_opening_is_older_than_the_pick() {
+    let two = ["default", "plan"];
+    let session = json!({"sessionId": "fake-1", "configOptions": modes("default", &two)});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "before": {"session/new": [session_update(modes("default", &two))]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("plan")).await.unwrap();
+    for turn in ["t1", "t2"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed");
+    }
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"mode": "plan"}), "{record}");
+    let sent = json!({"sessionId": "fake-1", "configId": "mode", "value": "plan"});
+    assert_eq!(logged(&s, "session/set_config_option"), [sent]);
+}
+
+#[tokio::test]
+async fn what_the_agent_said_while_opening_keeps_the_settings_mode() {
+    let two = ["default", "auto"];
+    let session = json!({"sessionId": "fake-1", "configOptions": modes("default", &two)});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "before": {"session/new": [session_update(modes("default", &two))]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({"mode": "auto"}), fast_run()).await;
+    for turn in ["t1", "t2"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed");
+    }
+    let record = s.host.state_value(SCOPE, "s1");
+    assert!(
+        record.as_ref().is_none_or(|r| r["values"] == json!({})),
+        "{record:?}"
+    );
+    let sent = json!({"sessionId": "fake-1", "configId": "mode", "value": "auto"});
+    assert_eq!(logged(&s, "session/set_config_option"), [sent]);
+}
+
+#[tokio::test]
+async fn what_the_agent_said_before_answering_a_set_is_older_than_the_pick() {
+    // Sent before each answer to a set: the mode as it was.
+    let old = json!([
+        select("model", "fake-fast", &["fake-fast", "fake-smart"]),
+        select("mode", "default", &["default", "auto"]),
+    ]);
+    let session =
+        json!({"sessionId": "fake-1", "configOptions": modes("default", &["default", "auto"])});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "before": {"session/set_config_option": [session_update(old)]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    s.turn("s1", "t1", json!({"model": "fake-fast"}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"mode": "auto"}), "{record}");
+    assert!(on_changed(&s).iter().all(|c| value(c, "mode") == "auto"));
+    let sets = logged(&s, "session/set_config_option");
+    assert_eq!(sets.len(), 2, "{sets:?}");
+}
+
 #[tokio::test]
 async fn a_pick_during_a_turn_waits_for_the_next_message() {
     let gate = tempfile::tempdir().unwrap();
