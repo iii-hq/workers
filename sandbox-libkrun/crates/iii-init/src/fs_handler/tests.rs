@@ -2127,6 +2127,40 @@ fn replace_line_takes_an_expansion_of_exactly_its_budget() {
     assert_eq!(ops::replace_line(&re, "abcdef", &template, false, 5), None);
 }
 
+/// sed gives its result the owner and mode of the file it read, not of
+/// what the path holds after the read.
+#[test]
+fn sed_takes_the_mode_of_the_file_it_read() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tmpdir();
+    write_file(dir.path(), "f", "a\n");
+    let path = dir.path().join("f");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    fn chmod(p: &std::path::Path) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o604)).unwrap();
+    }
+    ops::SED_AFTER_READ.set(Some(chmod));
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        "a".into(),
+        "b".into(),
+        false,
+        false,
+        false,
+    );
+    ops::SED_AFTER_READ.set(None);
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o640);
+}
+
 /// A chown gives only the ids that differ; an overflow id always counts as
 /// different.
 #[test]

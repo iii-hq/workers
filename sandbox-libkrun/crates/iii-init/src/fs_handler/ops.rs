@@ -1022,6 +1022,13 @@ fn collect_files_to_sed(
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs on each path after sed reads it: a test changes the path there.
+    pub(super) static SED_AFTER_READ: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Apply a find-and-replace, atomically, to either an explicit list of
 /// files (`files`) or every file under `path` that matches the glob
 /// filters.
@@ -1179,6 +1186,10 @@ pub fn sed(
                 continue;
             }
         };
+        #[cfg(test)]
+        if let Some(hook) = SED_AFTER_READ.get() {
+            hook(p);
+        }
 
         let mut replacements: u64 = 0;
         let mut output = String::with_capacity(original.len());
