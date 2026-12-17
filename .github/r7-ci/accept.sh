@@ -50,6 +50,14 @@ for f in /infra/accept.detail /infra/accept.panic; do
   [[ -f $f && ! -L $f && ! -s $f ]]
 done
 exec 3>> /infra/accept.detail 4>> /infra/accept.panic
-python=(/usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --ambient-caps=-all --inh-caps=-all /usr/bin/env -i
+# The groups lane (qualify.sh): one extra group, which the jail launcher must
+# drop. Every other lane has no supplementary group.
+groups=--clear-groups
+if [[ $scenario == exact-ro ]]; then
+  extra=$(getent group r7extra | cut -d: -f3)
+  [[ $extra =~ ^[1-9][0-9]*$ && $extra != "$gid" ]]
+  groups=--groups=$extra
+fi
+python=(/usr/bin/setpriv --reuid="$uid" --regid="$gid" "$groups" --ambient-caps=-all --inh-caps=-all /usr/bin/env -i
         PATH=/usr/bin:/bin HOME=/run/r7 TMPDIR=/run/r7 XDG_RUNTIME_DIR=/run/r7 SEALED_TEST_ADAPTER=/infra/adapter SEALED_TEST_PEER=/infra/peer /usr/bin/python3 -I)
 exec "${python[@]}" /infra/execute.py "$scenario" "$name"

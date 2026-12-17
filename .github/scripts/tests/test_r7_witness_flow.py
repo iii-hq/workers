@@ -389,6 +389,7 @@ class Flow(unittest.TestCase):
                 self.closed = True
         inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
                                    'SEALED_TEST_PEER'), 'x')
+        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
         for scenario, placed, folders in [('exact-files', True, False), ('exact-ro', True, False),
                                           ('exact-rw', True, False), ('many-files', True, False),
                                           ('jail-build', True, False),
@@ -401,7 +402,9 @@ class Flow(unittest.TestCase):
                 os.mkdir(label, 0o700)
                 for p in [patch.dict(sys.modules, witness=w, observations=obs), patch.object(sys, 'path', list(sys.path)),
                           patch.dict(os.environ, inherited), patch.object(os, 'getuid', return_value=1000),
-                          patch.object(os, 'getgroups', return_value=[]),
+                          # The groups lane keeps its one extra group (accept.sh).
+                          patch.object(os, 'getgroups', return_value=[27999] if scenario == 'exact-ro' else []),
+                          patch.object(execute.grp, 'getgrnam', side_effect=extra.__getitem__),
                           patch.object(w, 'Trees', Folders),
                           patch.object(execute.tempfile, 'mkdtemp', return_value=label),
                           patch.object(os, 'stat', return_value=SimpleNamespace(st_dev=-1)),
@@ -429,6 +432,33 @@ class Flow(unittest.TestCase):
                     self.assertEqual(env['R7_EXACT_PROJECT_ROOT'], label)
                     self.assertEqual(int(env['R7_EXACT_PROJECT_FD']), fds[1])
                     self.assertEqual(inodes, [os.lstat(label).st_ino])
+
+    def test_only_the_groups_lane_runs_with_its_one_extra_group(self):
+        execute = load('execute')
+        self.assertEqual((w.GROUPS_LANE, w.EXTRA_GROUP), ('exact-ro', 'r7extra'))
+        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
+        for scenario, groups, names, ok in [('exact-ro', [27999], extra, True),
+                                            ('exact-ro', [], extra, False),
+                                            ('exact-ro', [27999, 28000], extra, False),
+                                            ('exact-ro', [28000], extra, False),
+                                            # A missing r7extra matches no list, an empty one included.
+                                            ('exact-ro', [27999], {}, False),
+                                            ('exact-ro', [], {}, False),
+                                            ('exact-rw', [27999], extra, False),
+                                            ('tree-ro', [27999], extra, False),
+                                            ('jail-build', [27999], extra, False),
+                                            ('exact-rw', [], extra, True),
+                                            ('jail-build', [], {}, True)]:
+            with self.subTest(scenario=scenario, groups=groups, names=sorted(names)), ExitStack() as stack:
+                for p in [patch.dict(sys.modules, witness=w, observations=obs), patch.object(sys, 'path', list(sys.path)),
+                          patch.object(os, 'getuid', return_value=1000),
+                          patch.object(os, 'getgroups', return_value=groups),
+                          patch.object(execute.grp, 'getgrnam', side_effect=names.__getitem__)]:
+                    stack.enter_context(p)
+                self.assertEqual(execute.lane_groups(scenario, w.GROUPS_LANE, w.EXTRA_GROUP) == groups, ok)
+                if not ok:
+                    with self.assertRaisesRegex(obs.Check, '^unexpected acceptance identity or scenario$'):
+                        execute.main(scenario, 'case', mark=lambda _: None)
 
     def test_each_exact_scenario_runs_on_its_boundary_only(self):
         for scenario, machine, message, trees in [('exact-ro', 'x86_64', 'wrong architecture', None),

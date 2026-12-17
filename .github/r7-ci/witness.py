@@ -47,6 +47,9 @@ BOTH = ('x86_64', 'aarch64')
 SCENARIOS = {'exact-files': ('x86_64',), 'exact-ro': ('aarch64',), 'exact-rw': ('aarch64',),
              'tree-ro': BOTH, 'tree-rw': BOTH, 'big-file': BOTH, 'many-files': BOTH, 'many-folders': BOTH,
              'mixed': BOTH, 'jail-build': ('aarch64',)}
+# The groups lane: r7accept keeps one extra group (accept.sh), which the jail
+# launcher drops through newgidmap. Every other lane has none.
+GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'r7extra'
 # The scenarios with a private exact project (execute.py makes it).
 EXACT = ('exact-files', 'exact-ro', 'exact-rw', 'many-files', 'mixed', 'jail-build')
 # The scenarios with host folders below TREE (Trees builds them before the
