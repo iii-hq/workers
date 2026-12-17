@@ -80,8 +80,8 @@ in this order:
   TypeScript for the browser and prototypes, ported per worker without touching callers.
 - **Ready for iii cloud from the first commit:** one compose file for the machine and iii cloud, with a `cloud:`
   block (`rbac-proxy` at `/`, the `http` routes under `/api` with the same path in both, a health route), the locks
-  committed, the project's keys from the environment (`.env.example` committed, `.env` not, `env_file` on the
-  container; never the `secrets` vault, which iii cloud has not), one database connection per database with
+  committed, every key a `secret://NAME` in the `secrets` vault named in the config of the container that reads it
+  (iii cloud fills its own vault from those names), one database connection per database with
   invariants in constraints and triggers, migrations when the worker starts, and nothing kept on the worker's disk.
 
 ## `iii-cloud-deploy` in short

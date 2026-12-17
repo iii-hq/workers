@@ -22,13 +22,14 @@
   - A missing lock is written with `iii compose build`: iii has no `iii compose lock`.
 - **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
   `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
-  route), the locks committed, the project's keys from the environment (`.env.example`, `.env`, `env_file`) instead of
-  the `secrets` vault, which iii cloud does not have, one database connection per database with invariants in
-  constraints and triggers (on iii cloud each connection is a managed Postgres of its own), migrations when the
-  worker starts (iii cloud runs no `scripts.pre_run`) after waiting for the `database` worker (on iii cloud it starts
-  in another pod), a compiled worker's binary path with no `${VAR}`, and nothing kept on the worker's disk. The layout, the
-  compose example, the anti-patterns and the checklist follow. A project built with 0.2.4 stopped on each of these at
-  its first deploy: two database roles became two databases, its keys lived in the vault, and it had no lockfile.
+  route), the locks committed, every key a `secret://NAME` named in the config of the container that reads it (iii
+  cloud reads the compose file, not the code, to fill its own `secrets` vault), one database connection per database
+  with invariants in constraints and triggers (on iii cloud each connection is a managed Postgres of its own),
+  migrations when the worker starts (iii cloud runs no `scripts.pre_run`) after waiting for the `database` worker (on
+  iii cloud it starts in another pod), a compiled worker's binary path with no `${VAR}`, and nothing kept on the
+  worker's disk. The layout, the compose example, the anti-patterns and the checklist follow. A project built with
+  0.2.4 stopped on each of these at its first deploy: two database roles became two databases, the code's defaults
+  held its key references, and it had no lockfile.
 - **`iii base`**: the skills index lists `iii-cloud-deploy`.
 
 ## 0.2.4

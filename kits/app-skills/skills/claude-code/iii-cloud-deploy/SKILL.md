@@ -200,7 +200,7 @@ done
 ## 4. The project, on the page
 
 First check the project against `iii-backend`'s "Ready for iii cloud" list (the `cloud:` block with a web part and a
-health route, the lockfiles, keys from `.env.example`, one connection per database, migrations at start, a compiled
+health route, the lockfiles, every `secret://` key named in the compose file, one connection per database, migrations at start, a compiled
 worker's binary path with no `${VAR}`). Fix what is missing the way the user works (their branch, or a pull request
 they merge), and push it to the default branch before Create: the first deploy then needs no fix round. Then see
 what iii cloud knows about the folder:
@@ -322,8 +322,10 @@ and where they get it (the provider's dashboard, or a command to run in their ow
 type the values on the page (the values row of the check, or **Secrets & variables**, where **Add name** takes a
 name the list does not show yet), never in the chat. Run the block again until nothing the app needs is missing.
 
-Names an `env_file` reads are listed by the plan (`ENV_FILE_MISSING`, with the names of the committed
-`.env.example`), not always by this block: give the user those names too. **After the user saves values, run the
+The names include the keys the compose file reads through the `secrets` worker (`secret://NAME`): iii cloud puts
+each value in the environment's own vault, for the containers that name it. The value the user keeps in the vault
+on their machine stays there: they type it again for each environment. Names an `env_file` reads (with a committed
+`.env.example`) are listed too. **After the user saves values, run the
 check again** (the block above): saved values change iii cloud's plan, and a deploy of a check made before them is
 stopped at validation.
 

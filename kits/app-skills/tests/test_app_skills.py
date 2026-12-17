@@ -179,8 +179,8 @@ class SkillFileTests(unittest.TestCase):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
         section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
         for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
-                       "`.env.example`", "env_file: [./.env]", "one connection per database", "IIICLOUD_URL",
-                       "`secret://NAME`) is on your machine only"):
+                       "`secret://NAME` the code resolves is written in the `config_override`",
+                       "environment's own `secrets` vault", "one connection per database", "IIICLOUD_URL"):
             with self.subTest(needed=needed):
                 self.assertIn(needed, section)
         self.assertNotIn("scripts.pre_run`, or", text)

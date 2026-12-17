@@ -65,7 +65,7 @@ workers, and the infrastructure ones are native Rust binaries.
 | Files (S3, GCS, R2, local disk), signed URLs | `storage` | aws-sdk, multer |
 | Durable queues, retries, dead letters, fan-out by topic | `queue` | bullmq, amqplib |
 | Schedules | `cron` (observe `cron::on-tick` with the expression) | node-cron |
-| Configuration, reloaded live | `configuration` | config files read all over the code |
+| Secrets and configuration, reloaded live | `secrets`, `configuration` | dotenv spread through the code |
 | The public door for browsers and apps, with auth and RBAC | `rbac-proxy` | your own WebSocket server, session middleware |
 | Email (SMTP, IMAP with push) | `email` | nodemailer |
 | Reading PDFs and office documents | `pdf`, `document` | pdf-parse, mammoth |
@@ -105,8 +105,6 @@ What you get:
 worker-compose.yaml        # registry workers (with versions), the project's worker and the cloud: block
 worker-compose.lock        # committed (iii compose build writes it)
 worker-compose.dev.yaml    # optional: the dev namespace and dev-only workers
-.env.example               # committed: the name of every key the project's worker reads, values empty
-.env                       # never committed: the keys' values on this machine
 migrations/0001_init.sql   # plain SQL
 workers/
   shop/                    # the project's worker: all of its code, one module per business context
@@ -127,12 +125,14 @@ containers:
   http:       { worker: package://http,       version: "0.23.7" }
   queue:      { worker: package://queue,      version: "0.22.6" }
   cron:       { worker: package://cron,       version: "0.22.4" }
+  secrets:    { worker: package://secrets,    version: "0.2.5" }
   rbac-proxy: { worker: package://rbac-proxy, version: "1.1.11" }
   shop:
     worker: path://./workers/shop
-    start_after: [database, state]
+    start_after: [database, state, secrets]
     scripts: { build: cargo build --release, run: ./target/release/shop }
-    env_file: [./.env]                                   # the keys (section 10)
+    config_override:
+      stripe_key: secret://STRIPE_KEY                    # every key the worker reads, named here (section 10)
     environment:
       PUBLIC_URL: ${IIICLOUD_URL:-http://localhost:3111} # links the app hands out: iii cloud's address there
     restart: on-failure
@@ -149,11 +149,13 @@ cloud:                     # read by iii cloud only; iii compose ignores it (sec
 - **Configuration.** Each registry worker reads its own configuration from the `configuration` worker (the id is
   the worker's name) and reloads it without a restart. Change it with `configuration::set`, or seed it with
   `--config <file>` on first boot.
-- **Keys.** The project's worker reads its keys (an API key, a signing key, a webhook secret) from its environment,
-  once, when it starts, and stops with a message naming any key that is missing. Their names go in `.env.example`,
-  their values in `.env`, and the container takes `env_file: [./.env]` (section 10). Never write a literal key or
-  password in configuration or code. A registry worker's credential field on your machine may take `secret://NAME`
-  (the vault of the `secrets` worker) or `env://NAME`; the resources iii cloud runs need none (section 10).
+- **Keys.** Every credential (an API key, a signing key, a webhook secret, a password) lives in the `secrets` worker's
+  vault and is named by a `secret://NAME` reference, never written as a value in configuration or code. A registry
+  worker's credential field takes the reference as it is. The project's worker gets its references from its own
+  configuration (the container's `config_override`, as `stripe_key: secret://STRIPE_KEY` above), resolves them with
+  `secrets::resolve` when it starts, and stops with a message naming any key that is missing. Set a value once on
+  your machine with `secrets::set` (`consumers` the workers that read it); never pass it on a command line you
+  keep (`secrets::import` reads it from `.env` or the environment).
 - **Migrations.** The `database` worker has no migration tool, and that does not call for a library. Keep
   `migrations/NNNN_description.sql` files and apply the pending ones with `database::transaction`, recording each in
   a `schema_migrations` table. Run this when the project's worker starts, before it registers its functions (not in
@@ -512,11 +514,11 @@ otherwise stop on, or fail on after it.
 - **Locks committed:** `worker-compose.lock` (`iii compose build` writes it) and each worker's own lockfile
   (`Cargo.lock`, `pnpm-lock.yaml` or `package-lock.json`, `uv.lock` or `requirements.txt`, `go.sum`). iii cloud
   installs from them and refuses a worker without one.
-- **Keys from the environment** (section 3): every name in `.env.example`, committed with empty values; the values in
-  `.env`, never committed; `env_file: [./.env]` on the project's container. On your machine `iii compose` reads the
-  `.env`; iii cloud lists the names of `.env.example`, the person types each value on its page, and the container
-  gets them under the same names. The `secrets` worker's vault (`secret://NAME`) is on your machine only: iii cloud
-  has no copy of it, so a key the project's worker reads through it is missing there.
+- **Every key named in the compose file** (section 3): each `secret://NAME` the code resolves is written in the
+  `config_override` of the container that reads it, never only in the code's defaults. iii cloud reads the compose
+  file, not the code: it lists each named key for the person to type on its page and puts the value in the
+  environment's own `secrets` vault, with that container as its reader, so `secrets::resolve` answers there as it
+  does on your machine. A reference only the code knows is invisible to it, and resolves to nothing there.
 - **The resources are iii cloud's.** It connects the `database` worker to a managed Postgres per connection, a
   `storage` bucket with `provider: local` to a managed bucket, a `builtin` `queue` to RabbitMQ and `state` to Redis.
   Their configuration here stays as it is (localhost, a local folder). So: one connection per database (section 3),
@@ -545,7 +547,7 @@ otherwise stop on, or fail on after it.
 - An observer for something that must not be lost.
 - Files in base64 through the engine.
 - Different versions across the engine, the SDKs and `iii-browser-sdk`.
-- A key read through the `secrets` worker's vault by the project's own code, two database connections to one
+- A key written as a value, a `secret://` reference only the code's defaults know, two database connections to one
   database, or files kept on the worker's disk (section 10).
 
 ## 12. Checklist for a new backend
@@ -556,7 +558,8 @@ otherwise stop on, or fail on after it.
       a generic worker that other projects can reuse (section 7).
 - [ ] Define each context's functions: reads, commands and the `x::on-changed` event, with closed schemas.
 - [ ] Write the migrations in plain SQL, and the step that applies them.
-- [ ] List the keys in `.env.example`, keep their values in `.env`, and check them when the worker starts.
+- [ ] Name every key as `secret://NAME` in the config of the worker that reads it, set it with `secrets::set`, and
+      check them when the worker starts.
 - [ ] Set up `rbac-proxy`: authentication, middleware, the observer hook and a minimal allowlist.
 - [ ] In the clients: observe, read, apply by revision and read again on reconnect.
 - [ ] Choose each worker's language (section 8).
