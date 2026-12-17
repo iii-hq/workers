@@ -13,9 +13,10 @@
 //!
 //! The jail has its own user, mount, network, PID, IPC and UTS namespaces.
 //! One id is mapped: the host user is uid 0 inside, a label only. There is no
-//! cgroup limit (`memory_mb` caps only the tmpfs mounts). The syscall filter
-//! refuses only terminal input injection and console control
-//! ([`tty_filter`]); the host's terminal is no controlling tty here.
+//! cgroup limit (`memory_mb` caps only the tmpfs mounts). PID 1 leads a new
+//! session without a controlling tty and opens no tty as one; each TTY
+//! session gets its own pty. The syscall filter refuses only terminal input
+//! injection and console control ([`tty_filter`]).
 
 pub mod build;
 pub mod install;

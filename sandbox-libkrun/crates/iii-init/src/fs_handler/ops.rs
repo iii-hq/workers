@@ -39,6 +39,36 @@ pub(super) fn entry_from_metadata(name: String, _path: &Path, md: &std::fs::Meta
     }
 }
 
+/// Opens a host-named file to read. `O_NOCTTY`: PID 1 leads a session
+/// without a controlling tty, and a tty named here must not become one.
+pub(super) fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(path)
+}
+
+/// `std::fs::copy`, with the source opened by [`open_read`].
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut src = open_read(from)?;
+    let md = src.metadata()?;
+    if !md.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the source path is neither a regular file nor a symlink to a regular file",
+        ));
+    }
+    let perm = md.permissions();
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(perm.mode())
+        .open(to)?;
+    std::io::copy(&mut src, &mut dst)?;
+    dst.set_permissions(perm)
+}
+
 /// Build a sibling path `<path>.iii-tmp-<uuid>` for atomic write
 /// patterns. The random suffix keeps concurrent writers from colliding
 /// on the same temp name.
@@ -180,7 +210,7 @@ fn glob_match_simple(pattern: &str, path: &str) -> bool {
 /// binary-file heuristic. Returns `true` if the file looks binary and
 /// should be skipped by grep.
 pub(super) fn looks_binary(path: &Path) -> bool {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(mut f) = open_read(path) else {
         return false;
     };
     let mut buf = [0u8; 8192];
@@ -504,7 +534,7 @@ pub fn mv(src: String, dst: String, overwrite: bool) -> FsCallResult {
             let tmp = temp_sibling(dst_p);
             match std::fs::read_link(src_p) {
                 Ok(target) => std::os::unix::fs::symlink(target, &tmp),
-                Err(_) => std::fs::copy(src_p, &tmp).map(drop),
+                Err(_) => copy_file(src_p, &tmp),
             }
             .map_err(|e| FsError::from_io(&dst, e))?;
             if let Err(e) = rename(&tmp, dst_p) {
@@ -577,8 +607,8 @@ pub fn grep(
         if looks_binary(file_path) {
             return Ok(false);
         }
-        let f = std::fs::File::open(file_path)
-            .map_err(|e| FsError::from_io(&file_path.to_string_lossy(), e))?;
+        let f =
+            open_read(file_path).map_err(|e| FsError::from_io(&file_path.to_string_lossy(), e))?;
         let reader = std::io::BufReader::new(f);
         for (idx, line_res) in reader.lines().enumerate() {
             let Ok(mut line) = line_res else {
@@ -886,7 +916,10 @@ pub fn sed(
 
     for file in files {
         let p = Path::new(&file);
-        let original = match std::fs::read_to_string(p) {
+        let original = match open_read(p).and_then(|mut f| {
+            let mut s = String::new();
+            f.read_to_string(&mut s).map(|_| s)
+        }) {
             Ok(s) => s,
             Err(e) => {
                 results.push(FsSedFileResult {
