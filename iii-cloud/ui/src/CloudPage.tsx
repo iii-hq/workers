@@ -87,11 +87,7 @@ export function CloudPage({
 
   const route = status ? shown(stored, status) : null
   const agentHere =
-    !!status &&
-    !!route &&
-    route.at !== 'start' &&
-    route.at !== 'setup' &&
-    hasAgentContext(status, route.env)
+    !!status && !!route && route.at !== 'start' && route.at !== 'setup' && hasAgentContext(status, route.env)
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
   useEffect(() => clearRefusal, [routeKey])

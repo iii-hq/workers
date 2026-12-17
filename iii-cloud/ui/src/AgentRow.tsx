@@ -185,11 +185,7 @@ export function LaunchNote({ host, check }: { host: Host; check?: string | null 
           action={
             <span className="iii-cloud-cs-acts-row">
               {setup ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setup({ query: 'Set up models and keys' })}
-                >
+                <Button size="sm" variant="secondary" onClick={() => setup({ query: 'Set up models and keys' })}>
                   Set up models
                 </Button>
               ) : open ? (
