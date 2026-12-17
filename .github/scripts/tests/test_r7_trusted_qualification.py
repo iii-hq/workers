@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -94,7 +95,7 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(run.stdout, 'worker_vm::sealed_start::platform_tests::'
                                  'selected_managed_' + scenario.replace('-', '_') + '\n')
 
-    def test_image_package_set_is_fixed_and_the_same_for_every_lane(self):
+    def test_image_package_set_is_fixed_and_the_same_for_every_lane_but_the_groups_lane(self):
         def plan(scenario):
             return subprocess.run(['/bin/bash', str(DRIVER), '--package-plan', scenario],
                                   env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
@@ -107,10 +108,13 @@ class PlanTests(unittest.TestCase):
             self.assertIn(package, common)
         # The product serves FUSE itself: no lane installs fuse3 (fusermount3).
         self.assertFalse([p for p in common if 'fuse' in p])
+        self.assertNotIn('uidmap', common)
         for scenario in sorted({s for _, s in CASES}):
             with self.subTest(scenario=scenario):
                 run = plan(scenario)
-                self.assertEqual((run.returncode, run.stdout), (0, exact.stdout), run.stderr)
+                # The groups lane adds uidmap (newgidmap), and nothing else.
+                want = exact.stdout + ('uidmap\n' if scenario == 'exact-ro' else '')
+                self.assertEqual((run.returncode, run.stdout), (0, want), run.stderr)
         for scenario in ('unrecognized', 'live-folder', 'multi-folder', ''):
             with self.subTest(refused=scenario):
                 self.assertNotEqual(plan(scenario).returncode, 0)
@@ -197,9 +201,176 @@ class PlanTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertNotIn(word, driver)
                 self.assertNotIn(word, (INFRA / 'accept.sh').read_text())
-        # No setuid or setgid file stays in the image: one strip, with no exception.
-        self.assertEqual([line for line in driver.splitlines() if '/6000' in line],
-                         ['find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +'])
+        # No setuid or setgid file stays in the image, except newgidmap on the
+        # groups lane (test_the_groups_lane_keeps_only_newgidmap_setuid).
+        self.assertEqual([line.strip() for line in driver.splitlines() if '/6000' in line],
+                         ['find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/newgidmap" -exec chmod a-s {} +',
+                          '[[ $(find "$r" -xdev -type f -perm /6000) == "$r/usr/bin/newgidmap" ]]',
+                          'find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +'])
+
+    def test_the_groups_lane_is_one_aarch64_jail_lane_everywhere(self):
+        driver = DRIVER.read_text()
+        accept = (INFRA / 'accept.sh').read_text()
+        self.assertEqual(re.findall(r'^groups_lane=(.*)$', driver, re.M), ['exact-ro'])
+        self.assertEqual(re.findall(r'^if \[\[ \$scenario == (\S+) \]\]; then$', accept, re.M), ['exact-ro'])
+        self.assertIn("GROUPS_LANE, EXTRA_GROUP = 'exact-ro', 'r7extra'\n", (INFRA / 'witness.py').read_text())
+        self.assertEqual([arch for arch, s in CASES if s == 'exact-ro'], ['aarch64'])
+        self.assertNotEqual(self.plan('x86_64', 'exact-ro').returncode, 0)
+        # r7extra has no member: units with User=r7accept (F) keep only its own group.
+        self.assertEqual(re.findall(r'groupadd [^\n]*r7extra', driver),
+                         ['groupadd --gid "$n" r7extra', 'groupadd --gid "$n" r7extra'])
+        for word in ('usermod', '--users', '-U ', 'gpasswd', 'adduser', 'groupmems', '--groups', ' -G ', '-aG'):
+            self.assertNotIn(word, driver)
+        # Only the groups lane: r7extra, the subgid range and the newgidmap exception.
+        start = driver.index('if [[ $scenario == "$groups_lane" ]]; then\n  # No member')
+        self.assertLess(driver.index('for u in r7deps r7build r7accept'), start)
+        self.assertLess(start, driver.index('stage=prepare-paths'))
+        rest, blocks = driver, 0
+        while 'if [[ $scenario == "$groups_lane" ]]; then\n' in rest:
+            at = rest.index('if [[ $scenario == "$groups_lane" ]]; then\n')
+            rest = rest[:at] + rest[rest.index('\nfi\n', at) + 4:]
+            blocks += 1
+        self.assertEqual(blocks, 2)
+        code = [line for line in rest.splitlines() if not line.lstrip().startswith('#')]
+        for word in ('r7extra', 'subgid', 'newgidmap', 'dpkg -s'):
+            self.assertEqual([line for line in code if word in line], [], word)
+        self.assertEqual([line.strip() for line in code if 'uidmap' in line],
+                         ['[[ $1 != "$groups_lane" ]] || packages+=(uidmap)'])
+
+    def test_the_groups_lane_adds_one_subgid_range_for_r7accept(self):
+        driver = DRIVER.read_text()
+        first = '[[ -e $r/etc/subgid ]] || install -m 0644 /dev/null "$r/etc/subgid"'
+        last = 'printf \'r7accept:%s:65536\\n\' "$start" >> "$r/etc/subgid"'
+        block = driver[driver.index(first):driver.index(last) + len(last)]
+        for before, after in [
+            (None, 'r7accept:100000:65536\n'),
+            # useradd's ranges stay; r7accept's own is replaced by one past them all.
+            ('r7deps:100000:65536\nr7build:165536:65536\nr7accept:231072:65536\n',
+             'r7deps:100000:65536\nr7build:165536:65536\nr7accept:231072:65536\n'),
+            ('r7accept:100000:65536\nr7accept:300000:10\nother:400000:65536\n',
+             'other:400000:65536\nr7accept:465536:65536\n'),
+            ('# comment\nbad:x:y\n', '# comment\nbad:x:y\nr7accept:100000:65536\n'),
+        ]:
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / 'etc').mkdir()
+                subgid = Path(tmp) / 'etc/subgid'
+                if before is not None:
+                    subgid.write_text(before)
+                    subgid.chmod(0o644)
+                run = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; r=$1\n' + block, 'subgid', tmp],
+                                     env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(subgid.read_text(), after)
+                self.assertEqual(stat.S_IMODE(subgid.stat().st_mode), 0o644)
+
+    def test_the_groups_lane_keeps_only_newgidmap_setuid(self):
+        driver = DRIVER.read_text()
+        start = driver.index('if [[ $scenario == "$groups_lane" ]]; then\n  # The one set-ID')
+        block = driver[start:driver.index('\nfi\n', start) + 4]
+        lines = block.splitlines()
+        check = "[[ $(stat -c '%U:%G %a %F' \"$r/usr/bin/newgidmap\") == 'root:root 4755 regular file' ]]"
+        self.assertEqual(lines[2].strip(), check)
+        self.assertEqual(lines[3].strip(), 'find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/newgidmap" -exec chmod a-s {} +')
+        # The printed facts: the package status, the range and the helper's owner and mode.
+        for fact in ("chroot \"$r\" /usr/bin/dpkg-query -W -f='${db:Status-Abbrev}' uidmap)",
+                     'chroot "$r" /usr/bin/dpkg -s uidmap)', """grep '^r7accept:' "$r/etc/subgid")""",
+                     "stat -c '%U:%G %a' \"$r/usr/bin/newgidmap\")"):
+            self.assertIn(fact, block)
+        self.assertLess(block.index(lines[4].strip()), block.index('dpkg -s uidmap'))
+        self.assertIn('else\n  find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +\nfi\n', block)
+        strip = '\n'.join(line.strip() for line in lines[3:5])
+        for owner, helper, others in [(True, 'file', True), (False, 'file', True), (True, 'link', True),
+                                      (True, 'file', False)]:
+            with self.subTest(owner=owner, helper=helper, others=others), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'usr/bin').mkdir(parents=True)
+                for name, mode in [('newuidmap', 0o4755), ('chage', 0o2755), ('plain', 0o755)]:
+                    (root / 'usr/bin' / name).write_text('x')
+                    (root / 'usr/bin' / name).chmod(mode if others else 0o755)
+                helper_path = root / 'usr/bin/newgidmap'
+                if helper == 'link':
+                    helper_path.symlink_to('newuidmap')
+                else:
+                    helper_path.write_text('x')
+                    helper_path.chmod(0o4755)
+                # The owner comes from a stand-in stat, so the case does not
+                # depend on the uid that runs the suite; the mode and the file
+                # type are the real ones.
+                owner_text = 'root:root' if owner else 'nobody:nogroup'
+                fake = ('stat() { if [[ $1 == -c && $2 == "%U:%G %a %F" ]]; then echo "' + owner_text +
+                        ' $(command stat -c "%a %F" "$3")"; else command stat "$@"; fi; }\n')
+                run = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; r=$1\n' + fake + check + '\n' + strip,
+                                      'strip', tmp], env={'PATH': os.defpath}, capture_output=True, text=True,
+                                     timeout=10)
+                passes = owner and helper == 'file'
+                self.assertEqual(run.returncode == 0, passes, run.stderr)
+                if passes:
+                    self.assertEqual(stat.S_IMODE(helper_path.stat().st_mode), 0o4755)
+                    for name in ('newuidmap', 'chage', 'plain'):
+                        self.assertEqual(stat.S_IMODE((root / 'usr/bin' / name).stat().st_mode), 0o755, name)
+
+    def test_each_groups_lane_fact_stops_the_job_when_it_is_false(self):
+        driver = DRIVER.read_text()
+        start = driver.index('  # Printed facts, not inference')
+        last = "printf 'R7 groups lane: r7extra gid %s; /usr/bin/newgidmap %s\\n' \"$extra_gid\" \"$helper_mode\"\n"
+        block = driver[start:driver.index(last, start) + len(last)]
+        # Stand-ins for the image's tools; FAIL names the one that fails.
+        fakes = '''chroot() { [[ $1 == "$r" ]] || return 9; shift; case $1 in
+  /usr/bin/dpkg-query) [[ $FAIL != query ]] || return 1; printf '%s' "$STATE";;
+  /usr/bin/dpkg) [[ $FAIL != dpkg ]] || return 1; printf 'Package: uidmap\\nStatus: install ok installed\\n';;
+  getent) [[ $FAIL != getent ]] || return 2; printf 'r7extra:x:%s:\\n' "$GID";;
+  *) return 9;; esac; }
+stat() { [[ $FAIL != stat ]] || return 1; printf '%s\\n' "$MODE"; }
+'''
+        good = {'FAIL': '', 'STATE': 'ii ', 'GID': '27999', 'MODE': 'root:root 4755',
+                'SUBGID': 'r7deps:100000:65536\nr7accept:231072:65536\n'}
+        def run(**change):
+            facts = {**good, **change}
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / 'etc').mkdir()
+                (Path(tmp) / 'etc/subgid').write_text(facts.pop('SUBGID'))
+                return subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; r=$1\n' +
+                                       fakes + block, 'facts', tmp], env={'PATH': os.defpath, **facts},
+                                      capture_output=True, text=True, timeout=10)
+        ok = run()
+        self.assertEqual((ok.returncode, ok.stdout), (0, 'R7 groups lane: Package: uidmap\n'
+                                                          'R7 groups lane: Status: install ok installed\n'
+                                                          'R7 groups lane: subgid r7accept:231072:65536\n'
+                                                          'R7 groups lane: r7extra gid 27999; /usr/bin/newgidmap '
+                                                          'root:root 4755\n'), ok.stderr)
+        for change in [{'STATE': 'rc '}, {'STATE': 'ii'}, {'STATE': ''}, {'FAIL': 'query'}, {'FAIL': 'dpkg'},
+                       {'SUBGID': 'r7deps:100000:65536\n'}, {'SUBGID': 'r7accept:231072:10\n'},
+                       {'SUBGID': 'r7accept:231072:65536\nr7accept:300000:65536\n'},
+                       {'FAIL': 'getent'}, {'GID': ''}, {'GID': '0'}, {'GID': '27999x'},
+                       {'FAIL': 'stat'}, {'MODE': 'root:root 755'}, {'MODE': 'runner:runner 4755'}]:
+            with self.subTest(change=change):
+                bad = run(**change)
+                self.assertNotEqual(bad.returncode, 0, bad.stdout)
+                self.assertNotIn('r7extra gid', bad.stdout)
+
+    def test_only_the_groups_lane_runs_r7accept_with_a_supplementary_group(self):
+        accept = (INFRA / 'accept.sh').read_text()
+        start = accept.index('groups=--clear-groups\n')
+        block = accept[start:accept.index('\nfi\n', start) + 4]
+        self.assertIn('/usr/bin/setpriv --reuid="$uid" --regid="$gid" "$groups" --ambient-caps=-all --inh-caps=-all ',
+                      accept)
+        self.assertEqual(accept.count('setpriv'), 1)
+        self.assertLess(accept.index(block), accept.index('python=('))
+        for scenario, entry, want in [('exact-ro', 'r7extra:x:27999:', '--groups=27999'),
+                                      ('exact-rw', 'r7extra:x:27999:', '--clear-groups'),
+                                      ('tree-ro', '', '--clear-groups'),
+                                      ('jail-build', 'r7extra:x:27999:', '--clear-groups'),
+                                      ('exact-ro', '', None), ('exact-ro', 'r7extra:x:27002:', None),
+                                      ('exact-ro', 'r7extra:x:0:', None), ('exact-ro', 'r7extra:x:1 2:', None)]:
+            with self.subTest(scenario=scenario, entry=entry):
+                fake = f'getent() {{ [[ $1 == group && $2 == r7extra && -n "{entry}" ]] && echo "{entry}"; }}\n'
+                run = subprocess.run(['/bin/bash', '-euc', 'scenario=$1 gid=27002\n' + fake + block +
+                                      '\necho "$groups"', 'test', scenario],
+                                     env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+                if want is None:
+                    self.assertNotEqual(run.returncode, 0)
+                else:
+                    self.assertEqual((run.returncode, run.stdout), (0, want + '\n'), run.stderr)
 
     def test_invalid_plans(self):
         self.assertTrue(DRIVER.is_file())

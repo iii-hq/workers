@@ -1,5 +1,6 @@
 """Non-root supervisor. A libtest success is necessary but never sufficient."""
 import ctypes
+import grp
 import os
 import re
 import socket
@@ -85,13 +86,24 @@ def transcript_ok(raw, case):
             re.fullmatch(r'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [0-9.]+s', summaries[0]) is not None)
 
 
+def lane_groups(scenario, lane, name):
+    """The supplementary groups accept.sh gives: the extra group on the groups
+    lane, else none. None (never equal) when the group is missing."""
+    if scenario != lane:
+        return []
+    try:
+        return [grp.getgrnam(name).gr_gid]
+    except KeyError:
+        return None
+
+
 def main(scenario, case, *, mark, facts=None):
     facts = Facts() if facts is None else facts
     # /infra contains only reviewed, base-owned verifier code. -I excludes cwd.
     sys.path.insert(0, '/infra')
-    from witness import EXACT, FOLDER_LANES, SCENARIOS, Trees, deadline, verify
+    from witness import EXACT, EXTRA_GROUP, FOLDER_LANES, GROUPS_LANE, SCENARIOS, Trees, deadline, verify
     from observations import Check
-    if os.getuid() == 0 or os.getgroups() or scenario not in SCENARIOS:
+    if os.getuid() == 0 or os.getgroups() != lane_groups(scenario, GROUPS_LANE, EXTRA_GROUP) or scenario not in SCENARIOS:
         raise Check('unexpected acceptance identity or scenario')
     env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR',
                                         'SEALED_TEST_ADAPTER', 'SEALED_TEST_PEER')}

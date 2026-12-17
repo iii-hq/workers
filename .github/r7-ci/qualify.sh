@@ -5,6 +5,10 @@
 # at once, nothing is unloaded or retried, and GitHub deletes the VM last.
 set -euo pipefail
 shopt -s inherit_errexit
+# The groups lane (aarch64 only): r7accept keeps one extra group, r7extra,
+# which the jail launcher must drop through the image's setuid newgidmap and
+# r7accept's /etc/subgid range. Every other lane runs with --clear-groups.
+groups_lane=exact-ro
 plan() {
   case "$1:$2" in
     x86_64:exact-files) echo worker_vm::sealed_start::platform_tests::selected_managed_exact_files;;
@@ -29,12 +33,14 @@ plan() {
 # One package set for every lane: the product serves FUSE itself (the jail
 # opens /dev/fuse; the VM's views go through the guest kernel), so no fuse3.
 # busybox-static is the jail-build lane's base image (no network there).
+# The groups lane also gets uidmap, for its setuid newgidmap.
 image_packages() {
   local packages=(ca-certificates curl git jq build-essential pkg-config libcap-ng-dev libssl-dev clang cmake python3 util-linux iproute2 musl-tools libnss-resolve busybox-static)
   case "$1" in
     exact-files|exact-ro|exact-rw|tree-ro|tree-rw|big-file|many-files|many-folders|mixed|jail-build) ;;
     *) return 1;;
   esac
+  [[ $1 != "$groups_lane" ]] || packages+=(uidmap)
   printf '%s\n' "${packages[@]}"
 }
 if [[ ${1:-} == --package-plan ]]; then [[ $# == 2 ]]; image_packages "$2"; exit; fi
@@ -129,6 +135,20 @@ for u in r7deps r7build r7accept; do
   chroot "$r" /usr/sbin/groupadd --gid "$(id -g "$u")" "$u"
   chroot "$r" /usr/sbin/useradd --no-create-home --uid "$(id -u "$u")" --gid "$(id -g "$u")" --shell /usr/sbin/nologin "$u"
 done
+if [[ $scenario == "$groups_lane" ]]; then
+  # No member: units with User=r7accept (F's controls) keep only its own group.
+  while getent group "$n" >/dev/null || chroot "$r" getent group "$n" >/dev/null; do
+    n=$((n + 1)); [[ $n -lt 28000 ]]
+  done
+  if getent group r7extra >/dev/null; then exit 1; fi
+  groupadd --gid "$n" r7extra
+  chroot "$r" /usr/sbin/groupadd --gid "$n" r7extra
+  # One subgid range for r7accept, past every range useradd made.
+  [[ -e $r/etc/subgid ]] || install -m 0644 /dev/null "$r/etc/subgid"
+  sed -i '/^r7accept:/d' "$r/etc/subgid"
+  start=$(awk -F: '$2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $2 + $3 > e { e = $2 + $3 } END { print (e > 100000 ? e : 100000) }' "$r/etc/subgid")
+  printf 'r7accept:%s:65536\n' "$start" >> "$r/etc/subgid"
+fi
 stage=prepare-paths
 install -d -m 0700 -o r7deps -g r7deps "$base/deps"
 install -d -m 0700 -o r7build -g r7build "$base/work" "$base/out"
@@ -142,7 +162,29 @@ jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm n
 mounts=("$r$jail" "$r$vmm")
 [[ $role == candidate ]] || mounts+=("$r/infra/adapter" "$r/infra/iii-jail")
 for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done
-find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +
+if [[ $scenario == "$groups_lane" ]]; then
+  # The one set-ID file the groups lane keeps, and only as setuid root.
+  [[ $(stat -c '%U:%G %a %F' "$r/usr/bin/newgidmap") == 'root:root 4755 regular file' ]]
+  find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/newgidmap" -exec chmod a-s {} +
+  [[ $(find "$r" -xdev -type f -perm /6000) == "$r/usr/bin/newgidmap" ]]
+  # Printed facts, not inference: the package, the range and the helper.
+  # Each is read into a variable first, so a failed read stops the job.
+  # shellcheck disable=SC2016 # a dpkg-query format, not a shell expansion
+  uidmap_state=$(chroot "$r" /usr/bin/dpkg-query -W -f='${db:Status-Abbrev}' uidmap)
+  [[ $uidmap_state == 'ii ' ]]
+  uidmap_status=$(chroot "$r" /usr/bin/dpkg -s uidmap)
+  subgid_line=$(grep '^r7accept:' "$r/etc/subgid")
+  [[ $subgid_line =~ ^r7accept:[1-9][0-9]*:65536$ ]]
+  extra_gid=$(chroot "$r" getent group r7extra | cut -d: -f3)
+  [[ $extra_gid =~ ^[1-9][0-9]*$ ]]
+  helper_mode=$(stat -c '%U:%G %a' "$r/usr/bin/newgidmap")
+  [[ $helper_mode == 'root:root 4755' ]]
+  printf '%s\n' "$uidmap_status" | sed 's/^/R7 groups lane: /'
+  printf 'R7 groups lane: subgid %s\n' "$subgid_line"
+  printf 'R7 groups lane: r7extra gid %s; /usr/bin/newgidmap %s\n' "$extra_gid" "$helper_mode"
+else
+  find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +
+fi
 # Only the host resolver's dedicated NSS socket, not a private-address HTTP
 # exception, the system bus, or the runner's general /run.
 stage='resolver-setup'

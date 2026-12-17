@@ -389,6 +389,7 @@ class Flow(unittest.TestCase):
                 self.closed = True
         inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
                                    'SEALED_TEST_PEER'), 'x')
+        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
         for scenario, placed, folders in [('exact-files', True, False), ('exact-ro', True, False),
                                           ('exact-rw', True, False), ('many-files', True, False),
                                           ('jail-build', True, False),
@@ -401,7 +402,9 @@ class Flow(unittest.TestCase):
                 os.mkdir(label, 0o700)
                 for p in [patch.dict(sys.modules, witness=w, observations=obs), patch.object(sys, 'path', list(sys.path)),
                           patch.dict(os.environ, inherited), patch.object(os, 'getuid', return_value=1000),
-                          patch.object(os, 'getgroups', return_value=[]),
+                          # The groups lane keeps its one extra group (accept.sh).
+                          patch.object(os, 'getgroups', return_value=[27999] if scenario == 'exact-ro' else []),
+                          patch.object(execute.grp, 'getgrnam', side_effect=extra.__getitem__),
                           patch.object(w, 'Trees', Folders),
                           patch.object(execute.tempfile, 'mkdtemp', return_value=label),
                           patch.object(os, 'stat', return_value=SimpleNamespace(st_dev=-1)),
@@ -429,6 +432,44 @@ class Flow(unittest.TestCase):
                     self.assertEqual(env['R7_EXACT_PROJECT_ROOT'], label)
                     self.assertEqual(int(env['R7_EXACT_PROJECT_FD']), fds[1])
                     self.assertEqual(inodes, [os.lstat(label).st_ino])
+
+    def test_only_the_groups_lane_runs_with_its_one_extra_group(self):
+        execute = load('execute')
+        class Passed(Exception):
+            pass
+        self.assertEqual((w.GROUPS_LANE, w.EXTRA_GROUP), ('exact-ro', 'r7extra'))
+        extra = {'r7extra': SimpleNamespace(gr_gid=27999)}
+        for scenario, groups, names, ok in [('exact-ro', [27999], extra, True),
+                                            ('exact-ro', [], extra, False),
+                                            ('exact-ro', [27999, 28000], extra, False),
+                                            ('exact-ro', [28000], extra, False),
+                                            # A missing r7extra matches no list, an empty one included.
+                                            ('exact-ro', [27999], {}, False),
+                                            ('exact-ro', [], {}, False),
+                                            ('exact-rw', [27999], extra, False),
+                                            ('tree-ro', [27999], extra, False),
+                                            ('jail-build', [27999], extra, False),
+                                            ('exact-rw', [], extra, True),
+                                            ('jail-build', [], {}, True)]:
+            with self.subTest(scenario=scenario, groups=groups, names=sorted(names)), ExitStack() as stack:
+                # The whole environment the verifier reads: only the identity can fail it.
+                inherited = dict.fromkeys(('HOME', 'PATH', 'TMPDIR', 'XDG_RUNTIME_DIR', 'SEALED_TEST_ADAPTER',
+                                           'SEALED_TEST_PEER'), 'x')
+                for p in [patch.dict(sys.modules, witness=w, observations=obs), patch.object(sys, 'path', list(sys.path)),
+                          patch.dict(os.environ, inherited),
+                          patch.object(os, 'getuid', return_value=1000),
+                          patch.object(os, 'getgroups', return_value=groups),
+                          patch.object(execute.grp, 'getgrnam', side_effect=names.__getitem__),
+                          # Past the identity check, the exact project comes next.
+                          patch.object(execute.tempfile, 'mkdtemp', side_effect=Passed)]:
+                    stack.enter_context(p)
+                self.assertEqual(execute.lane_groups(scenario, w.GROUPS_LANE, w.EXTRA_GROUP) == groups, ok)
+                if ok:
+                    with self.assertRaises(Passed):
+                        execute.main(scenario, 'case', mark=lambda _: None)
+                else:
+                    with self.assertRaisesRegex(obs.Check, '^unexpected acceptance identity or scenario$'):
+                        execute.main(scenario, 'case', mark=lambda _: None)
 
     def test_each_exact_scenario_runs_on_its_boundary_only(self):
         for scenario, machine, message, trees in [('exact-ro', 'x86_64', 'wrong architecture', None),
@@ -1392,6 +1433,11 @@ int main(int argc, char **argv) {
         peer = atoi(argv[2]); step = atoi(argv[3]); lines = atoi(argv[4]);
         need(1); need(0); return 3;
     }
+    if (argc >= 4 && !strcmp(argv[1], "groups")) {
+        gid_t list[8]; int n = atoi(argv[3]);
+        for (int i = 4; i < argc && i - 4 < 8; i++) list[i - 4] = (gid_t)strtoul(argv[i], NULL, 10);
+        return groups_ok(argv[2], n, list) ? 0 : 1;
+    }
     if (argc == 4 && !strcmp(argv[1], "list")) {
         peer = atoi(argv[2]); lines = 1; step = RO_TREE; list_root(argv[3], ""); list_end(); return 0;
     }
@@ -1433,11 +1479,36 @@ class PeerFrame(unittest.TestCase):
     def steps(self, start, end):
         return re.findall(r'step = ([A-Z0-9_]+);', self.body(start, end))
 
+    def test_the_jail_peer_holds_no_group_but_zero(self):
+        # x86_64 is the VM (witness.verify); every other arch is the jail.
+        for machine, groups, ok in [('aarch64', [], True), ('aarch64', [0], True), ('aarch64', [0, 0], True),
+                                    ('aarch64', [65534], False), ('aarch64', [27999], False),
+                                    ('aarch64', [0, 65534], False), ('aarch64', [65534, 0], False),
+                                    ('aarch64', [1], False), ('riscv64', [65534], False),
+                                    ('x86_64', [], True), ('x86_64', [27999, 65534], True)]:
+            with self.subTest(machine=machine, groups=groups):
+                r = subprocess.run([str(self.exe), 'groups', machine, str(len(groups)), *map(str, groups)],
+                                   capture_output=True, timeout=5)
+                self.assertEqual(r.returncode, 0 if ok else 1)
+        # getgroups() failed (more than 64 groups): refused on the jail.
+        r = subprocess.run([str(self.exe), 'groups', 'aarch64', '-1'], capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 1)
+        # The check runs first on every lane, with its own step, before the lane's env.
+        main = self.body('int main(void)', '    switch (lane)')
+        self.assertIn('peer = sock; step = GROUPS; jail_groups();\n', main)
+        self.assertLess(main.index('putbytes(sock,challenge,sizeof(challenge));'), main.index('step = GROUPS;'))
+        self.assertLess(main.index('jail_groups();'), main.index('step = SELECT_LANE;'))
+        self.assertIn('gid_t list[64]; int n = getgroups(64, list);\n    need(groups_ok(u.machine, n, list));',
+                      self.source)
+        self.assertEqual(w.PEER_STEPS[b'68'], 'groups')
+        self.assertIn("arch = os.uname().machine", (INFRA / 'witness.py').read_text())
+        self.assertIn("boundary = 'vm' if arch == 'x86_64' else 'jail'", (INFRA / 'witness.py').read_text())
+
     def test_the_peer_steps_and_the_verifier_codes_agree(self):
         pairs = re.findall(r'X\(([A-Z0-9_]+), "([a-z0-9-]+)"\)', self.body('#define STEPS(X)', '#define STEP_ID'))
         self.assertEqual([name for _, name in pairs], list(w.PEER_STEPS.values()))
         self.assertEqual(list(w.PEER_STEPS), [f'{i:02d}'.encode() for i in range(1, len(pairs) + 1)])
-        self.assertEqual(len(pairs), 67)
+        self.assertEqual(len(pairs), 68)
         for ident, name in pairs:
             self.assertEqual(ident.lower().replace('_', '-'), name)
         self.assertEqual(w.PEER_NAMES, frozenset(name for _, name in pairs))
@@ -1478,13 +1549,14 @@ class PeerFrame(unittest.TestCase):
         self.assertIn("need(event==(jail ? 'w' : 'W'));", self.source)
         self.assertIn('static void exact(int sock, int jail) { read_ab(sock, jail); write_b(sock, jail); }',
                       self.source)
-        self.assertEqual(self.steps('int main(', 'switch (lane)'), ['SELECT_LANE'])
+        self.assertEqual(self.steps('int main(', 'switch (lane)'), ['GROUPS', 'SELECT_LANE'])
         self.assertIn('step = SEED; getbytes(sock, seed, sizeof(seed)); step = NO_STEP;', self.source)
 
     def test_the_peer_selects_each_lane_from_the_harness_env(self):
         main = self.source[self.source.index('int main('):]
         # A wrong env is a framed failure, before any lane runs.
-        self.assertLess(main.index('peer = sock; step = SELECT_LANE;'), main.index('switch (lane) {'))
+        self.assertLess(main.index('peer = sock; step = GROUPS;'), main.index('    step = SELECT_LANE;'))
+        self.assertLess(main.index('    step = SELECT_LANE;'), main.index('switch (lane) {'))
         self.assertIn('unsigned lane = (ro ? 1u : 0) | (rw ? 2u : 0) | (move ? 4u : 0) | (big ? 8u : 0) | '
                       '(big_sha ? 16u : 0)\n        | (big_mib ? 32u : 0) | (files ? 64u : 0) | (many_files ? 128u : 0)'
                       ' | (many_dirs ? 256u : 0)\n        | (live ? 512u : 0);', main)
