@@ -275,10 +275,14 @@ impl WorkerVms {
             if lock.is_none() {
                 return Err(refused("cross-process exclusion unavailable"));
             }
-            if record.vm == vm_id(key) && own.is_none() {
+            let mine = record.vm == vm_id(key);
+            if mine && own.is_none() {
                 return Err(refused("state key is reserved by a sealed generation"));
             }
-            seals.roots.extend_from_slice(record.roots()?);
+            // A run's build may write in its own writable folders.
+            if !mine {
+                seals.roots.extend_from_slice(record.roots()?);
+            }
             for w in record.scopes()? {
                 seals.audit(self, &w)?;
                 seals.hold(w);
@@ -487,12 +491,13 @@ impl WorkerVms {
                 batch.audit(self, &w)?;
             }
         }
-        // Rev 3.6: a recorded build directory in, at or above this run's
-        // folders, by its chain; one that cannot be read is no overlap.
+        // Rev 3.6: another VM's recorded build directory in, at or above
+        // this run's folders, by its chain; one that cannot be read is no
+        // overlap. The run's own build directory may be in them.
         #[cfg(target_os = "linux")]
         if !roots.is_empty() {
             let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
-            for (_, dir) in dirs {
+            for (_, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
                 let lineage = File::open(&dir)
                     .ok()
                     .and_then(|dir| FolderRoot::of(&dir).ok());

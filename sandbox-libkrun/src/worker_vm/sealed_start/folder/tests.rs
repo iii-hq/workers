@@ -1036,3 +1036,42 @@ fn a_folder_run_is_refused_around_a_recorded_build_dir() {
     live_overlap(run(&p, "a", &[], &[&recorded.join("sub")]), &p.host);
     drop(run(&p, "a", &[], &[&p.roots.join("apart")]).unwrap());
 }
+
+/// Rev 3.6: a run's own build directory may be in its own writable folder,
+/// at the start's build admission (`launch_owned`) and at a later start,
+/// when the directory is recorded for its VM. Another VM's is refused.
+#[test]
+fn a_run_builds_in_its_own_writable_folder() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    p.vms
+        .claim_build_dir_for("project", "a", &built, "build_dir", None, Some(a.marker()))
+        .unwrap();
+    drop(a);
+    let scoped = crate::wire::scoped_auth_token("project", "a");
+    p.vms
+        .claim_build_dir_for(&scoped, "a", &built, "build_dir", None, None)
+        .unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+    live_overlap(run(&p, "b", &[], &[&notes]), &p.host);
+}
+
+/// Review probe: a run's own build_dir under its own writable folder.
+#[test]
+fn probe_own_build_dir_under_own_folder() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let r = p
+        .vms
+        .claim_build_dir_for("project", "a", &built, "build_dir", None, Some(a.marker()));
+    drop(a);
+    assert!(r.is_ok(), "{r:?}");
+}
