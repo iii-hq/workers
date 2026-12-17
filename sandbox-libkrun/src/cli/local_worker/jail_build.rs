@@ -779,30 +779,13 @@ mod tests {
         }
     }
 
-    /// The jail script's copy and checks with busybox's tools (the R7 lane's
-    /// base image), on a host copy of a tree that umask 077 made. A
-    /// regression test where this busybox's tar has no `--exclude` (Ubuntu's),
-    /// as the old script used it. The script runs under umask 022, as the
-    /// jail's PID 1 sets it: busybox's tar, not root here, applies the umask.
+    /// The jail script's copy and checks with the host's tools and busybox's
+    /// (the R7 lane's base image), on a host copy of a tree that umask 077
+    /// made. Each set's tar refuses `--exclude`, as busybox's does (the old
+    /// script used it). The script runs under umask 022, as the jail's PID 1
+    /// sets it: busybox's tar, not root here, applies the umask.
     #[test]
     fn the_jail_script_copies_with_busybox_tar() {
-        let Some(busybox) = ["/usr/bin/busybox", "/bin/busybox"]
-            .into_iter()
-            .map(Path::new)
-            .find(|p| p.is_file())
-        else {
-            eprintln!("[skip] no busybox on this host");
-            return;
-        };
-        let probe = tempfile::tempdir().unwrap();
-        let exclude = std::process::Command::new(busybox)
-            .args(["tar", "-cf", "/dev/null", "--exclude=x", "."])
-            .current_dir(probe.path())
-            .output()
-            .unwrap();
-        if exclude.status.success() {
-            eprintln!("[note] this busybox's tar has --exclude: the old script passes here too");
-        }
         for bundle in [true, false] {
             let t = tempfile::tempdir().unwrap();
             let t = t.path();
@@ -812,13 +795,7 @@ mod tests {
                 eprintln!("[skip] the temp folder {plain} has a space or /workspace");
                 return;
             }
-            let (src, copy, ws, state, bin) = (
-                t.join("src"),
-                t.join("copy"),
-                t.join("ws"),
-                t.join("state"),
-                t.join("bin"),
-            );
+            let (src, copy) = (t.join("src"), t.join("copy"));
             // As umask 077 leaves them.
             for dir in [&src, &src.join(".iii"), &src.join("lib")] {
                 std::fs::create_dir(dir).unwrap();
@@ -852,11 +829,6 @@ mod tests {
                 .map(|p| mode(p)),
                 [0o700, 0o700, 0o600, 0o755]
             );
-            std::fs::create_dir(&ws).unwrap();
-            std::fs::create_dir(&bin).unwrap();
-            for applet in ["sh", "tar", "mkdir", "mv", "awk", "mountpoint", "cat"] {
-                symlink(busybox, bin.join(applet)).unwrap();
-            }
             let project = crate::cli::project::ProjectInfo {
                 name: "w".into(),
                 kind: None,
@@ -866,35 +838,52 @@ mod tests {
                 env: HashMap::new(),
                 base_image: None,
             };
-            let mut script = build_script(&project, bundle, Some("peer"), true);
-            // The jail's paths, `/workspace` first (no temp path has it),
-            // and no mount here.
-            for (from, to) in [
-                ("/workspace", ws.to_str().unwrap()),
-                ("mountpoint -q \"$SRC\"", "true"),
-                ("/mnt/host-src", copy.to_str().unwrap()),
-                (super::super::WORKSPACE_STATE, state.to_str().unwrap()),
-            ] {
-                // A bundle keeps no manifest.
-                let state_of_bundle = bundle && from == super::super::WORKSPACE_STATE;
-                assert!(script.contains(from) || state_of_bundle, "{from}");
-                script = script.replace(from, to);
+            for tools in super::super::guest_tools(t) {
+                let what = format!("bundle {bundle}, {}", tools.name);
+                let (ws, state) = (
+                    t.join(format!("ws-{}", tools.name)),
+                    t.join(format!("state-{}", tools.name)),
+                );
+                std::fs::create_dir(&ws).unwrap();
+                let mut script = build_script(&project, bundle, Some("peer"), true);
+                // The jail's paths, `/workspace` first (no temp path has it),
+                // no mount here, and only the test's PATH.
+                for (from, to) in [
+                    ("/workspace", ws.to_str().unwrap()),
+                    ("mountpoint -q \"$SRC\"", "true"),
+                    ("/mnt/host-src", copy.to_str().unwrap()),
+                    (super::super::WORKSPACE_STATE, state.to_str().unwrap()),
+                    (
+                        "export PATH=${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin",
+                        "",
+                    ),
+                ] {
+                    // A bundle keeps no manifest.
+                    let state_of_bundle = bundle && from == super::super::WORKSPACE_STATE;
+                    assert!(script.contains(from) || state_of_bundle, "{from}");
+                    script = script.replace(from, to);
+                }
+                let out = std::process::Command::new(&tools.sh)
+                    .args(["-c", &format!("umask 022\n{script}")])
+                    .env_clear()
+                    .env("PATH", &tools.path)
+                    .output()
+                    .unwrap();
+                let log = String::from_utf8_lossy(&out.stderr);
+                assert!(out.status.success(), "{what}: {log}");
+                assert!(log.contains("scripts done"), "{what}: {log}");
+                assert_eq!(tree(&ws), ["lib/", "lib/a", "peer"], "{what}");
+                assert_eq!(
+                    [ws.join("lib/a"), ws.join("peer")].map(|p| mode(&p)),
+                    [0o600, 0o755],
+                    "{what}"
+                );
+                assert_eq!(
+                    bundle,
+                    !state.join(super::super::BUILD_MANIFEST).exists(),
+                    "{what}"
+                );
             }
-            let out = std::process::Command::new(bin.join("sh"))
-                .args(["-c", &format!("umask 022\n{script}")])
-                .env_clear()
-                .env("PATH", &bin)
-                .output()
-                .unwrap();
-            let log = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "bundle {bundle}: {log}");
-            assert!(log.contains("scripts done"), "{log}");
-            assert_eq!(tree(&ws), ["lib/", "lib/a", "peer"], "bundle {bundle}");
-            assert_eq!(
-                [ws.join("lib/a"), ws.join("peer")].map(|p| mode(&p)),
-                [0o600, 0o755]
-            );
-            assert_eq!(bundle, !state.join(super::super::BUILD_MANIFEST).exists());
         }
     }
 

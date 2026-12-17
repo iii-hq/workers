@@ -9,8 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::linux::{Result, check, directory, io_error, limit, rejected};
+use crate::cli::local_worker::{BUILD_COPIES, left_out};
 use crate::cli::project::WORKER_MANIFEST;
-use crate::cli::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES, is_compose_state};
+use crate::cli::source_watcher::{ROOT_IGNORED_DIR_NAMES, is_compose_state};
 use crate::wire::WorkerSource;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 
@@ -191,7 +192,8 @@ impl Snapshot<'_> {
             let local = matches!(self.source, WorkerSource::Local { .. });
             if private_name(name)
                 || (depth == 0 && name == "init.krun")
-                || (local && IGNORED_DIR_NAMES.contains(&name) && (self.built || name != "vendor"))
+                || (local
+                    && left_out(if self.built { &[] } else { BUILD_COPIES }).any(|n| n == name))
             {
                 continue;
             }

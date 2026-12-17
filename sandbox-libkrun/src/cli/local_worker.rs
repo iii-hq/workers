@@ -38,7 +38,7 @@ const RUN_SCRIPT_CMD: &str =
 
 /// What a build copies although a run leaves it out: Go vendors source in
 /// `vendor/`, and a PHP `composer install` in the build rewrites it anyway.
-const BUILD_COPIES: &[&str] = &["vendor"];
+pub(crate) const BUILD_COPIES: &[&str] = &["vendor"];
 
 /// Where a guest keeps the manifests of its `/workspace` copies: on the data
 /// disk, outside `/workspace`. A build's copy writes [`BUILD_MANIFEST`], which
@@ -50,8 +50,8 @@ const RUN_MANIFEST: &str = "workspace.manifest";
 /// The names a copy leaves out at any depth: every any-depth name of the list
 /// but `keep`, and `.iii`, Compose's state, which holds the project's token.
 /// The root-only names are left to [`copy_in_script`], which knows whether
-/// they are dirs.
-fn left_out<'a>(keep: &'a [&str]) -> impl Iterator<Item = &'static str> + 'a {
+/// they are dirs. A sealed run's snapshot leaves out the same names.
+pub(crate) fn left_out<'a>(keep: &'a [&str]) -> impl Iterator<Item = &'static str> + 'a {
     IGNORED_DIR_NAMES
         .iter()
         .copied()
@@ -1586,6 +1586,69 @@ pub(crate) async fn start_worker_impl(
 // ──────────────────────────────────────────────────────────────────────────────
 // Tests
 // ──────────────────────────────────────────────────────────────────────────────
+
+/// A tool set to run a guest copy script with in a test.
+#[cfg(test)]
+pub(crate) struct GuestTools {
+    pub(crate) name: &'static str,
+    pub(crate) sh: PathBuf,
+    pub(crate) path: String,
+}
+
+/// The host's tools, and busybox's when the host has it, each in a folder
+/// under `root`. Each set's `tar` refuses `--exclude` as busybox's does, so a
+/// script that passes one fails on every host.
+#[cfg(test)]
+pub(crate) fn guest_tools(root: &Path) -> Vec<GuestTools> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let find = |at: [&'static str; 2]| at.into_iter().map(Path::new).find(|p| p.is_file());
+    let tar = find(["/usr/bin/tar", "/bin/tar"]).expect("a tar on the host");
+    let bash = find(["/usr/bin/bash", "/bin/bash"]).expect("bash on the host");
+    let mut sets = vec![("host", format!("{} \"$@\"", tar.display()), None)];
+    match find(["/usr/bin/busybox", "/bin/busybox"]) {
+        Some(b) => sets.push(("busybox", format!("{} tar \"$@\"", b.display()), Some(b))),
+        None => eprintln!("[note] no busybox on this host: host tools only"),
+    }
+    sets.into_iter()
+        .map(|(name, real, busybox)| {
+            let bin = root.join(format!("{name}-bin"));
+            std::fs::create_dir(&bin).unwrap();
+            if let Some(busybox) = busybox {
+                let list = std::process::Command::new(busybox)
+                    .arg("--list")
+                    .output()
+                    .unwrap();
+                for applet in String::from_utf8(list.stdout).unwrap().lines() {
+                    if applet != "tar" {
+                        symlink(busybox, bin.join(applet)).unwrap();
+                    }
+                }
+            }
+            let shim = bin.join("tar");
+            std::fs::write(
+                &shim,
+                format!(
+                    "#!/bin/sh\nfor arg do\n  case $arg in --exclude*) echo \"tar: unrecognized option '$arg'\" >&2; exit 1 ;; esac\ndone\nexec {real}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+            match busybox {
+                // Busybox's applets only: the script's PATH line is the test's to drop.
+                Some(_) => GuestTools {
+                    name,
+                    sh: bin.join("sh"),
+                    path: bin.display().to_string(),
+                },
+                None => GuestTools {
+                    name,
+                    sh: bash.to_owned(),
+                    path: format!("{}:/usr/bin:/bin", bin.display()),
+                },
+            }
+        })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {

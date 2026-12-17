@@ -647,31 +647,10 @@ fn tree(root: &Path) -> Vec<String> {
 }
 
 // A base image may hold only busybox, whose tar has no --exclude. The sealed
-// copy passes none: the snapshot already left those names out.
+// copy passes none: the snapshot already left those names out. Each tool
+// set's tar refuses --exclude, the host's too.
 #[tokio::test]
 async fn a_sealed_local_worker_copies_in_with_busybox() {
-    let Some(busybox) = ["/usr/bin/busybox", "/bin/busybox"]
-        .into_iter()
-        .map(Path::new)
-        .find(|p| p.is_file())
-    else {
-        eprintln!("[skip] no busybox on this host");
-        return;
-    };
-    let probe = tempfile::tempdir().unwrap();
-    let exclude = std::process::Command::new(busybox)
-        .args(["tar", "-cf", "/dev/null", "--exclude=x", "."])
-        .current_dir(probe.path())
-        .output()
-        .unwrap();
-    if exclude.status.success() {
-        eprintln!("[note] this busybox's tar has --exclude: the old script passes here too");
-    }
-    let applets = std::process::Command::new(busybox)
-        .arg("--list")
-        .output()
-        .unwrap();
-    let applets = String::from_utf8(applets.stdout).unwrap();
     let reference = "docker.io/library/fixture:local";
     for built in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
@@ -724,64 +703,8 @@ async fn a_sealed_local_worker_copies_in_with_busybox() {
         )
         .await
         .unwrap();
-
-        let (guest, bin) = (t.join("guest"), t.join("bin"));
-        let (ws, temp, state) = (guest.join("ws"), guest.join("tmp"), guest.join("state"));
-        for dir in [&ws, &temp, &state, &bin] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        for name in applets.lines() {
-            std::os::unix::fs::symlink(busybox, bin.join(name)).unwrap();
-        }
-        if built {
-            // The build's image: what it installed, and a file the host deleted.
-            fs::create_dir(ws.join("installed")).unwrap();
-            fs::write(ws.join("installed/dep"), b"built").unwrap();
-            fs::write(ws.join("stale"), b"deleted").unwrap();
-            fs::write(state.join("build.manifest"), "./\n./stale\n").unwrap();
-        }
-        let snap = w.workspace.as_ref().unwrap();
-        let mountinfo = guest.join("mountinfo");
-        let line = format!("7 1 0:5 / {} ro - virtiofs workspace ro\n", snap.display());
-        fs::write(&mountinfo, line).unwrap();
-        let kept = t.join("kept.manifest");
-        let keep = format!(
-            "cp \"$IIISTATE/workspace.manifest\" {}\nrm -rf \"$IIISTATE\"",
-            kept.display()
-        );
-        let (copies, workspace) = (temp.join("iii-copy"), format!("{}\n", ws.display()));
-        let mut script = w.argv.last().unwrap().clone();
-        for (from, to) in [
-            ("rm -rf \"$IIISTATE\"", keep.as_str()),
-            ("/proc/self/mountinfo", mountinfo.to_str().unwrap()),
-            ("/var/lib/iii", state.to_str().unwrap()),
-            ("/tmp/iii-copy", copies.to_str().unwrap()),
-            ("/workspace\n", workspace.as_str()),
-            ("/mnt/host-src", snap.to_str().unwrap()),
-        ] {
-            assert!(
-                script.contains(from) || (!built && from == "/var/lib/iii"),
-                "{from}"
-            );
-            script = script.replace(from, to);
-        }
         assert_eq!(w.argv[0], "/bin/sh");
-        // The sealed PID 1's umask.
-        let out = std::process::Command::new(bin.join("sh"))
-            .args(["-c", "umask 077\nexec sh \"$@\"", "iii-test"])
-            .args(&w.argv[1..w.argv.len() - 1])
-            .arg(&script)
-            .env_clear()
-            .env("PATH", &bin)
-            .env("HOME", &ws)
-            .env("TMPDIR", &temp)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "built={built}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let snap = w.workspace.as_ref().unwrap();
         let mut copied = vec![
             "app",
             "iii.worker.yaml",
@@ -799,19 +722,80 @@ async fn a_sealed_local_worker_copies_in_with_busybox() {
             expected.extend(["installed/", "installed/dep"]);
             expected.sort();
         }
-        assert_eq!(tree(&ws), expected, "built={built}");
-        assert_eq!(fs::read(ws.join("lib/a")).unwrap(), b"x");
-        let mut manifest: Vec<_> = fs::read_to_string(&kept)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        manifest.sort();
         let mut listed: Vec<_> = copied.iter().map(|p| format!("./{p}")).collect();
         listed.push("./".into());
         listed.sort();
-        assert_eq!(manifest, listed, "built={built}");
-        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+
+        for tools in crate::cli::local_worker::guest_tools(&t) {
+            let what = format!("built={built}, {}", tools.name);
+            let guest = t.join(format!("guest-{}", tools.name));
+            let (ws, temp, state) = (guest.join("ws"), guest.join("tmp"), guest.join("state"));
+            for dir in [&ws, &temp, &state] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            if built {
+                // The build's image: what it installed, and a file the host deleted.
+                fs::create_dir(ws.join("installed")).unwrap();
+                fs::write(ws.join("installed/dep"), b"built").unwrap();
+                fs::write(ws.join("stale"), b"deleted").unwrap();
+                fs::write(state.join("build.manifest"), "./\n./stale\n").unwrap();
+            }
+            let mountinfo = guest.join("mountinfo");
+            let line = format!("7 1 0:5 / {} ro - virtiofs workspace ro\n", snap.display());
+            fs::write(&mountinfo, line).unwrap();
+            let kept = guest.join("kept.manifest");
+            let keep = format!(
+                "cp \"$IIISTATE/workspace.manifest\" {}\nrm -rf \"$IIISTATE\"",
+                kept.display()
+            );
+            let (copies, workspace) = (temp.join("iii-copy"), format!("{}\n", ws.display()));
+            let mut script = w.argv.last().unwrap().clone();
+            // Only the test's PATH: no host tool stands in for a missing applet.
+            for (from, to) in [
+                (
+                    "export PATH=${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin\n",
+                    "",
+                ),
+                ("rm -rf \"$IIISTATE\"", keep.as_str()),
+                ("/proc/self/mountinfo", mountinfo.to_str().unwrap()),
+                ("/var/lib/iii", state.to_str().unwrap()),
+                ("/tmp/iii-copy", copies.to_str().unwrap()),
+                ("/workspace\n", workspace.as_str()),
+                ("/mnt/host-src", snap.to_str().unwrap()),
+            ] {
+                assert!(
+                    script.contains(from) || (!built && from == "/var/lib/iii"),
+                    "{from}"
+                );
+                script = script.replace(from, to);
+            }
+            // The sealed PID 1's umask.
+            let out = std::process::Command::new(&tools.sh)
+                .args(["-c", "umask 077\nexec sh \"$@\"", "iii-test"])
+                .args(&w.argv[1..w.argv.len() - 1])
+                .arg(&script)
+                .env_clear()
+                .env("PATH", &tools.path)
+                .env("HOME", &ws)
+                .env("TMPDIR", &temp)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{what}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(tree(&ws), expected, "{what}");
+            assert_eq!(fs::read(ws.join("lib/a")).unwrap(), b"x");
+            let mut manifest: Vec<_> = fs::read_to_string(&kept)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            manifest.sort();
+            assert_eq!(manifest, listed, "{what}");
+            assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "{what}");
+        }
     }
 }
 
@@ -820,12 +804,12 @@ async fn a_sealed_local_worker_copies_in_with_busybox() {
 // and a root-only name at the root only.
 #[test]
 fn a_local_snapshot_leaves_out_what_the_copy_excluded() {
-    use crate::cli::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
+    use crate::cli::local_worker::{BUILD_COPIES, left_out};
+    use crate::cli::source_watcher::ROOT_IGNORED_DIR_NAMES;
     for built in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
         let (src, run) = dirs(tmp.path());
-        let names = IGNORED_DIR_NAMES.iter().chain(&[".iii"]);
-        for (name, at) in names.flat_map(|n| [(n, ""), (n, "deep/")]) {
+        for (name, at) in left_out(&[]).flat_map(|n| [(n, ""), (n, "deep/")]) {
             fs::create_dir_all(src.join(format!("{at}{name}"))).unwrap();
             fs::write(src.join(format!("{at}{name}/f")), b"x").unwrap();
             fs::create_dir_all(src.join(format!("files/{at}"))).unwrap();
@@ -847,8 +831,11 @@ fn a_local_snapshot_leaves_out_what_the_copy_excluded() {
             &false.into(),
         )
         .unwrap();
-        for name in IGNORED_DIR_NAMES.iter().chain(&[".iii"]) {
-            let kept = !built && *name == "vendor";
+        // A run's copy (built) leaves out `left_out(&[])`; an install's,
+        // `left_out(BUILD_COPIES)`.
+        let keep: &[&str] = if built { &[] } else { BUILD_COPIES };
+        for name in left_out(&[]) {
+            let kept = !left_out(keep).any(|n| n == name);
             for at in ["", "deep/", "files/", "files/deep/"] {
                 let path = format!("{at}{name}");
                 assert_eq!(dest.join(&path).exists(), kept, "built={built} {path}");
