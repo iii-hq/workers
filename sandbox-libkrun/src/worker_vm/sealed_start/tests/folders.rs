@@ -161,6 +161,8 @@ async fn a_package_source_takes_folders_and_files() {
         kind: SealMountKind::Directory,
         read_only,
     };
+    // A link in `.iii/workers` is no package: its target is not reserved.
+    std::os::unix::fs::symlink(f.root.join("ro"), workers.join("linked")).unwrap();
     let (ro, rw) = (folder("ro", true), folder("rw", false));
     let (admitted, reserved) = manager.admit_folders(&[&ro, &rw]).unwrap();
     assert_eq!(admitted.len(), 2);
@@ -169,11 +171,20 @@ async fn a_package_source_takes_folders_and_files() {
         (m.dev(), m.ino())
     };
     assert!(reserved.contains(&id(&workers)) && reserved.contains(&id(&pkg)));
+    assert!(!reserved.contains(&id(&f.root.join("ro"))));
     assert!(
         manager
             .admit_folders(&[&folder(".iii/workers/pkg", true)])
             .is_err()
     );
+    // The packages are under `.iii`: a writable project root still passes.
+    let whole = SealMount {
+        host_path: f.root.to_str().unwrap().into(),
+        guest_path: "/project".into(),
+        kind: SealMountKind::Directory,
+        read_only: false,
+    };
+    assert!(manager.admit_folders(&[&whole]).is_ok());
     let process = Process::new().0;
     let mounts = [SealMount {
         host_path: f.root.join("a").to_str().unwrap().into(),
@@ -193,6 +204,77 @@ async fn a_package_source_takes_folders_and_files() {
         .unwrap();
     assert!(matches!(pins, Pins::Exact(_)));
     assert_eq!(source.package_state().unwrap().len(), 2);
+    // The package as pinned: added to what the proxy hides.
+    let package = source.package_ids().unwrap();
+    assert_eq!(package, [id(&workers), id(&pkg)]);
+    let mut run = manager.admit_run_folders(&[&ro, &rw], 1).unwrap();
+    outside_package(Some(&mut run), &pins, &package).unwrap();
+    assert!(package.iter().all(|p| run.reserved().contains(p)));
+}
+
+/// B3: the overlap check is by identity, not by name. A grant whose folder,
+/// or a folder above it, has the identity of the pinned package (a bind
+/// mount of it, simulated here by taking `rw` as the package) is refused.
+#[tokio::test]
+async fn a_grant_inside_the_pinned_package_is_refused_by_identity() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.root.join("rw/sub")).unwrap();
+    std::fs::write(f.root.join("rw/file"), b"x").unwrap();
+    let state = mount_claims::fixture::area();
+    let manager = WorkerVms::new(
+        state.path().join("manager"),
+        Some(TOKEN.into()),
+        vec![f.root.clone()],
+    );
+    let id = |path: &Path| {
+        let m = std::fs::metadata(path).unwrap();
+        (m.dev(), m.ino())
+    };
+    let package = [id(&f.root.join("rw"))];
+    let sub = SealMount {
+        host_path: f.root.join("rw/sub").to_str().unwrap().into(),
+        guest_path: "/sub".into(),
+        kind: SealMountKind::Directory,
+        read_only: true,
+    };
+    let file = SealMount {
+        host_path: f.root.join("rw/file").to_str().unwrap().into(),
+        guest_path: "/file".into(),
+        kind: SealMountKind::File,
+        read_only: true,
+    };
+    let process = Process::new().0;
+    let (_, pins) = manager
+        .pin_grants(
+            BootFileGrants::check(std::slice::from_ref(&file), MountAuthority::Project).unwrap(),
+            &f.root.join("src"),
+            true,
+            None,
+            &process,
+        )
+        .await
+        .unwrap();
+    let refused = |r: Result<(), SandboxError>, what: &str| match r {
+        Err(SandboxError::SourceRejected(m)) => assert!(m.contains(what), "{m}"),
+        other => panic!(
+            "expected a refusal, got {:?}",
+            other.map_err(|e| e.to_string())
+        ),
+    };
+    let mut run = manager.admit_run_folders(&[&sub], 1).unwrap();
+    refused(
+        outside_package(Some(&mut run), &pins, &package),
+        "is or is inside the worker's package",
+    );
+    refused(
+        outside_package(None, &pins, &package),
+        "an exact file grant is inside the worker's package",
+    );
+    // Another identity: both pass.
+    let other = [id(&f.root.join("src"))];
+    let mut run = manager.admit_run_folders(&[&sub], 1).unwrap();
+    outside_package(Some(&mut run), &pins, &other).unwrap();
 }
 
 /// Runs the test `name` of this module alone in a fresh copy of this test

@@ -142,29 +142,36 @@ pub(super) struct FolderPolicy {
 /// identity and canonical path. None when `workers` is missing; any other
 /// failure refuses.
 fn package_dirs(workers: &Path) -> Result<Vec<(ObjectIdentity, PathBuf)>, SandboxError> {
+    let gone = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
+    // A link is no package: a sealed source never follows one, and reserving
+    // its target would refuse unrelated folders.
     let folder = |path: &Path| -> Result<Option<(ObjectIdentity, PathBuf)>, SandboxError> {
-        match std::fs::metadata(path) {
-            Ok(m) if m.is_dir() => Ok(Some((
-                (m.dev(), m.ino()),
-                path.canonicalize().map_err(boot_error)?,
-            ))),
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => match path.canonicalize() {
+                Ok(real) => Ok(Some(((m.dev(), m.ino()), real))),
+                Err(e) if gone(&e) => Ok(None),
+                Err(e) => Err(boot_error(e)),
+            },
             Ok(_) => Ok(None),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(None)
-            }
+            Err(e) if gone(&e) => Ok(None),
             Err(e) => Err(boot_error(e)),
         }
     };
     let Some(top) = folder(workers)? else {
         return Ok(Vec::new());
     };
+    let entries = match std::fs::read_dir(workers) {
+        Ok(entries) => entries,
+        Err(e) if gone(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(boot_error(e)),
+    };
     let mut dirs = vec![top];
-    for entry in std::fs::read_dir(workers).map_err(boot_error)? {
+    for entry in entries {
         dirs.extend(folder(&entry.map_err(boot_error)?.path())?);
     }
     Ok(dirs)

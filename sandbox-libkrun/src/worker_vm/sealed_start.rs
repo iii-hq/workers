@@ -82,6 +82,34 @@ fn admitted_mounts(
     (folders, files.into_iter().cloned().collect())
 }
 /// Each folder's slot in the plan, in mount order, in its own mode.
+/// B3: no folder or exact file of the run is, or is inside, the pinned
+/// `package` (a package source's folder and `.iii/workers`); the proxy
+/// hides it. Nothing to check for any other source.
+#[cfg(target_os = "linux")]
+fn outside_package(
+    admitted: Option<&mut proxy::AdmittedFolders>,
+    pins: &Pins,
+    package: &[crate::sealed::mounts::ObjectIdentity],
+) -> Result<(), SandboxError> {
+    if package.is_empty() {
+        return Ok(());
+    }
+    if let Some(admitted) = admitted {
+        admitted.reserve_package(package)?;
+    }
+    if let Pins::Exact(eligible) = pins
+        && eligible
+            .chains()
+            .iter()
+            .any(|chain| chain.iter().any(|id| package.contains(id)))
+    {
+        return Err(SandboxError::SourceRejected(
+            "an exact file grant is inside the worker's package".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn folder_slots(folders: &[&crate::wire::SealMount]) -> Vec<crate::sealed::boot_plan::FolderSlot> {
     folders
         .iter()
@@ -553,7 +581,7 @@ impl WorkerVms {
         // Rev 3.3: the run's descriptors, then R10 for every folder, before
         // backend selection. The pins go to the proxy unchanged.
         #[cfg(target_os = "linux")]
-        let admitted = if folders.is_empty() {
+        let mut admitted = if folders.is_empty() {
             None
         } else {
             attempting!(FolderEnrollment);
@@ -587,6 +615,15 @@ impl WorkerVms {
         let (source_fd, pins) = self
             .pin_grants(grants, &dir, !mounts.is_empty(), managed, &process)
             .await?;
+        // B3: the folders and the managed files were admitted against the
+        // packages as listed then; check them against the package as pinned.
+        #[cfg(target_os = "linux")]
+        {
+            let package = source_fd
+                .package_ids()
+                .map_err(|e| SandboxError::SourceRejected(e.to_string()))?;
+            outside_package(admitted.as_mut(), &pins, &package)?;
+        }
         // Rev 3.4, before the proxy starts: a writable folder must not hold
         // an exact file (or the placement), on both routes.
         #[cfg(target_os = "linux")]

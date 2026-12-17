@@ -135,6 +135,35 @@ impl AdmittedFolders {
         self.folders.check_exact_overlap(exact)
     }
 
+    /// B3: the pinned package of the source (its folder and `.iii/workers`)
+    /// as pinned, not as listed at admission: no folder may be or be inside
+    /// it, and the proxy hides it.
+    pub(super) fn reserve_package(
+        &mut self,
+        package: &[ObjectIdentity],
+    ) -> Result<(), SandboxError> {
+        for folder in &self.folders {
+            let chain = super::folder::lineage(&folder.pin).map_err(boot_error)?;
+            if chain.iter().any(|id| package.contains(id)) {
+                return Err(SandboxError::SourceRejected(format!(
+                    "folder grant {} is or is inside the worker's package",
+                    folder.guest_path
+                )));
+            }
+        }
+        for id in package {
+            if !self.reserved.contains(id) {
+                self.reserved.push(*id);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn reserved(&self) -> &[ObjectIdentity] {
+        &self.reserved
+    }
+
     /// Rev 3.6: the identity chain of each writable folder, for the ledger.
     pub(super) fn writable_roots(&self) -> Result<Vec<mount_claims::FolderRoot>, SandboxError> {
         self.folders

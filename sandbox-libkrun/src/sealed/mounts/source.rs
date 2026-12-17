@@ -225,6 +225,11 @@ impl PinnedSource {
         }
     }
 
+    /// The identities of [`Self::package_state`], as pinned.
+    pub(crate) fn package_ids(&self) -> Result<Vec<ObjectIdentity>> {
+        self.package_state()?.iter().map(identity).collect()
+    }
+
     fn not_reserved(&self, id: ObjectIdentity) -> Result<()> {
         if self.state.hidden.contains_key(&id) {
             Err(MountError::Reserved)
