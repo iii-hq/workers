@@ -701,6 +701,11 @@ directory: two Compose namespaces building one container at once can leave one
 build's image beside the other's id, so a start boots the wrong image or gets
 S508.
 
+A VM build copies the worker's code from a share of the real folder, and its tar
+must leave names out: the base image needs a tar with `--exclude` (the tar of
+Ubuntu's busybox-static has none). A jail build copies from the host's private
+copy, which already left those names out, so any tar works there.
+
 The boot cleanup of `/workspace` trusts a manifest line only when it is one
 plain name, but busybox tar (alpine images) prints names raw. A name that holds
 a newline followed by `./` (`a<newline>./b`) prints as two lines that each look
