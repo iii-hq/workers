@@ -310,6 +310,10 @@ fn identity(_: BorrowedFd<'_>) -> Result<Id, SandboxError> {
 }
 
 fn index_child(parent: &File, name: &std::ffi::OsStr) -> Result<File, SandboxError> {
+    open_child(parent, name).map_err(|_| unknown())
+}
+
+fn open_child(parent: &File, name: &std::ffi::OsStr) -> nix::Result<File> {
     use nix::fcntl::{OFlag, openat};
     #[cfg(target_os = "linux")]
     let walk = OFlag::O_PATH;
@@ -322,11 +326,13 @@ fn index_child(parent: &File, name: &std::ffi::OsStr) -> Result<File, SandboxErr
         nix::sys::stat::Mode::empty(),
     )
     .map(File::from)
-    .map_err(|_| unknown())
 }
 
 fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
-    let m = file.metadata().map_err(state_io)?;
+    trusted_metadata(&file.metadata().map_err(state_io)?, ancestor)
+}
+
+fn trusted_metadata(m: &std::fs::Metadata, ancestor: bool) -> Result<(), SandboxError> {
     // Kernel-managed sticky temp directories protect entries owned by this uid/root. A
     // writable grant itself is never a shared sticky directory. No links or special files.
     let uid = unsafe { libc::geteuid() };
@@ -596,7 +602,12 @@ fn audit(fd: &File, root: Id, depth: usize) -> Result<(), SandboxError> {
             stack.pop();
             continue;
         };
-        let child = index_child(dir, OsStr::from_bytes(&name))?;
+        // Removed since the listing: nothing of it is left to check.
+        let child = match open_child(dir, OsStr::from_bytes(&name)) {
+            Ok(child) => child,
+            Err(nix::errno::Errno::ENOENT) => continue,
+            Err(_) => return Err(unknown()),
+        };
         if depth + stack.len() > LEVELS {
             return Err(unknown());
         }
@@ -613,12 +624,17 @@ fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
     use nix::fcntl::{OFlag, openat};
     use std::ffi::CStr;
     use std::os::fd::IntoRawFd;
-    trusted(fd, false)?;
+    let m = fd.metadata().map_err(state_io)?;
+    // A file unlinked since it was opened is gone from the tree.
+    if m.is_file() && m.nlink() == 0 {
+        return Ok(None);
+    }
+    trusted_metadata(&m, false)?;
     let here = identity(fd.as_fd())?;
     if here.dev != root.dev || here.mount != root.mount {
         return Err(unknown());
     }
-    if !fd.metadata().map_err(state_io)?.is_dir() {
+    if !m.is_dir() {
         return Ok(None);
     }
     // Independent stream for metadata enumeration, relative to the verified directory FD;
@@ -934,5 +950,44 @@ mod host_tests {
                 "{magic:#x}"
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod audit_tests {
+    use super::*;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// An entry removed between the listing and its open is skipped, not
+    /// refused: the audit of a folder whose files come and go passes.
+    #[test]
+    fn an_entry_removed_during_the_audit_is_skipped() {
+        let area = super::super::fixture::area();
+        let dir = area.path().canonicalize().unwrap().join("busy");
+        super::super::fixture::directory(&dir);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Relaxed) {
+                    let path = dir.join(format!("f{}", i % 64));
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&path);
+                    let _ = std::fs::remove_file(&path);
+                    i += 1;
+                }
+            });
+            let result = (0..2000).try_for_each(|_| {
+                let (w, fd) = Witness::locate(&dir)?;
+                audit(&fd, *w.chain.last().ok_or_else(unknown)?, w.chain.len())
+            });
+            stop.store(true, Relaxed);
+            result.unwrap();
+        });
     }
 }
