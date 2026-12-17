@@ -1588,7 +1588,7 @@ pub(crate) async fn start_worker_impl(
 // ──────────────────────────────────────────────────────────────────────────────
 
 /// A tool set to run a guest copy script with in a test.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) struct GuestTools {
     pub(crate) name: &'static str,
     pub(crate) sh: PathBuf,
@@ -1598,7 +1598,7 @@ pub(crate) struct GuestTools {
 /// The host's tools, and busybox's when the host has it, each in a folder
 /// under `root`. Each set's `tar` refuses `--exclude` as busybox's does, so a
 /// script that passes one fails on every host.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn guest_tools(root: &Path) -> Vec<GuestTools> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, symlink};
