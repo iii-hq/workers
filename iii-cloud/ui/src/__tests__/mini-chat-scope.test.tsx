@@ -6,13 +6,13 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
 import { useChatPick } from '../chatContext'
 import { boards } from '../fixtures'
-import { agent } from '../fixtures/base'
+import { agent, signedOut } from '../fixtures/base'
 import { passed } from '../fixtures/check'
 import { WithMiniChat } from '../MiniChat'
 import type { AgentFeed, ChatContext, Problem, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, click, ctx, el, flush, mount, usePage } from './util'
+import { btn, click, ctx, el, flush, mount, root, usePage } from './util'
 
 usePage()
 
@@ -55,6 +55,22 @@ const sends = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }
   h.calls.filter((c) => c.id === 'iii-cloud::agent::send').map((c) => c.payload)
 
 describe('where the person is', () => {
+  it('keeps the draft on the page when the session expires and the chat disappears', async () => {
+    const status = hello()
+    const { host } = fakeHost(status, answers())
+    const page = (s: Status) => (
+      <WithMiniChat host={host} status={s} go={() => undefined}>
+        <input aria-label="Draft" />
+      </WithMiniChat>
+    )
+    await act(async () => root.render(page(status)))
+    const draft = el.querySelector<HTMLInputElement>('[aria-label="Draft"]')!
+    draft.value = 'unsaved'
+    await act(async () => root.render(page({ ...status, connection: signedOut })))
+    expect(el.querySelector<HTMLInputElement>('[aria-label="Draft"]')?.value).toBe('unsaved')
+    expect(el.querySelector('.iii-cloud-mini')).toBeNull()
+  })
+
   it('on the Check: the picked finding is "this", and the window is a column beside it that the keys resize', async () => {
     const s = hello()
     ui.panes['iii-cloud:mini:open'] = { '': true }

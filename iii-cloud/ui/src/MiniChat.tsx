@@ -164,7 +164,7 @@ export function WithMiniChat({
   const closed = closeds[id] ?? false
   const setClosed = (v: boolean) => setCloseds((m) => ({ ...m, [id]: v }))
   const pr = handoffPr(status)
-  const done = a?.state === 'done' && !closed && pr?.state !== 'MERGED'
+  const done = available && a?.state === 'done' && !closed && pr?.state !== 'MERGED'
   const envId = status.check?.environment_id ?? status.project?.environment?.id ?? ''
   const next = useMemo<Next>(
     () => ({
@@ -174,25 +174,26 @@ export function WithMiniChat({
     [pr?.state, go, envId],
   )
   const value = useMemo(() => ({ open, asks, next: done ? next : null, show }), [open, asks, done, next, show])
-  if (!available) return children
   return (
     <MiniState.Provider value={value}>
-      <ChatPick.Provider value={setPick}>{children}</ChatPick.Provider>
-      <MiniChat
-        host={host}
-        status={status}
-        go={go}
-        open={open}
-        setOpen={setOpen}
-        want={want}
-        focus={focus}
-        narrow={narrow}
-        done={done}
-        close={() => setClosed(true)}
-        next={next}
-        scope={scope}
-        dock={!narrow && route?.at === 'deploy' && !route.deploy}
-      />
+      <ChatPick.Provider value={available ? setPick : null}>{children}</ChatPick.Provider>
+      {available ? (
+        <MiniChat
+          host={host}
+          status={status}
+          go={go}
+          open={open}
+          setOpen={setOpen}
+          want={want}
+          focus={focus}
+          narrow={narrow}
+          done={done}
+          close={() => setClosed(true)}
+          next={next}
+          scope={scope}
+          dock={!narrow && route?.at === 'deploy' && !route.deploy}
+        />
+      ) : null}
     </MiniState.Provider>
   )
 }
