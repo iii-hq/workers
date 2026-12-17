@@ -639,6 +639,16 @@ mod tests {
     }
 
     #[test]
+    fn a_page_past_the_node_cap_fails_the_call() {
+        let mut page = page();
+        page.html = "<br>".repeat(dom::MAX_NODES);
+        assert_eq!(
+            serialize_page(&page, &json!({"format": "markdown"}), false, None).unwrap_err(),
+            "HTML not parsed: more than 2000000 nodes and attributes"
+        );
+    }
+
+    #[test]
     fn format_emits_format_before_content() {
         let out = serialize_page(&page(), &json!({"format": "text"}), false, None).unwrap();
         let keys: Vec<&str> = out

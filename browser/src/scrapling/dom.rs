@@ -52,8 +52,9 @@ const LXML_MIXED_CONTENT_TAGS: &[&str] = &[
     "form",
 ];
 const LXML_RAW_TEXT_TAGS: &[&str] = &["script", "style", "title", "textarea"];
-/// Most nodes plus attributes one parse builds: each costs up to about 550 bytes with a markdown
-/// render, and the HTML standard as one 16 MB page has 1.0 million.
+/// Most nodes plus attributes one parse builds; a parse that reaches it takes about 470 MB. It
+/// bounds the parse only: a markdown render still grows with nesting depth times lines. The HTML
+/// standard as one 16 MB page has 1.0 million.
 pub(crate) const MAX_NODES: usize = 2_000_000;
 
 #[derive(Debug, Clone)]

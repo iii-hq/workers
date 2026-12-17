@@ -600,6 +600,12 @@ mod tests {
     async fn a_failed_start_page_fails_the_call_and_a_404_one_still_reads_sitemaps() {
         let (out, _) = map_on(&opts(json!({"url": E})), None, &[]).await;
         assert_eq!(out.unwrap_err(), "unreachable");
+        let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
+        let (out, _) = map_on(&opts(json!({"url": E})), None, &[(E, 200, &huge)]).await;
+        assert_eq!(
+            out.unwrap_err(),
+            "HTML not parsed: more than 2000000 nodes and attributes"
+        );
         let c = urlset(&["https://e.com/c"]);
         let site = [
             ("https://e.com/x", 404, "<a href=\"/a\">a</a>"),

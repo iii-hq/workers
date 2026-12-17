@@ -615,7 +615,8 @@ where
                                 if !unparsed {
                                     unparsed = true;
                                     warnings.push(format!(
-                                        "links of {url} were not followed: {e}; the same holds for any later page past that limit"
+                                        "links of {} were not followed: {e}; the same holds for any later page past that limit",
+                                        cut(&url, 500)
                                     ));
                                 }
                                 Vec::new()
@@ -1149,26 +1150,17 @@ mod tests {
     #[tokio::test]
     async fn links_of_pages_the_parser_refuses_are_one_warning() {
         let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
-        let o = opts(json!({"start_urls": ["https://e.com/a", "https://e.com/b"], "max_depth": 1}));
-        let out = run_on(
-            &o,
-            &[("https://e.com/a", &huge), ("https://e.com/b", &huge)],
-            &json!({}),
-        )
-        .await;
+        let long = format!("https://e.com/p{}", "a".repeat(10_000));
+        let (a, b) = (format!("{long}/a"), format!("{long}/b"));
+        let o = opts(json!({"start_urls": [&a, &b], "max_depth": 1}));
+        let out = run_on(&o, &[(&a, &huge), (&b, &huge)], &json!({})).await;
         assert_eq!((out.crawled, out.errors), (2, 0));
-        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
-        assert!(
-            out.warnings[0].starts_with("links of https://e.com/"),
-            "{}",
-            out.warnings[0]
-        );
-        assert!(
-            out.warnings[0].ends_with(
-                " were not followed: HTML not parsed: more than 2000000 nodes and attributes; the same holds for any later page past that limit"
-            ),
-            "{}",
-            out.warnings[0]
+        assert_eq!(
+            out.warnings,
+            [format!(
+                "links of {} were not followed: HTML not parsed: more than 2000000 nodes and attributes; the same holds for any later page past that limit",
+                &long[..500]
+            )]
         );
     }
 
