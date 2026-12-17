@@ -12,16 +12,19 @@
 //!      +---- channel of id <-- reader thread <-- reply ---+
 //! ```
 //!
-//! Many requests are in flight. When the stream ends, every waiting and
-//! later request fails with EIO. Callers and the reader use the one stream
-//! descriptor (no clone): a confinement can name it. On its own fault (a
-//! send error, an undecodable reply, a reply to no request) the view sends
-//! `ABORT` (best effort) and shuts its write side only. A frame cut part
-//! way gets its real rest first, so the proxy reads `ABORT` as a frame;
-//! the reader never blocks on that write (poll). The reader reads
-//! on and drops every reply until the proxy ends the stream: no reply
-//! write of the proxy fails before it reads the `ABORT`, so the proxy
-//! never takes the end for an orderly close.
+//! Many requests are in flight; one on a view marked
+//! `one_request_at_a_time` (the jail's). When the stream ends, every
+//! waiting and later request fails with EIO. Callers and the reader use
+//! the one stream descriptor (no clone): a confinement can name it. On its
+//! own fault (a send error, an undecodable reply, a reply to no request)
+//! the view sends `ABORT` (best effort) and shuts its write side only. A
+//! frame cut part way gets its real rest first, so the proxy reads `ABORT`
+//! as a frame. The reader never blocks on that write (poll), except where
+//! a filter refuses poll: then it blocks, safe with one request in flight
+//! (`one_request_at_a_time`). The reader reads on and drops every reply
+//! until the proxy ends the stream: no reply write of the proxy fails
+//! before it reads the `ABORT`, so the proxy never takes the end for an
+//! orderly close.
 use crate::tree_proto::{self, Attr, RawReply, Reply, Request, TOP, VERSION};
 use crate::{
     AddDirEntry, Context, DirEntry, DynFileSystem, Entry, Extensions, FsOptions, GetxattrReply,
