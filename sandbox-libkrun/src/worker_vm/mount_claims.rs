@@ -671,7 +671,7 @@ impl WorkerVms {
         // overlap. The run's own build directory may be in them.
         #[cfg(target_os = "linux")]
         if !roots.is_empty() {
-            let dirs = recorded_build_dirs(&self.base, auth).unwrap_or_default();
+            let dirs = recorded_build_dirs(&lock, auth).unwrap_or_default();
             for (id, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
                 let Ok(dir) = dir.canonicalize() else {
                     continue;
@@ -683,7 +683,7 @@ impl WorkerVms {
         }
         if writes {
             // Review C14: every readable record, of this session or not.
-            for (id, dir, _) in reserved_build_dirs(&self.base, auth)? {
+            for (id, dir, _) in reserved_build_dirs(&lock, auth)? {
                 let w = match Witness::directory(&dir) {
                     Ok(w) => w,
                     // A folder that is gone holds nothing now, but a build

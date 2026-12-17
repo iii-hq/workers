@@ -833,10 +833,10 @@ impl WorkerVms {
         // descriptor; proven before the claim creates anything.
         let base = state_dir::ensure(&self.state_root, &self.base)?;
         let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
-        let mut own = self.recorded_owner(token, &id, dir, field)?;
+        let mut own = self.recorded_owner(&base, token, &id, dir, field)?;
         let dir = made()?;
         if create.is_some() {
-            own = self.recorded_owner(token, &id, &dir, field)?;
+            own = self.recorded_owner(&base, token, &id, &dir, field)?;
         }
         if own.as_deref() == Some(dir.as_path()) {
             return Ok(dir);
@@ -854,6 +854,7 @@ impl WorkerVms {
     /// another VM names it (see `claim_build_dir`). Under the claims' lock.
     fn recorded_owner(
         &self,
+        state: &File,
         token: &str,
         id: &str,
         dir: &Path,
@@ -861,7 +862,7 @@ impl WorkerVms {
     ) -> Result<Option<PathBuf>, SandboxError> {
         let here = dir_identity(dir);
         let mut own = None;
-        for (vm, recorded) in recorded_build_dirs(&self.base, token)? {
+        for (vm, recorded) in recorded_build_dirs(state, token)? {
             if recorded != dir && (here.is_none() || dir_identity(&recorded) != here) {
                 continue;
             }
@@ -3023,8 +3024,8 @@ fn store_build_dir(vm: &File, state_key: &str, dir: &Path, token: &str) -> io::R
 /// Every build directory a VM of `token`'s project recorded under `base`, with
 /// its VM: the records `token` proves. A record that cannot be read or
 /// proven is skipped.
-fn recorded_build_dirs(base: &Path, token: &str) -> Result<Vec<(String, PathBuf)>, SandboxError> {
-    Ok(build_dir_records(base, token, false)?
+fn recorded_build_dirs(state: &File, token: &str) -> Result<Vec<(String, PathBuf)>, SandboxError> {
+    Ok(build_dir_records(state, token, false)?
         .into_iter()
         .filter_map(|(id, dir, proven)| proven.then_some((id, dir)))
         .collect())
@@ -3037,10 +3038,10 @@ fn recorded_build_dirs(base: &Path, token: &str) -> Result<Vec<(String, PathBuf)
 /// cannot be read, or an unproven one that names no absolute path, is S216:
 /// no directory is known.
 fn reserved_build_dirs(
-    base: &Path,
+    state: &File,
     token: &str,
 ) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
-    let dirs = build_dir_records(base, token, true)?;
+    let dirs = build_dir_records(state, token, true)?;
     if dirs
         .iter()
         .any(|(_, dir, proven)| !proven && !dir.is_absolute())
@@ -3052,23 +3053,20 @@ fn reserved_build_dirs(
     Ok(dirs)
 }
 
-/// Every `build-dir` record under `base` that can be read, with its VM and
-/// whether `token` proves it. `strict`: a listing or a record that cannot
-/// be read fails (S216), and the entries are bounded; else it is skipped.
+/// Every `build-dir` record in `state`, the proven adapter state folder,
+/// that can be read, with its VM and whether `token` proves it. `strict`: a
+/// listing or a record that cannot be read fails (S216), and the entries
+/// are bounded; else it is skipped.
 fn build_dir_records(
-    base: &Path,
+    state: &File,
     token: &str,
     strict: bool,
 ) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
     let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
     // Review L3: every `<id>` and record by descriptor from the state folder.
-    let open = || at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok();
-    let Some(state) = open() else {
-        return Err(unavailable());
-    };
     let flags =
         nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_CLOEXEC;
-    let mut listing = nix::dir::Dir::openat(&state, ".", flags, nix::sys::stat::Mode::empty())
+    let mut listing = nix::dir::Dir::openat(state, ".", flags, nix::sys::stat::Mode::empty())
         .map_err(|_| unavailable())?;
     let mut dirs = Vec::new();
     for (index, entry) in listing.iter().enumerate() {
@@ -3090,7 +3088,7 @@ fn build_dir_records(
         };
         // No link, no file: a folder, or nothing proven.
         let found =
-            at::folder(&state, id.as_ref()).and_then(|vm| build_dir_record_at(&vm, id, token));
+            at::folder(state, id.as_ref()).and_then(|vm| build_dir_record_at(&vm, id, token));
         match found {
             Ok(Some((dir, proven))) => dirs.push((id.to_owned(), dir, proven)),
             // A `<id>` removed since the listing holds no record.
@@ -6064,14 +6062,15 @@ mod tests {
         let base = t.join("workers");
         record_build_dir(&base, &vm_id("e"), "e", &dir_e, "t");
         let own = vec![(vm_id("e"), dir_e.clone())];
-        assert_eq!(recorded_build_dirs(&base, "t").unwrap(), own);
+        let state = File::open(&base).unwrap();
+        assert_eq!(recorded_build_dirs(&state, "t").unwrap(), own);
         let reserved = vec![(vm_id("e"), dir_e.clone(), true)];
-        assert_eq!(reserved_build_dirs(&base, "t").unwrap(), reserved);
+        assert_eq!(reserved_build_dirs(&state, "t").unwrap(), reserved);
         let aside = t.join("aside");
         std::fs::rename(base.join(vm_id("e")), &aside).unwrap();
         std::os::unix::fs::symlink(&aside, base.join(vm_id("e"))).unwrap();
-        assert!(recorded_build_dirs(&base, "t").unwrap().is_empty());
-        assert!(reserved_build_dirs(&base, "t").is_err());
+        assert!(recorded_build_dirs(&state, "t").unwrap().is_empty());
+        assert!(reserved_build_dirs(&state, "t").is_err());
         assert_eq!(read_build_dir(&base, &vm_id("e"), "t"), None);
     }
 

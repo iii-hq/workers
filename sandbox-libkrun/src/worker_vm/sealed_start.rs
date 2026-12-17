@@ -969,7 +969,7 @@ impl WorkerVms {
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
             // Review C14: a record of an earlier session reserves its folder
             // too; a folder that is gone holds no pinned file.
-            for (_, dir, _) in reserved_build_dirs(&self.base, token)? {
+            for (_, dir, _) in reserved_build_dirs(&state, token)? {
                 match File::open(dir) {
                     Ok(fd) => other.push(fd),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),
