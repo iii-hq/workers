@@ -2007,3 +2007,195 @@ fn sed_refuses_a_result_larger_than_its_limit() {
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "a".repeat(1000));
 }
+
+/// Runs sed on a file of `text`; the file's text after it.
+fn sed_text(text: &str, pattern: &str, replacement: &str, first_only: bool) -> String {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", text);
+    let path = dir.path().join("f");
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        pattern.into(),
+        replacement.into(),
+        true,
+        first_only,
+        false,
+    );
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// sed gives what `Regex::replace_all` and `replacen` give, line by line.
+#[test]
+fn sed_replaces_as_the_regex_crate_does() {
+    let cases = [
+        ("(a)(b)", "$1a"),
+        ("(a)(b)", "${1}a"),
+        ("(a)(b)", "[$2$1]"),
+        ("b", "$$"),
+        ("(a)", "$9"),
+        ("(?P<w>[a-z]+)", "<$w>"),
+        ("(?P<w>[a-z]+)", "<${w}_>"),
+        ("(?P<w>[a-z]+)", "<$w_>"),
+        ("a*", "-"),
+        ("x*", "-"),
+        ("é+", "[$0]"),
+        ("(a)", "${1"),
+        ("(a)", "a$"),
+        ("(a)", "$ {1} $-"),
+    ];
+    let text = "ab ab baaac\ncafé éé abc\n\nxyz";
+    for (pattern, replacement) in cases {
+        let re = regex::Regex::new(pattern).unwrap();
+        for first_only in [false, true] {
+            let want: String = text
+                .split_inclusive('\n')
+                .map(|full| {
+                    let line = full.strip_suffix('\n').unwrap_or(full);
+                    let done = match first_only {
+                        true => re.replacen(line, 1, replacement),
+                        false => re.replace_all(line, replacement),
+                    };
+                    done.into_owned() + &full[line.len()..]
+                })
+                .collect();
+            let got = sed_text(text, pattern, replacement, first_only);
+            assert_eq!(
+                got, want,
+                "{pattern:?} {replacement:?} first_only={first_only}"
+            );
+        }
+    }
+}
+
+/// The size of each expansion is exact, for any template: it is compared
+/// with `Captures::expand` on generated templates.
+#[test]
+fn a_templates_size_is_its_expansion() {
+    let alphabet = [
+        '$', '{', '}', '0', '1', '2', '9', 'a', 'w', '_', 'x', 'é', ' ',
+    ];
+    let regexes = [r"(?P<w>a)(b)?(c*)", r"abc", r"(?P<a1>a)(?P<_x>b)(c)"];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for pattern in regexes {
+        let re = regex::Regex::new(pattern).unwrap();
+        let caps = re.captures("zabcc").unwrap();
+        for _ in 0..20_000 {
+            let len = (next() % 12) as usize;
+            let raw: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let mut expanded = String::new();
+            caps.expand(&raw, &mut expanded);
+            let template = ops::Template::parse(&raw, &re);
+            assert_eq!(template.size(&caps), expanded.len(), "{pattern:?} {raw:?}");
+        }
+    }
+}
+
+/// A result of exactly `SED_MAX_BYTES` is in the limit.
+#[test]
+fn sed_accepts_a_result_of_exactly_its_limit() {
+    let max = ops::SED_MAX_BYTES as usize;
+    let text = "a".repeat(max - 3) + "\nab";
+    let got = sed_text(&text, "b", "$$", false);
+    assert_eq!(got.len(), max);
+    assert!(got.ends_with("\na$"));
+}
+
+/// The expansion size holds when it is the whole budget: one byte less is
+/// refused (a 17 MiB line through `(.)(.*)` -> `$2$1`, made small).
+#[test]
+fn replace_line_takes_an_expansion_of_exactly_its_budget() {
+    let re = regex::Regex::new("(.)(.*)").unwrap();
+    let template = ops::Template::parse("$2$1", &re);
+    let got = ops::replace_line(&re, "abcdef", &template, false, 6);
+    assert_eq!(got, Some(("bcdefa".to_string(), 1)));
+    assert_eq!(ops::replace_line(&re, "abcdef", &template, false, 5), None);
+}
+
+/// sed gives its result the owner and mode of the file it read, not of
+/// what the path holds after the read.
+#[test]
+fn sed_takes_the_mode_of_the_file_it_read() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tmpdir();
+    write_file(dir.path(), "f", "a\n");
+    let path = dir.path().join("f");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    fn chmod(p: &std::path::Path) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o604)).unwrap();
+    }
+    ops::SED_AFTER_READ.set(Some(chmod));
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        "a".into(),
+        "b".into(),
+        false,
+        false,
+        false,
+    );
+    ops::SED_AFTER_READ.set(None);
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o640);
+}
+
+/// A chown gives only the ids that differ; an overflow id always counts as
+/// different.
+#[test]
+fn the_chown_gives_only_the_ids_that_differ() {
+    let over = (65534, 65534);
+    let cases = [
+        ((1, 2), (1, 2), (None, None)),
+        ((1, 2), (3, 2), (Some(1), None)),
+        ((1, 2), (1, 3), (None, Some(2))),
+        ((1, 2), (3, 4), (Some(1), Some(2))),
+        ((65534, 2), (65534, 2), (Some(65534), None)),
+        ((1, 65534), (1, 65534), (None, Some(65534))),
+    ];
+    for (want, now, give) in cases {
+        assert_eq!(ops::ids_to_give(want, now, over), give, "{want:?} {now:?}");
+    }
+}
+
+/// A file given its own ids keeps its set-ID bits (no chown is made); a
+/// source with the overflow gid loses them, though the ids look equal.
+#[test]
+fn an_overflow_id_clears_the_set_id_bits() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmpdir();
+    let path = dir.path().join("f");
+    let f = std::fs::File::create(&path).unwrap();
+    // Our gid, not that of a set-GID temp dir: else chmod drops set-GID.
+    // SAFETY: no failure mode.
+    std::os::unix::fs::fchown(&f, None, Some(unsafe { libc::getegid() })).unwrap();
+    let md = f.metadata().unwrap();
+    ops::take_owner_and_mode(&f, md.uid(), md.gid(), 0o6755).unwrap();
+    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o6755);
+    let overflow: u32 = std::fs::read_to_string("/proc/sys/kernel/overflowgid")
+        .map_or(65534, |s| s.trim().parse().unwrap());
+    // As root the chown to it works; else it is refused. Either way the bits go.
+    ops::take_owner_and_mode(&f, md.uid(), overflow, 0o6755).unwrap();
+    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o755);
+}
