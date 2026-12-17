@@ -434,8 +434,7 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   request. A place is also matched when the mount is another name of one of
   its parents (a bind mount of `$HOME`). The error names the place as
   `~/<path>` or by its path in the mount, and says what to do: a folder that
-  does not hold it, and, where a `.iii` name hides it, a read-only mount or a
-  sealed worker (a sealed mount hides `.iii`). The VM
+  does not hold it, and, where a `.iii` name hides it, a read-only mount. The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -604,8 +603,9 @@ refused nor hidden. A folder below the top of the adapter's state that is a
 bind mount of another folder (`~/.iii/cache` bind-mounted from
 `/data/cache`) is not found under that other name either.
 
-The mount checks run when a build or a start is requested: a change to
-`~/.iii` after that does not affect a VM that is running.
+The mount checks run when a build or a start is requested, and a running VM
+is not checked again: a change on the host after that (a folder moved into
+a read-only share) can change what its guest sees.
 
 A source, a build folder and the image writer are named by path, and the
 checks run before they are used: a worker with write access to a folder

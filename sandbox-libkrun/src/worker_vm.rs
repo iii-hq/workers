@@ -1869,8 +1869,7 @@ impl MountGuard {
                 })
             })
         };
-        let hidden = "Mount a subfolder that holds no `.iii`, mount it read-only, or use a \
-                      sealed worker (a sealed mount hides `.iii`)";
+        let hidden = "Mount a subfolder that holds no `.iii`, or mount it read-only";
         let shown = "Mount a folder that does not hold it";
         for (reaches, whose, read_only_helps) in [
             (&self.compose, "Compose's state", false),
@@ -5306,7 +5305,7 @@ mod tests {
             vms.admit_mounts_in("t", &mounts, true)
         };
 
-        let hidden = "Mount a subfolder that holds no `.iii`, mount it read-only, or use a sealed";
+        let hidden = "Mount a subfolder that holds no `.iii`, or mount it read-only";
         let shown = "Mount a folder that does not hold it";
         for (host, why, advice) in [
             (&project, "holds Compose's state (.iii)", hidden),
@@ -5412,7 +5411,7 @@ mod tests {
         let in_state = "is in this adapter's state";
         let outside = "Mount a folder outside it";
         let unhidden = "is reachable in this mount under another name";
-        let hidden = "mount it read-only, or use a sealed worker";
+        let hidden = "Mount a subfolder that holds no `.iii`, or mount it read-only";
         let shown = "Mount a folder that does not hold it";
         let ro = "Mount a folder that does not hold it, or mount it read-only";
         #[rustfmt::skip]

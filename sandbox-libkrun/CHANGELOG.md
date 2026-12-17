@@ -119,7 +119,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   place (a bind mount of `$HOME`) is refused too; a state bind-mounted below
   the mount is not (see Known limits). The error says what to do: mount a
   folder that does not hold it, or, where a `.iii` name hides it, mount it
-  read-only or use a sealed worker (a sealed mount hides `.iii`).
+  read-only.
 - **No mount shows the adapter's state.** A mount, read-only too, at or
   under that state by device and inode (under another name too), or that
   holds it where no `.iii` name hides it, is S001: a read-only view of the VM
