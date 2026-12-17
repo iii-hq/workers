@@ -325,7 +325,7 @@ fn run(
         stop.attach(&running.child)?;
         running.group.verify(running.child.id())?;
         if let Some(plan) = &gidmap {
-            plan.serve(&ctl, &running.child).map_err(groups::failed)?;
+            plan.serve(&ctl, running.child.id())?;
         }
         let tap = expect_tap(jail_boot::recv_ctl(ctl.as_raw_fd())?)?;
         let helpers = served

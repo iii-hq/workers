@@ -28,11 +28,18 @@ fn groups() -> Option<Vec<u32>> {
 
 /// Why the launcher would refuse this process's groups: extra groups that
 /// the drop plan cannot handle here. `None` when it would not, or when the
-/// groups cannot be read (the launcher then decides).
+/// groups cannot be read (the launcher then decides). Why the plan fails
+/// goes to the manager's log only: it can name host paths.
 pub(crate) fn refusal() -> Option<String> {
-    // Lib tests never depend on the host's uidmap.
-    let available = || cfg!(not(test)) && Plan::prepare().is_ok();
-    refusal_for(nix::unistd::getgid().as_raw(), &groups()?, name, available)
+    let (text, reason) = refusal_for(nix::unistd::getgid().as_raw(), &groups()?, name, || {
+        // Lib tests never depend on the host's uidmap.
+        if cfg!(test) {
+            return Err(std::io::Error::other("lib tests use no drop plan"));
+        }
+        Plan::prepare().map(drop)
+    })?;
+    tracing::warn!(reason = %reason, "the jail cannot drop the adapter's supplementary groups here");
+    Some(text)
 }
 
 /// The S300 text of a drop that failed at launch: the preflight's text.
@@ -41,7 +48,8 @@ pub(crate) fn launch_failure() -> String {
     launch_text(nix::unistd::getgid().as_raw(), &groups, name)
 }
 fn launch_text(gid: u32, groups: &[u32], name: impl Fn(u32) -> Option<String>) -> String {
-    refusal_for(gid, groups, name, || false).unwrap_or_else(|| {
+    let failed = || Err(std::io::Error::other("the drop failed at launch"));
+    refusal_for(gid, groups, name, failed).map(|(text, _)| text).unwrap_or_else(|| {
         format!(
             "the jail could not drop the adapter's supplementary groups; {REMEDY}; {DROP_REMEDY}"
         )
@@ -52,11 +60,18 @@ fn launch_text(gid: u32, groups: &[u32], name: impl Fn(u32) -> Option<String>) -
 /// [`failed`].
 pub(super) fn plan() -> std::io::Result<Option<Plan>> {
     let gid = nix::unistd::getgid().as_raw();
-    let groups = nix::unistd::getgroups()?;
-    if groups.iter().all(|g| g.as_raw() == gid) {
+    let groups: Vec<u32> = (nix::unistd::getgroups()?.iter())
+        .map(|g| g.as_raw())
+        .collect();
+    if !drop_needed(gid, &groups) {
         return Ok(None);
     }
     Plan::prepare().map(Some).map_err(failed)
+}
+
+/// Only a group other than `gid` needs the drop.
+fn drop_needed(gid: u32, groups: &[u32]) -> bool {
+    groups.iter().any(|&g| g != gid)
 }
 
 /// A failed drop: the reason goes to the console log, the manager gets
@@ -85,14 +100,17 @@ fn name(gid: u32) -> Option<String> {
         .map(|g| g.name)
 }
 
+/// The S300 text and why the plan fails, or `None` when no extra group
+/// blocks or the plan works. The text never holds the reason.
 fn refusal_for(
     gid: u32,
     groups: &[u32],
     name: impl Fn(u32) -> Option<String>,
-    available: impl FnOnce() -> bool,
-) -> Option<String> {
+    plan: impl FnOnce() -> std::io::Result<()>,
+) -> Option<(String, std::io::Error)> {
     let text = blocking(gid, groups, name)?;
-    (!available()).then(|| format!("{text}; {DROP_REMEDY}"))
+    let reason = plan().err()?;
+    Some((format!("{text}; {DROP_REMEDY}"), reason))
 }
 
 fn blocking(gid: u32, groups: &[u32], name: impl Fn(u32) -> Option<String>) -> Option<String> {
@@ -128,19 +146,41 @@ mod tests {
     }
 
     /// Extra groups refuse only when the drop plan fails, with its remedy.
+    /// The plan's reason comes back for the manager's log, never in the text.
     #[test]
     fn extra_groups_refuse_only_without_a_drop_plan() {
         let name = |g| (g == 4).then(|| "adm".to_string());
-        assert_eq!(refusal_for(1001, &[1001], name, || panic!("no plan")), None);
-        assert_eq!(refusal_for(1001, &[1001, 4], name, || true), None);
+        assert!(refusal_for(1001, &[1001], name, || panic!("no plan")).is_none());
+        assert!(refusal_for(1001, &[1001, 4], name, || Ok(())).is_none());
+        let why = "/usr/bin/newgidmap: ENOENT";
+        let (text, reason) =
+            refusal_for(1001, &[1001, 4], name, || Err(std::io::Error::other(why))).unwrap();
         assert_eq!(
-            refusal_for(1001, &[1001, 4], name, || false).unwrap(),
+            text,
             format!(
                 "the jail refuses the adapter's supplementary groups adm (4); {REMEDY}; \
                  install uidmap and give this user a /etc/subgid range, or run as a service \
                  user with no supplementary groups"
             )
         );
+        assert_eq!(reason.to_string(), why);
+        assert!(!text.contains("/usr/bin"));
+    }
+
+    /// Only a group other than the primary one needs the drop.
+    #[test]
+    fn only_an_extra_group_needs_the_drop() {
+        for (groups, needed) in [
+            (&[][..], false),
+            (&[1001], false),
+            (&[1001, 1001], false),
+            (&[4], true),
+            (&[1001, 4], true),
+            (&[4, 1001], true),
+            (&[1001, 4, 1001], true),
+        ] {
+            assert_eq!(drop_needed(1001, groups), needed, "{groups:?}");
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::{
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -44,13 +44,9 @@ impl Plan {
             ));
         }
         let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid().as_raw());
-        let user = nix::unistd::User::from_uid(uid)?
-            .ok_or_else(|| unsupported("the adapter's uid has no passwd entry"))?;
-        if user.gid.as_raw() != gid {
-            return Err(unsupported(
-                "the adapter's group is not its passwd primary group",
-            ));
-        }
+        let user = nix::unistd::User::from_uid(uid)?;
+        caller_ok(gid, user.as_ref().map(|u| u.gid.as_raw())).map_err(unsupported)?;
+        let user = user.ok_or_else(|| unsupported("the adapter's uid has no passwd entry"))?;
         let root = File::open("/")?;
         let (helper, m) = walk(&root, Path::new(HELPER), OFlag::O_PATH, 0)?;
         if !helper_ok(m.is_file(), m.uid(), m.mode(), 0) {
@@ -75,11 +71,12 @@ impl Plan {
         passcred(ctl.as_raw_fd(), true)
     }
 
-    /// Answers A's one request: maps `child`, its own unreaped child A.
-    pub(crate) fn serve(&self, ctl: &UnixStream, child: &Child) -> io::Result<()> {
-        let pid = accept(ctl.as_raw_fd(), child.id())?;
-        passcred(ctl.as_raw_fd(), false)?;
-        self.map(pid)?;
+    /// Answers A's one request: maps `child`, its own unreaped child A. A
+    /// refused request or a failed map is `GroupsDrop` (S300); a launcher
+    /// that ends or times out before its request is a plain failure.
+    pub(crate) fn serve(&self, ctl: &UnixStream, child: u32) -> io::Result<()> {
+        let pid = request(ctl.as_raw_fd(), child)?;
+        self.map(pid).map_err(super::failed)?;
         let reply = frame::GIDMAP_DONE;
         if unsafe {
             libc::send(
@@ -122,18 +119,7 @@ impl Plan {
     /// The helper on `pid`, then the map read back.
     fn map(&self, pid: u32) -> io::Result<()> {
         let mut helper = self.command(pid).spawn()?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = helper.try_wait()? {
-                break Some(status);
-            }
-            if start.elapsed() > DEADLINE {
-                let _ = helper.kill();
-                let _ = helper.wait();
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let status = settle(&mut helper, DEADLINE);
         if let Some(pipe) = helper.stderr.take() {
             let said = held(OwnedFd::from(pipe));
             let said = String::from_utf8_lossy(&said);
@@ -145,10 +131,9 @@ impl Plan {
                 );
             }
         }
-        match status {
-            None => return Err(unsupported("newgidmap did not finish in 5 s")),
-            Some(s) if !s.success() => return Err(unsupported(format!("newgidmap {s}"))),
-            Some(_) => (),
+        let status = status?;
+        if !status.success() {
+            return Err(unsupported(format!("newgidmap {status}")));
         }
         let gid_map = std::fs::read_to_string(format!("/proc/{pid}/gid_map"))?;
         let setgroups = std::fs::read_to_string(format!("/proc/{pid}/setgroups"))?;
@@ -171,6 +156,48 @@ impl Plan {
         let (g, s) = (self.gid, self.s);
         lines == [Some(vec![g, g, 1]), Some(vec![s, s, 1])] && setgroups == "allow\n"
     }
+}
+
+/// The helper process, as [`settle`] uses it. A test fakes it.
+trait Helper {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+    fn kill(&mut self) -> io::Result<()>;
+    fn wait(&mut self) -> io::Result<ExitStatus>;
+}
+impl Helper for Child {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        Child::wait(self)
+    }
+}
+
+/// The helper's exit status within `deadline`. On a timeout or a wait
+/// error it is killed and reaped before the error returns: none leaks.
+fn settle(helper: &mut impl Helper, deadline: Duration) -> io::Result<ExitStatus> {
+    let start = Instant::now();
+    let error = loop {
+        match helper.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if start.elapsed() <= deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Ok(None) => {
+                break unsupported(format!(
+                    "newgidmap did not finish in {} s",
+                    deadline.as_secs()
+                ));
+            }
+            Err(e) => break e,
+        }
+    };
+    let _ = helper.kill();
+    let _ = helper.wait();
+    Err(error)
 }
 
 /// What a pipe holds now, at most `SAID` bytes, never waiting for a writer.
@@ -226,6 +253,16 @@ fn walk(root: &File, path: &Path, last: OFlag, owner: u32) -> io::Result<(File, 
     Err(unsupported("empty path"))
 }
 
+/// newgidmap maps only the caller's passwd primary gid, and cannot run
+/// under `no_new_privs` (NNP is checked before this).
+fn caller_ok(gid: u32, passwd_gid: Option<u32>) -> Result<(), &'static str> {
+    match passwd_gid {
+        None => Err("the adapter's uid has no passwd entry"),
+        Some(g) if g != gid => Err("the adapter's group is not its passwd primary group"),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Of the right kind, owned by `owner` (root), and no group or other write.
 fn root_only(kind: bool, uid: u32, mode: u32, owner: u32) -> bool {
     kind && uid == owner && mode & 0o022 == 0
@@ -275,11 +312,27 @@ fn passcred(fd: RawFd, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// A's request ([`accept`]), then SO_PASSCRED off: with it on, the kernel
+/// puts credentials first in the TAP frame's control data, and the TAP
+/// descriptor no longer fits `recv_ctl`'s buffer.
+fn request(ctl: RawFd, child: u32) -> io::Result<u32> {
+    let pid = accept(ctl, child)?;
+    passcred(ctl, false)?;
+    Ok(pid)
+}
+
+/// The sender is `child` itself (the kernel's pid) with this process's uid.
+fn sender_ok(sender: Option<libc::ucred>, child: u32, euid: u32) -> bool {
+    sender.is_some_and(|c| c.pid > 0 && c.pid as u32 == child && c.uid == euid)
+}
+
 /// A's request: exactly `GIDMAP`, no descriptor, and sent by `child`
 /// itself (the kernel's SCM_CREDENTIALS pid) with this process's uid.
-/// Returns that pid: the helper maps no other.
+/// Returns that pid: the helper maps no other. A refused request is
+/// `GroupsDrop`; an end or a timeout before it is a plain error.
 fn accept(ctl: RawFd, child: u32) -> io::Result<u32> {
-    let refused = |why: &str| unsupported(format!("refused group map request: {why}"));
+    let refused =
+        |why: &str| super::failed(unsupported(format!("refused group map request: {why}")));
     let mut data = [0u8; 64];
     let mut iov = libc::iovec {
         iov_base: data.as_mut_ptr().cast(),
@@ -303,7 +356,10 @@ fn accept(ctl: RawFd, child: u32) -> io::Result<u32> {
         break n;
     };
     if n < 0 {
-        return Err(io::Error::last_os_error());
+        let e = io::Error::last_os_error();
+        return Err(unsupported(format!(
+            "no group map request from the launcher: {e}"
+        )));
     }
     let (mut sender, mut fds) = (None, false);
     let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
@@ -327,7 +383,9 @@ fn accept(ctl: RawFd, child: u32) -> io::Result<u32> {
         cmsg = unsafe { libc::CMSG_NXTHDR(&msg, cmsg) };
     }
     if n == 0 {
-        return Err(refused("the launcher closed its channel"));
+        return Err(unsupported(
+            "the launcher closed its channel before its group map request",
+        ));
     }
     if msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0 || fds {
         return Err(refused("unexpected descriptor or size"));
@@ -335,12 +393,10 @@ fn accept(ctl: RawFd, child: u32) -> io::Result<u32> {
     if data.get(..n as usize) != Some(frame::GIDMAP) {
         return Err(refused("not the group map frame"));
     }
-    match sender {
-        Some(c) if c.pid > 0 && c.pid as u32 == child && c.uid == unsafe { libc::geteuid() } => {
-            Ok(child)
-        }
-        _ => Err(refused("not sent by the launcher this boot owner started")),
+    if !sender_ok(sender, child, unsafe { libc::geteuid() }) {
+        return Err(refused("not sent by the launcher this boot owner started"));
     }
+    Ok(child)
 }
 
 #[cfg(test)]
@@ -368,6 +424,92 @@ mod tests {
         );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(args, ["4242", "1000", "1000", "1", "100000", "100000", "1"]);
+        // No inherited environment, and only stderr is kept.
+        assert!(format!("{cmd:?}").starts_with("env -i "), "{cmd:?}");
+        let debug = format!("{cmd:#?}").replace([' ', '\n'], "");
+        for io in [
+            "stdin:Some(Null,)",
+            "stdout:Some(Null,)",
+            "stderr:Some(MakePipe,)",
+        ] {
+            assert!(debug.contains(io), "{io}: {debug}");
+        }
+    }
+
+    /// No passwd entry, or a gid that is not the passwd primary gid, fails.
+    #[test]
+    fn the_caller_must_hold_its_passwd_primary_gid() {
+        assert_eq!(caller_ok(1000, Some(1000)), Ok(()));
+        assert!(caller_ok(1000, Some(1001)).is_err());
+        assert!(caller_ok(1000, Some(0)).is_err());
+        assert!(caller_ok(1000, None).is_err());
+    }
+
+    /// Only the child's own pid, never 0 or negative, with this uid.
+    #[test]
+    fn the_sender_is_the_child_with_this_uid() {
+        let cred = |pid, uid| Some(libc::ucred { pid, uid, gid: 7 });
+        for (sender, ok) in [
+            (cred(4242, 1000), true),
+            (cred(4243, 1000), false),
+            (cred(4242, 1001), false),
+            (cred(4242, 0), false),
+            (cred(0, 1000), false),
+            (cred(-4242, 1000), false),
+            (cred(-1, 1000), false),
+            (None, false),
+        ] {
+            assert_eq!(sender_ok(sender, 4242, 1000), ok, "{sender:?}");
+        }
+        assert!(!sender_ok(cred(0, 1000), 0, 1000));
+    }
+
+    struct Fake {
+        waits: Vec<io::Result<Option<ExitStatus>>>,
+        calls: Vec<&'static str>,
+    }
+    impl Helper for Fake {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.calls.push("try_wait");
+            self.waits.remove(0)
+        }
+        fn kill(&mut self) -> io::Result<()> {
+            self.calls.push("kill");
+            Ok(())
+        }
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.calls.push("wait");
+            Ok(std::os::unix::process::ExitStatusExt::from_raw(9))
+        }
+    }
+
+    /// A wait error or the deadline kills and reaps the helper; an exit does not.
+    #[test]
+    fn a_helper_that_fails_to_settle_is_killed_and_reaped() {
+        use std::os::unix::process::ExitStatusExt;
+        let fake = |waits| Fake {
+            waits,
+            calls: vec![],
+        };
+        let mut done = fake(vec![Ok(None), Ok(Some(ExitStatus::from_raw(0)))]);
+        assert!(settle(&mut done, DEADLINE).unwrap().success());
+        assert_eq!(done.calls, ["try_wait", "try_wait"]);
+        let mut broken = fake(vec![
+            Ok(None),
+            Err(io::Error::from_raw_os_error(libc::ECHILD)),
+        ]);
+        let e = settle(&mut broken, DEADLINE).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(broken.calls, ["try_wait", "try_wait", "kill", "wait"]);
+        let mut slow = fake(vec![Ok(None)]);
+        assert!(settle(&mut slow, Duration::ZERO).is_err());
+        assert_eq!(slow.calls, ["try_wait", "kill", "wait"]);
+        // A real child past its deadline is gone after `settle`.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(settle(&mut child, Duration::from_millis(20)).is_err());
+        let pid = child.id() as libc::pid_t;
+        let gone = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(gone, -1, "the helper was reaped");
     }
 
     /// Root-owned, set-user-ID, no group or other write, a regular file.
@@ -398,6 +540,17 @@ mod tests {
             (false, 0, 0o40755, false),
         ] {
             assert_eq!(root_only(dir, uid, mode, 0), ok, "{dir} {uid} {mode:o}");
+        }
+        // /etc/subgid: a regular file that only root can write.
+        for (file, uid, mode, ok) in [
+            (true, 0, 0o100644, true),
+            (true, 0, 0o100600, true),
+            (true, 0, 0o100664, false),
+            (true, 0, 0o100646, false),
+            (true, 1000, 0o100644, false),
+            (false, 0, 0o100644, false),
+        ] {
+            assert_eq!(root_only(file, uid, mode, 0), ok, "{file} {uid} {mode:o}");
         }
     }
 
@@ -594,6 +747,63 @@ mod tests {
         passcred(parent.as_raw_fd(), false).unwrap();
         send(&a, frame::GIDMAP, None);
         assert!(accept(parent.as_raw_fd(), me).is_err());
+    }
+
+    /// A refused request and a failed map are `GroupsDrop` (S300); a launcher
+    /// that ends or times out before its request is a plain failure.
+    #[test]
+    fn only_a_refused_request_or_a_failed_map_is_a_groups_drop() {
+        use super::super::is_failed;
+        let me = std::process::id();
+        let (parent, a) = pair();
+        let refused = |parent: &UnixStream| {
+            let e = accept(parent.as_raw_fd(), me).unwrap_err();
+            assert!(is_failed(&e), "{e}");
+        };
+        send(&a, frame::GIDMAP, None);
+        let e = accept(parent.as_raw_fd(), me + 1).unwrap_err();
+        assert!(is_failed(&e), "another sender");
+        send(&a, frame::TAP, None);
+        refused(&parent);
+        let (r, _w) = std::io::pipe().unwrap();
+        send(&a, frame::GIDMAP, Some(r.as_raw_fd()));
+        refused(&parent);
+        // No request in time, then the launcher's end: plain failures.
+        parent
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let e = accept(parent.as_raw_fd(), me).unwrap_err();
+        assert!(!is_failed(&e), "timeout: {e}");
+        drop(a);
+        let e = accept(parent.as_raw_fd(), me).unwrap_err();
+        assert!(!is_failed(&e), "end: {e}");
+        // A helper that cannot run fails the map: typed.
+        let (parent, a) = pair();
+        send(&a, frame::GIDMAP, None);
+        let e = plan(1000, 100_000).serve(&parent, me).unwrap_err();
+        assert!(is_failed(&e), "{e}");
+        drop(a);
+        let e = plan(1000, 100_000).serve(&parent, me).unwrap_err();
+        assert!(!is_failed(&e), "{e}");
+    }
+
+    /// After the request, SO_PASSCRED is off: the TAP frame's descriptor
+    /// reaches `recv_ctl` (with it on, the credentials fill its buffer).
+    #[test]
+    fn the_tap_descriptor_arrives_after_the_request() {
+        let me = std::process::id();
+        let (parent, a) = pair();
+        send(&a, frame::GIDMAP, None);
+        assert_eq!(request(parent.as_raw_fd(), me).unwrap(), me);
+        let (r, _w) = std::io::pipe().unwrap();
+        send(&a, frame::TAP, Some(r.as_raw_fd()));
+        let (tag, fd) = crate::cli::jail_boot::recv_ctl(parent.as_raw_fd())
+            .unwrap()
+            .unwrap();
+        assert_eq!(tag, frame::TAP);
+        let fd = fd.expect("the TAP descriptor");
+        let st = nix::sys::stat::fstat(&fd).unwrap();
+        assert_eq!(st.st_ino, nix::sys::stat::fstat(&r).unwrap().st_ino);
     }
 
     /// The real helper on a forked child: it unshares its user namespace,
