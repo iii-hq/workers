@@ -370,8 +370,17 @@ mod tests {
         let launch =
             &src[src.find("pub(super) fn launch").unwrap()..src.find("\nfn init(").unwrap()];
         let at = |step: &str| launch.find(step).unwrap_or_else(|| panic!("{step}"));
-        assert!(at("security::deferred_groups(") < at("groups::drop_extra(args.ctl, gid)"));
-        assert!(at("groups::drop_extra(args.ctl, gid)") < at("super::enter_namespaces()"));
+        // `?`: a failed drop stops the launcher; PID 1's `verify_drop` checks again.
+        let drop =
+            "if let Some(gid) = deferred {\n        groups::drop_extra(args.ctl, gid)?;\n    }";
+        assert!(at("security::deferred_groups(") < at(drop));
+        assert!(at(drop) < at("super::enter_namespaces()"));
+        let init = &src[src.find("\nfn init(").unwrap()..];
+        assert!(
+            init.contains(
+                "security::verify_drop(&std::fs::read_to_string(\"/proc/self/status\")?)?;"
+            )
+        );
     }
     #[test]
     fn managed_launcher_accepts_only_distinct_private_descriptors() {

@@ -73,7 +73,14 @@ fn verify_capabilities(status: &str) -> io::Result<()> {
     verify(status, &["CapInh", "CapAmb"])
         .map_err(|_| unsupported("inheritable or ambient capabilities present"))
 }
+/// PID 1, inside the jail: every capability set empty, no_new_privs, and
+/// no group but the jail's one gid (`0`, after a drop) or none at all
+/// (`--clear-groups`). Any other group shows as itself or as 65534.
 pub fn verify_drop(status: &str) -> io::Result<()> {
+    let groups: Vec<&str> = field(status, "Groups:")?.split_whitespace().collect();
+    if !matches!(groups[..], [] | ["0"]) {
+        return Err(unsupported("PID 1 holds a group other than the jail's"));
+    }
     verify(
         status,
         &[
@@ -483,7 +490,15 @@ mod tests {
         for suffix in ["", " 20"] {
             assert!(service_identity(&format!("{status}{suffix}")).is_ok());
         }
-        for suffix in [" 20 21", " 21", " invalid"] {
+        // Every group counts, not only the first or the last.
+        for suffix in [
+            " 20 21",
+            " 21",
+            " invalid",
+            " 21 20",
+            " 21 20 20",
+            " 20 21 20",
+        ] {
             assert!(service_identity(&format!("{status}{suffix}")).is_err());
         }
         assert!(service_identity(&status.replace("Groups:", "")).is_err());
@@ -516,13 +531,57 @@ mod tests {
             assert!(deferred_groups(&bad).is_err(), "{from} -> {to}");
             assert!(verify_entry(&bad).is_err(), "{from} -> {to}");
         }
+        // The usual path (no other group) holds every entry rule too.
+        for (from, to) in [
+            ("CapEff: 0", "CapEff: 1"),
+            ("CapPrm: 0", "CapPrm: 1"),
+            ("CapInh: 0", "CapInh: 1"),
+            ("CapAmb: 0", "CapAmb: 1"),
+            ("NoNewPrivs: 1", "NoNewPrivs: 0"),
+            ("Uid:\t10\t10\t10\t10", "Uid:\t0\t0\t0\t0"),
+            ("Gid:\t20\t20\t20\t20", "Gid:\t20\t20\t21\t20"),
+            ("Groups:\t20", "Groups:\t20 x"),
+        ] {
+            let bad = ENTRY.replace(from, to);
+            assert!(deferred_groups(&bad).is_err(), "entry: {from} -> {to}");
+        }
     }
     #[test]
     fn every_capability_set_and_no_new_privileges_are_required() {
-        let good = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";
+        let good =
+            "Groups:\t\nCapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";
         assert!(verify_drop(good).is_ok());
         assert!(verify_drop(&good.replace("CapBnd: 0", "CapBnd: 200")).is_err());
         assert!(verify_drop(&good.replace("NoNewPrivs: 1", "")).is_err());
+    }
+    /// PID 1 keeps no group but the jail's: none (`--clear-groups`) or `0`
+    /// (the dropped path's gid, mapped to 0). The kernel may end the list
+    /// with a space.
+    #[test]
+    fn pid_1_holds_no_group_but_the_jails() {
+        let caps = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";
+        for groups in ["Groups:\t\n", "Groups:\n", "Groups:\t0\n", "Groups:\t0 \n"] {
+            assert!(
+                verify_drop(&format!("{groups}{caps}")).is_ok(),
+                "{groups:?}"
+            );
+        }
+        for groups in [
+            "Groups:\t65534\n",
+            "Groups:\t0 65534\n",
+            "Groups:\t65534 0\n",
+            "Groups:\t0 0\n",
+            "Groups:\t20\n",
+            "Groups:\t1\n",
+            "Groups:\tx\n",
+        ] {
+            let e = verify_drop(&format!("{groups}{caps}")).unwrap_err();
+            assert!(
+                e.to_string().contains("group other than"),
+                "{groups:?}: {e}"
+            );
+        }
+        assert!(verify_drop(caps).is_err(), "no Groups line");
     }
     #[test]
     fn inherited_capabilities_at_entry_are_named() {
