@@ -1,4 +1,5 @@
 import { ChevronDown, SlidersHorizontal } from '@iii-workers/icons'
+import { useId, useState } from 'react'
 import { ComposerPill } from '@/components/ui/ComposerPill'
 import {
   DropdownMenu,
@@ -57,7 +58,7 @@ export function agentOptionsLabel(view: AgentOptionsView): string {
   return names.length > 0 ? names.join(' · ') : 'Options'
 }
 
-/** What happens to the chat's permission requests, then when a change applies. */
+/** When a change applies, then what happens to the chat's permission requests (the last line). */
 export function agentOptionsNotes(
   view: AgentOptionsView,
   running: boolean,
@@ -94,28 +95,43 @@ export function AgentOptionsMenu({
   running,
   disabled,
 }: AgentOptionsProps) {
-  const { view } = options
+  const { view, error } = options
   const label = agentOptionsLabel(view)
+  const notes = agentOptionsNotes(view, running)
+  const ids = useId()
+  const [open, setOpen] = useState(false)
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
+      onOpenChange={(next) => {
+        setOpen(next)
         // The agent may have changed its mode since the last notice.
-        if (open) options.refresh()
+        if (next) options.refresh()
       }}
     >
       <DropdownMenuTrigger
         disabled={disabled}
-        aria-label={`Agent mode: ${label}`}
-        render={<ComposerPill className="max-w-56" />}
+        aria-label={`Agent mode: ${label}${error ? ' (your change was not made)' : ''}`}
+        aria-describedby={`${ids}-requests`}
+        render={
+          <ComposerPill
+            className="max-w-56"
+            tone={error ? 'alert' : undefined}
+          />
+        }
       >
         <SlidersHorizontal aria-hidden className="size-4 shrink-0" />
         <span className="composer-fold-label truncate">{label}</span>
         <ChevronDown aria-hidden className="size-4 shrink-0" strokeWidth={1} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" className="w-80">
-        {options.error ? (
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        className="w-80"
+        aria-describedby={`${ids}-notes`}
+      >
+        {error ? (
           <p role="alert" className="px-2 py-1 text-xs text-alert">
-            {options.error}
+            {error}
           </p>
         ) : null}
         {view.options
@@ -154,17 +170,27 @@ export function AgentOptionsMenu({
           ))}
         <DropdownMenuSeparator />
         {view.chosen ? (
-          // Open, so a refused reset shows its alert here.
-          <DropdownMenuItem closeOnClick={false} onSelect={options.reset}>
+          <DropdownMenuItem onSelect={options.reset}>
             {RESET_LABEL}
           </DropdownMenuItem>
         ) : null}
-        {agentOptionsNotes(view, running).map((note) => (
-          <p key={note} className="px-2 py-1 text-xs text-ink-faint">
-            {note}
-          </p>
-        ))}
+        <div id={`${ids}-notes`}>
+          {notes.map((note) => (
+            <p key={note} className="px-2 py-1 text-xs text-ink-faint">
+              {note}
+            </p>
+          ))}
+        </div>
       </DropdownMenuContent>
+      <span id={`${ids}-requests`} className="sr-only">
+        {notes.at(-1)}
+      </span>
+      {/* Open, the menu's own alert says it. */}
+      {error && !open ? (
+        <span role="alert" className="sr-only">
+          {error}
+        </span>
+      ) : null}
     </DropdownMenu>
   )
 }

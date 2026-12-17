@@ -75,11 +75,6 @@ export function AgentOptionsPanel({
           ))}
         </SheetMenuGroup>
       ) : null}
-      <div className="space-y-1 px-1 text-sm text-ink-faint">
-        {agentOptionsNotes(view, running).map((note) => (
-          <p key={note}>{note}</p>
-        ))}
-      </div>
       {view.chosen ? (
         <SheetMenuGroup>
           <SheetMenuRow
@@ -90,6 +85,11 @@ export function AgentOptionsPanel({
           />
         </SheetMenuGroup>
       ) : null}
+      <div className="space-y-1 px-1 text-sm text-ink-faint">
+        {agentOptionsNotes(view, running).map((note) => (
+          <p key={note}>{note}</p>
+        ))}
+      </div>
     </div>
   )
 }

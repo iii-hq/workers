@@ -70,12 +70,15 @@ const CODEX: AgentOptionsView = {
 }
 
 /** A handle that applies picks at once, so the story can be clicked through. */
-function useStoryOptions(initial: AgentOptionsView): AgentOptionsHandle {
+function useStoryOptions(
+  initial: AgentOptionsView,
+  error: string | null,
+): AgentOptionsHandle {
   const [view, setView] = useState(initial)
   return {
     view,
     pending: null,
-    error: null,
+    error,
     refresh: () => {},
     pick: (id, value) =>
       setView((shown) => ({
@@ -89,8 +92,14 @@ function useStoryOptions(initial: AgentOptionsView): AgentOptionsHandle {
   }
 }
 
-function Menu({ running }: { running: boolean }) {
-  const options = useStoryOptions(CODEX)
+function Menu({
+  running,
+  error = null,
+}: {
+  running: boolean
+  error?: string | null
+}) {
+  const options = useStoryOptions(CODEX, error)
   return (
     <div className="flex h-[36rem] items-end p-4">
       <AgentOptionsMenu options={options} running={running} />
@@ -99,7 +108,7 @@ function Menu({ running }: { running: boolean }) {
 }
 
 function Panel({ running }: { running: boolean }) {
-  const options = useStoryOptions(CODEX)
+  const options = useStoryOptions(CODEX, null)
   return (
     <div className="max-w-115 py-4">
       <AgentOptionsPanel options={options} running={running} />
@@ -119,6 +128,11 @@ type Story = StoryObj<typeof meta>
 export const Desktop: Story = {}
 
 export const DuringATurn: Story = { args: { running: true } }
+
+/** The agent refused the last pick: the pill turns to the alert tone. */
+export const Refused: Story = {
+  args: { error: 'The agent does not offer the mode "Full Access" here.' },
+}
 
 export const Phone: Story = {
   render: (args) => <Panel {...args} />,

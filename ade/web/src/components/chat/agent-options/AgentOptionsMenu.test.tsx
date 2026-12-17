@@ -231,19 +231,72 @@ describe('AgentOptionsMenu', () => {
     expect(document.activeElement).toBe(trigger())
   })
 
-  it('stays open on a reset, so a refused one shows its alert', async () => {
+  it('closes on a reset and gives focus back to the pill', async () => {
     const options = handle({ ...codex, chosen: true })
     await open(options)
     await act(async () => row("Use the settings' default")?.click())
     expect(options.reset).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
   })
 
-  it('shows a refused change as an alert', async () => {
-    const menu = await open(handle(codex, { error: 'unknown value' }))
-    expect(menu?.querySelector('[role="alert"]')?.textContent).toBe(
-      'unknown value',
+  it('puts the reset before the notes, the line about requests last', async () => {
+    const menu = await open(handle({ ...codex, chosen: true, asks: true }), {
+      running: true,
+    })
+    const reset = row("Use the settings' default")
+    const notes = document.getElementById(
+      menu?.getAttribute('aria-describedby') ?? '',
     )
+    expect(menu?.contains(notes ?? null)).toBe(true)
+    expect([...(notes?.children ?? [])].map((p) => p.textContent)).toEqual([
+      'Takes effect with your next message.',
+      'This chat shows you each request.',
+    ])
+    expect(
+      reset &&
+        notes &&
+        reset.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(menu?.lastElementChild).toBe(notes)
+  })
+
+  it('the pill is described by the line about requests, also while closed', async () => {
+    await mount(<AgentOptionsMenu options={handle()} running={false} />)
+    const pill = trigger()
+    expect(pill?.querySelector('.composer-fold-label')?.textContent).toBe(
+      'Auto review',
+    )
+    expect(
+      document.getElementById(pill?.getAttribute('aria-describedby') ?? '')
+        ?.textContent,
+    ).toBe(
+      'acp-client allows every request in this chat. Pick a mode to be asked.',
+    )
+  })
+
+  it('a refused change shows on the closed pill and is announced once', async () => {
+    await mount(
+      <AgentOptionsMenu
+        options={handle(codex, { error: 'unknown value' })}
+        running={false}
+      />,
+    )
+    const pill = trigger()
+    expect(pill?.getAttribute('aria-label')).toBe(
+      'Agent mode: Auto review (your change was not made)',
+    )
+    expect(pill?.className).toContain('text-alert')
+    const alerts = () => [...document.querySelectorAll('[role="alert"]')]
+    expect(alerts().map((a) => [a.textContent, a.className])).toEqual([
+      ['unknown value', 'sr-only'],
+    ])
+    await act(async () => pill?.click())
+    const menu = document.querySelector('[role="menu"]')
+    // Open: only the menu's own line, at its top.
+    expect(alerts()).toHaveLength(1)
+    expect(menu?.firstElementChild?.getAttribute('role')).toBe('alert')
+    expect(menu?.firstElementChild?.textContent).toBe('unknown value')
   })
 })
 

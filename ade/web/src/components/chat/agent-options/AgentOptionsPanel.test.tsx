@@ -127,6 +127,26 @@ describe('the agent options on a phone', () => {
     expect(options.reset).toHaveBeenCalledTimes(1)
   })
 
+  it('puts the reset before the notes, the line about requests last', () => {
+    sheet(handle(), { running: true })
+    act(() => modeRow()?.click())
+    const page = document.querySelector<HTMLElement>('[role="dialog"]')
+    const texts = [...(page?.querySelectorAll('p, button') ?? [])]
+      .map((el) => el.textContent)
+      .filter((text) =>
+        [
+          "Use the settings' default",
+          'Takes effect with your next message.',
+          'This chat shows you each request.',
+        ].includes(text ?? ''),
+      )
+    expect(texts).toEqual([
+      "Use the settings' default",
+      'Takes effect with your next message.',
+      'This chat shows you each request.',
+    ])
+  })
+
   it('offers no reset to a chat without a pick, and says requests are allowed', () => {
     sheet(handle({ ...opencode, chosen: false, asks: false }))
     act(() => modeRow()?.click())
