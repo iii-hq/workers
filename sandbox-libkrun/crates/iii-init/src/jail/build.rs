@@ -402,6 +402,18 @@ pub mod deny {
                 ret(ALLOW),
             ]);
         }
+        // No input injected into a terminal, no console control (the
+        // bubblewrap CVE-2017-5226 class): the request is the low 32 bits
+        // of arg 1. x32's ioctl is refused above with every x32 call.
+        use super::super::tty_filter::{TIOCLINUX, TIOCSTI};
+        p.extend([
+            eq(SYS_ioctl as u32, 0, 5),
+            load(24),
+            eq(TIOCSTI, 2, 0),
+            eq(TIOCLINUX, 1, 0),
+            ret(ALLOW),
+            ret(NO),
+        ]);
         p.push(ret(ALLOW));
         p
     }
@@ -529,6 +541,11 @@ mod tests {
     /// Run `policy()` over one synthetic call, as the kernel would.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn decide(abi: u32, nr: u32, arg0: u32) -> u32 {
+        decide_args(abi, nr, arg0, 0)
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn decide_args(abi: u32, nr: u32, arg0: u32, arg1: u32) -> u32 {
         let p = deny::policy();
         let (mut pc, mut acc) = (0usize, 0u32);
         loop {
@@ -540,6 +557,7 @@ mod tests {
                         0 => nr,
                         4 => abi,
                         16 => arg0,
+                        24 => arg1,
                         _ => panic!("unexpected load"),
                     }
                 }
@@ -623,6 +641,26 @@ mod tests {
             assert_eq!(decide(arch, nr(libc::SYS_unshare), flag), no, "{flag:x}");
         }
         assert_eq!(decide(arch, nr(libc::SYS_unshare), 0x80), no);
+        // ioctl: no terminal input injection, no console control; the
+        // requests a shell or a build tool needs pass.
+        let ioctl = nr(libc::SYS_ioctl);
+        for request in [libc::TIOCSTI, libc::TIOCLINUX] {
+            assert_eq!(decide_args(arch, ioctl, 0, request as u32), no);
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(decide_args(arch, 0x4000_0000 | 514, 0, request as u32), no);
+        }
+        for request in [
+            libc::TCGETS,
+            libc::TIOCGWINSZ,
+            libc::TIOCSCTTY,
+            libc::FIONREAD,
+        ] {
+            assert_eq!(decide_args(arch, ioctl, 0, request as u32), allow);
+        }
+        assert_eq!(
+            decide_args(arch, nr(libc::SYS_read), 0, libc::TIOCSTI as u32),
+            allow
+        );
         // Another ABI: killed, whatever the number.
         assert_eq!(
             decide(0x4000_0003, nr(libc::SYS_read), 0),
@@ -673,6 +711,34 @@ mod tests {
                 #[cfg(target_arch = "x86_64")]
                 if libc::syscall(0x4000_0000 | libc::SYS_getpid) != -1 || errno() != libc::EPERM {
                     bad |= 16;
+                }
+                // TIOCSTI on the child's own controlling pty: EPERM (else
+                // success, or EIO under `legacy_tiocsti=0`).
+                let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+                let master = libc::open(c"/dev/ptmx".as_ptr(), flags);
+                let unlock: libc::c_int = 0;
+                let slave = if master < 0 || libc::ioctl(master, libc::TIOCSPTLCK, &unlock) != 0 {
+                    -1
+                } else {
+                    libc::ioctl(master, libc::TIOCGPTPEER, flags)
+                };
+                let mut termios: libc::termios = std::mem::zeroed();
+                if slave < 0
+                    || libc::setsid() < 0
+                    || libc::ioctl(slave, libc::TIOCSCTTY, 0) != 0
+                    || libc::ioctl(slave, libc::TCGETS, &mut termios) != 0
+                {
+                    bad |= 32;
+                }
+                let byte = b'x';
+                if libc::ioctl(slave, libc::TIOCSTI, &byte) != -1 || errno() != libc::EPERM {
+                    bad |= 64;
+                }
+                let mut sub = [0u8; 2];
+                if libc::ioctl(slave, libc::TIOCLINUX, sub.as_mut_ptr()) != -1
+                    || errno() != libc::EPERM
+                {
+                    bad |= 128;
                 }
                 libc::_exit(bad);
             }

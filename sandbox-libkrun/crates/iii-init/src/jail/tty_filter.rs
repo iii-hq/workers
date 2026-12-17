@@ -13,8 +13,8 @@ use libc::{sock_filter as Ins, sock_fprog};
 use std::io;
 
 /// asm-generic/ioctls.h: the same values on x86 and arm.
-const TIOCSTI: u32 = 0x5412;
-const TIOCLINUX: u32 = 0x541C;
+pub(super) const TIOCSTI: u32 = 0x5412;
+pub(super) const TIOCLINUX: u32 = 0x541C;
 
 #[cfg(target_arch = "x86_64")]
 const X32: u32 = 0x4000_0000;
