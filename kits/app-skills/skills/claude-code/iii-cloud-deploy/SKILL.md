@@ -339,7 +339,7 @@ The names include the keys the compose file reads through the `secrets` worker (
 each value in the environment's own vault, for the containers that name it. The value the user keeps in the vault
 on their machine stays there: they type it again for each environment. An `iii-cloud` worker that lists only
 `${NAME}` uses leaves them out: read them yourself from the compose file the block names (`compose file:`, relative
-to the root of your copy: `grep -o 'secret://[A-Za-z0-9_]*' <that file>`) and give the user each one that the list lacks, with where to get it, the same way. Names an `env_file` reads (with a committed
+to the root of your copy: `grep -o 'secret://[A-Za-z_][A-Za-z0-9_.-]*' <that file>`) and give the user each one that the list lacks, with where to get it, the same way. Names an `env_file` reads (with a committed
 `.env.example`) are listed too. **After the user saves values, run the
 check again** (the block above): saved values change iii cloud's plan, and a deploy of a check made before them is
 stopped at validation.
@@ -430,7 +430,10 @@ curl -sS -m 15 --http1.1 -o /dev/null -w "websocket at /: %{http_code}\n" -H 'Co
   the top, **New environment**, the default branch, the compose file, the name `production` (its address is the
   project's own, `https://<project>.iii.cloud`) and **This is the production environment**, then **Continue to
   plan**. Keys are not copied from test: the plan lists each one with a field, the user types them there, and
-  presses **Deploy**. Follow it (step 7, with the production environment's deployments and `COMMIT` set to the
+  presses **Deploy**. Creating it in the console does not select it in the worker, which keeps test: before you
+  follow it, the user picks production on the page (its environment selector; with no console, run "Prepare your
+  copy of an environment." with `ENVIRONMENT='production'`), and "Show the environment and your copy" must say
+  `environment: production`. Follow it (step 7, with the production environment's deployments and `COMMIT` set to the
   default branch's commit it deploys) and call it at the production address (`https://<project>.iii.cloud`,
   the `address:` of "Show the environment and your copy" once production is selected), never at the test one. From then on
   every push to the default branch deploys production.

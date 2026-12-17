@@ -25,7 +25,7 @@
     The environment and the address it calls at the end come from a status read after the copy is ready.
   - **The deployment it follows is the one of the checked commit** (or the commit given, for production), never the
     newest one listed: a status whose refresh failed keeps an older list. A status that fails is said as such, and
-    production's health is called at the production address.
+    production is selected in the worker before its deployment is followed and its health called at its own address.
   - **Keys read through `secrets`** (`secret://NAME`) are in the list of values the person sets; with an `iii-cloud`
     worker that lists only `${NAME}` uses, the agent reads them from the compose file iii cloud uses.
   - **A second login to a database an environment already has** is attached in the console's plan (**Attach

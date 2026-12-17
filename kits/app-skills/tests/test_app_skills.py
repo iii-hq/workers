@@ -1517,7 +1517,7 @@ class CloudDeployTests(FakeEngineCase):
 
     def test_the_secret_fallback_reads_the_compose_file_iii_cloud_uses(self):
         text = " ".join((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text().split())
-        self.assertIn("grep -o 'secret://[A-Za-z0-9_]*' <that file>", text)
+        self.assertIn("grep -o 'secret://[A-Za-z_][A-Za-z0-9_.-]*' <that file>", text)   # DB.PASS, api-key
         self.assertNotIn("secret://[A-Za-z0-9_]*' worker-compose.yaml", text)
 
     def status_of(self, folder, project):
