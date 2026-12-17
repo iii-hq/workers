@@ -6,6 +6,7 @@
 
 //! `sandbox-libkrun::worker::*`: worker VMs that Compose or `iii sandbox run` supervises.
 
+mod at;
 mod jail_build;
 mod mount_claims;
 mod sealed_start;
@@ -1149,12 +1150,15 @@ impl WorkerVms {
         // The marker keeps this process's starts out, so the flock wait does
         // not hold `slots` (review L6). Like a release, the lock does not
         // apply the host folder rules (review L7).
-        let generation_lock = match blocking(|| {
-            let lock = lock_dir(state_dir::reach(&self.state_root, &self.base)?)?;
+        let (base, generation_lock) = match blocking(|| {
+            let base = state_dir::reach(&self.state_root, &self.base)?;
+            let lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
+                SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
+            })?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
-            Ok(lock)
+            Ok((base, lock))
         }) {
-            Ok(lock) => lock,
+            Ok(held) => held,
             Err(e) => {
                 let mut slots = self.slots();
                 match prev {
@@ -1164,11 +1168,7 @@ impl WorkerVms {
                 return Err(e);
             }
         };
-        let removed = if req.prune {
-            std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
-        } else {
-            remove_runtime_state(&dir, &id)
-        };
+        let removed = remove_runtime_state(&base, &self.base, &id, &id, req.prune);
         drop(generation_lock);
         let mut slots = self.slots();
         slots.remove(&id);
@@ -2167,7 +2167,15 @@ fn adopt_build_mode(vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<Str
     let mut notes = Vec::new();
     let seal = vm_dir.join(BUILD_MODE_SEAL);
     if std::fs::symlink_metadata(&seal).is_err() {
-        let (kept, root_moved) = keep_pre_build(vm_dir, worker)?;
+        let dir = File::from(nix::fcntl::open(
+            vm_dir,
+            nix::fcntl::OFlag::O_RDONLY
+                | nix::fcntl::OFlag::O_DIRECTORY
+                | nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_CLOEXEC,
+            nix::sys::stat::Mode::empty(),
+        )?);
+        let (kept, root_moved) = keep_pre_build(&dir, vm_dir, worker)?;
         if root_moved {
             std::fs::create_dir(vm_dir.join("root"))?;
         }
@@ -2181,26 +2189,34 @@ fn adopt_build_mode(vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<Str
 /// Move the data an earlier adapter kept in `vm_dir/root/` beside it: a 0.26
 /// overlay disk `root/upper.ext4` to `upper.ext4.pre-build`, a legacy rootfs
 /// clone `root/` to `root.pre-build/` (or the first free `.<n>` of each).
-/// Returns the lines to log, and whether `root/` itself moved.
-fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)> {
+/// `dir` is `vm_dir` open; no link is followed (`at`). Returns the lines to
+/// log, and whether `root/` itself moved.
+fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)> {
     let mut notes = Vec::new();
-    let root = vm_dir.join("root");
-    let old_upper = root.join(crate::cli::upper::UPPER_NAME);
-    if std::fs::symlink_metadata(&old_upper).is_ok_and(|m| m.is_file()) {
-        let kept = unused_name(vm_dir, PRE_BUILD_DISK);
-        std::fs::rename(&old_upper, &kept)?;
+    // A `root` that is a link or cannot be opened holds nothing to keep.
+    let Ok(root) = at::folder(dir, "root".as_ref()) else {
+        return Ok((notes, false));
+    };
+    let upper = std::ffi::OsStr::new(crate::cli::upper::UPPER_NAME);
+    if matches!(at::kind(&root, upper)?, at::Kind::File) {
+        let kept = at::unused_name(dir, PRE_BUILD_DISK)?;
+        nix::fcntl::renameat(&root, upper, dir, kept.as_str())?;
         notes.push(format!(
             "{worker}: kept the pre-build data disk at {}",
-            kept.display()
+            vm_dir.join(&kept).display()
         ));
     }
-    let root_moved = is_rootfs_clone(&root);
+    // A legacy rootfs clone; an overlay trampoline has no `/bin` or `/usr`.
+    let mut root_moved = false;
+    for d in ["bin", "usr"] {
+        root_moved |= !matches!(at::kind(&root, d.as_ref())?, at::Kind::Missing);
+    }
     if root_moved {
-        let kept = unused_name(vm_dir, PRE_BUILD_ROOT);
-        std::fs::rename(&root, &kept)?;
+        let kept = at::unused_name(dir, PRE_BUILD_ROOT)?;
+        nix::fcntl::renameat(dir, "root", dir, kept.as_str())?;
         notes.push(format!(
             "{worker}: kept the pre-build data disk at {}",
-            kept.display()
+            vm_dir.join(&kept).display()
         ));
     }
     Ok((notes, root_moved))
@@ -2219,36 +2235,67 @@ fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)
 /// `build` begins with a new disk. A VM without data goes whole. Returns
 /// whether runtime state went (`false` for a VM that is gone, or holds data
 /// only), and the data paths kept.
-fn remove_runtime_state(vm_dir: &Path, worker: &str) -> io::Result<(bool, Vec<PathBuf>)> {
-    match std::fs::symlink_metadata(vm_dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, Vec::new())),
-        checked => checked?,
-    };
-    let seal = vm_dir.join(BUILD_MODE_SEAL);
-    let sealed = std::fs::symlink_metadata(&seal).is_ok();
+fn remove_runtime_state(
+    base: &File,
+    shown: &Path,
+    id: &str,
+    worker: &str,
+    prune: bool,
+) -> io::Result<(bool, Vec<PathBuf>)> {
+    // Review H1: by descriptor from the proven state folder. A `<vm_id>`
+    // link goes itself, never its target.
+    let name = std::ffi::OsStr::new(id);
+    match at::kind(base, name)? {
+        at::Kind::Missing => return Ok((false, Vec::new())),
+        at::Kind::Link => {
+            at::remove(base, name)?;
+            return Ok((true, Vec::new()));
+        }
+        at::Kind::File | at::Kind::Other => {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        at::Kind::Folder => {}
+    }
+    let dir = at::folder(base, name)?;
+    let vm_dir = shown.join(id);
+    if prune {
+        at::remove(base, name)?;
+        return Ok((true, Vec::new()));
+    }
+    let sealed = !matches!(at::kind(&dir, BUILD_MODE_SEAL.as_ref())?, at::Kind::Missing);
     let mut removed = false;
-    for note in keep_pre_build(vm_dir, worker)?.0 {
+    for note in keep_pre_build(&dir, &vm_dir, worker)?.0 {
         tracing::info!("{note}");
     }
     let mut kept = Vec::new();
-    for entry in std::fs::read_dir(vm_dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or("");
+    for entry in at::names(&dir)? {
+        let name = entry.to_str().unwrap_or("");
         if is_vm_data(name) {
-            kept.push(entry.path());
+            kept.push(vm_dir.join(&entry));
         } else if name != BUILD_MODE_SEAL {
-            remove_entry(&entry.path())?;
+            at::remove(&dir, &entry)?;
             removed = true;
         }
     }
     if kept.is_empty() {
-        std::fs::remove_dir_all(vm_dir)?;
+        at::remove(base, std::ffi::OsStr::new(id))?;
         return Ok((true, kept));
     }
     if !sealed {
         // What moved out of `root/` is pre-build data now: no start moves it again.
-        write_new_file(&seal, b"1\n")?;
+        let seal: File = nix::fcntl::openat(
+            &dir,
+            BUILD_MODE_SEAL,
+            nix::fcntl::OFlag::O_WRONLY
+                | nix::fcntl::OFlag::O_CREAT
+                | nix::fcntl::OFlag::O_EXCL
+                | nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_CLOEXEC,
+            nix::sys::stat::Mode::from_bits_truncate(0o644),
+        )?
+        .into();
+        (&seal).write_all(b"1\n")?;
+        seal.sync_all()?;
     }
     kept.sort();
     Ok((removed, kept))
@@ -2275,26 +2322,6 @@ fn with_notes(error: String, notes: &[String]) -> String {
         return error;
     }
     format!("{error} ({})", notes.join("; "))
-}
-
-/// A legacy-mode `root/` is a whole rootfs; an overlay trampoline has no `/bin`
-/// or `/usr` of its own.
-fn is_rootfs_clone(root: &Path) -> bool {
-    ["bin", "usr"]
-        .iter()
-        .any(|d| std::fs::symlink_metadata(root.join(d)).is_ok())
-}
-
-/// `dir/name`, or `dir/name.<n>` for the first `n` not taken.
-fn unused_name(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if std::fs::symlink_metadata(&first).is_err() {
-        return first;
-    }
-    (1..)
-        .map(|n| dir.join(format!("{name}.{n}")))
-        .find(|p| std::fs::symlink_metadata(p).is_err())
-        .expect("an unused name")
 }
 
 /// Whether a sealed start finds a backend on this host: a sealed VM, else a jail.
@@ -3366,6 +3393,58 @@ mod tests {
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S502");
         assert_eq!(code(vms.status(status_req("t", &id, 1))), "S504");
         assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S504");
+    }
+
+    /// Review H1: a destroy never follows a `<vm_id>` link: the link goes,
+    /// and the folder it names keeps every file and byte, with `prune` or
+    /// without.
+    #[test]
+    fn a_destroy_removes_a_vm_link_and_not_its_target() {
+        for prune in [false, true] {
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let outside = t.path().join("outside");
+            std::fs::create_dir_all(outside.join("root/bin")).unwrap();
+            for (name, body) in [
+                ("console.log", "not the VM's"),
+                ("state.json", r#"{"instance":3}"#),
+                ("root/upper.ext4", "data"),
+                ("upper.ext4", "disk"),
+            ] {
+                std::fs::write(outside.join(name), body).unwrap();
+            }
+            let before = at::tests::listing(&outside);
+            state_dir::private_dirs(&vms.base).unwrap();
+            let link = vms.base.join(vm_id("k"));
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let reply = vms
+                .destroy(WorkerDestroyRequest {
+                    auth: "t".into(),
+                    state_key: "k".into(),
+                    prune,
+                })
+                .unwrap();
+            assert!(reply.destroyed && reply.kept.is_empty(), "{reply:?}");
+            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert_eq!(at::tests::listing(&outside), before, "prune {prune}");
+        }
+    }
+
+    /// Review H1: a destroy skips only the host folder rule. A state folder
+    /// that others can write is refused (S300), and nothing in it goes.
+    #[test]
+    fn a_destroy_in_an_open_state_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        std::fs::write(dir.join("console.log"), "log").unwrap();
+        std::fs::set_permissions(&vms.base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
+        assert!(dir.join("console.log").exists());
+        std::fs::set_permissions(&vms.base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
     }
 
     #[tokio::test]
@@ -5837,6 +5916,8 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = t.join("workers").join(vm_id("legacy"));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         let clone = |body: &str| {
             std::fs::create_dir_all(vm.join("root/bin")).unwrap();
             std::fs::write(vm.join("root/bin/data"), body).unwrap();
