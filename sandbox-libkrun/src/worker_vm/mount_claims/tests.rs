@@ -291,7 +291,12 @@ fn unknown_topologies_and_records_remain_exclusions() {
     );
     let old = vms.base.join(".active-build-writer-unknown");
     std::fs::write(&old, b"").unwrap();
-    assert!(reserve(&vms, &root, "k", &a).is_err());
+    // Review L3: the refusal names the planted entry.
+    let refused = reserve(&vms, &root, "k", &a).err().unwrap().to_string();
+    assert!(
+        refused.contains("`.active-build-writer-unknown`"),
+        "{refused}"
+    );
     assert!(old.exists());
     drop(build(&vms, "project", "other", &b).unwrap());
     std::fs::remove_file(old).unwrap();
@@ -996,7 +1001,7 @@ fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
     let refused = ledger::seals(&base).err().unwrap();
     assert!(
         matches!(&refused, SandboxError::FsIo(m)
-            if m == "mount claim record larger than its count"),
+            if m.starts_with("mount claim record larger than its count: `")),
         "{refused}"
     );
 }

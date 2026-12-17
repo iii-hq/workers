@@ -2954,18 +2954,39 @@ fn build_dir_mac(token: &str, state_key: &str, dir: &Path) -> Hmac<Sha256> {
 /// The build directory `<base>/<id>/build-dir` records, when the record is whole,
 /// names a state key whose `vm_id` is `id`, and carries `token`'s MAC. As in
 /// `stored_state_key`, only an id `vm_id()` could have made reaches the path.
+#[cfg(test)]
 fn read_build_dir(base: &Path, id: &str, token: &str) -> Option<PathBuf> {
-    if token.is_empty() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+    let base = at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok()?;
+    let vm = at::folder(&base, id.as_ref()).ok()?;
+    read_build_dir_at(&vm, id, token).ok().flatten()
+}
+
+/// `read_build_dir` in `vm`, the open `<id>` folder: `None` for a missing
+/// record, an error for one that is no regular file of at most 64 KiB, and
+/// `Some` only for a record that `id` and `token` prove.
+fn read_build_dir_at(vm: &File, id: &str, token: &str) -> io::Result<Option<PathBuf>> {
+    let file = match at::regular_file(vm, BUILD_DIR_RECORD.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    if file.metadata()?.len() > 64 * 1024 {
+        return Err(io::Error::other("an oversized record"));
     }
-    let file = open_private(&base.join(id).join(BUILD_DIR_RECORD), false).ok()?;
-    let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024)).ok()?;
-    let tag = hex::decode(&record.mac).ok()?;
-    (vm_id(&record.state_key) == id
-        && build_dir_mac(token, &record.state_key, &record.dir)
-            .verify_slice(&tag)
-            .is_ok())
-    .then_some(record.dir)
+    let proven = || -> Option<PathBuf> {
+        if token.is_empty() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024)).ok()?;
+        let tag = hex::decode(&record.mac).ok()?;
+        (vm_id(&record.state_key) == id
+            && build_dir_mac(token, &record.state_key, &record.dir)
+                .verify_slice(&tag)
+                .is_ok())
+        .then_some(record.dir)
+    };
+    proven()
+        .map(Some)
+        .ok_or_else(|| io::Error::other("an unproven record"))
 }
 
 /// Record `dir` as the build directory of `state_key`'s VM in `build-dir` of
@@ -2984,18 +3005,24 @@ fn store_build_dir(vm: &File, state_key: &str, dir: &Path, token: &str) -> io::R
 }
 
 /// Every build directory a VM of `token`'s project recorded under `base`, with
-/// its VM: the records `read_build_dir` accepts.
+/// its VM: the records `read_build_dir_at` proves.
 fn recorded_build_dirs(
     base: &Path,
     token: &str,
     require_evidence: bool,
 ) -> Result<Vec<(String, PathBuf)>, SandboxError> {
     let unavailable = || SandboxError::FsIo("cannot verify build directory records".into());
+    // Review L3: every `<id>` and record by descriptor from the state folder.
+    let open = || at::folder(&File::open(base.parent()?).ok()?, base.file_name()?).ok();
+    let Some(state) = open() else {
+        return Err(unavailable());
+    };
+    let flags =
+        nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_CLOEXEC;
+    let mut listing = nix::dir::Dir::openat(&state, ".", flags, nix::sys::stat::Mode::empty())
+        .map_err(|_| unavailable())?;
     let mut dirs = Vec::new();
-    for (index, entry) in std::fs::read_dir(base)
-        .map_err(|_| unavailable())?
-        .enumerate()
-    {
+    for (index, entry) in listing.iter().enumerate() {
         if require_evidence && index >= mount_claims::STATE_ENTRY_LIMIT {
             return Err(mount_claims::state_limit(
                 "entries in the adapter state directory",
@@ -3004,27 +3031,24 @@ fn recorded_build_dirs(
             ));
         }
         let entry = entry.map_err(|_| unavailable())?;
-        let name = entry.file_name();
-        let Some(id) = name
+        let Some(id) = entry
+            .file_name()
             .to_str()
+            .ok()
             .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
             continue;
         };
-        if require_evidence {
-            if !entry.file_type().map_err(|_| unavailable())?.is_dir() {
-                return Err(unavailable());
-            }
-            match std::fs::symlink_metadata(entry.path().join(BUILD_DIR_RECORD)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Ok(m) if m.is_file() && m.len() <= 64 * 1024 => (),
-                _ => return Err(unavailable()),
-            }
-        }
-        match read_build_dir(base, id, token) {
-            Some(dir) => dirs.push((id.to_owned(), dir)),
-            None if require_evidence => return Err(unavailable()),
-            None => (),
+        // No link, no file: a folder, or nothing proven.
+        let found =
+            at::folder(&state, id.as_ref()).and_then(|vm| read_build_dir_at(&vm, id, token));
+        match found {
+            Ok(Some(dir)) => dirs.push((id.to_owned(), dir)),
+            // A `<id>` removed since the listing holds no record.
+            Ok(None) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(_) if require_evidence => return Err(unavailable()),
+            Err(_) => (),
         }
     }
     Ok(dirs)
@@ -5890,6 +5914,26 @@ mod tests {
         assert!(record.is_file(), "{record:?}");
         assert_eq!(std::fs::read(&target).unwrap(), kept);
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), Some(dir_x));
+    }
+
+    /// Review L3: the records are read by descriptor. A `<vm_id>` that is a
+    /// link to a folder with a valid record holds nothing, and fails a read
+    /// that needs evidence; a real folder's record counts.
+    #[test]
+    fn a_linked_vm_folder_holds_no_recorded_build_dir() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let [dir_e] = build_dirs(t, ["e"]);
+        let base = t.join("workers");
+        record_build_dir(&base, &vm_id("e"), "e", &dir_e, "t");
+        let own = vec![(vm_id("e"), dir_e.clone())];
+        assert_eq!(recorded_build_dirs(&base, "t", true).unwrap(), own);
+        let aside = t.join("aside");
+        std::fs::rename(base.join(vm_id("e")), &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, base.join(vm_id("e"))).unwrap();
+        assert!(recorded_build_dirs(&base, "t", false).unwrap().is_empty());
+        assert!(recorded_build_dirs(&base, "t", true).is_err());
+        assert_eq!(read_build_dir(&base, &vm_id("e"), "t"), None);
     }
 
     /// Review M2: a `<vm_id>` that is a link refuses a scoped claim before the

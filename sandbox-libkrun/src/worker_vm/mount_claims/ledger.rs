@@ -151,7 +151,18 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
     Ok((m, data))
 }
 
+/// `read_record`, with an error that names the entry (review L3).
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
+    read_record(base, path).map_err(|e| match e {
+        SandboxError::FsIo(m) => {
+            let name = path.strip_prefix(base).unwrap_or(path).display();
+            SandboxError::FsIo(format!("{m}: `{name}` in the adapter state folder"))
+        }
+        e => e,
+    })
+}
+
+fn read_record(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     let (_, b) = bytes(path)?;
     let r: Record = serde_json::from_slice(&b)
         .map_err(|_| damaged("unrecognized or incomplete mount claim"))?;
