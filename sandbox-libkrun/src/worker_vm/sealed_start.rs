@@ -231,15 +231,18 @@ fn select() -> Result<SealBoundary, SandboxError> {
     })
 }
 
-/// The jail launcher refuses supplementary groups: name them before any spawn.
-fn jail_groups(selected: SealBoundary) -> Result<SealBoundary, SandboxError> {
+/// The jail launcher refuses supplementary groups: name them before any
+/// admission, pin or spawn. The run's selection comes after admission, so
+/// this reads the host's backend (`readiness`, as `select`).
+fn jail_groups() -> Result<(), SandboxError> {
+    // Lib tests run on any host: only `TEST_GROUPS` refuses there.
     #[cfg(target_os = "linux")]
-    if selected == SealBoundary::Jail
+    if (cfg!(test) || matches!(readiness(), Ok(SealBoundary::Jail)))
         && let Some(why) = crate::cli::sealed_jail::groups::refusal()
     {
         return Err(boot_error(why));
     }
-    Ok(selected)
+    Ok(())
 }
 
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
@@ -456,8 +459,7 @@ impl WorkerVms {
         &self,
         req: WorkerStartSealedRequest,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
-        let selected = || select().and_then(jail_groups);
-        self.start_sealed_with(req, selected, boot_command).await
+        self.start_sealed_with(req, select, boot_command).await
     }
 
     async fn start_sealed_with(
@@ -590,6 +592,9 @@ impl WorkerVms {
             MountError::Scope => SandboxError::ScopeRefused("grant writable sealed mounts".into()),
             _ => SandboxError::BoundaryUnavailable(e.to_string()),
         })?;
+        // The jail's group rule, before any admission or pin.
+        attempting!(BoundarySelection);
+        jail_groups()?;
         // Rev 3.3: the run's descriptors, then R10 for every folder, before
         // backend selection. The pins go to the proxy unchanged.
         #[cfg(target_os = "linux")]

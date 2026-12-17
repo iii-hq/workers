@@ -5,11 +5,19 @@
 
 pub(crate) const REMEDY: &str = "the jail needs an adapter user with no supplementary groups: run Compose as a dedicated service user, or start it with `setpriv --reuid=<user> --regid=<group> --clear-groups`";
 
+/// Lib tests run as any user: no group refuses unless a test sets these.
+#[cfg(test)]
+pub(crate) static TEST_GROUPS: std::sync::Mutex<Option<Vec<u32>>> = std::sync::Mutex::new(None);
+
 /// Why the launcher would refuse this process's groups; `None` when it
 /// would not, or when they cannot be read (the launcher then decides).
 pub(crate) fn refusal() -> Option<String> {
-    let groups = nix::unistd::getgroups().ok()?;
-    let groups: Vec<u32> = groups.iter().map(|g| g.as_raw()).collect();
+    #[cfg(test)]
+    let groups = TEST_GROUPS.lock().unwrap().clone()?;
+    #[cfg(not(test))]
+    let groups: Vec<u32> = (nix::unistd::getgroups().ok()?.iter())
+        .map(|g| g.as_raw())
+        .collect();
     blocking(nix::unistd::getgid().as_raw(), &groups, |gid| {
         nix::unistd::Group::from_gid(gid.into())
             .ok()

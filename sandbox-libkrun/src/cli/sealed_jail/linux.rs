@@ -348,10 +348,16 @@ fn run(
     // not dumpable and gives the workload /dev/null (managed/mod.rs).
     let said = running.child.stderr.take().map(|pipe| {
         let (copied, said) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = copy_said(pipe, &mut io::stderr(), SAID_LIMIT);
-            let _ = copied.send(());
-        });
+        let copy = std::thread::Builder::new()
+            .name("jail-stderr".into())
+            .spawn(move || {
+                let _ = copy_said(pipe, &mut io::stderr(), SAID_LIMIT);
+                let _ = copied.send(());
+            });
+        // No thread: the pipe closes, so a later launcher write fails, not blocks.
+        if let Err(e) = copy {
+            let _ = writeln!(io::stderr(), "iii jail: launcher stderr not copied: {e}");
+        }
         said
     });
     ready
