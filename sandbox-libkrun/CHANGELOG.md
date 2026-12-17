@@ -140,9 +140,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `adapter state folder refused: ...`. A writable exact file of a sealed start
   and the folders above it can be group-writable: S501 only for another owner
   or write by others (a sticky folder above excepted). While a sealed write
-  run is live, a `worker::build` output takes the same rule (S505). A start
-  and a destroy work from descriptors under `~/.iii/sandbox/workers` and never
-  follow a link there; a VM folder gets the same owner and mode rules. Data
+  run is live, a `worker::build` output takes the same rule (S505). A destroy
+  works from descriptors under `~/.iii/sandbox/workers` and never follows a
+  link there; a start opens the VM folder, its `build-mode` seal and its data
+  disk the same way. A VM folder gets the same owner and mode rules. Data
   that a destroy or a start keeps is moved aside without replacing a name, on
   every file system (NFS included).
 - **Guest file operations.** `fs::grep`, `fs::sed`, `fs::mv` across file
