@@ -1107,8 +1107,13 @@ fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxEr
 /// that folder. Such a link is followed only when this user, root or the
 /// folder's owner owns it. A link in any other folder can be replaced only
 /// by one who can write the folder, which `host_fault` already holds.
+///
+/// Review G1: a sticky folder that only its group can write (1770) is
+/// shared too. Its owner's group may be shared, and `group_rule` does not
+/// hold a sticky folder of this user or root to a private group, so a link
+/// that a group member owns there would stay theirs to repoint.
 fn link_owner_fault(link_uid: u32, folder_uid: u32, folder_mode: u32, euid: u32) -> Option<String> {
-    let shared = folder_mode & 0o1002 == 0o1002;
+    let shared = folder_mode & 0o1000 != 0 && folder_mode & 0o022 != 0;
     if !shared || [euid, 0, folder_uid].contains(&link_uid) {
         return None;
     }

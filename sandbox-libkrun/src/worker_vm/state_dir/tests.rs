@@ -357,9 +357,78 @@ fn link_owner_fault_mirrors_protected_symlinks() {
              1002) owns; use a path without that link"
         )
     );
-    for mode in [0o40755, 0o40777, 0o41775] {
+    // Review G1: a sticky folder that only the group can write is shared.
+    for mode in [0o41770, 0o41775, 0o41757] {
+        assert!(
+            link_owner_fault(other, owner, mode, me).is_some(),
+            "{mode:o}"
+        );
+        for link in [me, 0, owner] {
+            assert_eq!(link_owner_fault(link, owner, mode, me), None, "{mode:o}");
+        }
+    }
+    for mode in [0o40755, 0o40777, 0o40775, 0o41755] {
         assert_eq!(link_owner_fault(other, owner, mode, me), None, "{mode:o}");
     }
+}
+
+/// Review G1: a link on the `~/.iii` chain in a sticky folder that only
+/// the group can write, with a group that is not private: another user's
+/// link is refused (it could repoint it after the check), and this user's,
+/// root's or the folder owner's passes. The review's probe: `~/.iii ->
+/// shared/l -> store/iii`; and a 1770 `$HOME` whose `.iii` is another
+/// user's link.
+#[test]
+fn a_foreign_link_in_a_group_sticky_folder_is_refused() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (home, shared, store) = (top.join("home"), top.join("shared"), top.join("store"));
+    for dir in [&home, &shared, &store.join("iii")] {
+        private_dirs(dir).unwrap();
+    }
+    let iii = home.join(".iii");
+    std::os::unix::fs::symlink(shared.join("l"), &iii).unwrap();
+    std::os::unix::fs::symlink(store.join("iii"), shared.join("l")).unwrap();
+    let me = unsafe { libc::geteuid() };
+    let (other, owner, group) = (me + 1, me + 2, me + 7);
+    let check = |link: Option<u32>, folder: Option<u32>| {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        LINK_UID.set(link);
+        LINK_FOLDER_UID.set(folder);
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        LINK_FOLDER_UID.set(None);
+        LINK_UID.set(None);
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    let foreign = Err(format!(
+        "`~/.iii` is reached through a link in a shared sticky folder that another user \
+         (uid {other}) owns; use a path without that link"
+    ));
+    for mode in [0o1770, 0o1775] {
+        chmod(&shared, mode);
+        assert_eq!(check(Some(other), None), foreign, "{mode:o}");
+        assert_eq!(check(None, None), Ok(()), "{mode:o}");
+        assert_eq!(check(Some(0), None), Ok(()), "{mode:o}");
+        assert_eq!(check(Some(owner), Some(owner)), Ok(()), "{mode:o}");
+    }
+    chmod(&shared, 0o770);
+    assert!(check(Some(other), None).unwrap_err().starts_with(
+        "a folder that holds `~/.iii` or a link to it is writable by a group that other users \
+         share"
+    ));
+    chmod(&shared, 0o1777);
+    assert_eq!(check(Some(other), None), foreign);
+    chmod(&shared, 0o700);
+    // A 1770 `$HOME` whose `.iii` is another user's link.
+    std::fs::remove_file(&iii).unwrap();
+    std::os::unix::fs::symlink(store.join("iii"), &iii).unwrap();
+    chmod(&home, 0o1770);
+    assert_eq!(check(Some(other), None), foreign);
+    assert_eq!(check(None, None), Ok(()));
+    chmod(&home, 0o700);
 }
 
 /// Review round 5: the walk holds each link in a shared sticky folder to
