@@ -109,13 +109,14 @@ impl Held {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
     /// Tests only: on this thread no file system is on the allow list.
     pub(in crate::worker_vm) static FOREIGN_FS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
 
+#[cfg(target_os = "linux")]
 fn foreign_filesystem() -> bool {
     #[cfg(test)]
     return FOREIGN_FS.get();

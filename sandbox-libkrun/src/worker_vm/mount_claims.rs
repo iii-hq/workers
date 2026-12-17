@@ -15,7 +15,7 @@ use std::os::fd::AsFd;
 pub(super) mod fixture;
 mod index;
 mod ledger;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
 use index::{RootSet, Witness};
