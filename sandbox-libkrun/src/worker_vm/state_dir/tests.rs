@@ -68,14 +68,21 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
 }
 
 /// Round 4: `home_folders`, the one walk of the 3.6d rule, by real folders:
-/// group write and a sticky `~/.iii` pass; write by others without the
-/// sticky bit, or another owner above, refuse with no path.
+/// a sticky `~/.iii` passes (review F1), and group write with a private
+/// group (decision 3); write by others without the sticky bit, or another
+/// owner above, refuse with no path.
 #[test]
 fn home_folders_hold_home_iii_to_the_host_rule() {
     let t = private_tempdir();
     let iii = t.path().join(".iii");
     private_dirs(&iii).unwrap();
-    for (mode, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+    let group = private_group(std::fs::metadata(&iii).unwrap().gid());
+    for (mode, ok) in [
+        (0o775, group),
+        (0o777, false),
+        (0o1777, true),
+        (0o700, true),
+    ] {
         std::fs::set_permissions(&iii, Permissions::from_mode(mode)).unwrap();
         assert_eq!(home_folders(&iii).is_ok(), ok, "{mode:o}");
     }
@@ -91,6 +98,251 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
         );
         assert!(!text.contains(t.path().to_str().unwrap()), "{text}");
     }
+}
+
+/// Decision 3: on the lib and cache paths (`home_folders`), a `$HOME` or
+/// `~/.iii` that its group can write passes only when `private_group` (the
+/// M1 rule) says that group is private. Any other group, and a group the
+/// real lookup does not hold private, is refused with the remedy and no
+/// path; a folder without group write passes. The group set on the record
+/// is not this user's number, so a uid passed for the gid fails.
+#[test]
+fn home_folders_hold_a_group_writable_home_to_a_private_group() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    let iii = home.join(".iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = |private: Option<u32>| {
+        PRIVATE_GID.set(private);
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    for (dir, name, shown) in [(&home, "`$HOME`", "$HOME"), (&iii, "`~/.iii`", "~/.iii")] {
+        let shared = Err(format!(
+            "{name} is writable by a group that other users share; run `chmod g-w {shown}`"
+        ));
+        for lax in [0o770, 0o775, 0o2775] {
+            chmod(dir, lax);
+            assert_eq!(check(Some(group)), Ok(()), "{name} {lax:o}");
+            assert_eq!(check(Some(group + 1)), shared, "{name} {lax:o}");
+            // The real lookup: not this user's group, so not private.
+            assert_eq!(check(None), shared, "{name} {lax:o}");
+        }
+        for plain in [0o755, 0o750, 0o700] {
+            chmod(dir, plain);
+            assert_eq!(check(Some(group + 1)), Ok(()), "{name} {plain:o}");
+        }
+    }
+}
+
+/// Review F1: a sticky folder of root or this user passes `group_fault`
+/// whatever its group; one of another owner, and one without the sticky
+/// bit, are held to the private group as before.
+#[test]
+fn group_fault_trusts_a_sticky_folder_of_root_or_this_user() {
+    let (me, other, gid) = (1000, 1001, 0);
+    let shared = Some("is writable by a group that other users share".to_string());
+    for owner in [0, me] {
+        assert_eq!(
+            group_fault(0o41777, owner, gid, me, |_| false),
+            None,
+            "{owner}"
+        );
+        assert_eq!(
+            group_fault(0o41770, owner, gid, me, |_| false),
+            None,
+            "{owner}"
+        );
+    }
+    assert_eq!(group_fault(0o41777, other, gid, me, |_| false), shared);
+    for owner in [0, me] {
+        assert_eq!(
+            group_fault(0o40777, owner, gid, me, |_| false),
+            shared,
+            "{owner}"
+        );
+        assert_eq!(
+            group_fault(0o40775, owner, gid, me, |_| false),
+            shared,
+            "{owner}"
+        );
+    }
+    assert_eq!(group_fault(0o40775, me, gid, me, |g| g == gid), None);
+    assert_eq!(group_fault(0o41755, other, gid, me, |_| false), None);
+}
+
+/// Review F1: a 1777 home (`/tmp` when HOME is unset and the uid has no
+/// passwd home) of this user passes `home_folders` with a group that is
+/// not private, and so does a sticky `~/.iii`.
+#[test]
+fn a_sticky_home_of_this_user_passes_with_a_shared_group() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    let iii = home.join(".iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = || {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    for (dir, sticky, plain, name, shown) in [
+        (&home, 0o1777, 0o775, "`$HOME`", "$HOME"),
+        (&iii, 0o1770, 0o770, "`~/.iii`", "~/.iii"),
+    ] {
+        chmod(dir, sticky);
+        assert_eq!(check(), Ok(()), "{dir:?}");
+        chmod(dir, plain);
+        let shared = Err(format!(
+            "{name} is writable by a group that other users share; run `chmod g-w {shown}`"
+        ));
+        assert_eq!(check(), shared, "{dir:?}");
+        chmod(dir, 0o700);
+    }
+}
+
+/// Review G3: `.iii` is resolved from the `$HOME` the walk holds, not by a
+/// new walk by path: a `$HOME` swapped after its check does not change the
+/// `~/.iii` that is checked.
+#[test]
+fn home_iii_is_resolved_from_the_held_home() {
+    fn swap(path: &Path) {
+        let old = path.with_file_name("home.old");
+        if path.file_name() == Some("home".as_ref()) && !old.exists() {
+            std::fs::rename(path, &old).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }
+    }
+    let t = private_tempdir();
+    let home = t.path().canonicalize().unwrap().join("home");
+    private_dirs(&home.join(".iii")).unwrap();
+    BEFORE_GROUP.set(Some(swap));
+    let out = home_folders(&home.join(".iii"))
+        .map(drop)
+        .map_err(|e| e.to_string());
+    BEFORE_GROUP.set(None);
+    assert_eq!(out, Ok(()));
+    assert!(home.with_file_name("home.old").join(".iii").is_dir());
+    assert!(!home.join(".iii").exists(), "the new `$HOME` has no `.iii`");
+}
+
+/// Review G2: a `~/.iii` that resolves to `/`, by an absolute link or by a
+/// relative one up past `/`, is refused with no path, not a panic.
+#[test]
+fn a_home_iii_that_resolves_to_the_root_is_refused() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    private_dirs(&home).unwrap();
+    let iii = home.join(".iii");
+    let up = PathBuf::from("..").join("../".repeat(home.components().count()));
+    for target in [PathBuf::from("/"), up] {
+        let _ = std::fs::remove_file(&iii);
+        std::os::unix::fs::symlink(&target, &iii).unwrap();
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        assert_eq!(
+            out,
+            Err("`~/.iii` is the root folder `/`".into()),
+            "{target:?}"
+        );
+    }
+}
+
+/// Review F2: when `~/.iii` is a link, the folder that holds the resolved
+/// `~/.iii` and each folder that holds a link on its chain also take
+/// `group_rule`: one of a shared group that can write there could rename
+/// `~/.iii` or a link and put their own folder in its place. The review's
+/// probe (a 0700 home, a 0775 `store` of a shared group, `~/.iii ->
+/// store/iii`), the same by a relative link, through an intermediate link in
+/// `hop`, and through a folder link in `hop`.
+#[test]
+fn home_folders_hold_every_folder_on_the_iii_chain_to_the_group_rule() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (home, store, hop) = (top.join("home"), top.join("store"), top.join("hop"));
+    for dir in [&home, &store.join("iii"), &hop] {
+        private_dirs(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(store.join("iii"), hop.join("iii")).unwrap();
+    std::os::unix::fs::symlink(&store, hop.join("dl")).unwrap();
+    let iii = home.join(".iii");
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = || {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    let shared = Err(
+        "a folder that holds `~/.iii` or a link to it is writable by a group that \
+                      other users share; run `chmod g-w` on that folder (the warning log names \
+                      it)"
+        .to_string(),
+    );
+    for (target, lax) in [
+        (store.join("iii"), &store),
+        (PathBuf::from("../store/iii"), &store),
+        (hop.join("iii"), &hop),
+        (hop.join("iii"), &store),
+        (hop.join("dl/iii"), &hop),
+        (hop.join("dl/iii"), &store),
+    ] {
+        let _ = std::fs::remove_file(&iii);
+        std::os::unix::fs::symlink(&target, &iii).unwrap();
+        assert_eq!(check(), Ok(()), "{target:?}");
+        chmod(lax, 0o775);
+        let out = check();
+        chmod(lax, 0o700);
+        assert_eq!(out, shared, "{target:?} {lax:?}");
+    }
+}
+
+/// Review F6: `group_rule` reads the folder the walk holds, not its path. A
+/// folder its group can write, put at the path of `~/.iii` after the walk,
+/// is not the one checked; on a new walk it is refused.
+#[test]
+fn the_group_rule_reads_the_held_folder_not_its_path() {
+    fn swap(path: &Path) {
+        let old = path.with_file_name(".iii.old");
+        if path.file_name() == Some(".iii".as_ref()) && !old.exists() {
+            std::fs::rename(path, &old).unwrap();
+            std::fs::create_dir(path).unwrap();
+            std::fs::set_permissions(path, Permissions::from_mode(0o770)).unwrap();
+        }
+    }
+    let t = private_tempdir();
+    let iii = t.path().canonicalize().unwrap().join("home/.iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = |hook: Option<fn(&Path)>| {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        BEFORE_GROUP.set(hook);
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        BEFORE_GROUP.set(None);
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    assert_eq!(check(Some(swap)), Ok(()));
+    assert!(
+        iii.with_file_name(".iii.old").is_dir(),
+        "the folder was swapped"
+    );
+    assert_eq!(
+        check(None),
+        Err(
+            "`~/.iii` is writable by a group that other users share; run `chmod g-w ~/.iii`".into()
+        )
+    );
 }
 
 /// Review round 2: a linked `~/.iii` takes the rule on both chains: the
@@ -134,7 +386,7 @@ fn a_linked_home_iii_takes_the_rule_on_both_chains() {
     assert!(home_folders(&iii).is_err());
 }
 
-/// Review round 4: a link in a sticky folder that others can write is
+/// Review round 5: a link in a sticky folder that others can write is
 /// followed only when this user, root or the folder's owner owns it (the
 /// kernel's `protected_symlinks` rule). Links in other folders are not
 /// held to their owner.
@@ -151,14 +403,85 @@ fn link_owner_fault_mirrors_protected_symlinks() {
              1002) owns; use a path without that link"
         )
     );
-    for mode in [0o40755, 0o40777, 0o41775] {
+    // Review G1: a sticky folder that only the group can write is shared.
+    for mode in [0o41770, 0o41775, 0o41757] {
+        assert!(
+            link_owner_fault(other, owner, mode, me).is_some(),
+            "{mode:o}"
+        );
+        for link in [me, 0, owner] {
+            assert_eq!(link_owner_fault(link, owner, mode, me), None, "{mode:o}");
+        }
+    }
+    for mode in [0o40755, 0o40777, 0o40775, 0o41755] {
         assert_eq!(link_owner_fault(other, owner, mode, me), None, "{mode:o}");
     }
 }
 
-/// Review round 4: the walk holds each link in a shared sticky folder to
-/// `link_owner_fault`: an own link passes, another user's is refused, and a
-/// refusal names no path.
+/// Review G1: a link on the `~/.iii` chain in a sticky folder that only
+/// the group can write, with a group that is not private: another user's
+/// link is refused (it could repoint it after the check), and this user's,
+/// root's or the folder owner's passes. The review's probe: `~/.iii ->
+/// shared/l -> store/iii`; and a 1770 `$HOME` whose `.iii` is another
+/// user's link.
+#[test]
+fn a_foreign_link_in_a_group_sticky_folder_is_refused() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (home, shared, store) = (top.join("home"), top.join("shared"), top.join("store"));
+    for dir in [&home, &shared, &store.join("iii")] {
+        private_dirs(dir).unwrap();
+    }
+    let iii = home.join(".iii");
+    std::os::unix::fs::symlink(shared.join("l"), &iii).unwrap();
+    std::os::unix::fs::symlink(store.join("iii"), shared.join("l")).unwrap();
+    let me = unsafe { libc::geteuid() };
+    let (other, owner, group) = (me + 1, me + 2, me + 7);
+    let check = |link: Option<u32>, folder: Option<u32>| {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        LINK_UID.set(link);
+        LINK_FOLDER_UID.set(folder);
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        LINK_FOLDER_UID.set(None);
+        LINK_UID.set(None);
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    let foreign = Err(format!(
+        "`~/.iii` is reached through a link in a shared sticky folder that another user \
+         (uid {other}) owns; use a path without that link"
+    ));
+    for mode in [0o1770, 0o1775] {
+        chmod(&shared, mode);
+        assert_eq!(check(Some(other), None), foreign, "{mode:o}");
+        assert_eq!(check(None, None), Ok(()), "{mode:o}");
+        assert_eq!(check(Some(0), None), Ok(()), "{mode:o}");
+        assert_eq!(check(Some(owner), Some(owner)), Ok(()), "{mode:o}");
+    }
+    chmod(&shared, 0o770);
+    assert!(check(Some(other), None).unwrap_err().starts_with(
+        "a folder that holds `~/.iii` or a link to it is writable by a group that other users \
+         share"
+    ));
+    chmod(&shared, 0o1777);
+    assert_eq!(check(Some(other), None), foreign);
+    chmod(&shared, 0o700);
+    // A 1770 `$HOME` whose `.iii` is another user's link.
+    std::fs::remove_file(&iii).unwrap();
+    std::os::unix::fs::symlink(store.join("iii"), &iii).unwrap();
+    chmod(&home, 0o1770);
+    assert_eq!(check(Some(other), None), foreign);
+    assert_eq!(check(None, None), Ok(()));
+    chmod(&home, 0o700);
+}
+
+/// Review round 5: the walk holds each link in a shared sticky folder to
+/// `link_owner_fault`, by the records of the link and of its folder: an
+/// own link, root's and the folder owner's pass, another user's is refused,
+/// and a refusal names no path. The folder's owner is also set to one that
+/// is not this user, so the walk must pass each record to its own argument.
 #[test]
 fn a_link_in_a_shared_sticky_folder_takes_its_owner_rule() {
     let t = private_tempdir();
@@ -173,21 +496,37 @@ fn a_link_in_a_shared_sticky_folder_takes_its_owner_rule() {
     assert_eq!(walk().unwrap().1, real);
     assert!(host_walk(&link, "n", "a", false).is_ok());
     let me = unsafe { libc::geteuid() };
-    LINK_UID.set(Some(me + 1));
-    let refused = home_folders(&link).map(drop).map_err(|e| e.to_string());
-    let unruled = host_walk(&link, "n", "a", false).map(drop);
-    chmod(&shared, 0o755);
-    let private = walk().map(drop);
-    LINK_UID.set(None);
-    assert_eq!(
-        refused,
+    let (other, owner) = (me + 1, me + 2);
+    let refusal = |uid: u32| {
         Err(format!(
             "`~/.iii` is reached through a link in a shared sticky folder that another \
-             user (uid {}) owns; use a path without that link",
-            me + 1
+             user (uid {uid}) owns; use a path without that link"
         ))
-    );
-    assert!(unruled.is_ok() && private.is_ok());
+    };
+    // (the link's owner, the folder's owner, refused)
+    for (link_uid, folder_uid, refused) in [
+        (Some(other), None, true),
+        (Some(0), None, false),
+        (None, Some(owner), false),
+        (Some(owner), Some(owner), false),
+        (Some(other), Some(owner), true),
+        (Some(0), Some(owner), false),
+    ] {
+        LINK_UID.set(link_uid);
+        LINK_FOLDER_UID.set(folder_uid);
+        let ruled = home_folders(&link).map(drop).map_err(|e| e.to_string());
+        let unruled = host_walk(&link, "n", "a", false).map(drop);
+        LINK_UID.set(None);
+        LINK_FOLDER_UID.set(None);
+        let want = if refused { refusal(other) } else { Ok(()) };
+        assert_eq!(ruled, want, "{link_uid:?} {folder_uid:?}");
+        assert!(unruled.is_ok(), "{link_uid:?} {folder_uid:?}");
+    }
+    chmod(&shared, 0o755);
+    LINK_UID.set(Some(other));
+    let private = walk().map(drop);
+    LINK_UID.set(None);
+    assert!(private.is_ok());
 }
 
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
