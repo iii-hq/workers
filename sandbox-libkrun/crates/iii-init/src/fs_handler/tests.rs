@@ -1841,3 +1841,89 @@ fn grep_skips_a_line_longer_than_a_frame() {
         (2, "needle")
     );
 }
+
+/// download, grep, sed and mv read through `open_read`: a FIFO without a
+/// writer holds none of them, where a plain open would wait for a writer.
+#[test]
+fn download_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let msgs = without_a_writer(&fifo, move || {
+        let (writer, rx) = mock_writer();
+        streaming::handle_read_start(path, &writer, 1, &Window::new(u32::MAX)).unwrap();
+        drop(writer);
+        collect_messages(rx)
+    });
+    assert!(matches!(msgs.last(), Some(ShellMessage::FsEnd)), "{msgs:?}");
+}
+
+#[test]
+fn grep_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let res = without_a_writer(&fifo, move || {
+        ops::grep(path, "x".into(), false, false, vec![], vec![], 0, 0)
+    });
+    assert!(res.is_err());
+}
+
+#[test]
+fn sed_reads_through_open_read() {
+    let dir = tmpdir();
+    let fifo = dir.path().join("fifo");
+    mkfifo(&fifo);
+    let path = fifo.to_string_lossy().into_owned();
+    let res = without_a_writer(&fifo, move || {
+        ops::sed(
+            vec![path],
+            None,
+            false,
+            vec![],
+            vec![],
+            "x".into(),
+            "y".into(),
+            false,
+            false,
+            false,
+        )
+    });
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(!results[0].success);
+}
+
+/// Across filesystems mv copies, through `open_read` too. Skipped where no
+/// second filesystem is at hand.
+#[test]
+fn mv_reads_through_open_read() {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(shm) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("[skip] mv test: no /dev/shm");
+        return;
+    };
+    let dir = tmpdir();
+    let dev = |p: &std::path::Path| std::fs::metadata(p).unwrap().dev();
+    if dev(shm.path()) == dev(dir.path()) {
+        eprintln!("[skip] mv test: /dev/shm and the temp dir share a filesystem");
+        return;
+    }
+    let fifo = shm.path().join("fifo");
+    mkfifo(&fifo);
+    let (src, dst) = (
+        fifo.to_string_lossy().into_owned(),
+        dir.path().join("moved").to_string_lossy().into_owned(),
+    );
+    let res = without_a_writer(&fifo, move || ops::mv(src, dst, false));
+    assert!(res.is_err());
+    assert!(fifo.exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "a temp file is left"
+    );
+}

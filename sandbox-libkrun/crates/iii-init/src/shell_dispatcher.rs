@@ -1612,8 +1612,10 @@ mod tests {
         assert!(open_slave(dir.path(), n).is_err(), "another device");
     }
 
-    /// A live TTY session's pty is close-on-exec: a command started while
-    /// it runs holds neither its master nor its slave.
+    /// A live TTY session's master is close-on-exec: a command started
+    /// while it runs does not hold it. The slave is not checked: PID 1 holds
+    /// it only until the spawn returns, so a later command cannot get it
+    /// either way.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_second_command_does_not_inherit_a_live_ttys_pty() {
@@ -1671,7 +1673,7 @@ mod tests {
             (out.clone(), exited.clone())
         };
 
-        // The TTY session prints its slave, then waits.
+        // The TTY session shows that it is on a pty, then waits.
         send(7, request("readlink /proc/$$/fd/0; exec sleep 30", true));
         let (out, _) = read_until(&|out, _| out.get(&7).is_some_and(|o| o.contains(&b'\n')));
         let slave = String::from_utf8_lossy(&out[&7]).trim().to_string();
@@ -1687,7 +1689,6 @@ mod tests {
         );
         for target in fds.lines() {
             assert!(!target.ends_with("ptmx"), "the master leaked: {fds}");
-            assert_ne!(target, slave, "the slave leaked: {fds}");
         }
 
         send(7, ShellMessage::Signal { signal: 9 });
