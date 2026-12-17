@@ -418,6 +418,13 @@ only that URL's entry in `results` fails, and in a crawl only that item. A crawl
 that reads such a page only for its links goes on and says so once in
 `warnings`. `browser::map` fails when its start page is past the limit.
 
+Rendering `markdown`, `text` or `html` stops at 64 MiB, the largest message the
+engine connection takes. A page that repeats its text, such as deeply nested
+quotes, can pass that limit while it is small itself. The call, the URL's entry
+in a bulk fetch or the item of the crawl then fails with
+`HTML not rendered: the markdown needs more than 64 MiB` (or `the text`, `the
+html`).
+
 ### Fetching, sessions and crawl
 
 Eleven more functions go out to the network (plus `browser::crawl::items`,

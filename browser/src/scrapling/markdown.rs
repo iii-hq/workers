@@ -2,6 +2,7 @@
 //! optional main-content sanitizer and CSS scope
 //! (`Convertor._extract_content`, scrapling/core/shell.py, normative).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use xmloxide::NodeId;
@@ -264,9 +265,10 @@ impl MarkdownTree {
     }
 }
 
+// "basefont", "frame" and "isindex": the first parser writes them without an end tag too.
 const VOID_TAGS: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
+    "area", "base", "basefont", "br", "col", "embed", "frame", "hr", "img", "input", "isindex",
+    "link", "meta", "param", "source", "track", "wbr",
 ];
 
 fn decode_html_parser_entities(value: &str) -> String {
@@ -370,13 +372,20 @@ fn parse_start_tag(raw: &str) -> (String, Vec<(String, String)>, bool) {
 /// BeautifulSoup HTMLParserTreeBuilder observes it. Libxml has already done
 /// malformed-markup recovery, so this stage primarily needs HTMLParser's
 /// tokenization, entity handling, raw-text behavior, and sibling tree.
-fn parse_markdown_tree(input: &str) -> MarkdownTree {
+fn parse_markdown_tree(input: &str) -> Result<MarkdownTree, String> {
     let mut tree = MarkdownTree::new();
     let mut stack = vec![0usize];
     let mut i = 0usize;
     let bytes = input.as_bytes();
 
     while i < bytes.len() {
+        // Text of a page can read as more tags than the first parse counted.
+        if tree.nodes.len() > dom::MAX_NODES {
+            return Err(format!(
+                "HTML not parsed: more than {} nodes and attributes",
+                dom::MAX_NODES
+            ));
+        }
         if bytes[i] != b'<' {
             let end = input[i..]
                 .find('<')
@@ -475,11 +484,13 @@ fn parse_markdown_tree(input: &str) -> MarkdownTree {
                 continue;
             }
         }
-        if !self_closing && !VOID_TAGS.contains(&name.as_str()) {
+        // The converter calls itself once per level. The first parse allows
+        // html, body and 256 levels; only text that reads as tags goes deeper.
+        if !self_closing && !VOID_TAGS.contains(&name.as_str()) && stack.len() <= 258 {
             stack.push(node);
         }
     }
-    tree
+    Ok(tree)
 }
 
 fn heading_number(name: &str) -> Option<usize> {
@@ -590,27 +601,46 @@ fn split_boundary_newlines(value: &str) -> (String, String, String) {
     )
 }
 
-fn indent_lines(value: &str, prefix: &str, empty_prefix: &str) -> String {
-    value
-        .split('\n')
-        .map(|line| {
-            if line.is_empty() {
-                empty_prefix.to_string()
-            } else {
-                format!("{prefix}{line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 struct MarkdownConverter<'a> {
     tree: &'a MarkdownTree,
+    /// Bytes the page may still add by repeating text; `None` once it asked for more.
+    room: Cell<Option<usize>>,
 }
 
 impl<'a> MarkdownConverter<'a> {
-    fn process(&self) -> String {
-        self.process_tag(0, &HashSet::new())
+    fn process(&self) -> Option<String> {
+        let text = self.process_tag(0, &HashSet::new());
+        self.room.get().map(|_| text)
+    }
+
+    /// Call before building text the page has once and the markdown many times.
+    fn take(&self, bytes: usize) -> bool {
+        let room = self.room.get().and_then(|room| room.checked_sub(bytes));
+        self.room.set(room);
+        room.is_some()
+    }
+
+    fn indent_lines(&self, value: &str, prefix: &str, empty_prefix: &str) -> Option<String> {
+        let prefix_of = |line: &str| {
+            if line.is_empty() {
+                empty_prefix
+            } else {
+                prefix
+            }
+        };
+        let added = value.split('\n').map(|line| prefix_of(line).len()).sum();
+        if !self.take(added) {
+            return None;
+        }
+        let mut out = String::with_capacity(value.len() + added);
+        for (index, line) in value.split('\n').enumerate() {
+            if index > 0 {
+                out.push('\n');
+            }
+            out.push_str(prefix_of(line));
+            out.push_str(line);
+        }
+        Some(out)
     }
 
     fn process_element(&self, id: usize, parent_tags: &HashSet<String>) -> String {
@@ -810,7 +840,8 @@ impl<'a> MarkdownConverter<'a> {
         if text.is_empty() {
             return "\n".to_string();
         }
-        format!("\n{}\n\n", indent_lines(text, "> ", ">"))
+        self.indent_lines(text, "> ", ">")
+            .map_or_else(String::new, |text| format!("\n{text}\n\n"))
     }
 
     fn convert_code(&self, text: String, parent_tags: &HashSet<String>) -> String {
@@ -864,8 +895,8 @@ impl<'a> MarkdownConverter<'a> {
         if text.is_empty() {
             return "\n".to_string();
         }
-        let indented = indent_lines(text, "    ", "");
-        format!(":{}\n", &indented[1..])
+        self.indent_lines(text, "    ", "")
+            .map_or_else(String::new, |text| format!(":{}\n", &text[1..]))
     }
 
     fn convert_dt(&self, text: String, parent_tags: &HashSet<String>) -> String {
@@ -928,6 +959,10 @@ impl<'a> MarkdownConverter<'a> {
                 .iter()
                 .find_map(|source| self.tree.attr(*source, "src"))
                 .unwrap_or("");
+            // Every <video> around the same <source> repeats its address.
+            if !self.take(src.len()) {
+                return String::new();
+            }
         }
         let poster = self.tree.attr(id, "poster").unwrap_or("");
         match (src.is_empty(), poster.is_empty()) {
@@ -994,8 +1029,10 @@ impl<'a> MarkdownConverter<'a> {
         };
         let marker = format!("{bullet} ");
         let indent = " ".repeat(marker.len());
-        let indented = indent_lines(text, &indent, "");
-        format!("{marker}{}\n", &indented[marker.len()..])
+        self.indent_lines(text, &indent, "")
+            .map_or_else(String::new, |text| {
+                format!("{marker}{}\n", &text[marker.len()..])
+            })
     }
 
     fn convert_p(&self, text: String, parent_tags: &HashSet<String>) -> String {
@@ -1036,6 +1073,9 @@ impl<'a> MarkdownConverter<'a> {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(1)
             .clamp(1, 1000);
+        if !self.take(" |".len() * colspan) {
+            return String::new();
+        }
         format!(
             " {}{}",
             text.trim().replace('\n', " "),
@@ -1076,6 +1116,10 @@ impl<'a> MarkdownConverter<'a> {
                     .clamp(1, 1000)
             })
             .sum();
+        // Only a first row gets the header lines: at most one blank and one "---" per column.
+        if is_first_row && !self.take(" |  | ---".len() * full_colspan) {
+            return String::new();
+        }
         let mut overline = String::new();
         let mut underline = String::new();
         if is_headrow && is_first_row {
@@ -1092,9 +1136,24 @@ impl<'a> MarkdownConverter<'a> {
     }
 }
 
-fn markdownify(content: &str) -> String {
-    let tree = parse_markdown_tree(content);
-    MarkdownConverter { tree: &tree }.process()
+fn markdownify(content: &str, room: usize) -> Result<String, String> {
+    let tree = parse_markdown_tree(content)?;
+    MarkdownConverter {
+        tree: &tree,
+        room: Cell::new(Some(room)),
+    }
+    .process()
+    .ok_or_else(|| too_large("markdown"))
+}
+
+/// Most bytes one call renders: the connection to the engine takes no larger message.
+const MAX_RENDERED: usize = 64 << 20;
+
+fn too_large(format: &str) -> String {
+    format!(
+        "HTML not rendered: the {format} needs more than {} MiB",
+        MAX_RENDERED >> 20
+    )
 }
 
 /// One target's rendering, `extraction_type` mode (shell.py). A
@@ -1113,7 +1172,9 @@ fn markdownify(content: &str) -> String {
 /// reprobed with `1. *starred* & _under_ # hash`:
 /// `markdownify` gives `1. \*starred\* & \_under\_ # hash`; the local port is
 /// still run for this tag-less input because escaping is part of its contract.
-fn render_one(target: &query::QueryResult, format: &str) -> Result<String, String> {
+///
+/// Markdown that repeats its text past `room` bytes is an error.
+fn render_one(target: &query::QueryResult, format: &str, room: usize) -> Result<String, String> {
     if format == "text" {
         let raw = match target {
             query::QueryResult::Element(el) => dom::get_all_text(
@@ -1133,7 +1194,7 @@ fn render_one(target: &query::QueryResult, format: &str) -> Result<String, Strin
     };
     match format {
         "html" => Ok(content_source),
-        "markdown" => Ok(markdownify(&content_source)),
+        "markdown" => markdownify(&content_source, room),
         _ => unreachable!("format validated by render()"),
     }
 }
@@ -1177,7 +1238,12 @@ pub fn render(
 
     let mut content = String::new();
     for t in &targets {
-        content.push_str(&render_one(t, format)?);
+        let room = MAX_RENDERED - content.len();
+        let text = render_one(t, format, room)?;
+        if text.len() > room {
+            return Err(too_large(format));
+        }
+        content.push_str(&text);
     }
     Ok(content.trim().to_string())
 }
@@ -1207,6 +1273,74 @@ mod tests {
         assert!(txt.contains("keep"));
         assert!(!txt.contains("drop"));
         assert!(txt.contains("zero"));
+    }
+
+    /// Pages that repeat their text: a prefix per line and level, cells per
+    /// `colspan`, the address of a `<source>` per `<video>` around it.
+    #[test]
+    fn a_page_that_repeats_its_text_stops_at_the_room_left() {
+        let lines = "<p>a</p>".repeat(1_000);
+        for html in [
+            "<blockquote>".repeat(250) + &lines,
+            "<dl><dd>".repeat(120) + &lines,
+            "<ol start=1000000000000000000><li>".repeat(60) + &lines,
+            "<table><tr>".to_string() + &"<td colspan=1000></td>".repeat(300),
+            "<table><tr><td colspan=1000></td></tr></table>".repeat(100),
+            "<table><tr></tr>".to_string() + &"<tr><td colspan=1000></td></tr>".repeat(300),
+            "<video>".repeat(200) + "<source src=" + &"a".repeat(4_000) + ">",
+        ] {
+            let name = &html[..20];
+            assert!(markdownify(&html, 400_000).is_err(), "{name}");
+            let text = markdownify(&html, 4_000_000).expect(name);
+            assert!(text.len() > 400_000, "{name}: {}", text.len());
+        }
+        assert!(markdownify(&lines, 0).is_ok());
+    }
+
+    #[test]
+    fn a_page_that_renders_past_the_limit_fails() {
+        let cells = format!("<table><tr>{}", "<td colspan=1000>".repeat(7_000));
+        let matches = "<div>".repeat(250) + &"a".repeat(300_000);
+        for (html, selector) in [(cells, None), (matches, Some("div"))] {
+            let doc = dom::parse(&html).unwrap();
+            assert_eq!(
+                render(&doc, "markdown", selector, false).map(|text| text.len()),
+                Err("HTML not rendered: the markdown needs more than 64 MiB".to_string())
+            );
+        }
+    }
+
+    /// The converter calls itself once per level, on a stack of 2 MB.
+    #[test]
+    fn the_second_parse_nests_as_deep_as_the_first_and_no_deeper() {
+        let quotes = |count: usize, selector| {
+            let (open, close) = ("<blockquote>", "</blockquote>");
+            let html = match selector {
+                None => open.repeat(count) + "x" + &close.repeat(count),
+                // Text of the page that reads as tags.
+                Some(_) => format!("<p>{}x</p>", "&lt;blockquote&gt;".repeat(count)),
+            };
+            let doc = dom::parse(&html).unwrap();
+            let md = render(&doc, "markdown", selector, false).unwrap();
+            md.matches('>').count()
+        };
+        assert_eq!(quotes(256, None), 256);
+        assert_eq!(quotes(50_000, Some("p::text")), 258);
+
+        let void = "<basefont><frame><isindex>".repeat(50_000);
+        let doc = dom::parse(&format!("<body>{void}<ul><li>a<ul><li>b")).unwrap();
+        let md = render(&doc, "markdown", None, false).unwrap();
+        assert_eq!(md, "* a\n  + b");
+    }
+
+    #[test]
+    fn text_that_reads_as_too_many_tags_fails() {
+        let tags = "<br>".repeat(dom::MAX_NODES + 1);
+        let doc = dom::parse(&format!("<p title='{tags}'>")).unwrap();
+        assert_eq!(
+            render(&doc, "markdown", Some("p::attr(title)"), false).unwrap_err(),
+            dom::parse(&tags).unwrap_err()
+        );
     }
 
     #[test]
