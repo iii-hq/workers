@@ -1437,7 +1437,12 @@ impl WorkerVms {
         if self.is_project_token(auth) {
             return Ok(());
         }
-        self.authorize(auth, stored_state_key(&self.base, vm_id).as_deref())
+        // Review L2: by descriptor from the state folder (`reach`: no mode
+        // change); one that cannot be proven records no key.
+        let key = state_dir::reach(&self.state_root, &self.base)
+            .ok()
+            .and_then(|base| stored_state_key(&base, vm_id));
+        self.authorize(auth, key.as_deref())
     }
 
     /// `host_path`, canonicalized, if it lies under a canonicalized root.
@@ -2893,19 +2898,26 @@ fn store_state_key(dir: &File, state_key: &str) -> io::Result<()> {
     at::fresh_file(dir, STATE_KEY_FILE, 0o600)?.write_all(state_key.as_bytes())
 }
 
-/// The state key `<base>/<vm_id>/` records, if any. `vm_id` is whatever the caller sent,
-/// not yet authorized, and `<base>/<vm_id>/root/` is the guest's: only an id `vm_id()`
-/// could have made reaches the path.
-fn stored_state_key(base: &Path, id: &str) -> Option<String> {
+/// The state key `<vm_id>/` records in the proven state folder `base`, if any.
+/// `vm_id` is whatever the caller sent, not yet authorized, and
+/// `<vm_id>/root/` is the guest's: only an id `vm_id()` could have made is
+/// opened. Review L2: by descriptor, no link at any level, a regular file of
+/// at most 64 KiB, and only a key whose `vm_id` is `id`.
+fn stored_state_key(base: &File, id: &str) -> Option<String> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
+    let dir = at::folder(base, id.as_ref()).ok()?;
+    let file = at::regular_file(&dir, STATE_KEY_FILE.as_ref()).ok()?;
     let mut state_key = String::new();
-    open_private(&base.join(id).join(STATE_KEY_FILE), false)
-        .and_then(|mut file| file.read_to_string(&mut state_key))
+    file.take(STATE_KEY_LIMIT + 1)
+        .read_to_string(&mut state_key)
         .ok()?;
-    Some(state_key)
+    (state_key.len() as u64 <= STATE_KEY_LIMIT && vm_id(&state_key) == id).then_some(state_key)
 }
+
+/// The largest `<vm_id>/state_key` read.
+const STATE_KEY_LIMIT: u64 = 64 * 1024;
 
 /// A `<vm_id>/build-dir` record: the build directory of the VM of `state_key`.
 #[derive(Serialize, Deserialize)]
@@ -5879,6 +5891,39 @@ mod tests {
             .collect();
         assert_eq!(names, ["keep"]);
         assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
+    }
+
+    /// Review L2: a VM's recorded state key counts only when it is the key of
+    /// that VM, read by descriptor: a key copied from another VM, a link and
+    /// an oversized file authorize nothing.
+    #[test]
+    fn only_a_vms_own_recorded_key_authorizes_it() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let a = vm_id("a");
+        let dir = vms.base.join(&a);
+        state_dir::private_dirs(&dir).unwrap();
+        let scoped_b = scoped_auth_token("t", "b");
+        let scoped_a = scoped_auth_token("t", "a");
+        std::fs::write(dir.join(STATE_KEY_FILE), "a").unwrap();
+        vms.authorize_vm(&scoped_a, &a).unwrap();
+        // VM b's key in VM a's folder.
+        std::fs::write(dir.join(STATE_KEY_FILE), "b").unwrap();
+        assert!(matches!(
+            vms.authorize_vm(&scoped_b, &a),
+            Err(SandboxError::Unauthorized)
+        ));
+        let outside = t.path().join("key");
+        std::fs::write(&outside, "a").unwrap();
+        std::fs::remove_file(dir.join(STATE_KEY_FILE)).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(STATE_KEY_FILE)).unwrap();
+        assert!(matches!(
+            vms.authorize_vm(&scoped_a, &a),
+            Err(SandboxError::Unauthorized)
+        ));
+        std::fs::remove_file(dir.join(STATE_KEY_FILE)).unwrap();
+        std::fs::write(dir.join(STATE_KEY_FILE), vec![b'a'; 64 * 1024 + 1]).unwrap();
+        assert!(stored_state_key(&File::open(&vms.base).unwrap(), &a).is_none());
     }
 
     /// A scoped `worker::destroy` deletes its own VM's record only: another
