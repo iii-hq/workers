@@ -315,9 +315,9 @@ impl InstalledBackend for Owner {
 /// The exact files' end proof (the jail's drain witness), on this trusted
 /// boot owner's own copy of the lanes, taken before any refusal. The proof
 /// is written before that copy closes, and only for a refusal before the
-/// VMM exists (here) or the VMM's own exit 0 (`end_exact`). Nothing the
-/// guest controls holds the witness or this copy. Any other end of the
-/// lanes is a provider loss.
+/// VMM exists (here) or the VMM's reap (`end_exact`). Nothing the guest
+/// controls holds the witness or this copy. Any other end of the lanes (this
+/// owner ends first, or its wait fails) is a provider loss.
 pub(super) async fn install(
     plan: BootPlan,
     received: ReceivedGrants,
@@ -345,11 +345,15 @@ pub(super) async fn install(
     result
 }
 
-/// `proof` and the lanes it holds: the proof only for the VMM's exit 0,
-/// then the lanes close. A signal or a non-zero code writes none.
+/// `proof` and the lanes it holds: the proof for a VMM this owner reaped,
+/// whatever its status, then the lanes close. The VMM was their only other
+/// holder, so no guest can reach them now: its own exit (0, or the
+/// workload's code) and a signal (the run's memory limit, a crash) are an
+/// orderly end for the owner. A failed wait writes none; an owner failure
+/// while the VMM ran stays a loss (it is sticky).
 fn end_exact(proof: Option<Pending>, vmm: &io::Result<std::process::ExitStatus>) {
     if let Some(proof) = proof
-        && matches!(vmm, Ok(status) if status.success())
+        && vmm.is_ok()
     {
         let _ = proof.finish(Ok(()));
     }
@@ -741,10 +745,13 @@ mod tests {
     }
     /// The VM's exact files end in order only with this boot owner's proof
     /// (the jail's witness): never from the stand-in VMM, which holds the
-    /// lanes and writes on them; only for its own exit 0, never a signal or a
-    /// non-zero code; and always before this owner's copy of the lanes closes.
+    /// lanes and writes on them; for every VMM this owner reaped, whatever
+    /// its status (exit 0, the workload's own exit code, 137 for a workload
+    /// killed in the guest, or a signal such as the run's memory limit);
+    /// never for a failed wait or an owner that ends before its reap; and
+    /// always before this owner's copy of the lanes closes.
     #[test]
-    fn only_the_vmms_exit_0_proves_the_exact_end_before_the_lanes_close() {
+    fn only_the_reaped_vmm_proves_the_exact_end_before_the_lanes_close() {
         use crate::cli::sealed_jail::drain::FilteredDrain;
         use std::os::unix::{fs::PermissionsExt, process::CommandExt};
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -759,11 +766,17 @@ mod tests {
             serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
         )
         .unwrap();
-        for (vmm, proven) in [
-            ("exit 0", true),
-            ("exit 3", false),
-            ("kill -KILL $$", false),
+        // (the stand-in VMM, how this boot owner ends, proven)
+        for (vmm, end, proven) in [
+            ("exit 0", "reaped", true),
+            ("exit 3", "reaped", true),
+            ("exit 137", "reaped", true),
+            ("kill -KILL $$", "reaped", true),
+            ("kill -TERM $$", "reaped", true),
+            ("exit 3", "wait failed", false),
+            ("exit 3", "gone before the reap", false),
         ] {
+            let vmm_end = format!("{vmm}, {end}");
             let scratch = tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
@@ -800,30 +813,80 @@ mod tests {
             drop((ctrl, bytes));
             assert!(
                 !owner.ended_by_itself(),
-                "{vmm}: the boot owner's copy holds"
+                "{vmm_end}: the boot owner's copy holds"
             );
-            end_exact(Some(proof), &status);
+            match end {
+                "reaped" => end_exact(Some(proof), &status),
+                "wait failed" => end_exact(Some(proof), &Err(io::Error::other("wait"))),
+                _ => drop(proof),
+            }
             assert_eq!(
                 seen.load(SeqCst),
                 proven,
-                "{vmm}: the witness as the lanes close"
+                "{vmm_end}: the witness as the lanes close"
             );
             let until = std::time::Instant::now() + Duration::from_secs(5);
             while !owner.ended_by_itself() {
-                assert!(std::time::Instant::now() < until, "{vmm}");
+                assert!(std::time::Instant::now() < until, "{vmm_end}");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert_eq!(*failure.borrow(), !proven, "{vmm}");
+            assert_eq!(*failure.borrow(), !proven, "{vmm_end}");
         }
-        // A failed wait is no exit 0 either.
+    }
+
+    /// Fail-closed: an exact-file owner that fails while the VMM still runs
+    /// (here a frame of another generation) is a loss at once. The VMM's reap
+    /// after it still writes the proof, and the loss stays.
+    #[test]
+    fn an_exact_owner_lost_while_the_vmm_runs_stays_lost_after_its_reap() {
+        use crate::cli::sealed_jail::drain::FilteredDrain;
+        use std::os::unix::fs::PermissionsExt;
+        let run: crate::wire::SealRun = serde_json::from_value(
+            serde_json::json!({"vm_id":"local", "instance":1,"seal_id":"a".repeat(32)}),
+        )
+        .unwrap();
         let scratch = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()
             .unwrap();
         let witness = FilteredDrain::arm(scratch.path(), &run).unwrap();
-        let proof = Pending::take(&File::open(scratch.path()).unwrap(), &run).unwrap();
-        end_exact(Some(proof), &Err(io::Error::other("wait")));
-        assert!(!witness.completion().unwrap()());
+        let (owner, (ctrl, bytes)) =
+            crate::sealed::exact_file::Owner::new([0; 32], vec![]).unwrap();
+        owner.end_when(witness.completion().unwrap()).unwrap();
+        let failure = owner.failure_signal();
+        let held = (ctrl.try_clone().unwrap(), bytes.try_clone().unwrap());
+        let proof = Pending::take(&File::open(scratch.path()).unwrap(), &run)
+            .unwrap()
+            .hold(held);
+        // The stand-in VMM sends one request of another generation, reads the
+        // control lane to its end (the owner's shutdown), then exits 3.
+        let (c, b) = (ctrl.as_raw_fd(), bytes.as_raw_fd());
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "head -c 88 /dev/zero | tr '\\000' '\\377' >&3; cat <&3 >/dev/null; exit 3",
+        ]);
+        // SAFETY: only async-signal-safe dup2 on descriptors held across spawn.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::dup2(c, 3) < 0 || libc::dup2(b, 4) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let status = cmd.status();
+        drop((ctrl, bytes));
+        assert_eq!(status.as_ref().unwrap().code(), Some(3));
+        assert!(*failure.borrow(), "the owner failed while the VMM ran");
+        end_exact(Some(proof), &status);
+        assert!(witness.completion().unwrap()(), "the VMM was reaped");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !owner.ended_by_itself() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(*failure.borrow(), "a later proof never clears the loss");
     }
 
     /// A refusal before the VMM (a prerequisite, or here at the latest the
