@@ -890,3 +890,23 @@ async fn a_reset_default_the_session_does_not_offer_is_skipped() {
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
 }
+
+#[tokio::test]
+async fn a_settings_mode_outside_a_list_of_one_fails_the_turn() {
+    // One mode is no option of a chat, but the settings ask for another.
+    let script = json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("mode", "default", &["default"]),
+        ]}}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({"mode": "plan"}), fast_run()).await;
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(
+        failed["reason"],
+        "Fake has no mode \"plan\". It offers: default."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+}

@@ -824,8 +824,18 @@ impl Turn {
             }
         }
         // The mode last: an option set after it could make the agent leave it.
-        ids.reverse();
+        ids.sort_by_key(|id| Some(id) == mode.as_ref());
         let name = self.entry.name.clone();
+        // A list of one mode is no option of a chat, but the settings' mode must be in it.
+        if let (Some(value), Some(option)) = (&self.entry.mode, live.values.mode())
+            && let [(only, _)] = &option.values[..]
+            && only != value
+            && !(mode.as_ref()).is_some_and(|id| record.values.contains_key(id))
+        {
+            return Err(Failure::Other(format!(
+                "{name} has no mode \"{value}\". It offers: {only}."
+            )));
+        }
         let label = |option: &AgentOption| match Some(&option.id) == mode.as_ref() {
             true => "mode".to_string(),
             false => option.name.clone(),
