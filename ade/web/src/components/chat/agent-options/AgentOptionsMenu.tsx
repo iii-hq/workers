@@ -154,7 +154,8 @@ export function AgentOptionsMenu({
           ))}
         <DropdownMenuSeparator />
         {view.chosen ? (
-          <DropdownMenuItem onSelect={options.reset}>
+          // Open, so a refused reset shows its alert here.
+          <DropdownMenuItem closeOnClick={false} onSelect={options.reset}>
             {RESET_LABEL}
           </DropdownMenuItem>
         ) : null}

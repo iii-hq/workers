@@ -211,6 +211,34 @@ describe('AgentOptionsMenu', () => {
     expect(options.reset).toHaveBeenCalledTimes(1)
   })
 
+  it('picks with Enter on the checked row, and Escape gives focus back to the pill', async () => {
+    const options = handle()
+    await open(options)
+    const checked = row('Auto review')
+    await act(async () => {
+      checked?.focus()
+      checked?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+    })
+    expect(options.pick).toHaveBeenCalledWith('mode', 'agent')
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      )
+    })
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('stays open on a reset, so a refused one shows its alert', async () => {
+    const options = handle({ ...codex, chosen: true })
+    await open(options)
+    await act(async () => row("Use the settings' default")?.click())
+    expect(options.reset).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+  })
+
   it('shows a refused change as an alert', async () => {
     const menu = await open(handle(codex, { error: 'unknown value' }))
     expect(menu?.querySelector('[role="alert"]')?.textContent).toBe(
