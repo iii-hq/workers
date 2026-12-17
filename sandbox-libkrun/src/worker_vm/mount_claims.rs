@@ -775,6 +775,16 @@ impl WorkerVms {
                 if !writes {
                     continue;
                 }
+                // Round 3: the name is one of the run's writable files (by
+                // lstat: a link at the name is none). A build that makes the
+                // folder again replaces it.
+                use std::os::unix::fs::MetadataExt;
+                if std::fs::symlink_metadata(&dir).is_ok_and(|m| batch.index.leaf(m.dev(), m.ino()))
+                {
+                    let what = "over a writable file";
+                    return Err(missing_build_dir(&id, &dir, &self.roots, what));
+                }
+                let named = |e| of_record(&id, e);
                 let removed = if proven {
                     #[cfg(test)]
                     if let Some(hook) = tests::BEFORE_WITNESS.with(|h| h.borrow_mut().take()) {
@@ -782,12 +792,12 @@ impl WorkerVms {
                     }
                     match Witness::directory(&dir) {
                         Ok(w) => {
-                            batch.compare(&w, false)?;
-                            batch.audit(self, &w)?;
+                            batch.compare(&w, false).map_err(named)?;
+                            batch.audit(self, &w).map_err(named)?;
                             false
                         }
                         Err(_) if gone(&dir) => true,
-                        Err(e) => return Err(e),
+                        Err(e) => return Err(named(e)),
                     }
                 } else {
                     // Round 2: maybe another project's, so a hint only: by
@@ -799,12 +809,9 @@ impl WorkerVms {
                             let meets =
                                 |w: &Witness| folder.holds(w.chain()) || folder.within(w.chain());
                             if batch.held.iter().any(meets) {
-                                return Err(of_record(
-                                    &id,
-                                    refused(
-                                        "writable scopes refer to the same object or overlapping subtrees",
-                                    ),
-                                ));
+                                return Err(named(refused(
+                                    "writable scopes refer to the same object or overlapping subtrees",
+                                )));
                             }
                             false
                         }

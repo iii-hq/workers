@@ -3043,10 +3043,8 @@ fn reserved_build_dirs(
 ) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
     let mut dirs = build_dir_records(state, token, true)?;
     dirs.retain(|(_, dir, proven)| *proven || dir.is_absolute());
-    if dirs.iter().any(|(_, dir, _)| !dir.is_absolute()) {
-        return Err(SandboxError::FsIo(
-            "cannot verify build directory records".into(),
-        ));
+    if let Some((id, _, _)) = dirs.iter().find(|(_, dir, _)| !dir.is_absolute()) {
+        return Err(unreadable_record(id));
     }
     Ok(dirs)
 }
@@ -3092,11 +3090,21 @@ fn build_dir_records(
             // A `<id>` removed since the listing holds no record.
             Ok(None) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(_) if strict => return Err(unavailable()),
+            Err(_) if strict => return Err(unreadable_record(id)),
             Err(_) => (),
         }
     }
     Ok(dirs)
+}
+
+/// Round 3: S216 for the `build-dir` record of VM `id`, named by its id so
+/// that the user knows which one to remove; no host path.
+fn unreadable_record(id: &str) -> SandboxError {
+    SandboxError::FsIo(format!(
+        "cannot verify the build directory record of VM {id} \
+         (`~/.iii/sandbox/workers/{id}/{BUILD_DIR_RECORD}`); destroy VM {id}, or delete that \
+         record"
+    ))
 }
 /// A directory's identity, device and inode, when `path` is a directory now
 /// (not through a final symlink): two spellings of one directory share it.
