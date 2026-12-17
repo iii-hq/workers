@@ -124,8 +124,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   under that state by device and inode (under another name too), or that
   holds it where no `.iii` name hides it, is S001: a read-only view of the VM
   folders showed other workers' console logs and state keys. A source or an
-  `output_dir` in that state, made or not, is S501: a scoped token, so a
-  running worker, could name one and write a build into the image cache.
+  `output_dir`, made or not, in the VM folders, `~/.iii/cache`, `~/.iii/lib`
+  or a file the adapter loads is S501: a scoped token, so a running worker,
+  could name one and write a build into the image cache.
   The error names that folder as `~/<path>` or by its path in the mount, not
   by its host path. A read-only `$HOME` still passes, its `.iii` hidden, when no symlink
   of `~/.iii` leads to a folder in `$HOME` outside a `.iii`.
