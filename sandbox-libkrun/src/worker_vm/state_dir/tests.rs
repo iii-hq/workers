@@ -3,6 +3,12 @@
 
 use super::*;
 
+thread_local! {
+    /// Runs once in `remade`, between its read and its rename.
+    pub(super) static BEFORE_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
 #[cfg(target_os = "linux")]
 fn mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
@@ -197,27 +203,537 @@ fn a_reopened_state_folder_locks_on_its_own() {
     assert_eq!((m.dev(), m.ino()), (again.dev(), again.ino()));
 }
 
-/// Rev 3.6g: `<vm_id>` as an older adapter left it under umask 002 (0775)
-/// is set 0700; one others can write, or a link, is refused.
+/// Rev 3.6h: `<vm_id>` as an older adapter left it under umask 002 (0775),
+/// or open to others (0777, an in-process passthrough clears the umask), is
+/// set 0700 on its descriptor; a link is refused; a missing one is made 0700.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_vm_folder_follows_the_own_folder_rules() {
+fn a_vm_folder_is_locked_down() {
     let (_t, home) = home();
     let (root, base) = layout(&home);
     let state = ensure(&root, &base).unwrap();
     std::fs::create_dir(base.join("a")).unwrap();
-    chmod(&base.join("a"), 0o775);
-    vm_folder(&state, &base, "a").unwrap();
-    assert_eq!(mode(&base.join("a")), 0o700);
-    chmod(&base.join("a"), 0o777);
-    let refused = message(vm_folder(&state, &base, "a").unwrap_err());
+    for lax in [0o775, 0o777] {
+        chmod(&base.join("a"), lax);
+        vm_dir_proven(&state, &base, "a").unwrap();
+        assert_eq!(mode(&base.join("a")), 0o700);
+    }
+    std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
+    let refused = message(vm_dir_proven(&state, &base, "b").unwrap_err());
+    assert!(refused.contains("is a link"), "{refused}");
+    vm_dir_proven(&state, &base, "c").unwrap();
+    assert_eq!(mode(&base.join("c")), 0o700);
+}
+
+/// What `plant` leaves at a name: a link to `target`, a FIFO, or a second
+/// name of `target` (a file).
+#[cfg(target_os = "linux")]
+fn plant(at: &Path, how: &str, target: &Path) {
+    match how {
+        "link" => std::os::unix::fs::symlink(target, at).unwrap(),
+        "fifo" => nix::unistd::mkfifo(at, Mode::S_IRWXU).unwrap(),
+        "hard" => std::fs::hard_link(target, at).unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+/// Every path under `dir` with its bytes and mode.
+#[cfg(target_os = "linux")]
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, u32)> {
+    crate::worker_vm::at::tests::listing(dir)
+        .into_iter()
+        .map(|(p, bytes)| {
+            let m = mode(&p);
+            (p, bytes, m)
+        })
+        .collect()
+}
+
+/// Rev 3.6h: a link, a FIFO or a hard link planted at a structural entry
+/// (`root`, `upper.ext4`, `state_key` in `<vm_id>`; the sealed counter and
+/// its `state.json` in the state folder) is S300 that names the entry, and
+/// what it names keeps its bytes and mode and gets no new names.
+#[cfg(target_os = "linux")]
+#[test]
+fn planted_structural_entries_are_refused_and_their_targets_untouched() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let outside = home.join("outside");
+    std::fs::create_dir_all(outside.join("folder")).unwrap();
+    std::fs::write(outside.join("file"), b"keep").unwrap();
+    chmod(&outside.join("file"), 0o644);
+    let counter = crate::worker_vm::mount_claims::SEALED_INSTANCES;
+    let counter_file = format!("{counter}/state.json");
+    let cases: [(&str, &[&str]); 5] = [
+        ("root", &["link", "fifo"]),
+        ("upper.ext4", &["link", "fifo", "hard"]),
+        ("state_key", &["link", "fifo", "hard"]),
+        (counter, &["link", "fifo"]),
+        (&counter_file, &["link", "fifo", "hard"]),
+    ];
+    for (name, hows) in cases {
+        for how in hows.iter().copied() {
+            let in_vm = !name.starts_with(counter);
+            let (folder, at) = if in_vm {
+                let vm = base.join("v");
+                std::fs::create_dir(&vm).unwrap();
+                (vm.clone(), vm.join(name))
+            } else {
+                if name.contains('/') {
+                    std::fs::create_dir(base.join(counter)).unwrap();
+                    chmod(&base.join(counter), 0o700);
+                }
+                (base.clone(), base.join(name))
+            };
+            let target = match name == "root" || name == counter {
+                true => outside.join("folder"),
+                false => outside.join("file"),
+            };
+            let before = snapshot(&outside);
+            plant(&at, how, &target);
+            let refused = if in_vm {
+                message(vm_dir_proven(&state, &base, "v").unwrap_err())
+            } else {
+                message(ensure(&root, &base).unwrap_err())
+            };
+            assert!(
+                refused.contains(&format!("`{name}`")) && refused.ends_with("check and remove it"),
+                "{name} {how}: {refused}"
+            );
+            assert!(!refused.contains(home.to_str().unwrap()), "{refused}");
+            assert_eq!(snapshot(&outside), before, "{name} {how}");
+            if in_vm {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_dir_all(base.join(counter))
+                    .or_else(|_| std::fs::remove_file(base.join(counter)))
+                    .unwrap();
+            }
+        }
+    }
+}
+
+/// Rev 3.6h: structural entries others or the group could write are made
+/// private: `root` loses that write, `upper.ext4` too (the same file), and
+/// a small file is made again with the same bytes, so a descriptor opened
+/// for write before no longer writes the file at the name, and the log
+/// rotates.
+#[cfg(target_os = "linux")]
+#[test]
+fn group_writable_entries_are_made_private() {
+    use std::io::Write;
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root")).unwrap();
+    std::fs::write(vm.join("upper.ext4"), b"disk").unwrap();
+    std::fs::write(vm.join("state_key"), b"key").unwrap();
+    std::fs::write(vm.join("console.log"), b"log").unwrap();
+    chmod(&vm.join("root"), 0o775);
+    for file in ["upper.ext4", "state_key", "console.log"] {
+        chmod(&vm.join(file), 0o664);
+    }
+    let disk = std::fs::metadata(vm.join("upper.ext4")).unwrap().ino();
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(vm.join("state_key"))
+        .unwrap();
+    vm_dir_proven(&state, &base, "v").unwrap();
+    // A start decides on `root` (`root_proven`, review H1).
+    assert_eq!(mode(&vm.join("root")), 0o775);
+    assert_eq!(mode(&vm.join("upper.ext4")), 0o600);
+    assert_eq!(
+        std::fs::metadata(vm.join("upper.ext4")).unwrap().ino(),
+        disk
+    );
+    for file in ["state_key", "console.log"] {
+        assert_eq!(mode(&vm.join(file)), 0o600, "{file}");
+    }
+    held.write_all(b"forged").unwrap();
+    assert_eq!(std::fs::read(vm.join("state_key")).unwrap(), b"key");
+    // The log rotates whole (review L7).
+    assert_eq!(std::fs::read(vm.join("console.log.1")).unwrap(), b"log");
+    assert_eq!(mode(&vm.join("console.log.1")), 0o600);
+    assert!(std::fs::read(vm.join("console.log")).unwrap().is_empty());
+}
+
+/// Review L7: a lax log of an older adapter, of any size, rotates whole:
+/// every byte in `console.log.1` (0600, the same file), a new empty 0600
+/// `console.log`, and a descriptor opened before writes only the rotated
+/// file. A lax `console.log.1` alone is set 0600. The refusal of a VM
+/// folder names the VM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lax_log_rotates_whole() {
+    use std::io::Write;
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir(&vm).unwrap();
+    let log: Vec<u8> = (0..25 * 1024 * 1024 / 16)
+        .flat_map(|i: u32| format!("line {i:010}\n").into_bytes())
+        .collect();
+    std::fs::write(vm.join("console.log"), &log).unwrap();
+    std::fs::write(vm.join("console.log.1"), b"older").unwrap();
+    chmod(&vm.join("console.log"), 0o644);
+    let ino = std::fs::metadata(vm.join("console.log")).unwrap().ino();
+    let mut held = std::fs::OpenOptions::new()
+        .append(true)
+        .open(vm.join("console.log"))
+        .unwrap();
+    vm_dir_proven(&state, &base, "v").unwrap();
+    let old = vm.join("console.log.1");
+    assert_eq!(std::fs::metadata(&old).unwrap().ino(), ino);
+    assert_eq!(mode(&old), 0o600);
+    assert!(std::fs::read(&old).unwrap() == log);
+    assert_eq!(mode(&vm.join("console.log")), 0o600);
+    assert_eq!(std::fs::metadata(vm.join("console.log")).unwrap().len(), 0);
+    held.write_all(b"late\n").unwrap();
+    assert_eq!(std::fs::metadata(vm.join("console.log")).unwrap().len(), 0);
+
+    chmod(&old, 0o640);
+    std::fs::remove_file(vm.join("console.log")).unwrap();
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(mode(&old), 0o600);
+    assert_eq!(std::fs::metadata(&old).unwrap().ino(), ino);
+    assert!(!vm.join("console.log").exists());
+
+    std::fs::remove_dir_all(&vm).unwrap();
+    std::os::unix::fs::symlink(&home, &vm).unwrap();
+    let refused = message(vm_dir_proven(&state, &base, "v").unwrap_err());
+    assert!(refused.starts_with("VM v: VM folder"), "{refused}");
+}
+
+/// Rev 3.6h: a destroy's walk (`reach`) refuses a linked claims folder too,
+/// before `launch_key` reads below it, and changes no mode. Review L6: it
+/// refuses a claims folder or counter file that others could write.
+#[cfg(target_os = "linux")]
+#[test]
+fn reach_refuses_a_linked_claims_folder() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    ensure(&root, &base).unwrap();
+    let outside = home.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let claims = crate::worker_vm::mount_claims::SEALS;
+    std::os::unix::fs::symlink(&outside, base.join(claims)).unwrap();
+    let refused = message(reach(&root, &base).unwrap_err());
     assert!(
-        refused.starts_with("VM folder `~/.iii/sandbox/workers/<vm_id>` is writable by others"),
+        refused.contains(&format!("`{claims}` is not a folder")),
         "{refused}"
     );
-    std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
-    let refused = message(vm_folder(&state, &base, "b").unwrap_err());
-    assert!(refused.contains("is a link"), "{refused}");
-    vm_folder(&state, &base, "c").unwrap();
-    assert_eq!(mode(&base.join("c")), 0o700);
+    std::fs::remove_file(base.join(claims)).unwrap();
+    std::fs::create_dir(base.join(claims)).unwrap();
+    chmod(&base.join(claims), 0o770);
+    reach(&root, &base).unwrap();
+    assert_eq!(mode(&base.join(claims)), 0o770);
+    chmod(&base.join(claims), 0o707);
+    let refused = message(reach(&root, &base).unwrap_err());
+    assert!(
+        refused.contains(&format!("`{claims}` could be written by other users")),
+        "{refused}"
+    );
+    assert_eq!(mode(&base.join(claims)), 0o707);
+    chmod(&base.join(claims), 0o700);
+    let counter = crate::worker_vm::mount_claims::SEALED_INSTANCES;
+    std::fs::create_dir(base.join(counter)).unwrap();
+    std::fs::write(base.join(counter).join("state.json"), "{}").unwrap();
+    chmod(&base.join(counter).join("state.json"), 0o666);
+    let refused = message(reach(&root, &base).unwrap_err());
+    assert!(
+        refused.contains("could be written by other users"),
+        "{refused}"
+    );
+    // A start makes both private.
+    ensure(&root, &base).unwrap();
+    reach(&root, &base).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A group lookup that finds a shared group.
+#[cfg(target_os = "linux")]
+const SHARED: fn(u32) -> bool = |_| false;
+
+/// Review H1: an overlay `root` that a shared group could write, with a planted
+/// folder, moves aside whole; the new `root` (0755) holds only the data
+/// disk, the same inode and bytes, at 0600. The next lax one takes the next
+/// free name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lax_root_is_replaced_and_its_disk_carried() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root/planted")).unwrap();
+    std::fs::write(vm.join("root/planted/init.krun"), "planted").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    chmod(&vm.join("root"), 0o775);
+    chmod(&vm.join("root/upper.ext4"), 0o664);
+    let disk = std::fs::metadata(vm.join("root/upper.ext4")).unwrap().ino();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let note = root_proven_with(&dir, &base, "v", true, &SHARED)
+        .unwrap()
+        .unwrap();
+    assert!(
+        note.contains("`~/.iii/sandbox/workers/<vm_id>/root.replaced`")
+            && note.ends_with("with its data disk"),
+        "{note}"
+    );
+    assert_eq!(names(&vm.join("root")), ["upper.ext4"]);
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    let upper = vm.join("root/upper.ext4");
+    assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
+    assert_eq!(std::fs::read(&upper).unwrap(), b"disk");
+    assert_eq!(mode(&upper), 0o600);
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/planted/init.krun")).unwrap(),
+        b"planted"
+    );
+    // A kept `root` stays; a lax one again goes to the next free name.
+    assert_eq!(root_proven(&dir, &base, "v", true).unwrap(), None);
+    chmod(&vm.join("root"), 0o757);
+    let note = root_proven(&dir, &base, "v", true).unwrap().unwrap();
+    assert!(note.contains("/root.replaced.1`"), "{note}");
+    assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
+}
+
+/// Review H1: a legacy clone `root` that a shared group could write stays
+/// aside whole, its disk in it (a legacy start clears the new `root` for its
+/// clone), and an empty `root` takes its place. An overlay start does not
+/// carry a disk with two names either: it stays aside, and the note says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lax_legacy_root_stays_aside() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    for d in ["root/bin", "root/usr/lib"] {
+        std::fs::create_dir_all(vm.join(d)).unwrap();
+    }
+    std::fs::write(vm.join("root/bin/sh"), "shell").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    chmod(&vm.join("root"), 0o775);
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let note = root_proven_with(&dir, &base, "v", false, &SHARED)
+        .unwrap()
+        .unwrap();
+    assert!(note.ends_with("; its `upper.ext4` stays there"), "{note}");
+    assert!(names(&vm.join("root")).is_empty());
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/bin/sh")).unwrap(),
+        b"shell"
+    );
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/upper.ext4")).unwrap(),
+        b"disk"
+    );
+
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    std::fs::hard_link(vm.join("root/upper.ext4"), home.join("second")).unwrap();
+    chmod(&vm.join("root"), 0o777);
+    let note = root_proven(&dir, &base, "v", true).unwrap().unwrap();
+    assert!(note.contains("one name and stays there"), "{note}");
+    assert!(names(&vm.join("root")).is_empty());
+    assert!(vm.join("root.replaced.1/upper.ext4").is_file());
+}
+
+/// Review H1: a missing `root` is made 0755; a kept `root` with a top-level
+/// entry of another user is refused (S300). The chown needs root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_root_entry_of_another_user_is_refused() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(root_proven(&dir, &base, "v", true).unwrap(), None);
+    let made = base.join("v/root");
+    assert_eq!(mode(&made), 0o755);
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    std::fs::write(made.join("theirs"), "x").unwrap();
+    std::os::unix::fs::lchown(made.join("theirs"), Some(65534), None).unwrap();
+    let refused = message(root_proven(&dir, &base, "v", true).unwrap_err());
+    assert_eq!(
+        refused,
+        "VM v: `root/theirs` is not yours; check and remove it"
+    );
+}
+
+/// Review M4: exact modes. Adapter folders an older adapter left 0755 under
+/// umask 022 become 0700; a 0644 data disk becomes 0600, the same file; a
+/// 0644 small file is made again, so a read descriptor opened before no
+/// longer sees what is written at the name.
+#[cfg(target_os = "linux")]
+#[test]
+fn readable_entries_get_exact_modes() {
+    use std::io::Read;
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root")).unwrap();
+    // Explicit modes: an in-process passthrough may have cleared the umask.
+    for dir in [&home.join(".iii"), &root, &base, &vm] {
+        chmod(dir, 0o755);
+    }
+    std::fs::write(vm.join("upper.ext4"), b"disk").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), b"old disk").unwrap();
+    std::fs::write(vm.join("state_key"), b"key").unwrap();
+    for file in ["upper.ext4", "root/upper.ext4", "state_key"] {
+        chmod(&vm.join(file), 0o644);
+    }
+    chmod(&vm.join("root"), 0o755);
+    let disks =
+        ["upper.ext4", "root/upper.ext4"].map(|f| std::fs::metadata(vm.join(f)).unwrap().ino());
+    let mut held = std::fs::File::open(vm.join("state_key")).unwrap();
+
+    let state = ensure(&root, &base).unwrap();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    overlay_upper_proven(&dir, &base, "v").unwrap();
+    for dir in [&root, &base, &vm] {
+        assert_eq!(mode(dir), 0o700, "{}", dir.display());
+    }
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    for (file, ino) in ["upper.ext4", "root/upper.ext4"].iter().zip(disks) {
+        assert_eq!(mode(&vm.join(file)), 0o600, "{file}");
+        assert_eq!(std::fs::metadata(vm.join(file)).unwrap().ino(), ino);
+    }
+    assert_eq!(mode(&vm.join("state_key")), 0o600);
+    std::fs::write(vm.join("state_key"), b"new").unwrap();
+    let mut seen = String::new();
+    held.read_to_string(&mut seen).unwrap();
+    assert_eq!(seen, "key");
+}
+
+/// Review L1: the fix of a small file runs without the flock. Its temporary
+/// file has a name of its own (none is left), and a writer that replaces
+/// the file between the read and the rename wins: its bytes stay.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fix_never_undoes_a_writer() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(&vm).unwrap();
+    std::fs::write(vm.join("state.json"), br#"{"instance":3}"#).unwrap();
+    chmod(&vm.join("state.json"), 0o644);
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let writer = dir.try_clone().unwrap();
+    chmod(&vm.join("state.json"), 0o644);
+    BEFORE_SWAP.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            crate::worker_vm::at::replace_file(&writer, "state.json", br#"{"instance":4}"#)
+                .unwrap();
+        }));
+    });
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(
+        std::fs::read(vm.join("state.json")).unwrap(),
+        br#"{"instance":4}"#
+    );
+    assert_eq!(mode(&vm.join("state.json")), 0o600);
+    let left: Vec<_> = names(&vm)
+        .into_iter()
+        .filter(|n| n.ends_with(".private"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Review H1 amendment: a `root` with group write of this user's private
+/// group stays, set to 0755, the same folder; of a shared group, or after a
+/// failed lookup, it moves aside. Other write always moves it aside.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_private_group_root_stays_and_others_move_aside() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    let made = vm.join("root");
+    let failed = |gid| {
+        private_group_of(
+            gid,
+            &Account {
+                euid: gid,
+                egid: gid,
+                user: None,
+                group: Some(("u".into(), vec![])),
+            },
+        )
+    };
+    type Lookup<'a> = &'a dyn Fn(u32) -> bool;
+    let cases: [(u32, Lookup, bool); 5] = [
+        (0o775, &|_| true, true),
+        (0o775, &SHARED, false),
+        (0o775, &failed, false),
+        (0o757, &|_| true, false),
+        (0o777, &|_| true, false),
+    ];
+    for (i, (m, private, kept)) in cases.into_iter().enumerate() {
+        std::fs::create_dir_all(made.join("bin")).unwrap();
+        std::fs::write(made.join("bin/sh"), "sh").unwrap();
+        chmod(&made, m);
+        let ino = std::fs::metadata(&made).unwrap().ino();
+        let dir = vm_dir_proven(&state, &base, "v").unwrap();
+        let note = root_proven_with(&dir, &base, "v", true, private).unwrap();
+        assert_eq!(note.is_none(), kept, "case {i}: {note:?}");
+        assert_eq!(mode(&made), 0o755, "case {i}");
+        let same = std::fs::metadata(&made).unwrap().ino() == ino;
+        assert_eq!(same, kept, "case {i}");
+        assert_eq!(made.join("bin/sh").is_file(), kept, "case {i}");
+    }
+    let replaced: Vec<_> = names(&vm)
+        .into_iter()
+        .filter(|n| n.starts_with("root.replaced"))
+        .collect();
+    assert_eq!(replaced.len(), 4, "{replaced:?}");
+}
+
+/// Review H1 amendment: a private group is the effective group, with the
+/// user's number and name, and no other member; a failed lookup is not one.
+#[test]
+fn a_private_group_is_the_users_own() {
+    let account = |euid, egid, user: Option<&str>, group: Option<(&str, &[&str])>| Account {
+        euid,
+        egid,
+        user: user.map(Into::into),
+        group: group.map(|(n, m)| (n.into(), m.iter().map(|m| m.to_string()).collect())),
+    };
+    let ok = account(1000, 1000, Some("u"), Some(("u", &[])));
+    assert!(private_group_of(1000, &ok));
+    assert!(private_group_of(
+        1000,
+        &account(1000, 1000, Some("u"), Some(("u", &["u"])))
+    ));
+    for (gid, a) in [
+        (
+            1000,
+            account(1000, 1000, Some("u"), Some(("u", &["u", "other"]))),
+        ),
+        (1000, account(1000, 1000, Some("u"), Some(("staff", &[])))),
+        (1000, account(1001, 1000, Some("u"), Some(("u", &[])))),
+        (1000, account(1000, 1001, Some("u"), Some(("u", &[])))),
+        (1001, ok),
+        (1000, account(1000, 1000, None, Some(("u", &[])))),
+        (1000, account(1000, 1000, Some("u"), None)),
+    ] {
+        assert!(!private_group_of(gid, &a), "{gid}");
+    }
 }

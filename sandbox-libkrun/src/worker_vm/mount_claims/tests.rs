@@ -291,7 +291,12 @@ fn unknown_topologies_and_records_remain_exclusions() {
     );
     let old = vms.base.join(".active-build-writer-unknown");
     std::fs::write(&old, b"").unwrap();
-    assert!(reserve(&vms, &root, "k", &a).is_err());
+    // Review L3: the refusal names the planted entry.
+    let refused = reserve(&vms, &root, "k", &a).err().unwrap().to_string();
+    assert!(
+        refused.contains("`.active-build-writer-unknown`"),
+        "{refused}"
+    );
     assert!(old.exists());
     drop(build(&vms, "project", "other", &b).unwrap());
     std::fs::remove_file(old).unwrap();
@@ -584,6 +589,110 @@ fn deep_and_big_grants_reserve_without_caps() {
     assert!(took < HANG, "{took:?}");
 }
 
+/// Review L4/L7: a marker holds its own open of the state folder, never a
+/// copy of the lock's, and a release locks an open of its own: with a
+/// `try_clone` in `Marker::create` or in `release`, the flock would stay
+/// held for as long as the marker lives.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_marker_never_keeps_the_state_folder_lock() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let free_now = || {
+        let proven = crate::worker_vm::state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+        crate::worker_vm::state_dir::reopen(&proven)
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    };
+    // A child that another test forks shares each open file until it runs
+    // its program: the lock can stay a moment after the last close here.
+    let free = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !free_now() {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    };
+    let lock = vms.lock_build_dirs().unwrap().unwrap();
+    let marker = Marker::create(
+        &vms.base,
+        Some(&lock),
+        Record::new(vm_id("k"), Some(0), Some(vec![])),
+        vec![],
+        false,
+    )
+    .unwrap();
+    assert!(!free_now());
+    drop(lock);
+    // `retain` before a failed check: a marker that keeps the lock would
+    // wait for it in its own `Drop`, and the test would hang.
+    marker.retain();
+    assert!(free(), "the marker keeps the lock it was made under");
+    marker.release().unwrap();
+    assert!(free(), "the release left its lock held");
+}
+
+/// Review M1: two adapter processes (two `WorkerVms` on one state folder).
+/// The sealed reservation of one reads `<vm_id>/state.json` before the flock;
+/// an ordinary start of the other boots the key before the reservation gets
+/// the flock. Under the flock the reservation sees that boot.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_reservation_follows_a_boot_of_another_adapter() {
+    let (_t, root) = root();
+    let (a, b) = (manager(&root), manager(&root));
+    let id = vm_id("k");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (sealed, ordinary) = std::thread::scope(|s| {
+        // The reservation waits here, after its read and before the flock.
+        let held = a.claims.lock().unwrap();
+        let sealed = s.spawn(|| {
+            a.reserve_sealed_writes("project", "k", &admit(&root, &[]), &[])
+                .map(|r| r.instance().get())
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !matches!(a.slots().get(&id), Some(Slot::Preparing(1, ..))) {
+            assert!(std::time::Instant::now() < deadline, "no reservation waits");
+            std::thread::yield_now();
+        }
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let ordinary = rt
+            .block_on(async { b.launch("k", cmd, Vec::new(), None, false) })
+            .unwrap()
+            .instance;
+        drop(held);
+        (sealed.join().unwrap().unwrap(), ordinary)
+    });
+    assert_eq!((ordinary, sealed), (1, 2));
+}
+
+/// Review M1: a sealed launch never boots an instance that `<vm_id>/state.json`
+/// already records.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_launch_refuses_an_instance_already_booted() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let reservation = vms
+        .reserve_sealed_writes("project", "k", &admit(&root, &[]), &[])
+        .unwrap();
+    let base = crate::worker_vm::state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+    let dir = crate::worker_vm::state_dir::vm_dir_proven(&base, &vms.base, &vm_id("k")).unwrap();
+    crate::worker_vm::store_instance(&dir, reservation.instance().get()).unwrap();
+    let err = reservation
+        .launch(Command::new("unused"), vec![])
+        .unwrap_err();
+    assert!(matches!(err, SandboxError::StateBusy { .. }), "{err:?}");
+}
+
 /// The adapter-state limits stay, with a typed error that names them.
 #[cfg(target_os = "linux")]
 #[test]
@@ -719,11 +828,15 @@ fn adapter_state_faults_are_not_grant_refusals() {
         .create(&seals)
         .unwrap();
     std::fs::set_permissions(&seals, std::fs::Permissions::from_mode(0o750)).unwrap();
-    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    let e = ledger::seals(&vms.base).err().unwrap();
     assert!(
         matches!(&e, SandboxError::FsIo(m) if m == "untrusted mount ledger directory"),
         "{e}"
     );
+    // Review M4: the state folder proof sets it to 0700 first.
+    drop(reserve(&vms, &root, "a", &file).unwrap());
+    let mode = std::fs::metadata(&seals).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700);
     std::fs::remove_dir(&seals).unwrap();
     let legacy = vms.base.join(".sealed-write-reservation");
     std::fs::write(&legacy, b"").unwrap();
@@ -797,6 +910,9 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
     assert_eq!(refused.to_string(), expected);
     // Review L7: a release and a destroy never fail on the host folder rule.
+    // The release locks the descriptor its marker holds (review L4) and walks
+    // no path, so this line passed before L7 too: it pins that. The destroys
+    // below are what L7 changed.
     held.marker().release().unwrap();
     drop(held);
     let destroy = |key: &str| {
@@ -885,7 +1001,7 @@ fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
     let refused = ledger::seals(&base).err().unwrap();
     assert!(
         matches!(&refused, SandboxError::FsIo(m)
-            if m == "mount claim record larger than its count"),
+            if m.starts_with("mount claim record larger than its count: `")),
         "{refused}"
     );
 }

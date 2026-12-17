@@ -927,9 +927,8 @@ impl WorkerVms {
             self.project_root.as_deref(),
         )
         .map_err(denied)?;
-        super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
-        let base = self.base.canonicalize().map_err(boot_error)?;
-        let state = File::open(base).map_err(boot_error)?;
+        // Review M2: the proven state folder, by its descriptor.
+        let state = super::state_dir::ensure(&self.state_root, &self.base)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;
         if let Some(managed) = managed {
             return Ok((source, managed));

@@ -15,6 +15,11 @@ use std::os::fd::AsFd;
 pub(super) mod fixture;
 mod index;
 mod ledger;
+pub(super) use ledger::{OLD_SEAL, SEALS};
+
+/// The sealed instance counter's folder in the state folder: its
+/// `state.json` holds the last sealed instance.
+pub(super) const SEALED_INSTANCES: &str = ".sealed-instances-v1";
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use index::FOREIGN_FS;
 pub(super) use index::FolderRoot;
@@ -246,11 +251,11 @@ impl Exclusions {
 
 /// The key's slot while a reservation runs: on an error it is put back as
 /// it was (an ended run keeps its final page). `prev: None` once reserved.
-struct Placeholder<'a> {
-    owner: &'a WorkerVms,
-    vm: String,
-    start: u64,
-    prev: Option<Option<Slot>>,
+pub(super) struct Placeholder<'a> {
+    pub(super) owner: &'a WorkerVms,
+    pub(super) vm: String,
+    pub(super) start: u64,
+    pub(super) prev: Option<Option<Slot>>,
 }
 impl Drop for Placeholder<'_> {
     fn drop(&mut self) {
@@ -310,6 +315,7 @@ impl SealedWriteReservation<'_> {
             Some(pending.start),
             Some(marker),
             Some(process),
+            false,
         )
     }
     pub(super) fn into_marker(self) -> Marker {
@@ -332,6 +338,7 @@ impl SealedWriteReservation<'_> {
             env_stdin,
             Some(pending.start),
             Some(marker),
+            false,
         )
     }
 }
@@ -509,8 +516,9 @@ impl WorkerVms {
                 },
             )
         };
-        // Lock order: `slots` before the flock, as in spawn and destroy, so
-        // `slots` is taken again only after the flock is released.
+        // No path waits for the flock while it holds `slots` (review M3: a
+        // spawn waits for `slots` while it holds the flock). `slots` is let
+        // go above and taken again after the flock is released.
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         let lock = self
             .lock_build_dirs()?
@@ -635,24 +643,46 @@ impl WorkerVms {
         }
         // One durable high-water mark outside prunable VM state: even a destroy plus
         // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.
-        let counter = self.base.join(".sealed-instances-v1");
-        super::state_dir::private_dirs(&counter).map_err(state_io)?;
-        let next = stored_instance(&counter)?
+        // Rev 3.6h: by descriptor from the state folder `lock` holds, which
+        // `ensure` proved with the counter's entries.
+        let counter = match at::folder(&lock, SEALED_INSTANCES.as_ref()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                match nix::sys::stat::mkdirat(
+                    &lock,
+                    SEALED_INSTANCES,
+                    nix::sys::stat::Mode::S_IRWXU,
+                ) {
+                    Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
+                    Err(e) => return Err(state_io(e.into())),
+                }
+                at::folder(&lock, SEALED_INSTANCES.as_ref())
+            }
+            counter => counter,
+        }
+        .map_err(state_io)?;
+        // Review M1: `stored` was read before the flock. An ordinary start in
+        // another adapter process on this state folder may have booted the key
+        // since; under the flock its `state.json` shows it.
+        let dir = super::state_dir::vm_dir_proven(&lock, &self.base, &vm)?;
+        let booted = read_instance(&dir).map_err(|e| {
+            state_fault(&format!(
+                "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+            ))
+        })?;
+        let next = read_instance(&counter)
+            .map_err(|e| state_fault(&format!("the sealed instance counter cannot be read ({e})")))?
+            .max(booted)
             .checked_add(1)
             .ok_or_else(|| state_fault("sealed instance exhausted"))?
             .max(floor);
         let instance = std::num::NonZeroU64::new(next)
             .ok_or_else(|| state_fault("invalid sealed instance"))?;
         store_instance(&counter, next)
-            .and_then(|()| sync_dir(&counter))
-            .and_then(|()| sync_dir(&self.base))
+            .and_then(|()| lock.sync_all())
             .map_err(state_io)?;
         // A scoped stop must authorize the Preparing slot before spawn writes its
         // control files. No write generation exists yet on these fallible operations.
-        let dir = self.base.join(&vm);
-        super::state_dir::private_dirs(&dir)
-            .and_then(|()| store_state_key(&dir, state_key))
-            .map_err(state_io)?;
+        store_state_key(&dir, state_key).map_err(state_io)?;
         let marker = Marker::create(
             &self.base,
             Some(&lock),

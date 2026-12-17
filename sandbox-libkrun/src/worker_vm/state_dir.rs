@@ -17,21 +17,50 @@ use crate::sandbox_daemon::SandboxError;
 /// Through one descriptor walk from `/`, proves each folder above `root`
 /// held by this user or root and not writable by others without the sticky
 /// bit, and each folder from `root` down to `base` a directory (not a link)
-/// of this user with no group or other write. An owned one with group write
-/// only is set to 0700; one that others can write is refused, as content
+/// of this user with no group or other write. An owned one with any group
+/// bit, or other read, is set to 0700; one that others can write is refused, as content
 /// they planted (a `<vm_id>` link, a folder of theirs) would stay. A missing
 /// adapter folder is made 0700 inside its proven parent. Returns `base`
 /// opened read-only, to lock and to name the folder by identity.
+///
+/// Rev 3.6h: the proof also checks the state folder's own entries
+/// (`STATE_ENTRIES`, and the counter's `state.json`). After it, only this
+/// user (or root) can write the folder: path operations of this user in it
+/// (`Marker::create`, `store_build_dir`, a release) are safe.
 pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
-    walk(root, base, true)
+    let dir = walk(root, base, true)?;
+    state_entries(&dir, base, true)?;
+    Ok(dir)
+}
+
+/// Rev 3.6h: the state folder's own entries (`STATE_ENTRIES`) and the
+/// counter's `state.json`; with `fix`, group and other write go.
+fn state_entries(dir: &File, base: &Path, fix: bool) -> Result<(), SandboxError> {
+    let who = "the adapter state folder:";
+    check_entries(dir, base, who, STATE_ENTRIES, fix)?;
+    let name = super::mount_claims::SEALED_INSTANCES;
+    match super::at::folder(dir, name.as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        counter => {
+            let counter = counter.map_err(|e| io(who, &base.join(name), "cannot be opened", e))?;
+            let file = format!("{name}/{}", super::STATE_FILE);
+            let entries = [(file.as_str(), Entry::Small(SMALL))];
+            check_entries(&counter, &base.join(name), who, &entries, fix)
+        }
+    }
 }
 
 /// The same walk without the host folder rule and without a mode change
 /// (review L7): a destroy, like a marker release, never fails on a later
 /// change to the host's folders. The adapter's own folders still must be
-/// real folders of this user that others cannot write.
+/// real folders of this user that others cannot write, and the state
+/// folder's own entries what `STATE_ENTRIES` says, none that others could
+/// write (Rev 3.6h, review L6; a destroy's `launch_key` reads the claims
+/// folder).
 pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
-    walk(root, base, false)
+    let dir = walk(root, base, false)?;
+    state_entries(&dir, base, false)?;
+    Ok(dir)
 }
 
 fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
@@ -83,20 +112,489 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     Ok(dir)
 }
 
-/// Rev 3.6g: `<vm_id>` in the proven state folder `base` (at `shown`), made
-/// 0700 when missing, by the rules of the adapter's own folders: a real
-/// folder (never a link) of this user that others cannot write; group write
-/// is set off. Folders that older adapters made under umask 002 are 0775.
-pub(super) fn vm_folder(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
-    const NAME: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
-    let path = shown.join(id);
-    let dir = own_child(base, id.as_ref(), NAME, &path)?;
-    own_rules(&dir, NAME, &path, unsafe { libc::geteuid() }, true)?;
+/// How `refused` names `<vm_id>`.
+const VM_FOLDER: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
+
+/// Rev 3.6h: `<vm_id>` in the proven state folder `base` (at `shown`), made
+/// 0700 when missing, locked down (`vm_dir_locked`), and then its entries
+/// in `VM_ENTRIES` checked. After this, only this user (or root) can write
+/// the folder, and nothing planted before the lock-down is in use: path
+/// operations of this user in it are safe.
+pub(super) fn vm_dir_proven(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
+    let dir = vm_dir_locked(base, shown, id)?;
+    let who = format!("VM {id}:");
+    check_entries(&dir, &shown.join(id), &who, VM_ENTRIES, true)?;
     Ok(dir)
 }
 
-/// An adapter folder: this user's, not writable by others. With `fix`, group
-/// write is set off (to 0700) with a warning that names no path.
+/// The first step of `vm_dir_proven`: `<vm_id>` is a real folder of this
+/// user, set 0700 on its descriptor when group or others have any bit
+/// (older adapters made it 0775 under umask 002, 0755 under 022). A destroy stops here: it
+/// only removes names and moves data, by descriptor, and opens no entry to
+/// write.
+pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
+    let path = shown.join(id);
+    // Review L7: the refusal names the VM.
+    let folder = format!("VM {id}: {VM_FOLDER}");
+    let dir = own_child(base, id.as_ref(), &folder, &path)?;
+    let m = dir
+        .metadata()
+        .map_err(|e| refused(&folder, &path, format!("cannot be read ({e})")))?;
+    let euid = unsafe { libc::geteuid() };
+    if m.uid() != euid {
+        return Err(refused(
+            &folder,
+            &path,
+            format!(
+                "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
+                m.uid()
+            ),
+        ));
+    }
+    // Review M4: exactly 0700; only a lost group or other write is told.
+    if m.mode() & 0o077 != 0 {
+        dir.set_permissions(Permissions::from_mode(0o700))
+            .map_err(|e| refused(&folder, &path, format!("cannot be set to 0700 ({e})")))?;
+    }
+    if m.mode() & 0o022 != 0 {
+        tracing::warn!(
+            vm_id = id,
+            "set a VM folder that others could write to 0700"
+        );
+    }
+    Ok(dir)
+}
+
+/// Rev 3.6h: in the overlay start without a build, the one entry of the
+/// guest's `root/` the adapter uses, its data disk `root/upper.ext4`, by the
+/// rules of `VM_ENTRIES`. Nothing else in `root/` is read.
+pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<(), SandboxError> {
+    let path = shown.join(id).join("root");
+    let root = match super::at::folder(vm, "root".as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        root => root.map_err(|e| io(&format!("VM {id}: `root`"), &path, "cannot be opened", e))?,
+    };
+    let who = format!("VM {id}:");
+    check_entries(
+        &root,
+        &path,
+        &who,
+        &[("root/upper.ext4", Entry::Disk)],
+        true,
+    )
+}
+
+/// Review H1: the guest's `root/` in the proven `vm`, before a start uses it.
+/// A missing one is made 0755 (the guest's `/`) under any umask. One that
+/// others could write, or a group other than this user's private group, is
+/// not used again (`replace_root`). A kept one holds only entries of this
+/// user at its top level; nothing deeper is read. `overlay`: the start
+/// boots the overlay rootfs, whose data disk is `root/upper.ext4`.
+/// Returns, for a replaced `root`, the line that says where it went.
+pub(super) fn root_proven(
+    vm: &File,
+    shown: &Path,
+    id: &str,
+    overlay: bool,
+) -> Result<Option<String>, SandboxError> {
+    root_proven_with(vm, shown, id, overlay, &private_group)
+}
+
+/// `root_proven`, with `private` telling whether a group id is this user's
+/// private group (tests give their own).
+fn root_proven_with(
+    vm: &File,
+    shown: &Path,
+    id: &str,
+    overlay: bool,
+    private: &dyn Fn(u32) -> bool,
+) -> Result<Option<String>, SandboxError> {
+    use nix::sys::stat::fstatat;
+    let path = shown.join(id).join("root");
+    let who = format!("VM {id}:");
+    let root = match super::at::folder(vm, "root".as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match super::at::new_folder(vm, "root", 0o755) {
+                Ok(_) => Ok(None),
+                Err(e) => Err(io(&who, &path, "cannot be created", e)),
+            };
+        }
+        root => root.map_err(|e| io(&who, &path, "cannot be opened", e))?,
+    };
+    // `vm_dir_proven` checked the type and the owner.
+    let st =
+        nix::sys::stat::fstat(&root).map_err(|e| io(&who, &path, "cannot be read", e.into()))?;
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode) & 0o7777;
+    if mode & 0o002 != 0 || (mode & 0o020 != 0 && !private(st.st_gid)) {
+        return replace_root(vm, shown, id, overlay).map(Some);
+    }
+    // Group write of this user's private group (USERGROUPS_ENAB, umask 002):
+    // no other user is in it, so `root` stays. Once it is 0755, the kernel
+    // refuses a create through a descriptor opened before too.
+    if mode & 0o020 != 0 {
+        root.set_permissions(Permissions::from_mode(mode & !0o022))
+            .map_err(|e| io(&who, &path, "cannot be made private", e))?;
+        tracing::warn!(vm_id = id, "{who} set off the group write of `root`");
+    }
+    let names = super::at::names(&root).map_err(|e| io(&who, &path, "cannot be read", e))?;
+    let euid = unsafe { libc::geteuid() };
+    for name in names {
+        let st = match fstatat(
+            &root,
+            name.as_os_str(),
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        ) {
+            Err(nix::errno::Errno::ENOENT) => continue,
+            Err(e) => return Err(io(&who, &path.join(&name), "cannot be read", e.into())),
+            Ok(st) => st,
+        };
+        if st.st_uid != euid {
+            let text = format!(
+                "{who} `root/{}` is not yours; check and remove it",
+                name.to_string_lossy()
+            );
+            tracing::warn!(path = %path.join(&name).display(), uid = st.st_uid, "{text}");
+            return Err(SandboxError::StateFolderRefused(text));
+        }
+    }
+    Ok(None)
+}
+
+/// What `private_group` reads of the account database.
+struct Account {
+    euid: u32,
+    egid: u32,
+    /// The name of `euid`; `None` when the lookup failed.
+    user: Option<String>,
+    /// The name and members of the group asked for; `None` when the lookup failed.
+    group: Option<(String, Vec<String>)>,
+}
+
+/// Whether `gid` is this user's private group: the effective group, with
+/// the user's number and name, and no member but the user. A failed lookup
+/// is not private.
+fn private_group(gid: u32) -> bool {
+    use nix::unistd::{Gid, Group, Uid, User};
+    let euid = unsafe { libc::geteuid() };
+    let account = Account {
+        euid,
+        egid: unsafe { libc::getegid() },
+        // `getpwuid_r` and `getgrgid_r`: no static buffer.
+        user: User::from_uid(Uid::from_raw(euid))
+            .ok()
+            .flatten()
+            .map(|u| u.name),
+        group: Group::from_gid(Gid::from_raw(gid))
+            .ok()
+            .flatten()
+            .map(|g| (g.name, g.mem)),
+    };
+    private_group_of(gid, &account)
+}
+
+fn private_group_of(gid: u32, account: &Account) -> bool {
+    let (Some(user), Some((group, members))) = (&account.user, &account.group) else {
+        return false;
+    };
+    gid == account.egid && gid == account.euid && group == user && members.iter().all(|m| m == user)
+}
+
+/// A `root` that group or others could write, and so could hold entries of
+/// theirs: it moves aside to `root.replaced[.<n>]` (never over a name) and a
+/// new `root` is made, a new trampoline or a new clone. For an overlay
+/// start (`carry`), its data disk `upper.ext4` moves into the new `root`
+/// when it is a regular file of this user with one name, whatever its mode,
+/// and is set to 0600: the disk is never lost. A descriptor opened on it
+/// before stays open (a known limit). A legacy start clears the new `root`
+/// for its clone, so there the disk stays aside with the old `root`.
+/// Returns the line that says where the old `root` went.
+fn replace_root(vm: &File, shown: &Path, id: &str, carry: bool) -> Result<String, SandboxError> {
+    use crate::cli::upper::UPPER_NAME;
+    use nix::sys::stat::{SFlag, fstatat};
+    let vm_path = shown.join(id);
+    let who = format!("VM {id}:");
+    let fault = |what: &str, e: std::io::Error| io(&who, &vm_path.join("root"), what, e);
+    let old = super::at::folder(vm, "root".as_ref()).map_err(|e| fault("cannot be opened", e))?;
+    let kept = super::at::move_to_unused(vm, "root".as_ref(), vm, super::ROOT_REPLACED)
+        .map_err(|e| fault("cannot be moved aside", e))?;
+    let new =
+        super::at::new_folder(vm, "root", 0o755).map_err(|e| fault("cannot be made again", e))?;
+    let euid = unsafe { libc::geteuid() };
+    let ours = |st: &nix::sys::stat::FileStat| {
+        SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits()) == SFlag::S_IFREG
+            && st.st_uid == euid
+            && st.st_nlink == 1
+    };
+    let disk = std::ffi::OsStr::new(UPPER_NAME);
+    let found = fstatat(&old, disk, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).ok();
+    let carried = carry && found.as_ref().is_some_and(ours);
+    if carried {
+        super::at::move_new(&old, disk, &new, UPPER_NAME)
+            .map_err(|e| fault("cannot take its data disk", e))?;
+        // Checked again on the moved file: `old` could still be written.
+        let file = super::at::regular_file(&new, disk);
+        let fixed = file.and_then(|f| {
+            let st = nix::sys::stat::fstat(&f)?;
+            if !ours(&st) {
+                return Err(std::io::Error::other(
+                    "is not a file of this user with one name",
+                ));
+            }
+            f.set_permissions(Permissions::from_mode(0o600))
+        });
+        fixed.map_err(|e| {
+            let text = format!("{who} `root/{UPPER_NAME}` {e}; check and remove it");
+            tracing::warn!(path = %vm_path.join("root").join(UPPER_NAME).display(), "{text}");
+            SandboxError::StateFolderRefused(text)
+        })?;
+    }
+    let note = format!(
+        "`root` could be written by group or others: it moved to \
+         `~/.iii/sandbox/workers/<vm_id>/{kept}`, and a new `root` is made{}",
+        match (carried, found.is_some(), carry) {
+            (true, ..) => " with its data disk",
+            (false, true, true) => {
+                "; its `upper.ext4` is not a file of this user with one name and stays there"
+            }
+            (false, true, false) => "; its `upper.ext4` stays there",
+            (false, false, _) => "",
+        }
+    );
+    tracing::warn!(path = %vm_path.join(&kept).display(), vm_id = id, "{note}");
+    Ok(note)
+}
+
+/// What a structural entry of an adapter folder must be: never a link, a
+/// FIFO, a socket or a device; this user's; a file with one name.
+#[derive(Clone, Copy)]
+enum Entry {
+    /// A folder of the adapter: exactly 0700 (review M4).
+    Folder,
+    /// The guest's `root/`: its mode stays as it is here. A start decides
+    /// on it (`root_proven`), and a `root` that others could write is not
+    /// used again (review H1).
+    Guest,
+    /// A large file kept in place, the data disk or a rotated log: exactly
+    /// 0600 by `fchmod` (review M4). A descriptor opened before stays open
+    /// (a known limit).
+    Disk,
+    /// A file of at most this many bytes. One with any group or other bit
+    /// is made again (read, written to a new 0600 file, renamed over it), so
+    /// no descriptor opened before the lock-down reads or writes the file at
+    /// the name (review M4).
+    Small(u64),
+    /// The current log, `console.log`. One with any group or other bit is
+    /// rotated (`rotated`): nothing is copied or lost, whatever its size.
+    Log,
+}
+
+const SMALL: u64 = 64 * 1024;
+
+/// Rev 3.6h: the entries of `<vm_id>/` the adapter itself uses. Others are
+/// the VM's data (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) or
+/// names made with O_EXCL (`build-<pid>-<seq>`, the temp files); the
+/// contents of `root/` are the guest's and never read.
+const VM_ENTRIES: &[(&str, Entry)] = &[
+    ("root", Entry::Guest),
+    (crate::cli::upper::UPPER_NAME, Entry::Disk),
+    (super::STATE_FILE, Entry::Small(SMALL)),
+    (super::STATE_KEY_FILE, Entry::Small(SMALL)),
+    (super::BUILD_MODE_SEAL, Entry::Small(SMALL)),
+    (super::BUILD_DIR_RECORD, Entry::Small(SMALL)),
+    (super::CONSOLE_LOG, Entry::Log),
+    (super::CONSOLE_LOG_OLD, Entry::Disk),
+];
+
+/// Rev 3.6h: the entries of the state folder the adapter itself uses. The
+/// claim records in `SEALS` and the `.active-build-writer-<n>` records have
+/// variable names: made with O_EXCL, and read only when a regular 0600 file
+/// of this user with one name.
+const STATE_ENTRIES: &[(&str, Entry)] = &[
+    (super::mount_claims::SEALED_INSTANCES, Entry::Folder),
+    (super::mount_claims::SEALS, Entry::Folder),
+    (super::mount_claims::OLD_SEAL, Entry::Small(SMALL)),
+];
+
+/// Checks `list` in `dir` (at `path`): each entry there must be what its
+/// `Entry` says; with `fix`, its mode is made what the `Entry` says. Any
+/// other is S300, named by `who` and its name only.
+fn check_entries(
+    dir: &File,
+    path: &Path,
+    who: &str,
+    list: &[(&str, Entry)],
+    fix: bool,
+) -> Result<(), SandboxError> {
+    for &(shown, entry) in list {
+        // Review L1: a small file that a writer replaced while it was made
+        // private is checked again.
+        let mut tries = 0;
+        while !check_entry(dir, path, who, shown, entry, fix)? {
+            tries += 1;
+            if tries == FIX_TRIES {
+                let text = format!("{who} `{shown}` keeps changing while it is made private");
+                tracing::warn!(path = %path.join(shown).display(), "{text}");
+                return Err(SandboxError::StateFolderRefused(text));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many times `check_entries` checks one entry that keeps changing.
+const FIX_TRIES: u32 = 3;
+
+/// One entry of `check_entries`; `false` when it changed while it was fixed.
+fn check_entry(
+    dir: &File,
+    path: &Path,
+    who: &str,
+    shown: &str,
+    entry: Entry,
+    fix: bool,
+) -> Result<bool, SandboxError> {
+    use nix::sys::stat::{SFlag, fstatat};
+    let euid = unsafe { libc::geteuid() };
+    // `root/upper.ext4` is named so in texts.
+    let name = shown.rsplit('/').next().unwrap_or(shown);
+    let at = path.join(name);
+    let bad = |why: String| {
+        let text = format!("{who} `{shown}` {why}; check and remove it");
+        tracing::warn!(path = %at.display(), "{text}");
+        SandboxError::StateFolderRefused(text)
+    };
+    let st = match fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(nix::errno::Errno::ENOENT) => return Ok(true),
+        Err(e) => return Err(io(who, &at, "cannot be read", e.into())),
+        Ok(st) => st,
+    };
+    let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
+    let folder = matches!(entry, Entry::Folder | Entry::Guest);
+    match (folder, kind) {
+        (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
+        (true, _) => return Err(bad("is not a folder".into())),
+        (false, _) => return Err(bad("is not a regular file".into())),
+    }
+    if st.st_uid != euid {
+        return Err(bad(format!("is owned by another user (uid {})", st.st_uid)));
+    }
+    if !folder && st.st_nlink as u64 != 1 {
+        return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
+    }
+    // `st_mode` is a u16 on macOS.
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode) & 0o7777;
+    // Review M4: exact modes. Only a lost group or other write is told.
+    let lax = match entry {
+        Entry::Folder | Entry::Small(_) | Entry::Log => mode & 0o077 != 0,
+        Entry::Disk => mode != 0o600,
+        Entry::Guest => false,
+    };
+    // Review L6: with no fix (`reach`), an entry others could write is not
+    // used; a start makes it private.
+    if !fix && lax && mode & 0o002 != 0 {
+        return Err(bad("could be written by other users".into()));
+    }
+    if !fix || !lax {
+        return Ok(true);
+    }
+    let fixed = match entry {
+        Entry::Folder => super::at::folder(dir, name.as_ref())
+            .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
+        Entry::Disk => super::at::regular_file(dir, name.as_ref())
+            .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
+        Entry::Small(bound) => match remade(dir, name, bound) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
+        Entry::Log => rotated(dir, name),
+        Entry::Guest => return Ok(true),
+    };
+    fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
+    if mode & 0o022 != 0 {
+        tracing::warn!(entry = shown, "{who} set off group and other write");
+    }
+    Ok(true)
+}
+
+/// `name` in `dir` made again as a 0600 file with the same bytes, at most
+/// `bound`: a descriptor opened on the old file no longer reads or writes
+/// the file at the name.
+///
+/// Review L1: this runs without the flock, next to writers that hold it
+/// (`at::replace_file`, always 0600). The new file has a name of its own,
+/// and it goes over `name` only while `name` is still the file read: a
+/// writer that replaced it meanwhile wins, and `false` says to check again.
+/// A writer between that check and the rename is a known window.
+fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
+    use nix::fcntl::AtFlags;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let file = super::at::regular_file(dir, name.as_ref())?;
+    let read = nix::sys::stat::fstat(&file)?;
+    let mut data = Vec::new();
+    file.take(bound + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        return Err(std::io::Error::other(format!("larger than {bound} bytes")));
+    }
+    let tmp = format!(
+        "{name}.{}-{}.private",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let written = super::at::fresh_file(dir, &tmp, 0o600).and_then(|mut out| {
+        out.write_all(&data)?;
+        out.sync_all()
+    });
+    let gone = || nix::unistd::unlinkat(dir, tmp.as_str(), nix::unistd::UnlinkatFlags::NoRemoveDir);
+    if let Err(e) = written {
+        let _ = gone();
+        return Err(e);
+    }
+    #[cfg(test)]
+    if let Some(writer) = tests::BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        writer();
+    }
+    let same = nix::sys::stat::fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|now| now.st_dev == read.st_dev && now.st_ino == read.st_ino);
+    if !same {
+        let _ = gone();
+        return Ok(false);
+    }
+    nix::fcntl::renameat(dir, tmp.as_str(), dir, name)?;
+    dir.sync_all()?;
+    Ok(true)
+}
+
+/// Review L7: a lax `console.log` (an older adapter's) rotates as a full one
+/// does: renamed over `console.log.1`, set 0600 on its descriptor, and a new
+/// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
+/// lost. A descriptor opened before writes only the rotated file, which the
+/// adapter never writes again.
+fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
+    use nix::fcntl::{OFlag, openat, renameat};
+    let file = super::at::regular_file(dir, name.as_ref())?;
+    renameat(dir, name, dir, super::CONSOLE_LOG_OLD)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    let flags =
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    match openat(
+        dir,
+        name,
+        flags,
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    ) {
+        // A start made it meanwhile, as new (`at::fresh_file`).
+        Ok(_) | Err(nix::errno::Errno::EEXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    dir.sync_all()
+}
+
+/// An adapter folder: this user's, not writable by others. With `fix`, it is
+/// set to 0700, with a warning that names no path for a lost group write.
 fn own_rules(
     dir: &File,
     name: &str,
@@ -127,10 +625,14 @@ fn own_rules(
             ),
         ));
     }
-    if fix && m.mode() & 0o020 != 0 {
+    // Review M4: exactly 0700 (an older adapter under umask 022 left
+    // 0755); only a lost group write is told.
+    if fix && m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
             .map_err(|e| refused(name, path, format!("cannot be set to 0700 ({e})")))?;
-        tracing::warn!(folder = name, "set a group-writable folder to 0700");
+        if m.mode() & 0o020 != 0 {
+            tracing::warn!(folder = name, "set a group-writable folder to 0700");
+        }
     }
     Ok(())
 }

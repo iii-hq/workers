@@ -15,7 +15,7 @@ use super::project::{ProjectInfo, WORKER_MANIFEST, project_from_doc};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod jail_build;
-use super::rootfs::clone_rootfs;
+use super::rootfs::clone_root;
 use super::source_watcher::{IGNORED_DIR_NAMES, ROOT_IGNORED_DIR_NAMES};
 use crate::wire::WorkerMount;
 
@@ -1424,7 +1424,7 @@ pub(crate) async fn start_worker_impl(
                     return Err(e.to_string());
                 }
             };
-        if let Err(e) = clone_rootfs(&base_rootfs, &managed_dir) {
+        if let Err(e) = clone_root(&base_rootfs, &managed_dir) {
             return Err(format!("Failed to create project rootfs: {}", e));
         }
     }

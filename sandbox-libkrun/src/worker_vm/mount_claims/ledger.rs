@@ -5,8 +5,8 @@ use super::*;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use uuid::Uuid;
 
-const SEALS: &str = ".sealed-write-claims-v1";
-const OLD_SEAL: &str = ".sealed-write-reservation";
+pub(in crate::worker_vm) const SEALS: &str = ".sealed-write-claims-v1";
+pub(in crate::worker_vm) const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
 const RECORD_LIMIT: usize = 128;
 /// Every field of a record but its scopes, with room to spare (the v1 limit).
@@ -151,7 +151,18 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
     Ok((m, data))
 }
 
+/// `read_record`, with an error that names the entry (review L3).
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
+    read_record(base, path).map_err(|e| match e {
+        SandboxError::FsIo(m) => {
+            let name = path.strip_prefix(base).unwrap_or(path).display();
+            SandboxError::FsIo(format!("{m}: `{name}` in the adapter state folder"))
+        }
+        e => e,
+    })
+}
+
+fn read_record(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     let (_, b) = bytes(path)?;
     let r: Record = serde_json::from_slice(&b)
         .map_err(|_| damaged("unrecognized or incomplete mount claim"))?;
@@ -410,12 +421,12 @@ pub(super) fn has_room(records: &[Record]) -> bool {
     records.len() < RECORD_LIMIT
 }
 
-/// `RECORD_LIMIT` reached, for `what`.
 /// A damaged or foreign ledger file: the adapter's state, not a grant (S216).
 fn damaged(reason: &str) -> SandboxError {
     SandboxError::FsIo(reason.to_owned())
 }
 
+/// `RECORD_LIMIT` reached, for `what`.
 pub(super) fn full(what: &str) -> SandboxError {
     state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }

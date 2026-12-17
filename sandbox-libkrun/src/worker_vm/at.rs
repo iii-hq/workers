@@ -44,6 +44,17 @@ pub(super) fn folder(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(openat(parent, name, flags, Mode::empty())?.into())
 }
 
+/// A new folder `name` in `dir` with exactly `mode`, whatever the umask: made
+/// 0700, then set by its own descriptor, so it is never laxer on the way.
+/// EEXIST when the name is taken.
+pub(super) fn new_folder(dir: &File, name: &str, mode: u32) -> io::Result<File> {
+    use std::os::unix::fs::PermissionsExt;
+    nix::sys::stat::mkdirat(dir, name, Mode::S_IRWXU)?;
+    let made = folder(dir, name.as_ref())?;
+    made.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    Ok(made)
+}
+
 /// The names in `dir`, without `.` and `..`.
 pub(super) fn names(dir: &File) -> io::Result<Vec<OsString>> {
     // Its own open of the folder: a copy of `dir` would share its offset.
@@ -142,9 +153,55 @@ pub(super) fn move_new(from_dir: &File, from: &OsStr, dir: &File, to: &str) -> i
             e.into()
         })
     } else {
-        nix::unistd::linkat(from_dir, from, dir, to, AtFlags::empty())?;
+        match nix::unistd::linkat(from_dir, from, dir, to, AtFlags::empty()) {
+            // Review L2: SMB, exFAT and some FUSE filesystems have neither.
+            Err(e)
+                if [
+                    Errno::EPERM,
+                    Errno::ENOTSUP,
+                    Errno::EOPNOTSUPP,
+                    Errno::ENOSYS,
+                ]
+                .contains(&e) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "this filesystem has neither a rename that never replaces nor hard links",
+                ));
+            }
+            linked => linked?,
+        }
         Ok(unlinkat(from_dir, from, UnlinkatFlags::NoRemoveDir)?)
     }
+}
+
+/// A new empty file `name` in `dir`, open to write: what was there goes first
+/// (a link, or a hard link to a file elsewhere, loses only this name), so
+/// nothing outside `dir` is truncated or written (review M1). A folder
+/// there is an error.
+pub(super) fn fresh_file(dir: &File, name: &str, mode: u32) -> io::Result<File> {
+    match unlinkat(dir, name, UnlinkatFlags::NoRemoveDir) {
+        Ok(()) | Err(Errno::ENOENT) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let flags =
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    Ok(openat(dir, name, flags, Mode::from_bits_truncate(mode))?.into())
+}
+
+/// Replaces `name` in `dir` with a 0600 file of `data`: written to
+/// `<name>.tmp`, synced, renamed over `name` and the folder synced, so a
+/// crash or a full disk leaves the previous file whole.
+pub(super) fn replace_file(dir: &File, name: &str, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let tmp = format!("{name}.tmp");
+    // Review L7: a folder or a foreign file at the temp name is named.
+    let mut file = fresh_file(dir, &tmp, 0o600)
+        .map_err(|e| io::Error::new(e.kind(), format!("`{tmp}`: {e}")))?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    nix::fcntl::renameat(dir, tmp.as_str(), dir, name)?;
+    dir.sync_all()
 }
 
 /// The filesystem has no rename that never replaces: NFS and ecryptfs give
