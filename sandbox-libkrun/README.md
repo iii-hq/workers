@@ -407,22 +407,29 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
   of a root under a `.iii` (the package cache, `~/.iii/compose/packages`).
-  S001 also for every mount at or under the adapter's own state, by device
-  and inode, so under another name too: `~/.iii` (the image cache, the
-  firmware and the VM folders, with their console logs and state keys), each
-  symlink directly in it (a `cache` or `lib` moved elsewhere), and the files
-  `III_LIBKRUNFW_PATH` and `III_INIT_PATH` name; and for one that holds that
-  state where no `.iii` name hides it (`~/.iii` a symlink to a folder of
-  another name). A read-only `$HOME` passes: its share hides `.iii`. A
+  The adapter's own state is `~/.iii` (the image cache, the firmware and the
+  VM folders, with their console logs and state keys), each symlink directly
+  in it (a `cache` or `lib` moved elsewhere), and the VM folders' `base`.
+  Every mount at or under it, by device and inode (so under another name
+  too), is S001, checked first; and a read-only one that holds it where no
+  `.iii` name hides it (`~/.iii` a symlink to a folder of another name). A
+  read-only `$HOME` passes, as its share hides `.iii`, but only when no
+  symlink of `~/.iii` leads to a folder in `$HOME` outside a `.iii`. A
   writable mount must not hold `.iii` or the adapter's state: S001 when it
-  holds Compose's state, through a `.iii` name too, a host root's `.iii`
-  made or not (so a host root itself), or the adapter's state; for a `.iii`
-  that is a symlink, also any link on its way and its target, made or not,
-  which the guest could make or replace. A folder that holds the state is
-  matched by path and by the device and inode of the state's parents, so a
-  bind mount of `$HOME` is refused too. Mount a subfolder that holds no
-  `.iii`, mount it read-only, or use a sealed worker (a sealed mount hides
-  `.iii`). The VM
+  holds Compose's state (a host root's `.iii`, made or not, so a host root
+  itself; its `compose/` and the folders in that), the adapter's state, or a
+  file the adapter loads (`III_LIBKRUNFW_PATH`, `III_INIT_PATH`, the
+  libkrunfw it found, its own binary), or lies in a folder of those files.
+  Each of these paths is resolved one part at a time, as the kernel does: a
+  writable mount that holds any link or folder the resolution passes, below
+  its own root, is refused too, as the guest could replace it, and so is one
+  that holds where the path would end when it is not made yet. More than 40
+  links, or an error other than a missing part, refuse every mount of the
+  request. A place is also matched when the mount is another name of one of
+  its parents (a bind mount of `$HOME`). The error names the place as
+  `~/<path>` or by its path in the mount, and says what to do: a folder that
+  does not hold it, and, where a `.iii` name hides it, a read-only mount or a
+  sealed worker (a sealed mount hides `.iii`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -581,11 +588,18 @@ so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 Sealed starts trust the adapter's base-image cache (`~/.iii/cache`), which
 your own user can write; do not give other programs write access to `~/.iii`.
 
-A writable mount is matched against Compose's state and the adapter's state
-by path and by the identity of the folders above that state, not by a walk of
-its tree: such a state bind-mounted at a folder below the mount is not found,
-nor is a nested `.iii` of another project below it (only each host root's own
-`.iii` is checked). Mount a subfolder that holds no `.iii`.
+A mount is matched against Compose's state and the adapter's state by path
+and by the identity of the folders above that state, not by a walk of its
+tree. So a writable mount is not refused for such a state bind-mounted at a
+folder below it, nor for a nested `.iii` of another project below it (only
+each host root's own `.iii` is checked): mount a subfolder that holds no
+`.iii`. The adapter's state bind-mounted below a read-only mount is neither
+refused nor hidden. A folder below the top of the adapter's state that is a
+bind mount of another folder (`~/.iii/cache` bind-mounted from
+`/data/cache`) is not found under that other name either.
+
+The mount checks run when a build or a start is requested: a change to
+`~/.iii` after that does not affect a VM that is running.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
