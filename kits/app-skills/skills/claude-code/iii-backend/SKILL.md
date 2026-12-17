@@ -160,11 +160,11 @@ cloud:                     # read by iii cloud only; iii compose ignores it (sec
   `migrations/NNNN_description.sql` files and apply the pending ones with `database::transaction`, recording each in
   a `schema_migrations` table. Run this when the project's worker starts, before it registers its functions (not in
   `scripts.pre_run`, which iii cloud does not run). It is about 30 lines.
-- **One connection per database.** The `database` worker's connections are named for their data (`primary`), one
-  per database, with one credential. Keep invariants (a table that only takes inserts, a balance that never goes
-  negative) in constraints and triggers that the migrations create, not in database roles: on iii cloud each
-  connection is a managed Postgres of its own with one owner credential, so a second connection to the same
-  database (a migrations role beside the app's) would become a second, empty database.
+- **Invariants in the database itself.** The `database` worker's connections are named for their data (`primary`).
+  Keep invariants (a table that only takes inserts, a balance that never goes negative) in constraints and
+  triggers that the migrations create. A second connection to the same database with a narrower role (the app's
+  beside the migrations' owner) is fine on your own Postgres, but on iii cloud every connection of one database
+  logs in with the owner role: the triggers hold there, the narrower role does not.
 
 ## 4. The project's worker
 
@@ -519,10 +519,11 @@ otherwise stop on, or fail on after it.
   file, not the code: it lists each named key for the person to type on its page and puts the value in the
   environment's own `secrets` vault, with that container as its reader, so `secrets::resolve` answers there as it
   does on your machine. A reference only the code knows is invisible to it, and resolves to nothing there.
-- **The resources are iii cloud's.** It connects the `database` worker to a managed Postgres per connection, a
-  `storage` bucket with `provider: local` to a managed bucket, a `builtin` `queue` to RabbitMQ and `state` to Redis.
-  Their configuration here stays as it is (localhost, a local folder). So: one connection per database (section 3),
-  SQL that runs on Postgres, and no address of a local service in what the app hands out (a storage `public_url`
+- **The resources are iii cloud's.** It connects the `database` worker to a managed Postgres per database (two
+  connections to one local database share it, with the owner role), a `storage` bucket with `provider: local` to
+  a managed bucket, a `builtin` `queue` to RabbitMQ and `state` to Redis. Their configuration here stays as it is
+  (localhost, a local folder, a `secret://` password): iii cloud replaces the whole connection. So: invariants in
+  the database itself (section 3), SQL that runs on Postgres, and no address of a local service in what the app hands out (a storage `public_url`
   on localhost): links come from `storage::presignUrl`, and the app's own public address from `IIICLOUD_URL`
   (`PUBLIC_URL: ${IIICLOUD_URL:-http://localhost:3111}`).
 - **Nothing kept on the worker's disk.** Each deploy starts the worker on a fresh disk: records go to the database,
@@ -547,8 +548,8 @@ otherwise stop on, or fail on after it.
 - An observer for something that must not be lost.
 - Files in base64 through the engine.
 - Different versions across the engine, the SDKs and `iii-browser-sdk`.
-- A key written as a value, a `secret://` reference only the code's defaults know, two database connections to one
-  database, or files kept on the worker's disk (section 10).
+- A key written as a value, a `secret://` reference only the code's defaults know, an invariant that only a database
+  role keeps, or files kept on the worker's disk (section 10).
 
 ## 12. Checklist for a new backend
 

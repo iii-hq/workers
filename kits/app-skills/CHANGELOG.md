@@ -23,12 +23,12 @@
 - **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
   `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
   route), the locks committed, every key a `secret://NAME` named in the config of the container that reads it (iii
-  cloud reads the compose file, not the code, to fill its own `secrets` vault), one database connection per database
-  with invariants in constraints and triggers (on iii cloud each connection is a managed Postgres of its own),
+  cloud reads the compose file, not the code, to fill its own `secrets` vault), invariants in constraints and triggers
+  rather than in a narrower database role (on iii cloud every connection of a database logs in as its owner),
   migrations when the worker starts (iii cloud runs no `scripts.pre_run`) after waiting for the `database` worker (on
   iii cloud it starts in another pod), a compiled worker's binary path with no `${VAR}`, and nothing kept on the
   worker's disk. The layout, the compose example, the anti-patterns and the checklist follow. A project built with
-  0.2.4 stopped on each of these at its first deploy: two database roles became two databases, the code's defaults
+  0.2.4 stopped on each of these at its first deploy: its two database roles became two databases, the code's defaults
   held its key references, and it had no lockfile.
 - **`iii base`**: the skills index lists `iii-cloud-deploy`.
 

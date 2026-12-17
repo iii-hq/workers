@@ -200,7 +200,7 @@ done
 ## 4. The project, on the page
 
 First check the project against `iii-backend`'s "Ready for iii cloud" list (the `cloud:` block with a web part and a
-health route, the lockfiles, every `secret://` key named in the compose file, one connection per database, migrations at start, a compiled
+health route, the lockfiles, every `secret://` key named in the compose file, invariants in the database rather than in a role, migrations at start, a compiled
 worker's binary path with no `${VAR}`). Fix what is missing the way the user works (their branch, or a pull request
 they merge), and push it to the default branch before Create: the first deploy then needs no fix round. Then see
 what iii cloud knows about the folder:

@@ -81,8 +81,9 @@ in this order:
 - **Ready for iii cloud from the first commit:** one compose file for the machine and iii cloud, with a `cloud:`
   block (`rbac-proxy` at `/`, the `http` routes under `/api` with the same path in both, a health route), the locks
   committed, every key a `secret://NAME` in the `secrets` vault named in the config of the container that reads it
-  (iii cloud fills its own vault from those names), one database connection per database with
-  invariants in constraints and triggers, migrations when the worker starts, and nothing kept on the worker's disk.
+  (iii cloud fills its own vault from those names), invariants in constraints and triggers rather than in a
+  narrower database role (on iii cloud every connection of a database logs in as its owner), migrations when the
+  worker starts, and nothing kept on the worker's disk.
 
 ## `iii-cloud-deploy` in short
 

@@ -180,7 +180,7 @@ class SkillFileTests(unittest.TestCase):
         section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
         for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
                        "`secret://NAME` the code resolves is written in the `config_override`",
-                       "environment's own `secrets` vault", "one connection per database", "IIICLOUD_URL"):
+                       "environment's own `secrets` vault", "iii cloud replaces the whole connection", "IIICLOUD_URL"):
             with self.subTest(needed=needed):
                 self.assertIn(needed, section)
         self.assertNotIn("scripts.pre_run`, or", text)
