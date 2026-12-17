@@ -805,10 +805,10 @@ impl Turn {
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
-    /// reset one what a new session starts with, in the session's order. An option the session does not list is taken from
-    /// the agent's shared list; a permission one a person picked that the
-    /// agent no longer offers, or does not take, fails the turn, any other
-    /// is skipped.
+    /// reset one what a new session starts with. An option the session does
+    /// not list is taken from the agent's shared list; a permission one a
+    /// person picked that the agent no longer offers, or does not take,
+    /// fails the turn, any other is skipped.
     async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         let record = self.manager.chat_record(&session_id, &key);
@@ -823,6 +823,8 @@ impl Turn {
                 ids.push(id);
             }
         }
+        // The mode last: an option set after it could make the agent leave it.
+        ids.reverse();
         let name = self.entry.name.clone();
         let label = |option: &AgentOption| match Some(&option.id) == mode.as_ref() {
             true => "mode".to_string(),
@@ -866,8 +868,8 @@ impl Turn {
                     None => continue,
                 },
             };
-            // The agent's own value, gone since: only a pick may fail the turn.
-            if option.permission && picked.is_some() && !person && !option.offers(&value) {
+            // Nobody picked this value: only a pick or the settings may fail the turn.
+            if option.permission && !person && !option.offers(&value) {
                 match by_entry {
                     Some(entry_mode) => (value, again) = (entry_mode, ""),
                     None => continue,

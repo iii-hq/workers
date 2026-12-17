@@ -813,12 +813,80 @@ async fn a_reset_reaches_the_agent_with_the_next_message() {
     assert_eq!(
         logged(&s, "session/set_config_option"),
         [
-            sent("mode", json!("auto")),
             switch(true),
-            sent("mode", json!("default")),
+            sent("mode", json!("auto")),
             switch(false),
+            sent("mode", json!("default")),
         ]
     );
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!([]), "{record}");
+}
+
+#[tokio::test]
+async fn the_mode_is_set_last() {
+    let two = ["read-only", "auto"];
+    let list = |mode: &str, fast: bool| {
+        json!([
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("mode", mode, &two),
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": fast},
+        ])
+    };
+    let answer = |mode: &str, fast: bool| json!({"result": {"configOptions": list(mode, fast)}});
+    // Setting `fast` puts the agent back in its first mode, a looser one.
+    let script = json!({
+        "answers": {
+            "session/new": {"result": {"sessionId": "fake-1", "configOptions": list("read-only", false)}},
+            "session/set_config_option": [answer("auto", true), answer("read-only", true)],
+        },
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({"mode": "read-only"}), fast_run()).await;
+    s.host
+        .set_state_value(SCOPE, "s1", stored(json!({"fast": true}), json!([])));
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    let set = logged(&s, "session/set_config_option");
+    let ids: Vec<&Value> = set.iter().map(|p| &p["configId"]).collect();
+    assert_eq!(ids, ["fast", "mode"], "{set:?}");
+}
+
+#[tokio::test]
+async fn a_reset_default_the_session_does_not_offer_is_skipped() {
+    let list = |mode: &str, modes: &[&str]| {
+        json!({"configOptions": [
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("mode", mode, modes),
+        ]})
+    };
+    let first = ["default", "auto"];
+    let mut session = list("default", &first);
+    session["sessionId"] = json!("fake-1");
+    // The second set of a session brings other modes, which the agent's shared list takes.
+    let script = json!({
+        "answers": {
+            "session/new": {"result": session},
+            "session/set_config_option": [
+                {"result": list("auto", &first)},
+                {"result": list("strict", &["strict", "plan"])},
+            ],
+        },
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    for chat in ["s1", "s2"] {
+        set(&s, chat, "mode", json!("auto")).await.unwrap();
+        assert_eq!(run(&s, chat, "t1").await["status"], "completed");
+    }
+    set(&s, "s2", "mode", json!("default")).await.unwrap();
+    run(&s, "s2", "t2").await;
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    assert_eq!(get(&s, "s1").await["options"][0]["value"], "strict");
+    let ended = run(&s, "s1", "t2").await;
+    assert_eq!(ended["status"], "completed", "{ended}");
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
 }
