@@ -130,6 +130,10 @@ pub struct WorkerVmState {
     /// Per-VM state lives in `<base>/<vm_id>/`: the control files, and the VM's
     /// writable share `root/`, which a uid-0 guest controls.
     base: PathBuf,
+    /// The adapter's own state, `~/.iii` from [`WorkerVms::from_env`]: its
+    /// image cache (sealed starts boot on it), its firmware and `base`. No
+    /// writable mount may hold it or lie in it.
+    state_root: Option<PathBuf>,
     token: Option<String>,
     roots: Vec<PathBuf>,
     /// Keyed by `vm_id`. An exited VM stays, so `status` can report it.
@@ -220,6 +224,7 @@ impl WorkerVms {
             shutdown_on_drop: true,
             state: Arc::new(WorkerVmState {
                 base,
+                state_root: None,
                 token,
                 roots,
                 slots: Mutex::default(),
@@ -243,9 +248,8 @@ impl WorkerVms {
 
     /// Compose sets the token and the roots on this container only.
     pub fn from_env() -> Self {
-        let base = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".iii/sandbox/workers");
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+        let base = home.join(".iii/sandbox/workers");
         let token = std::env::var("III_SANDBOX_WORKER_TOKEN").ok();
         let roots = std::env::var_os("III_SANDBOX_HOST_ROOTS")
             .map(|v| {
@@ -254,7 +258,14 @@ impl WorkerVms {
                     .collect()
             })
             .unwrap_or_default();
-        Self::new(base, token, roots)
+        Self::new(base, token, roots).with_state_root(home.join(".iii"))
+    }
+
+    /// Sets the adapter's own state folder, which no writable mount may hold
+    /// or lie in.
+    pub fn with_state_root(mut self, root: PathBuf) -> Self {
+        self.state_root = Some(root);
+        self
     }
 
     /// Validate the source and pull its base image (and, under overlay, build
@@ -1347,7 +1358,10 @@ impl WorkerVms {
     /// for every token, for one at or under Compose's state, which holds the
     /// project token ([`in_compose_state`]): checked before it must be a
     /// directory, so `.iii/.../state.json` gets it too; and for one that holds
-    /// a state folder no `.iii` name leads to ([`state_below`]). S505
+    /// a state folder no `.iii` name leads to ([`state_below`]); and, for a
+    /// writable mount, one that would show Compose's state under any name or
+    /// this adapter's own state ([`writable_reaches`](Self::writable_reaches)):
+    /// a writable share hides nothing. S505
     /// for a writable mount with a scoped token: only the project token makes
     /// one, so no VM can write into a build directory another VM records,
     /// before or after its start (Compose's own mount is read-only).
@@ -1442,6 +1456,17 @@ impl WorkerVms {
                     state.display()
                 )));
             }
+            if !mount.read_only
+                && let Some((what, at)) = self.writable_reaches(&host, &states)
+            {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].host_path {:?} is writable and {what} at {}: a writable \
+                     mount hides nothing. Mount a subfolder that holds no `.iii`, mount it \
+                     read-only, or use a sealed worker (a sealed mount hides `.iii`)",
+                    mount.host_path,
+                    at.display()
+                )));
+            }
             if !host.is_dir() {
                 return Err(refused(format!(
                     ".host_path {:?} is not a directory",
@@ -1466,6 +1491,48 @@ impl WorkerVms {
             });
         }
         Ok(admitted)
+    }
+
+    /// What a writable mount of the canonical `host` would show, and what it
+    /// is: Compose's state below it, through a `.iii` name too (only a
+    /// read-only share hides `.iii`), or a host root's `.iii` entry, which a
+    /// guest could replace when it is a symlink; or this adapter's own state
+    /// (`state_root` and `base`), by identity at or above `host`, or by path
+    /// below it, missing or a symlink too ([`placed`]).
+    fn writable_reaches(
+        &self,
+        host: &Path,
+        states: &[(PathBuf, (u64, u64))],
+    ) -> Option<(&'static str, PathBuf)> {
+        use std::os::unix::fs::MetadataExt;
+        let compose = states
+            .iter()
+            .map(|(path, _)| path.clone())
+            .chain(
+                self.roots
+                    .iter()
+                    .map(|root| root.join(".iii"))
+                    .filter(|iii| std::fs::symlink_metadata(iii).is_ok())
+                    .filter_map(|iii| placed(&iii)),
+            )
+            .find(|path| path.starts_with(host));
+        if let Some(path) = compose {
+            return Some(("holds Compose's state", path));
+        }
+        self.state_root.iter().chain([&self.base]).find_map(|own| {
+            let id = std::fs::metadata(own)
+                .ok()
+                .filter(|m| m.is_dir())
+                .map(|m| (m.dev(), m.ino()));
+            if id.is_some_and(|id| host.ancestors().any(|d| dir_identity(d) == Some(id))) {
+                return Some(("is in this adapter's state", own.clone()));
+            }
+            [placed(own), own.canonicalize().ok()]
+                .into_iter()
+                .flatten()
+                .any(|path| path.starts_with(host))
+                .then(|| ("holds this adapter's state", own.clone()))
+        })
     }
 
     /// Compose's state folders of every host root ([`compose_state_dirs`]).
@@ -1497,8 +1564,9 @@ fn in_compose_state(host: &Path, states: &[(PathBuf, (u64, u64))]) -> bool {
 
 /// A state folder in the canonical `dir` that no `.iii` name leads to, so a
 /// share of `dir` would show it under another name (`.iii` a symlink to
-/// `<project>/real`): the share hides `.iii` by name. A `dir` that is a state
-/// folder is refused before, by [`in_compose_state`].
+/// `<project>/real`): a read-only share hides `.iii` by name, a writable one
+/// nothing ([`WorkerVms::writable_reaches`]). A `dir` that is a state folder
+/// is refused before, by [`in_compose_state`].
 fn state_below<'a>(dir: &Path, states: &'a [(PathBuf, (u64, u64))]) -> Option<&'a Path> {
     states.iter().map(|(path, _)| path.as_path()).find(|path| {
         path.strip_prefix(dir).is_ok_and(|rest| {
@@ -1507,6 +1575,18 @@ fn state_below<'a>(dir: &Path, states: &'a [(PathBuf, (u64, u64))]) -> Option<&'
                 .any(|part| is_compose_state(part.as_os_str().as_encoded_bytes()))
         })
     })
+}
+
+/// `path` with its parent made canonical and its own name kept: where the
+/// entry is, or would be made, also when it is a symlink or missing (a
+/// missing parent is placed the same way).
+fn placed(path: &Path) -> Option<PathBuf> {
+    let (parent, name) = (path.parent()?, path.file_name()?);
+    let dir = match parent.canonicalize() {
+        Ok(dir) => dir,
+        Err(_) => placed(parent)?,
+    };
+    Some(dir.join(name))
 }
 
 /// Holds a `vm_id` for one build; frees it when dropped, the build cancelled or not.
@@ -4862,6 +4942,95 @@ mod tests {
         mount(&p.join("worker-clients")).unwrap();
         assert_eq!(source(&plain).unwrap(), plain);
         mount(&plain).unwrap();
+    }
+
+    /// A writable share hides nothing, so a writable mount is S001 when it
+    /// holds Compose's state, under a `.iii` name too, or a root's `.iii` that
+    /// is a symlink out of it, which the guest could replace. The same
+    /// folders mount read-only, and a writable folder beside the state passes.
+    #[test]
+    fn a_writable_mount_holds_no_compose_state() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let project = t.join("project");
+        std::fs::create_dir_all(project.join(".iii/compose/default")).unwrap();
+        std::fs::write(project.join(".iii/compose/default/state.json"), "{}").unwrap();
+        // `.iii` a symlink out of the project.
+        let linked = t.join("linked");
+        std::fs::create_dir_all(t.join("elsewhere/compose/default")).unwrap();
+        for root in [&project, &linked] {
+            std::fs::create_dir_all(root.join("data")).unwrap();
+        }
+        std::os::unix::fs::symlink(t.join("elsewhere"), linked.join(".iii")).unwrap();
+        let vms = vms(&t, Some("t"), vec![project.clone(), linked.clone()]);
+        let admit = |host: &Path, read_only| {
+            let mounts = [WorkerMount {
+                read_only,
+                ..mount(host, "/data")
+            }];
+            vms.admit_mounts_in("t", &mounts, true)
+        };
+
+        for root in [&project, &linked] {
+            let err = admit(root, false).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{root:?}: {err}");
+            let err = err.to_string();
+            for part in [
+                "mounts[0]",
+                "holds Compose's state",
+                "read-only",
+                "sealed worker",
+            ] {
+                assert!(err.contains(part), "{part}: {err}");
+            }
+            admit(root, true).unwrap();
+            admit(&root.join("data"), false).unwrap();
+        }
+    }
+
+    /// No writable mount holds this adapter's own state or lies in it: a
+    /// home above its `.iii` (here a symlink, which the guest could replace),
+    /// the folder above `base`, a home whose `.iii` is not made yet, and the
+    /// state's own folder under another name, matched by identity. A
+    /// read-only home and a writable folder beside the state pass.
+    #[test]
+    fn a_writable_mount_holds_no_adapter_state() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let (home, store) = (t.join("home"), t.join("store"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(store.join("cache")).unwrap();
+        std::os::unix::fs::symlink(&store, home.join(".iii")).unwrap();
+        std::fs::create_dir_all(t.join("fresh")).unwrap();
+        std::fs::create_dir_all(t.join("work")).unwrap();
+        let vms = vms(&t, Some("t"), vec![t.clone()]).with_state_root(home.join(".iii"));
+        let fresh = WorkerVms::new(t.join("workers"), Some("t".into()), vec![t.clone()])
+            .with_state_root(t.join("fresh/.iii"));
+        let admit = |vms: &WorkerVms, host: &Path, read_only| {
+            let mounts = [WorkerMount {
+                read_only,
+                ..mount(host, "/data")
+            }];
+            vms.admit_mounts_in("t", &mounts, true)
+        };
+
+        for (vms, host, why) in [
+            (&vms, home.clone(), "holds this adapter's state"),
+            (&vms, t.clone(), "holds this adapter's state"),
+            (&vms, store.clone(), "is in this adapter's state"),
+            (&vms, store.join("cache"), "is in this adapter's state"),
+            (&fresh, t.join("fresh"), "holds this adapter's state"),
+        ] {
+            let err = admit(vms, &host, false).unwrap_err();
+            assert_eq!(err.code().as_str(), "S001", "{host:?}: {err}");
+            let err = err.to_string();
+            for part in ["mounts[0]", why, "read-only", "sealed worker"] {
+                assert!(err.contains(part), "{host:?} {part}: {err}");
+            }
+        }
+        admit(&vms, &home, true).unwrap();
+        admit(&vms, &t.join("work"), false).unwrap();
+        admit(&fresh, &t.join("work"), false).unwrap();
     }
 
     /// The source check holds in `worker::prepare`, `worker::start` and
