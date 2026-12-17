@@ -39,7 +39,7 @@ pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
 /// `__vm-boot` child loads libkrunfw from it by its full path: who can write
 /// an entry chooses code that child runs. Round 4: `~/.iii` and the folders
 /// above it take the 3.6d rule (`home_folders`), or one who can write there
-/// could swap the folder; a link's target takes the entry rule
+/// could swap the folder; a link's target must be this user's or root's
 /// (`link_fault`); an entry removed during the scan is skipped.
 pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
     use crate::cli::rootfs_cache::strict;
@@ -100,7 +100,7 @@ thread_local! {
 
 /// Round 4: why the target of `link`, an entry of the firmware folder, is
 /// not used, or `None` when it may be (or the link was removed). The target
-/// takes the entry rule, and its folder and every folder above it the 3.6d
+/// takes `target_strict`, and its folder and every folder above it the 3.6d
 /// rule, or one who can write there could swap it. A link whose target is
 /// missing is refused: who can make that path chooses the target.
 fn link_fault(link: &Path) -> Option<String> {
@@ -118,8 +118,11 @@ fn link_fault(link: &Path) -> Option<String> {
     let Ok(m) = std::fs::symlink_metadata(&target) else {
         return Some("cannot be resolved".into());
     };
-    if !entry_strict(m.uid(), m.mode(), false) {
-        return Some("another user owns, or the group or others can write".into());
+    if !target_strict(m.uid(), m.mode()) {
+        return Some(
+            "is owned by a user other than this one or root, or the group or others can write"
+                .into(),
+        );
     }
     let folder = target.parent()?;
     crate::worker_vm::host_folders(
@@ -129,6 +132,13 @@ fn link_fault(link: &Path) -> Option<String> {
     )
     .err()
     .map(|e| format!("is in a folder that cannot be used: {e}"))
+}
+
+/// The target of a link in the firmware folder: this user's or root's (a
+/// root file is as trusted as the system library folders), with no group or
+/// other write. An entry in the folder itself stays this user's only.
+fn target_strict(uid: u32, mode: u32) -> bool {
+    mode & 0o022 == 0 && (uid == 0 || entry_strict(uid, mode, false))
 }
 
 /// An entry of the firmware folder: this user's, with no group or other
@@ -322,10 +332,14 @@ mod tests {
         assert!(!entry_strict(me.wrapping_add(1), 0o120777, true));
         assert!(entry_strict(me, 0o120777, true));
         assert!(entry_strict(me, 0o100755, false));
+        // Root owns a link's target, never an entry in the folder itself.
+        assert_eq!(entry_strict(0, 0o100644, false), me == 0);
+        assert!(target_strict(0, 0o100644) && !target_strict(0, 0o100664));
     }
 
-    /// Round 4: a link's target takes the entry rule, and its folders the
-    /// 3.6d rule; a link to a missing target is refused.
+    /// Round 4: a link's target is this user's or root's with no group or
+    /// other write, and its folders take the 3.6d rule; a link to a missing
+    /// target is refused.
     #[test]
     fn a_link_target_takes_the_entry_rule() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -348,8 +362,8 @@ mod tests {
         assert_eq!(
             lib_dir_fault(&lib).as_deref(),
             Some(
-                "holds `ext.so`, a link whose target another user owns, or the group or others \
-                 can write; remove it"
+                "holds `ext.so`, a link whose target is owned by a user other than this one or \
+                 root, or the group or others can write; remove it"
             )
         );
         chmod(&target, 0o755).unwrap();
@@ -370,15 +384,24 @@ mod tests {
             lib_dir_fault(&lib).as_deref(),
             Some("holds `ext.so`, a link whose target cannot be resolved; remove it")
         );
-        if unsafe { libc::geteuid() } != 0 {
-            std::fs::remove_file(lib.join("ext.so")).unwrap();
-            std::os::unix::fs::symlink("/etc/passwd", lib.join("root.so")).unwrap();
-            let fault = lib_dir_fault(&lib).unwrap();
-            assert!(
-                fault.contains("a link whose target another user owns"),
-                "{fault}"
-            );
-        }
+        std::fs::remove_file(lib.join("ext.so")).unwrap();
+        // A file of root with no group or other write (0644 on every Linux
+        // host) is accepted; one of root that others can write is not.
+        use std::os::unix::fs::MetadataExt;
+        let root = std::fs::metadata("/etc/passwd").unwrap();
+        assert_eq!((root.uid(), root.mode() & 0o022), (0, 0), "/etc/passwd");
+        std::os::unix::fs::symlink("/etc/passwd", lib.join("root.so")).unwrap();
+        assert_eq!(lib_dir_fault(&lib), None);
+        let open = std::fs::metadata("/dev/null").unwrap();
+        assert_eq!((open.uid(), open.mode() & 0o022), (0, 0o022), "/dev/null");
+        std::os::unix::fs::symlink("/dev/null", lib.join("open.so")).unwrap();
+        assert_eq!(
+            lib_dir_fault(&lib).as_deref(),
+            Some(
+                "holds `open.so`, a link whose target is owned by a user other than this one or \
+                 root, or the group or others can write; remove it"
+            )
+        );
     }
 
     /// Round 4: an entry removed during the scan is skipped, not refused.
