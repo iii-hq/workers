@@ -303,8 +303,8 @@ impl WorkerVms {
             // Review M2: the state folder is proven before anything is made in it.
             blocking(|| {
                 let base = state_dir::ensure(&self.state_root, &self.base)?;
-                state_dir::vm_folder(&base, &self.base, &id)?;
-                store_state_key(&vm_dir, state_key).map_err(|e| {
+                let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+                store_state_key(&vm, state_key).map_err(|e| {
                     tracing::warn!(path = %vm_dir.display(), error = %e, "cannot record the state key");
                     SandboxError::PrepareFailed(format!(
                         "the state key cannot be recorded in `~/.iii/sandbox/workers/<vm_id>` ({e})"
@@ -346,6 +346,17 @@ impl WorkerVms {
             slots.insert(id.clone(), Slot::Preparing(next, start, false));
         }
         let _unreserve = Unreserve(self, &id, start);
+        // Rev 3.6h: `<vm_id>` proven and locked down before anything in it is
+        // read or written: the build-dir record, the data disk, the command.
+        let overlay = crate::cli::overlay::overlay_active();
+        let vm = blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+            if overlay && req.build.is_none() {
+                state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
+            }
+            Ok::<_, SandboxError>(vm)
+        })?;
         // Under the reservation: no destroy runs while the claim writes the
         // VM's build-dir record, so none leaves it behind.
         let image = match &req.build {
@@ -360,16 +371,18 @@ impl WorkerVms {
         let image = match image {
             Some(image) => {
                 let vm_dir = self.base.join(&id);
-                // Rev 3.6g: `<vm_id>` by descriptor from the proven state folder.
-                let (upper, kept) = blocking(|| {
-                    let base = state_dir::ensure(&self.state_root, &self.base)?;
-                    let dir = state_dir::vm_folder(&base, &self.base, &id)?;
-                    adopt_build_mode(&dir, &vm_dir, &req.worker_name).map_err(|e| {
-                        SandboxError::BootFailed(format!(
-                            "cannot set up the data disk in {}: {e}",
-                            vm_dir.display()
-                        ))
-                    })
+                let (upper, kept) = blocking(|| adopt_build_mode(&vm, &vm_dir, &req.worker_name))
+                    .map_err(|e| {
+                    tracing::warn!(path = %vm_dir.display(), "cannot set up the data disk: {e}");
+                    let text = format!(
+                        "cannot set up the data disk in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                    );
+                    // Review L2: a filesystem with no safe move (SMB, exFAT).
+                    if e.kind() == io::ErrorKind::Unsupported {
+                        SandboxError::FsIo(text)
+                    } else {
+                        SandboxError::BootFailed(text)
+                    }
                 })?;
                 // Now: the seal is written, so no later start logs them again.
                 for note in &kept {
@@ -517,6 +530,11 @@ impl WorkerVms {
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
         let vm_dir = self.base.join(&id);
+        // Rev 3.6h: the scratch is made in a proven, locked-down `<vm_id>`.
+        blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            state_dir::vm_dir_proven(&base, &self.base, &id).map(drop)
+        })?;
         sweep_build_scratch(&vm_dir);
         sweep_image_partials(&out);
         let tag = format!(
@@ -925,7 +943,7 @@ impl WorkerVms {
         // close leaves the key reserved, even after this adapter restarts. The flock wait
         // leaves the runtime worker (review L6) and holds no `slots` (review M3): the
         // lock order is the flock, then `slots`, and no path takes the flock under `slots`.
-        let (generation_lock, reread) = blocking(|| {
+        let (generation_lock, reread, vm) = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
             let generation_lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
                 SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
@@ -936,8 +954,8 @@ impl WorkerVms {
                 ));
             }
             mount_claims::launch_key(&self.base, &id, writable)?;
-            // Rev 3.6g: `<vm_id>` is a real folder of this user, never a link.
-            let vm = state_dir::vm_folder(&base, &self.base, &id)?;
+            // Rev 3.6h: `<vm_id>` proven and locked down.
+            let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
             // Review M3: another adapter process on this state folder may have
             // booted the key since `stored` was read; under the flock it shows.
             let reread = read_instance(&vm).map_err(|e| {
@@ -945,7 +963,7 @@ impl WorkerVms {
                     "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
                 ))
             })?;
-            Ok((generation_lock, reread))
+            Ok((generation_lock, reread, vm))
         })?;
         // Held to the insert of `Booted`.
         let mut slots = self.slots();
@@ -959,9 +977,12 @@ impl WorkerVms {
             (None, None) => reserved.max(self.next_instance(&id, reread, None)?),
             (None, Some(_)) => self.next_instance(&id, stored.max(reread), None)?,
         };
-        let (console, lifeline, mut child) = blocking(|| spawn(&dir, state_key, instance, cmd))
+        let (console, lifeline, mut child) = blocking(|| spawn(&vm, state_key, instance, cmd))
             .map_err(|e| {
-                SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
+                tracing::warn!(path = %dir.display(), "cannot launch the VM: {e}");
+                SandboxError::BootFailed(format!(
+                    "cannot launch the VM in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                ))
             })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
@@ -1218,6 +1239,11 @@ impl WorkerVms {
                 SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
             })?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
+            // Rev 3.6h: a VM folder is locked down before the removal; a
+            // `<vm_id>` link goes itself in `remove_runtime_state`.
+            if let Ok(at::Kind::Folder) = at::kind(&base, id.as_ref()) {
+                state_dir::vm_dir_locked(&base, &self.base, &id)?;
+            }
             // A daemon restarted since the last boot knows it only from disk:
             // read by descriptor, not under `slots` (review H1).
             let stored = stored_instance_at(&base, &id).unwrap_or_else(|e| {
@@ -1306,7 +1332,7 @@ impl WorkerVms {
         if matches!(at::kind(&base, vm_id.as_ref()), Ok(at::Kind::Missing)) {
             return Ok(0);
         }
-        let dir = state_dir::vm_folder(&base, &self.base, vm_id)?;
+        let dir = state_dir::vm_dir_proven(&base, &self.base, vm_id)?;
         read_instance(&dir).map_err(|e| {
             tracing::warn!(path = %self.base.join(vm_id).join(STATE_FILE).display(), "{e}");
             SandboxError::BootFailed(format!(
@@ -1728,9 +1754,16 @@ impl BuildJob<'_> {
     }
 
     async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
-        state_dir::private_dirs(self.scratch).map_err(|e| {
-            SandboxError::BuildFailed(format!("cannot create {}: {e}", self.scratch.display()))
-        })?;
+        // Rev 3.6h: a new folder (its name has this process's id), never
+        // one that was there; `<vm_id>` is proven.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(self.scratch)
+            .map_err(|e| {
+                tracing::warn!(path = %self.scratch.display(), "cannot create the build scratch: {e}");
+                SandboxError::BuildFailed(format!(
+                    "cannot create the build scratch in `~/.iii/sandbox/workers/<vm_id>` ({e})"
+                ))
+            })?;
         log.note(format!(
             "iii: building {} from {}",
             self.worker_name,
@@ -2263,7 +2296,7 @@ fn sweep_build_scratch(vm_dir: &Path) {
 /// `<vm_id>/upper.ext4`, outside `root/` (the guest's share), and outlives
 /// every build; only `worker::destroy` removes it.
 ///
-/// Rev 3.6g: `dir` is `vm_dir` open (`state_dir::vm_folder`); every step is
+/// Rev 3.6g: `dir` is `vm_dir` open (`state_dir::vm_dir_proven`); every step is
 /// relative to it and follows no link. A `build-mode` or `upper.ext4` that
 /// is not a regular file fails the start, and what it names is not touched.
 fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
@@ -2274,11 +2307,11 @@ fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Path
         at::Kind::Missing => {
             let (kept, root_moved) = keep_pre_build(dir, vm_dir, worker)?;
             if root_moved {
-                // The guest's share: the mode a `create_dir` gave it before.
+                // The guest's share: no group or other write (Rev 3.6h).
                 nix::sys::stat::mkdirat(
                     dir,
                     "root",
-                    nix::sys::stat::Mode::from_bits_truncate(0o777),
+                    nix::sys::stat::Mode::from_bits_truncate(0o755),
                 )?;
             }
             notes = kept;
@@ -2350,9 +2383,9 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
     let upper = std::ffi::OsStr::new(crate::cli::upper::UPPER_NAME);
     if matches!(at::kind(&root, upper)?, at::Kind::File) {
         let kept = at::move_to_unused(&root, upper, dir, PRE_BUILD_DISK)?;
+        tracing::info!(path = %vm_dir.join(&kept).display(), "kept the pre-build data disk");
         notes.push(format!(
-            "{worker}: kept the pre-build data disk at {}",
-            vm_dir.join(&kept).display()
+            "{worker}: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{kept}`"
         ));
     }
     // A legacy rootfs clone; an overlay trampoline has no `/bin` or `/usr`.
@@ -2362,9 +2395,9 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
     }
     if root_moved {
         let kept = at::move_to_unused(dir, "root".as_ref(), dir, PRE_BUILD_ROOT)?;
+        tracing::info!(path = %vm_dir.join(&kept).display(), "kept the pre-build root");
         notes.push(format!(
-            "{worker}: kept the pre-build data disk at {}",
-            vm_dir.join(&kept).display()
+            "{worker}: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{kept}`"
         ));
     }
     Ok((notes, root_moved))
@@ -2753,19 +2786,16 @@ fn open_private(path: &Path, write: bool) -> io::Result<File> {
     if write {
         opts.write(true).create(true).truncate(true).mode(0o600);
     } else {
-        opts.read(true);
+        // Rev 3.6h: a FIFO never blocks a read of a state file.
+        opts.read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = opts.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        return Ok(file);
     }
     opts.custom_flags(libc::O_NOFOLLOW).open(path)
-}
-
-/// The instance `<dir>/state.json` records: 0 before the first boot.
-fn stored_instance(dir: &Path) -> Result<u64, SandboxError> {
-    let path = dir.join(STATE_FILE);
-    let read = match open_private(&path, false) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        file => file.and_then(|f| Ok(serde_json::from_reader::<_, StateFile>(f)?.instance)),
-    };
-    read.map_err(|e| SandboxError::BootFailed(format!("{}: {e}", path.display())))
 }
 
 /// As `stored_instance`, from the proven state folder `base` (review H1): no
@@ -2789,29 +2819,22 @@ fn read_instance(dir: &File) -> io::Result<u64> {
     Ok(serde_json::from_slice::<StateFile>(&data)?.instance)
 }
 
-/// Replace `<dir>/state.json` with one recording `instance`. Written to a
-/// temp file and renamed over it, so a crash or a full disk mid-write leaves
-/// the previous file whole: a truncated one failed every later start.
-fn store_instance(dir: &Path, instance: u64) -> io::Result<()> {
-    let tmp = dir.join("state.json.tmp");
-    // A crash between the create and the rename leaves it behind.
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    serde_json::to_writer(&mut file, &StateFile { instance })?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, dir.join(STATE_FILE))
+/// Replace `state.json` in the VM folder `dir` with one recording
+/// `instance`. Written to a new temp file and renamed over it, so a crash or
+/// a full disk mid-write leaves the previous file whole: a truncated one
+/// failed every later start.
+fn store_instance(dir: &File, instance: u64) -> io::Result<()> {
+    at::replace_file(
+        dir,
+        STATE_FILE,
+        &serde_json::to_vec(&StateFile { instance })?,
+    )
 }
 
-/// Record `state_key` in `<dir>`, where `stored_state_key` reads it.
-fn store_state_key(dir: &Path, state_key: &str) -> io::Result<()> {
-    open_private(&dir.join(STATE_KEY_FILE), true)?.write_all(state_key.as_bytes())
+/// Record `state_key` in the VM folder `dir`, where `stored_state_key` reads
+/// it: a new file (review M1), never one a link or a hard link names.
+fn store_state_key(dir: &File, state_key: &str) -> io::Result<()> {
+    at::fresh_file(dir, STATE_KEY_FILE, 0o600)?.write_all(state_key.as_bytes())
 }
 
 /// The state key `<base>/<vm_id>/` records, if any. `vm_id` is whatever the caller sent,
@@ -3025,15 +3048,15 @@ fn lock_unsupported(e: &io::Error) -> bool {
 /// Record `state_key` and `instance`, truncate `console.log` and spawn `cmd`
 /// with piped stdin (the env frame) and output, and a lifeline.
 fn spawn(
-    dir: &Path,
+    vm: &File,
     state_key: &str,
     instance: u64,
     mut cmd: Command,
 ) -> io::Result<(File, Lifeline, Child)> {
-    state_dir::private_dirs(dir)?;
-    let console = open_private(&dir.join(CONSOLE_LOG), true)?;
-    store_state_key(dir, state_key)?;
-    store_instance(dir, instance)?;
+    // New files (review M1): no descriptor from before writes them.
+    let console = at::fresh_file(vm, CONSOLE_LOG, 0o600)?;
+    store_state_key(vm, state_key)?;
+    store_instance(vm, instance)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3664,10 +3687,9 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the start blocked on a FIFO");
         let refused = refused.unwrap_err();
+        // Rev 3.6h: the proof of the VM folder refuses it, before any read.
         assert!(
-            refused.ends_with(
-                "`~/.iii/sandbox/workers/<vm_id>/state.json` cannot be read (not a regular file)"
-            ),
+            refused.ends_with("`state.json` is not a regular file; check and remove it"),
             "{refused}"
         );
         assert!(vms.slots().is_empty());
@@ -3952,6 +3974,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(t.join("target")).unwrap(), "keep");
     }
 
+    /// Rev 3.6h: a VM folder an older adapter left under umask 002 (0775,
+    /// files 0664) with clean entries is locked down, and the start works.
+    #[tokio::test]
+    async fn a_legacy_group_writable_vm_folder_is_locked_down_and_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir.join("root")).unwrap();
+        std::fs::write(dir.join(STATE_FILE), r#"{"instance":3}"#).unwrap();
+        std::fs::write(dir.join(STATE_KEY_FILE), "k").unwrap();
+        std::fs::write(dir.join(CONSOLE_LOG), "old log").unwrap();
+        for (path, mode) in [
+            (dir.clone(), 0o775),
+            (dir.join("root"), 0o775),
+            (dir.join(STATE_FILE), 0o664),
+            (dir.join(STATE_KEY_FILE), 0o664),
+            (dir.join(CONSOLE_LOG), 0o664),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let started = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        assert_eq!(started.instance, 4);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("root")), 0o755);
+        for file in [STATE_FILE, STATE_KEY_FILE, CONSOLE_LOG] {
+            assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
+        }
+        wait_ended(&vms, &started.vm_id, 4).await;
+    }
+
     /// `state.json` is replaced, never rewritten in place: a write cut short
     /// must leave the previous instance readable, not an empty file.
     #[tokio::test]
@@ -3964,16 +4018,16 @@ mod tests {
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         let dir = t.path().join("workers").join(&id);
-        // Same inode as state.json: an in-place rewrite would show through it.
-        std::fs::hard_link(dir.join(STATE_FILE), dir.join("old")).unwrap();
+        // The old inode: an in-place rewrite would show through it. (A hard
+        // link is refused since Rev 3.6h.)
+        let old = File::open(dir.join(STATE_FILE)).unwrap();
         // A temp file left by a crash mid-write must not block the next boot.
         std::fs::write(dir.join("state.json.tmp"), r#"{"inst"#).unwrap();
 
         let again = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
         assert_eq!(again.instance, 2);
-        assert_eq!(stored_instance(&dir).unwrap(), 2);
-        let old: StateFile =
-            serde_json::from_slice(&std::fs::read(dir.join("old")).unwrap()).unwrap();
+        assert_eq!(read_instance(&File::open(&dir).unwrap()).unwrap(), 2);
+        let old: StateFile = serde_json::from_reader(old).unwrap();
         assert_eq!(old.instance, 1);
         assert!(!dir.join("state.json.tmp").exists());
     }
@@ -5000,11 +5054,11 @@ mod tests {
 
         let kept = vm_dir.join(PRE_BUILD_DISK);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
+        // Review L3: the note names a template, never the host path.
         assert_eq!(
             notes,
             [format!(
-                "w: kept the pre-build data disk at {}",
-                kept.display()
+                "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{PRE_BUILD_DISK}`"
             )]
         );
         assert_eq!(upper, vm_dir.join("upper.ext4"));
@@ -5044,8 +5098,7 @@ mod tests {
         assert_eq!(
             notes,
             [format!(
-                "w: kept the pre-build data disk at {}",
-                kept.display()
+                "w: kept the pre-build data disk at `~/.iii/sandbox/workers/<vm_id>/{PRE_BUILD_ROOT}`"
             )]
         );
         let root: Vec<_> = std::fs::read_dir(vm_dir.join("root")).unwrap().collect();
@@ -5068,7 +5121,10 @@ mod tests {
         );
         let second = vm_dir.join(format!("{PRE_BUILD_DISK}.1"));
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "newer");
-        assert!(notes[0].ends_with(&second.display().to_string()));
+        assert!(
+            notes[0].ends_with(&format!("/{PRE_BUILD_DISK}.1`")),
+            "{notes:?}"
+        );
     }
 
     fn build_ref(dir: &Path, build_id: &str) -> WorkerBuildRef {

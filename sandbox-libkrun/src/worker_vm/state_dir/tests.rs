@@ -197,27 +197,177 @@ fn a_reopened_state_folder_locks_on_its_own() {
     assert_eq!((m.dev(), m.ino()), (again.dev(), again.ino()));
 }
 
-/// Rev 3.6g: `<vm_id>` as an older adapter left it under umask 002 (0775)
-/// is set 0700; one others can write, or a link, is refused.
+/// Rev 3.6h: `<vm_id>` as an older adapter left it under umask 002 (0775),
+/// or open to others (0777, an in-process passthrough clears the umask), is
+/// set 0700 on its descriptor; a link is refused; a missing one is made 0700.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_vm_folder_follows_the_own_folder_rules() {
+fn a_vm_folder_is_locked_down() {
     let (_t, home) = home();
     let (root, base) = layout(&home);
     let state = ensure(&root, &base).unwrap();
     std::fs::create_dir(base.join("a")).unwrap();
-    chmod(&base.join("a"), 0o775);
-    vm_folder(&state, &base, "a").unwrap();
-    assert_eq!(mode(&base.join("a")), 0o700);
-    chmod(&base.join("a"), 0o777);
-    let refused = message(vm_folder(&state, &base, "a").unwrap_err());
+    for lax in [0o775, 0o777] {
+        chmod(&base.join("a"), lax);
+        vm_dir_proven(&state, &base, "a").unwrap();
+        assert_eq!(mode(&base.join("a")), 0o700);
+    }
+    std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
+    let refused = message(vm_dir_proven(&state, &base, "b").unwrap_err());
+    assert!(refused.contains("is a link"), "{refused}");
+    vm_dir_proven(&state, &base, "c").unwrap();
+    assert_eq!(mode(&base.join("c")), 0o700);
+}
+
+/// What `plant` leaves at a name: a link to `target`, a FIFO, or a second
+/// name of `target` (a file).
+#[cfg(target_os = "linux")]
+fn plant(at: &Path, how: &str, target: &Path) {
+    match how {
+        "link" => std::os::unix::fs::symlink(target, at).unwrap(),
+        "fifo" => nix::unistd::mkfifo(at, Mode::S_IRWXU).unwrap(),
+        "hard" => std::fs::hard_link(target, at).unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+/// Every path under `dir` with its bytes and mode.
+#[cfg(target_os = "linux")]
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, u32)> {
+    crate::worker_vm::at::tests::listing(dir)
+        .into_iter()
+        .map(|(p, bytes)| {
+            let m = mode(&p);
+            (p, bytes, m)
+        })
+        .collect()
+}
+
+/// Rev 3.6h: a link, a FIFO or a hard link planted at a structural entry
+/// (`root`, `upper.ext4`, `state_key` in `<vm_id>`; the sealed counter and
+/// its `state.json` in the state folder) is S300 that names the entry, and
+/// what it names keeps its bytes and mode and gets no new names.
+#[cfg(target_os = "linux")]
+#[test]
+fn planted_structural_entries_are_refused_and_their_targets_untouched() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let outside = home.join("outside");
+    std::fs::create_dir_all(outside.join("folder")).unwrap();
+    std::fs::write(outside.join("file"), b"keep").unwrap();
+    chmod(&outside.join("file"), 0o644);
+    let counter = crate::worker_vm::mount_claims::SEALED_INSTANCES;
+    let counter_file = format!("{counter}/state.json");
+    let cases: [(&str, &[&str]); 5] = [
+        ("root", &["link", "fifo"]),
+        ("upper.ext4", &["link", "fifo", "hard"]),
+        ("state_key", &["link", "fifo", "hard"]),
+        (counter, &["link", "fifo"]),
+        (&counter_file, &["link", "fifo", "hard"]),
+    ];
+    for (name, hows) in cases {
+        for how in hows.iter().copied() {
+            let in_vm = !name.starts_with(counter);
+            let (folder, at) = if in_vm {
+                let vm = base.join("v");
+                std::fs::create_dir(&vm).unwrap();
+                (vm.clone(), vm.join(name))
+            } else {
+                if name.contains('/') {
+                    std::fs::create_dir(base.join(counter)).unwrap();
+                    chmod(&base.join(counter), 0o700);
+                }
+                (base.clone(), base.join(name))
+            };
+            let target = match name == "root" || name == counter {
+                true => outside.join("folder"),
+                false => outside.join("file"),
+            };
+            let before = snapshot(&outside);
+            plant(&at, how, &target);
+            let refused = if in_vm {
+                message(vm_dir_proven(&state, &base, "v").unwrap_err())
+            } else {
+                message(ensure(&root, &base).unwrap_err())
+            };
+            assert!(
+                refused.contains(&format!("`{name}`")) && refused.ends_with("check and remove it"),
+                "{name} {how}: {refused}"
+            );
+            assert!(!refused.contains(home.to_str().unwrap()), "{refused}");
+            assert_eq!(snapshot(&outside), before, "{name} {how}");
+            if in_vm {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_dir_all(base.join(counter))
+                    .or_else(|_| std::fs::remove_file(base.join(counter)))
+                    .unwrap();
+            }
+        }
+    }
+}
+
+/// Rev 3.6h: structural entries others or the group could write are made
+/// private: `root` loses that write, `upper.ext4` too (the same file), and
+/// a small file is made again with the same bytes, so a descriptor opened
+/// for write before no longer writes the file at the name.
+#[cfg(target_os = "linux")]
+#[test]
+fn group_writable_entries_are_made_private() {
+    use std::io::Write;
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root")).unwrap();
+    std::fs::write(vm.join("upper.ext4"), b"disk").unwrap();
+    std::fs::write(vm.join("state_key"), b"key").unwrap();
+    std::fs::write(vm.join("console.log"), b"log").unwrap();
+    chmod(&vm.join("root"), 0o775);
+    for file in ["upper.ext4", "state_key", "console.log"] {
+        chmod(&vm.join(file), 0o664);
+    }
+    let disk = std::fs::metadata(vm.join("upper.ext4")).unwrap().ino();
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(vm.join("state_key"))
+        .unwrap();
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    assert_eq!(mode(&vm.join("upper.ext4")), 0o644);
+    assert_eq!(
+        std::fs::metadata(vm.join("upper.ext4")).unwrap().ino(),
+        disk
+    );
+    for file in ["state_key", "console.log"] {
+        assert_eq!(mode(&vm.join(file)), 0o600, "{file}");
+    }
+    held.write_all(b"forged").unwrap();
+    assert_eq!(std::fs::read(vm.join("state_key")).unwrap(), b"key");
+    assert_eq!(std::fs::read(vm.join("console.log")).unwrap(), b"log");
+}
+
+/// Rev 3.6h: a destroy's walk (`reach`) refuses a linked claims folder too,
+/// before `launch_key` reads below it, and changes no mode.
+#[cfg(target_os = "linux")]
+#[test]
+fn reach_refuses_a_linked_claims_folder() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    ensure(&root, &base).unwrap();
+    let outside = home.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let claims = crate::worker_vm::mount_claims::SEALS;
+    std::os::unix::fs::symlink(&outside, base.join(claims)).unwrap();
+    let refused = message(reach(&root, &base).unwrap_err());
     assert!(
-        refused.starts_with("VM folder `~/.iii/sandbox/workers/<vm_id>` is writable by others"),
+        refused.contains(&format!("`{claims}` is not a folder")),
         "{refused}"
     );
-    std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
-    let refused = message(vm_folder(&state, &base, "b").unwrap_err());
-    assert!(refused.contains("is a link"), "{refused}");
-    vm_folder(&state, &base, "c").unwrap();
-    assert_eq!(mode(&base.join("c")), 0o700);
+    std::fs::remove_file(base.join(claims)).unwrap();
+    std::fs::create_dir(base.join(claims)).unwrap();
+    chmod(&base.join(claims), 0o770);
+    reach(&root, &base).unwrap();
+    assert_eq!(mode(&base.join(claims)), 0o770);
 }

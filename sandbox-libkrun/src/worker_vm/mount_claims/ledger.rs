@@ -5,8 +5,8 @@ use super::*;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use uuid::Uuid;
 
-const SEALS: &str = ".sealed-write-claims-v1";
-const OLD_SEAL: &str = ".sealed-write-reservation";
+pub(in crate::worker_vm) const SEALS: &str = ".sealed-write-claims-v1";
+pub(in crate::worker_vm) const OLD_SEAL: &str = ".sealed-write-reservation";
 const WRITER: &str = ".active-build-writer-";
 const RECORD_LIMIT: usize = 128;
 /// Every field of a record but its scopes, with room to spare (the v1 limit).

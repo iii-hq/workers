@@ -23,23 +23,43 @@ use crate::sandbox_daemon::SandboxError;
 /// adapter folder is made 0700 inside its proven parent. Returns `base`
 /// opened read-only, to lock and to name the folder by identity.
 ///
-/// Known limit (review M2): after the proof, some state operations still
-/// work by path: `Marker::create` (the record and the `SEALS` folder), the
-/// sealed instance counter, `store_state_key`, `store_build_dir`, the files
-/// `spawn` writes in a proven `<vm_id>/`, the build scratch, and a
-/// release's `matches` and unlink. A group member of `~/.iii` who replaces
-/// the state folder in that window redirects them. They are follow-ups as
-/// "fd-relative state operations".
+/// Rev 3.6h: the proof also checks the state folder's own entries
+/// (`STATE_ENTRIES`, and the counter's `state.json`). After it, only this
+/// user (or root) can write the folder: path operations of this user in it
+/// (`Marker::create`, `store_build_dir`, a release) are safe.
 pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
-    walk(root, base, true)
+    let dir = walk(root, base, true)?;
+    state_entries(&dir, base, true)?;
+    Ok(dir)
+}
+
+/// Rev 3.6h: the state folder's own entries (`STATE_ENTRIES`) and the
+/// counter's `state.json`; with `fix`, group and other write go.
+fn state_entries(dir: &File, base: &Path, fix: bool) -> Result<(), SandboxError> {
+    let who = "the adapter state folder:";
+    check_entries(dir, base, who, STATE_ENTRIES, fix)?;
+    let name = super::mount_claims::SEALED_INSTANCES;
+    match super::at::folder(dir, name.as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        counter => {
+            let counter = counter.map_err(|e| io(who, &base.join(name), "cannot be opened", e))?;
+            let file = format!("{name}/{}", super::STATE_FILE);
+            let entries = [(file.as_str(), Entry::Small(SMALL))];
+            check_entries(&counter, &base.join(name), who, &entries, fix)
+        }
+    }
 }
 
 /// The same walk without the host folder rule and without a mode change
 /// (review L7): a destroy, like a marker release, never fails on a later
 /// change to the host's folders. The adapter's own folders still must be
-/// real folders of this user that others cannot write.
+/// real folders of this user that others cannot write, and the state
+/// folder's own entries what `STATE_ENTRIES` says (Rev 3.6h; a destroy's
+/// `launch_key` reads the claims folder).
 pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
-    walk(root, base, false)
+    let dir = walk(root, base, false)?;
+    state_entries(&dir, base, false)?;
+    Ok(dir)
 }
 
 fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
@@ -91,16 +111,194 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     Ok(dir)
 }
 
-/// Rev 3.6g: `<vm_id>` in the proven state folder `base` (at `shown`), made
-/// 0700 when missing, by the rules of the adapter's own folders: a real
-/// folder (never a link) of this user that others cannot write; group write
-/// is set off. Folders that older adapters made under umask 002 are 0775.
-pub(super) fn vm_folder(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
-    const NAME: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
-    let path = shown.join(id);
-    let dir = own_child(base, id.as_ref(), NAME, &path)?;
-    own_rules(&dir, NAME, &path, unsafe { libc::geteuid() }, true)?;
+/// How `refused` names `<vm_id>`.
+const VM_FOLDER: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
+
+/// Rev 3.6h: `<vm_id>` in the proven state folder `base` (at `shown`), made
+/// 0700 when missing, locked down (`vm_dir_locked`), and then its entries
+/// in `VM_ENTRIES` checked. After this, only this user (or root) can write
+/// the folder, and nothing planted before the lock-down is in use: path
+/// operations of this user in it are safe.
+pub(super) fn vm_dir_proven(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
+    let dir = vm_dir_locked(base, shown, id)?;
+    let who = format!("VM {id}:");
+    check_entries(&dir, &shown.join(id), &who, VM_ENTRIES, true)?;
     Ok(dir)
+}
+
+/// The first step of `vm_dir_proven`: `<vm_id>` is a real folder of this
+/// user, set 0700 on its descriptor when group or others can write it
+/// (older adapters made it 0775 under umask 002). A destroy stops here: it
+/// only removes names and moves data, by descriptor, and opens no entry to
+/// write.
+pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
+    let path = shown.join(id);
+    let dir = own_child(base, id.as_ref(), VM_FOLDER, &path)?;
+    let m = dir
+        .metadata()
+        .map_err(|e| refused(VM_FOLDER, &path, format!("cannot be read ({e})")))?;
+    let euid = unsafe { libc::geteuid() };
+    if m.uid() != euid {
+        return Err(refused(
+            VM_FOLDER,
+            &path,
+            format!(
+                "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
+                m.uid()
+            ),
+        ));
+    }
+    if m.mode() & 0o022 != 0 {
+        dir.set_permissions(Permissions::from_mode(0o700))
+            .map_err(|e| refused(VM_FOLDER, &path, format!("cannot be set to 0700 ({e})")))?;
+        tracing::warn!(
+            vm_id = id,
+            "set a VM folder that others could write to 0700"
+        );
+    }
+    Ok(dir)
+}
+
+/// Rev 3.6h: in the overlay start without a build, the one entry of the
+/// guest's `root/` the adapter uses, its data disk `root/upper.ext4`, by the
+/// rules of `VM_ENTRIES`. Nothing else in `root/` is read.
+pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<(), SandboxError> {
+    let path = shown.join(id).join("root");
+    let root = match super::at::folder(vm, "root".as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        root => root.map_err(|e| io(VM_FOLDER, &path, "cannot be opened", e))?,
+    };
+    let who = format!("VM {id}:");
+    check_entries(
+        &root,
+        &path,
+        &who,
+        &[("root/upper.ext4", Entry::Disk)],
+        true,
+    )
+}
+
+/// What a structural entry of an adapter folder must be: never a link, a
+/// FIFO, a socket or a device; this user's; a file with one name.
+#[derive(Clone, Copy)]
+enum Entry {
+    /// A folder. Group and other write go: all of the mode, but for 0700,
+    /// with `private`; only that write for the guest's `root/`.
+    Folder { private: bool },
+    /// A large file, the data disk: group and other write go by `fchmod`.
+    /// A descriptor opened before stays open (a known limit).
+    Disk,
+    /// A file of at most this many bytes. One that group or others could
+    /// write is made again (read, written to a new 0600 file, renamed over
+    /// it), so no descriptor opened before the lock-down writes it.
+    Small(u64),
+}
+
+const SMALL: u64 = 64 * 1024;
+/// `console.log` rotates past `CONSOLE_LOG_CAP`; a line can pass it a little.
+const LOG: u64 = 2 * super::CONSOLE_LOG_CAP;
+
+/// Rev 3.6h: the entries of `<vm_id>/` the adapter itself uses. Others are
+/// the VM's data (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) or
+/// names made with O_EXCL (`build-<pid>-<seq>`, the temp files); the
+/// contents of `root/` are the guest's and never read.
+const VM_ENTRIES: &[(&str, Entry)] = &[
+    ("root", Entry::Folder { private: false }),
+    (crate::cli::upper::UPPER_NAME, Entry::Disk),
+    (super::STATE_FILE, Entry::Small(SMALL)),
+    (super::STATE_KEY_FILE, Entry::Small(SMALL)),
+    (super::BUILD_MODE_SEAL, Entry::Small(SMALL)),
+    (super::BUILD_DIR_RECORD, Entry::Small(SMALL)),
+    (super::CONSOLE_LOG, Entry::Small(LOG)),
+    (super::CONSOLE_LOG_OLD, Entry::Small(LOG)),
+];
+
+/// Rev 3.6h: the entries of the state folder the adapter itself uses. The
+/// claim records in `SEALS` and the `.active-build-writer-<n>` records have
+/// variable names: made with O_EXCL, and read only when a regular 0600 file
+/// of this user with one name.
+const STATE_ENTRIES: &[(&str, Entry)] = &[
+    (
+        super::mount_claims::SEALED_INSTANCES,
+        Entry::Folder { private: true },
+    ),
+    (super::mount_claims::SEALS, Entry::Folder { private: true }),
+    (super::mount_claims::OLD_SEAL, Entry::Small(SMALL)),
+];
+
+/// Checks `list` in `dir` (at `path`): each entry there must be what its
+/// `Entry` says; with `fix`, group or other write is set off. Any other is
+/// S300, named by `who` and its name only.
+fn check_entries(
+    dir: &File,
+    path: &Path,
+    who: &str,
+    list: &[(&str, Entry)],
+    fix: bool,
+) -> Result<(), SandboxError> {
+    use nix::sys::stat::{SFlag, fstatat};
+    let euid = unsafe { libc::geteuid() };
+    for &(shown, entry) in list {
+        // `root/upper.ext4` is named so in texts.
+        let name = shown.rsplit('/').next().unwrap_or(shown);
+        let at = path.join(name);
+        let bad = |why: String| {
+            let text = format!("{who} `{shown}` {why}; check and remove it");
+            tracing::warn!(path = %at.display(), "{text}");
+            SandboxError::StateFolderRefused(text)
+        };
+        let st = match fstatat(dir, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Err(nix::errno::Errno::ENOENT) => continue,
+            Err(e) => return Err(io(who, &at, "cannot be read", e.into())),
+            Ok(st) => st,
+        };
+        let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
+        let folder = matches!(entry, Entry::Folder { .. });
+        match (folder, kind) {
+            (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
+            (true, _) => return Err(bad("is not a folder".into())),
+            (false, _) => return Err(bad("is not a regular file".into())),
+        }
+        if st.st_uid != euid {
+            return Err(bad(format!("is owned by another user (uid {})", st.st_uid)));
+        }
+        if !folder && st.st_nlink as u64 != 1 {
+            return Err(bad(format!("has {} names (hard links)", st.st_nlink)));
+        }
+        // `st_mode` is a u16 on macOS.
+        #[allow(clippy::useless_conversion)]
+        let mode = u32::from(st.st_mode) & 0o7777;
+        if !fix || mode & 0o022 == 0 {
+            continue;
+        }
+        let fixed = match entry {
+            Entry::Folder { private } => super::at::folder(dir, name.as_ref()).and_then(|f| {
+                let to = if private { 0o700 } else { mode & !0o022 };
+                f.set_permissions(Permissions::from_mode(to))
+            }),
+            Entry::Disk => super::at::regular_file(dir, name.as_ref())
+                .and_then(|f| f.set_permissions(Permissions::from_mode(mode & !0o022))),
+            Entry::Small(bound) => remade(dir, name, bound),
+        };
+        fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
+        tracing::warn!(entry = shown, "{who} set off group and other write");
+    }
+    Ok(())
+}
+
+/// `name` in `dir` made again as a 0600 file with the same bytes, at most
+/// `bound`: a descriptor opened on the old file no longer writes the file
+/// at the name.
+fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<()> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    super::at::regular_file(dir, name.as_ref())?
+        .take(bound + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        return Err(std::io::Error::other(format!("larger than {bound} bytes")));
+    }
+    super::at::replace_file(dir, name, &data)
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, group
