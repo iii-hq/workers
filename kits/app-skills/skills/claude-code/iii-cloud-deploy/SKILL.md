@@ -338,8 +338,8 @@ name the list does not show yet), never in the chat. Run the block again until n
 The names include the keys the compose file reads through the `secrets` worker (`secret://NAME`): iii cloud puts
 each value in the environment's own vault, for the containers that name it. The value the user keeps in the vault
 on their machine stays there: they type it again for each environment. An `iii-cloud` worker that lists only
-`${NAME}` uses leaves them out: read them from the compose file yourself (`grep -o 'secret://[A-Za-z0-9_]*'
-worker-compose.yaml`) and give the user each one that the list lacks, with where to get it, the same way. Names an `env_file` reads (with a committed
+`${NAME}` uses leaves them out: read them yourself from the compose file the block names (`compose file:`, relative
+to the root of your copy: `grep -o 'secret://[A-Za-z0-9_]*' <that file>`) and give the user each one that the list lacks, with where to get it, the same way. Names an `env_file` reads (with a committed
 `.env.example`) are listed too. **After the user saves values, run the
 check again** (the block above): saved values change iii cloud's plan, and a deploy of a check made before them is
 stopped at validation.
@@ -368,11 +368,15 @@ console). A dialog left open while the check ran again says so: close it and ope
 # Follow the deployment.
 ENGINE='<the engine address from step 2>'
 COMMIT=''   # empty: the commit of the last check; production: the default branch's commit that deploys
-st=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>/dev/null |
-  sed '/^warning: /d')
-[ -n "$COMMIT" ] || COMMIT=$(printf '%s\n' "$st" | jq -r '.check.commit // empty' 2>/dev/null)
-id=$(printf '%s\n' "$st" | jq -r --arg c "$COMMIT" '[.deploys[]? | select(.commit.sha == $c) | .id][0] // empty' 2>/dev/null)
-[ -n "$id" ] || echo "no deployment of ${COMMIT:-the checked commit} yet: the user has not pressed Deploy, or it is not listed yet: run this block again in a minute"
+id=''
+if st=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>&1); then
+  st=$(printf '%s\n' "$st" | sed '/^warning: /d')
+  [ -n "$COMMIT" ] || COMMIT=$(printf '%s\n' "$st" | jq -r '.check.commit // empty' 2>/dev/null)
+  id=$(printf '%s\n' "$st" | jq -r --arg c "$COMMIT" '[.deploys[]? | select(.commit.sha == $c) | .id][0] // empty' 2>/dev/null)
+  [ -n "$id" ] || echo "no deployment of ${COMMIT:-the checked commit} yet: the user has not pressed Deploy, or it is not listed yet: run this block again in a minute"
+else
+  echo "iii-cloud::status failed: $(printf '%s\n' "$st" | sed '/^warning: /d' | head -3)"
+fi
 last=''
 i=0
 while [ -n "$id" ] && [ "$i" -lt 180 ]; do
@@ -427,7 +431,8 @@ curl -sS -m 15 --http1.1 -o /dev/null -w "websocket at /: %{http_code}\n" -H 'Co
   project's own, `https://<project>.iii.cloud`) and **This is the production environment**, then **Continue to
   plan**. Keys are not copied from test: the plan lists each one with a field, the user types them there, and
   presses **Deploy**. Follow it (step 7, with the production environment's deployments and `COMMIT` set to the
-  default branch's commit it deploys) and call it. From then on
+  default branch's commit it deploys) and call it at the production address (`https://<project>.iii.cloud`,
+  the `address:` of "Show the environment and your copy" once production is selected), never at the test one. From then on
   every push to the default branch deploys production.
 - **Every push deploys.** From then on, a push to an environment's branch deploys it, and the page shows it.
 - Logs, deployments, rollbacks, machines and custom domains are on the page and in the console

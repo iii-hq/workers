@@ -1508,6 +1508,18 @@ class CloudDeployTests(FakeEngineCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([c["deployment_id"] for c in self.cloud_calls("iii-cloud::watch")], ["dep-9"])
 
+    def test_a_failed_status_is_said_not_read_as_no_deployment(self):
+        self.scenario({})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("iii-cloud::status failed: Error: Timed out waiting for the engine"), out)
+        self.assertNotIn("no deployment", out)
+
+    def test_the_secret_fallback_reads_the_compose_file_iii_cloud_uses(self):
+        text = " ".join((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text().split())
+        self.assertIn("grep -o 'secret://[A-Za-z0-9_]*' <that file>", text)
+        self.assertNotIn("secret://[A-Za-z0-9_]*' worker-compose.yaml", text)
+
     def status_of(self, folder, project):
         self.scenario({"49134": {"cloud": {"iii-cloud::status": {"project": project}}}})
         return self.run_all("Show the environment and your copy.", ENGINE=self.ENGINE, FOLDER=str(folder))
