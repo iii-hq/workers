@@ -3252,8 +3252,10 @@ mod tests {
         let mut config = WorkerConfig::default();
         config.scrapling.chromium_executable = executable.display().to_string();
         config.scrapling.allow_loopback = true;
+        // The wait lets the page navigate before it is read, also on a slow machine.
         let mut options =
-            RawBrowserOptions::from_payload(&json!({"retries": 3, "timeout": 5000})).unwrap();
+            RawBrowserOptions::from_payload(&json!({"retries": 3, "timeout": 5000, "wait": 500}))
+                .unwrap();
         options.redirect_check = Some(RedirectCheck(Arc::new(|url: &str| {
             !url.ends_with("/private")
         })));
