@@ -57,3 +57,21 @@ fn unused_name_takes_the_first_free_suffix() {
     std::os::unix::fs::symlink("/nowhere", t.path().join("a.1")).unwrap();
     assert_eq!(unused_name(&dir, "a").unwrap(), "a.2");
 }
+
+/// A move never replaces a name: a taken one fails with EEXIST, and
+/// `move_to_unused` goes on to the next free name.
+#[test]
+fn a_move_never_replaces_a_name() {
+    let t = crate::worker_vm::state_dir::private_tempdir();
+    let dir = File::open(t.path()).unwrap();
+    std::fs::write(t.path().join("from"), b"moved").unwrap();
+    std::fs::write(t.path().join("kept"), b"there").unwrap();
+    let taken = rename_new(&dir, OsStr::new("from"), &dir, OsStr::new("kept")).unwrap_err();
+    assert_eq!(taken.raw_os_error(), Some(libc::EEXIST));
+    assert_eq!(
+        move_to_unused(&dir, OsStr::new("from"), &dir, "kept").unwrap(),
+        "kept.1"
+    );
+    assert_eq!(std::fs::read(t.path().join("kept")).unwrap(), b"there");
+    assert_eq!(std::fs::read(t.path().join("kept.1")).unwrap(), b"moved");
+}

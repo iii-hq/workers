@@ -1142,21 +1142,25 @@ impl WorkerVms {
                 return Err(SandboxError::BuildInProgress(id));
             }
             let instance = slots.get(&id).map_or(0, Slot::instance);
-            // A daemon restarted since the last boot knows it only from disk.
-            let last = instance.max(stored_instance(&dir).unwrap_or(0));
-            (slots.insert(id.clone(), Slot::Destroying(instance)), last)
+            (
+                slots.insert(id.clone(), Slot::Destroying(instance)),
+                instance,
+            )
         };
         // A seal owned by another manager also protects its private run state.
         // The marker keeps this process's starts out, so the flock wait does
         // not hold `slots` (review L6). Like a release, the lock does not
         // apply the host folder rules (review L7).
-        let (base, generation_lock) = match blocking(|| {
+        let (base, generation_lock, last) = match blocking(|| {
             let base = state_dir::reach(&self.state_root, &self.base)?;
             let lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
                 SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
             })?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
-            Ok((base, lock))
+            // A daemon restarted since the last boot knows it only from disk:
+            // read by descriptor, not under `slots` (review H1).
+            let last = last.max(stored_instance_at(&base, &id).unwrap_or(0));
+            Ok((base, lock, last))
         }) {
             Ok(held) => held,
             Err(e) => {
@@ -2199,8 +2203,7 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
     };
     let upper = std::ffi::OsStr::new(crate::cli::upper::UPPER_NAME);
     if matches!(at::kind(&root, upper)?, at::Kind::File) {
-        let kept = at::unused_name(dir, PRE_BUILD_DISK)?;
-        nix::fcntl::renameat(&root, upper, dir, kept.as_str())?;
+        let kept = at::move_to_unused(&root, upper, dir, PRE_BUILD_DISK)?;
         notes.push(format!(
             "{worker}: kept the pre-build data disk at {}",
             vm_dir.join(&kept).display()
@@ -2212,8 +2215,7 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
         root_moved |= !matches!(at::kind(&root, d.as_ref())?, at::Kind::Missing);
     }
     if root_moved {
-        let kept = at::unused_name(dir, PRE_BUILD_ROOT)?;
-        nix::fcntl::renameat(dir, "root", dir, kept.as_str())?;
+        let kept = at::move_to_unused(dir, "root".as_ref(), dir, PRE_BUILD_ROOT)?;
         notes.push(format!(
             "{worker}: kept the pre-build data disk at {}",
             vm_dir.join(&kept).display()
@@ -2618,6 +2620,22 @@ fn stored_instance(dir: &Path) -> Result<u64, SandboxError> {
         file => file.and_then(|f| Ok(serde_json::from_reader::<_, StateFile>(f)?.instance)),
     };
     read.map_err(|e| SandboxError::BootFailed(format!("{}: {e}", path.display())))
+}
+
+/// As `stored_instance`, from the proven state folder `base` (review H1): no
+/// link at any level, no FIFO, a regular file of at most 4 KiB.
+fn stored_instance_at(base: &File, id: &str) -> io::Result<u64> {
+    let dir = match at::folder(base, id.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        dir => dir?,
+    };
+    let file = match at::regular_file(&dir, STATE_FILE.as_ref()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        file => file?,
+    };
+    let mut data = Vec::new();
+    file.take(4096).read_to_end(&mut data)?;
+    Ok(serde_json::from_slice::<StateFile>(&data)?.instance)
 }
 
 /// Replace `<dir>/state.json` with one recording `instance`. Written to a
@@ -3397,7 +3415,8 @@ mod tests {
 
     /// Review H1: a destroy never follows a `<vm_id>` link: the link goes,
     /// and the folder it names keeps every file and byte, with `prune` or
-    /// without.
+    /// without. Only the pass without `prune` fails on the old code: its
+    /// `remove_dir_all` already removed a link itself.
     #[test]
     fn a_destroy_removes_a_vm_link_and_not_its_target() {
         for prune in [false, true] {
@@ -3428,6 +3447,66 @@ mod tests {
             assert!(std::fs::symlink_metadata(&link).is_err());
             assert_eq!(at::tests::listing(&outside), before, "prune {prune}");
         }
+    }
+
+    /// Review H1: no link inside `<vm_id>` is followed either: a `root`
+    /// link (whose target has `upper.ext4` and `bin`, the old pre-build
+    /// cases) and an `upper.ext4` link in a real `root` go themselves, and
+    /// their targets keep every file and byte.
+    #[test]
+    fn a_destroy_follows_no_link_inside_the_vm_folder() {
+        for prune in [false, true] {
+            let t = state_dir::private_tempdir();
+            let vms = vms(t.path(), Some("t"), vec![]);
+            let outside = t.path().join("outside");
+            std::fs::create_dir_all(outside.join("bin")).unwrap();
+            std::fs::write(outside.join("upper.ext4"), "disk").unwrap();
+            std::fs::write(outside.join("bin/sh"), "binary").unwrap();
+            let before = at::tests::listing(&outside);
+            for (key, inner) in [("a", "root"), ("b", "root/upper.ext4")] {
+                let dir = vms.base.join(vm_id(key));
+                state_dir::private_dirs(&dir.join("root")).unwrap();
+                if inner == "root" {
+                    std::fs::remove_dir(dir.join("root")).unwrap();
+                    std::os::unix::fs::symlink(&outside, dir.join("root")).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(outside.join("upper.ext4"), dir.join(inner))
+                        .unwrap();
+                }
+                std::fs::write(dir.join("console.log"), "log").unwrap();
+                let reply = vms
+                    .destroy(WorkerDestroyRequest {
+                        auth: "t".into(),
+                        state_key: key.into(),
+                        prune,
+                    })
+                    .unwrap();
+                assert!(reply.destroyed && reply.kept.is_empty(), "{reply:?}");
+                assert!(std::fs::symlink_metadata(&dir).is_err(), "{key}");
+                assert_eq!(at::tests::listing(&outside), before, "{key} prune {prune}");
+            }
+        }
+    }
+
+    /// Review H1: a FIFO named `state.json` does not block a destroy, which
+    /// reads the instance with O_NONBLOCK and only from a regular file.
+    #[test]
+    fn a_fifo_state_file_does_not_block_a_destroy() {
+        let t = state_dir::private_tempdir();
+        let vms = Arc::new(vms(t.path(), Some("t"), vec![]));
+        let dir = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&dir).unwrap();
+        nix::unistd::mkfifo(&dir.join(STATE_FILE), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        let run = vms.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(run.destroy(destroy_req("t", "k")).map(|r| r.destroyed));
+        });
+        let destroyed = wait
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the destroy blocked on a FIFO");
+        assert!(destroyed.unwrap());
+        assert!(std::fs::symlink_metadata(&dir).is_err());
     }
 
     /// Review H1: a destroy skips only the host folder rule. A state folder
