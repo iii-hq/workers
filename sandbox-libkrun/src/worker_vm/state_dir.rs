@@ -185,14 +185,16 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
 /// A missing one is made 0755 (the guest's `/`) under any umask. One that
 /// others could write, or a group other than this user's private group, is
 /// not used again (`replace_root`). A kept one holds only entries of this
-/// user at its top level; nothing deeper is read.
+/// user at its top level; nothing deeper is read. `overlay`: the start
+/// boots the overlay rootfs, whose data disk is `root/upper.ext4`.
 /// Returns, for a replaced `root`, the line that says where it went.
 pub(super) fn root_proven(
     vm: &File,
     shown: &Path,
     id: &str,
+    overlay: bool,
 ) -> Result<Option<String>, SandboxError> {
-    root_proven_with(vm, shown, id, &private_group)
+    root_proven_with(vm, shown, id, overlay, &private_group)
 }
 
 /// `root_proven`, with `private` telling whether a group id is this user's
@@ -201,6 +203,7 @@ fn root_proven_with(
     vm: &File,
     shown: &Path,
     id: &str,
+    overlay: bool,
     private: &dyn Fn(u32) -> bool,
 ) -> Result<Option<String>, SandboxError> {
     use nix::sys::stat::fstatat;
@@ -221,7 +224,7 @@ fn root_proven_with(
     #[allow(clippy::useless_conversion)]
     let mode = u32::from(st.st_mode) & 0o7777;
     if mode & 0o002 != 0 || (mode & 0o020 != 0 && !private(st.st_gid)) {
-        return replace_root(vm, shown, id).map(Some);
+        return replace_root(vm, shown, id, overlay).map(Some);
     }
     // Group write of this user's private group (USERGROUPS_ENAB, umask 002):
     // no other user is in it, so `root` stays. Once it is 0755, the kernel
@@ -296,12 +299,14 @@ fn private_group_of(gid: u32, account: &Account) -> bool {
 
 /// A `root` that group or others could write, and so could hold entries of
 /// theirs: it moves aside to `root.replaced[.<n>]` (never over a name) and a
-/// new `root` is made, a new trampoline or a new clone. Its data disk
-/// `upper.ext4` moves into the new `root` when it is a regular file of this
-/// user with one name, whatever its mode, and is set to 0600: the disk is
-/// never lost. A descriptor opened on it before stays open (a known limit).
+/// new `root` is made, a new trampoline or a new clone. For an overlay
+/// start (`carry`), its data disk `upper.ext4` moves into the new `root`
+/// when it is a regular file of this user with one name, whatever its mode,
+/// and is set to 0600: the disk is never lost. A descriptor opened on it
+/// before stays open (a known limit). A legacy start clears the new `root`
+/// for its clone, so there the disk stays aside with the old `root`.
 /// Returns the line that says where the old `root` went.
-fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxError> {
+fn replace_root(vm: &File, shown: &Path, id: &str, carry: bool) -> Result<String, SandboxError> {
     use crate::cli::upper::UPPER_NAME;
     use nix::sys::stat::{SFlag, fstatat};
     let vm_path = shown.join(id);
@@ -320,7 +325,7 @@ fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxErro
     };
     let disk = std::ffi::OsStr::new(UPPER_NAME);
     let found = fstatat(&old, disk, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).ok();
-    let carried = found.as_ref().is_some_and(ours);
+    let carried = carry && found.as_ref().is_some_and(ours);
     if carried {
         super::at::move_new(&old, disk, &new, UPPER_NAME)
             .map_err(|e| fault("cannot take its data disk", e))?;
@@ -344,12 +349,13 @@ fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxErro
     let note = format!(
         "`root` could be written by group or others: it moved to \
          `~/.iii/sandbox/workers/<vm_id>/{kept}`, and a new `root` is made{}",
-        match (carried, found.is_some()) {
-            (true, _) => " with its data disk",
-            (false, true) => {
+        match (carried, found.is_some(), carry) {
+            (true, ..) => " with its data disk",
+            (false, true, true) => {
                 "; its `upper.ext4` is not a file of this user with one name and stays there"
             }
-            (false, false) => "",
+            (false, true, false) => "; its `upper.ext4` stays there",
+            (false, false, _) => "",
         }
     );
     tracing::warn!(path = %vm_path.join(&kept).display(), vm_id = id, "{note}");

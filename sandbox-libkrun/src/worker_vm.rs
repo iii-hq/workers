@@ -355,7 +355,7 @@ impl WorkerVms {
         let (vm, replaced) = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
             let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
-            let replaced = state_dir::root_proven(&vm, &self.base, &id)?;
+            let replaced = state_dir::root_proven(&vm, &self.base, &id, overlay)?;
             if overlay && req.build.is_none() {
                 state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
             }
@@ -1969,6 +1969,15 @@ fn sweep_image_partials(out: &Path) {
 }
 
 /// The pid of a `<pid>-<seq>` build tag.
+/// Whether no process `pid` runs (ESRCH); a pid out of range is gone.
+fn pid_gone(pid: &str) -> bool {
+    pid.parse::<i32>().map_or(true, |pid| {
+        pid <= 0
+            || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+                == Err(nix::errno::Errno::ESRCH)
+    })
+}
+
 fn pid_seq(tag: &str) -> Option<&str> {
     let (pid, seq) = tag.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -2312,8 +2321,8 @@ impl Drop for RemoveIn {
 }
 
 /// Remove the scratch dirs (`build-<pid>-<seq>`) that a build of an earlier
-/// adapter process left in `vm`, the proven `<vm_id>`; this process's own
-/// builds remove theirs. Nothing else matches: not the `build-mode` seal,
+/// adapter process, no longer running, left in `vm`, the proven `<vm_id>`;
+/// this process's own builds remove theirs. Nothing else matches: not the `build-mode` seal,
 /// nor a folder of another owner. By descriptor, following no link (review M3).
 fn sweep_build_scratch(vm: &File) {
     let mine = std::process::id().to_string();
@@ -2322,11 +2331,12 @@ fn sweep_build_scratch(vm: &File) {
     };
     let euid = unsafe { libc::geteuid() };
     for name in names {
+        // Another adapter process's build runs while that process lives.
         let stale = name
             .to_str()
             .and_then(|name| name.strip_prefix(BUILD_SCRATCH_PREFIX))
             .and_then(pid_seq)
-            .is_some_and(|pid| pid != mine);
+            .is_some_and(|pid| pid != mine && pid_gone(pid));
         let ours = || {
             nix::sys::stat::fstatat(
                 vm,
@@ -2380,7 +2390,7 @@ fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Path
                     | OFlag::O_EXCL
                     | OFlag::O_NOFOLLOW
                     | OFlag::O_CLOEXEC,
-                nix::sys::stat::Mode::from_bits_truncate(0o644),
+                nix::sys::stat::Mode::from_bits_truncate(0o600),
             )?
             .into();
             (&seal).write_all(b"1\n")?;
@@ -2530,7 +2540,7 @@ fn remove_runtime_state(
                 | nix::fcntl::OFlag::O_EXCL
                 | nix::fcntl::OFlag::O_NOFOLLOW
                 | nix::fcntl::OFlag::O_CLOEXEC,
-            nix::sys::stat::Mode::from_bits_truncate(0o644),
+            nix::sys::stat::Mode::from_bits_truncate(0o600),
         )?
         .into();
         (&seal).write_all(b"1\n")?;
@@ -3294,6 +3304,14 @@ mod tests {
         })
         .await
         .expect_err("prepare must be refused")
+    }
+
+    /// The pid of a process that has ended.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
     }
 
     /// `store_build_dir` in `<base>/<id>`, made if missing.
@@ -5115,6 +5133,13 @@ mod tests {
         assert!(vm_dir.join("root/runtime").is_dir());
         assert!(!vm_dir.join(PRE_BUILD_ROOT).exists());
         assert!(vm_dir.join(BUILD_MODE_SEAL).is_file());
+        // 0600: no proof makes it again (M4).
+        let seal_mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(vm_dir.join(BUILD_MODE_SEAL))
+                .unwrap()
+                .permissions(),
+        );
+        assert_eq!(seal_mode & 0o7777, 0o600);
         assert!(!vm_dir.join("root").join(BUILD_MODE_SEAL).exists());
 
         // Sealed: the next start keeps the data disk and moves nothing.
@@ -6210,7 +6235,7 @@ mod tests {
             let start = || {
                 let base = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
                 let vm = state_dir::vm_dir_proven(&base, &vms.base, &id).unwrap();
-                state_dir::root_proven(&vm, &vms.base, &id).unwrap()
+                state_dir::root_proven(&vm, &vms.base, &id, true).unwrap()
             };
             assert_eq!(start(), None);
             let root = vms.base.join(&id).join("root");
@@ -6926,10 +6951,12 @@ mod tests {
     fn only_an_earlier_processs_build_scratch_is_swept() {
         let t = state_dir::private_tempdir();
         let mine = t.path().join(format!("build-{}-0", std::process::id()));
-        let stale = t.path().join("build-1-0");
+        let stale = t.path().join(format!("build-{}-0", dead_pid()));
+        // pid 1 runs: as another adapter's live build, it stays.
+        let live = t.path().join("build-1-0");
         let root = t.path().join("root");
         let other = t.path().join("build-cache");
-        for dir in [&mine, &stale, &root, &other] {
+        for dir in [&mine, &stale, &live, &root, &other] {
             std::fs::create_dir_all(dir).unwrap();
         }
         // The seal shares the prefix and is no scratch dir.
@@ -6937,6 +6964,7 @@ mod tests {
         std::fs::write(t.path().join("build-2-0"), "a file").unwrap();
         sweep_build_scratch(&File::open(t.path()).unwrap());
         assert!(mine.is_dir() && root.is_dir() && other.is_dir() && !stale.exists());
+        assert!(live.is_dir());
         assert!(t.path().join(BUILD_MODE_SEAL).is_file());
         assert!(t.path().join("build-2-0").is_file());
     }
@@ -6958,12 +6986,13 @@ mod tests {
         set(&target.join("inner"), 0o555);
         set(&target, 0o750);
         let vm = t.path().join("vm");
-        let stale = vm.join("build-1-0");
+        let stale = vm.join(format!("build-{}-0", dead_pid()));
         std::fs::create_dir_all(stale.join("closed/deep")).unwrap();
         std::fs::create_dir_all(stale.join("ro")).unwrap();
         std::os::unix::fs::symlink(&target, stale.join("link")).unwrap();
         std::os::unix::fs::symlink(target.join("inner"), stale.join("ro/link")).unwrap();
-        std::os::unix::fs::symlink(&target, vm.join("build-2-0")).unwrap();
+        let linked = vm.join(format!("build-{}-1", dead_pid()));
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
         set(&stale.join("ro"), 0o555);
         set(&stale.join("closed"), 0o000);
 
@@ -6972,11 +7001,7 @@ mod tests {
             std::fs::symlink_metadata(&stale).is_err(),
             "the scratch stays"
         );
-        assert!(
-            std::fs::symlink_metadata(vm.join("build-2-0"))
-                .unwrap()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(&linked).unwrap().is_symlink());
         assert_eq!((mode(&target), mode(&target.join("inner"))), (0o750, 0o555));
         assert_eq!(std::fs::read(target.join("inner/f")).unwrap(), b"kept");
         set(&target.join("inner"), 0o755);

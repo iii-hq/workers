@@ -411,7 +411,7 @@ fn a_lax_root_is_replaced_and_its_disk_carried() {
     chmod(&vm.join("root/upper.ext4"), 0o664);
     let disk = std::fs::metadata(vm.join("root/upper.ext4")).unwrap().ino();
     let dir = vm_dir_proven(&state, &base, "v").unwrap();
-    let note = root_proven_with(&dir, &base, "v", &SHARED)
+    let note = root_proven_with(&dir, &base, "v", true, &SHARED)
         .unwrap()
         .unwrap();
     assert!(
@@ -430,16 +430,17 @@ fn a_lax_root_is_replaced_and_its_disk_carried() {
         b"planted"
     );
     // A kept `root` stays; a lax one again goes to the next free name.
-    assert_eq!(root_proven(&dir, &base, "v").unwrap(), None);
+    assert_eq!(root_proven(&dir, &base, "v", true).unwrap(), None);
     chmod(&vm.join("root"), 0o757);
-    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    let note = root_proven(&dir, &base, "v", true).unwrap().unwrap();
     assert!(note.contains("/root.replaced.1`"), "{note}");
     assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
 }
 
-/// Review H1: a legacy clone `root` that a shared group could write stays aside
-/// whole, and an empty `root` takes its place for a new clone. A disk with
-/// two names is not carried: it stays aside too, and the note says so.
+/// Review H1: a legacy clone `root` that a shared group could write stays
+/// aside whole, its disk in it (a legacy start clears the new `root` for its
+/// clone), and an empty `root` takes its place. An overlay start does not
+/// carry a disk with two names either: it stays aside, and the note says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_lax_legacy_root_stays_aside() {
@@ -452,20 +453,30 @@ fn a_lax_legacy_root_stays_aside() {
     }
     std::fs::write(vm.join("root/bin/sh"), "shell").unwrap();
     std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
-    std::fs::hard_link(vm.join("root/upper.ext4"), home.join("second")).unwrap();
     chmod(&vm.join("root"), 0o775);
     let dir = vm_dir_proven(&state, &base, "v").unwrap();
-    let note = root_proven_with(&dir, &base, "v", &SHARED)
+    let note = root_proven_with(&dir, &base, "v", false, &SHARED)
         .unwrap()
         .unwrap();
-    assert!(note.contains("stays there"), "{note}");
+    assert!(note.ends_with("; its `upper.ext4` stays there"), "{note}");
     assert!(names(&vm.join("root")).is_empty());
     assert_eq!(mode(&vm.join("root")), 0o755);
     assert_eq!(
         std::fs::read(vm.join("root.replaced/bin/sh")).unwrap(),
         b"shell"
     );
-    assert!(vm.join("root.replaced/upper.ext4").is_file());
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/upper.ext4")).unwrap(),
+        b"disk"
+    );
+
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    std::fs::hard_link(vm.join("root/upper.ext4"), home.join("second")).unwrap();
+    chmod(&vm.join("root"), 0o777);
+    let note = root_proven(&dir, &base, "v", true).unwrap().unwrap();
+    assert!(note.contains("one name and stays there"), "{note}");
+    assert!(names(&vm.join("root")).is_empty());
+    assert!(vm.join("root.replaced.1/upper.ext4").is_file());
 }
 
 /// Review H1: a missing `root` is made 0755; a kept `root` with a top-level
@@ -477,7 +488,7 @@ fn a_root_entry_of_another_user_is_refused() {
     let (root, base) = layout(&home);
     let state = ensure(&root, &base).unwrap();
     let dir = vm_dir_proven(&state, &base, "v").unwrap();
-    assert_eq!(root_proven(&dir, &base, "v").unwrap(), None);
+    assert_eq!(root_proven(&dir, &base, "v", true).unwrap(), None);
     let made = base.join("v/root");
     assert_eq!(mode(&made), 0o755);
     if unsafe { libc::geteuid() } != 0 {
@@ -485,7 +496,7 @@ fn a_root_entry_of_another_user_is_refused() {
     }
     std::fs::write(made.join("theirs"), "x").unwrap();
     std::os::unix::fs::lchown(made.join("theirs"), Some(65534), None).unwrap();
-    let refused = message(root_proven(&dir, &base, "v").unwrap_err());
+    let refused = message(root_proven(&dir, &base, "v", true).unwrap_err());
     assert_eq!(
         refused,
         "VM v: `root/theirs` is not yours; check and remove it"
@@ -608,7 +619,7 @@ fn a_private_group_root_stays_and_others_move_aside() {
         chmod(&made, m);
         let ino = std::fs::metadata(&made).unwrap().ino();
         let dir = vm_dir_proven(&state, &base, "v").unwrap();
-        let note = root_proven_with(&dir, &base, "v", private).unwrap();
+        let note = root_proven_with(&dir, &base, "v", true, private).unwrap();
         assert_eq!(note.is_none(), kept, "case {i}: {note:?}");
         assert_eq!(mode(&made), 0o755, "case {i}");
         let same = std::fs::metadata(&made).unwrap().ino() == ino;
