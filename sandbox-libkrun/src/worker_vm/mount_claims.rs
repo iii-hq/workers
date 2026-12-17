@@ -71,8 +71,13 @@ fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id], named: &Path) -> b
     let visible = &chain[index::hidden_depth(chain, named, Path::new(""))..];
     roots.iter().any(|r| r.holds(visible) || r.within(chain))
 }
-/// Rev 3.6: the first run wins. Never names the other run's path or worker.
-pub(super) fn live_overlap() -> SandboxError {
+/// Rev 3.6: the first run wins. Never names the other run's path or worker;
+/// the host log has the VM id of the live run or build (`other`).
+fn live_overlap(other: &str) -> SandboxError {
+    tracing::warn!(
+        live_vm = %other,
+        "refused a writable grant or build that overlaps a live sealed run or build"
+    );
     SandboxError::SourceRejected(
         "a writable grant overlaps a live sealed run's writable grant".into(),
     )
@@ -96,8 +101,8 @@ fn state_io(e: io::Error) -> SandboxError {
 pub(super) struct Exclusions {
     held: Vec<Witness>,
     index: index::Held,
-    /// Rev 3.6: the live runs' writable folder roots.
-    roots: Vec<FolderRoot>,
+    /// Rev 3.6: the live runs' writable folder roots, with each run's VM id.
+    roots: Vec<(String, FolderRoot)>,
 }
 
 impl Exclusions {
@@ -120,14 +125,14 @@ impl Exclusions {
     ) -> Result<(), SandboxError> {
         let missing = !rest.as_os_str().is_empty();
         let visible = &chain[index::hidden_depth(chain, named, rest)..];
-        if self
+        match self
             .roots
             .iter()
-            .any(|r| r.holds(visible) || (!missing && r.within(chain)))
+            .find(|(_, r)| r.holds(visible) || (!missing && r.within(chain)))
         {
-            return Err(live_overlap());
+            Some((vm, _)) => Err(live_overlap(vm)),
+            None => Ok(()),
         }
-        Ok(())
     }
     /// Rev 3.6 for a build that takes the proof (an exact-file seal is
     /// live): also the host rule against each live writable folder root.
@@ -138,7 +143,12 @@ impl Exclusions {
         rest: &Path,
     ) -> Result<(), SandboxError> {
         self.check_roots(chain, named, rest)?;
-        self.roots.iter().try_for_each(|r| r.host_rule(chain))
+        for (vm, r) in &self.roots {
+            r.host_rule(chain).inspect_err(|_| {
+                tracing::warn!(live_vm = %vm, "a build on a live writable folder's device through another mount");
+            })?;
+        }
+        Ok(())
     }
     /// Rev 3.6 when only folder runs are live: a proved containment is the
     /// one refusal. No proof runs; a path whose chain cannot be read is no
@@ -324,7 +334,10 @@ impl WorkerVms {
             }
             // A run's build may write in its own writable folders.
             if !mine {
-                seals.roots.extend_from_slice(record.roots()?);
+                let vm = &record.vm;
+                seals
+                    .roots
+                    .extend(record.roots()?.iter().map(|r| (vm.clone(), r.clone())));
             }
             for w in record.scopes()? {
                 seals.audit(self, &w)?;
@@ -523,7 +536,9 @@ impl WorkerVms {
             // A writable exact file takes the proof: also the host rule
             // against their roots.
             for w in &batch.held {
-                theirs.host_rule(w.chain())?;
+                theirs.host_rule(w.chain()).inspect_err(|_| {
+                    tracing::warn!(live_vm = %record.vm, "a writable exact file on a live writable folder's device through another mount");
+                })?;
             }
             if batch.held.iter().any(|w| theirs.holds(w.visible()))
                 || (seal && proved.iter().any(|w| mine.holds(w.visible())))
@@ -532,7 +547,7 @@ impl WorkerVms {
                         .iter()
                         .any(|w| holds_or_within(roots, w.chain(), w.label())))
             {
-                return Err(live_overlap());
+                return Err(live_overlap(&record.vm));
             }
             if !writes {
                 continue;
@@ -548,12 +563,12 @@ impl WorkerVms {
         #[cfg(target_os = "linux")]
         if !roots.is_empty() {
             let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
-            for (_, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
+            for (id, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
                 let Ok(dir) = dir.canonicalize() else {
                     continue;
                 };
                 if FolderRoot::at(&dir).is_some_and(|l| holds_or_within(roots, l.chain(), &dir)) {
-                    return Err(live_overlap());
+                    return Err(live_overlap(&id));
                 }
             }
         }

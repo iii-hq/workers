@@ -123,7 +123,8 @@ process starts.
   or above a live build's writable directory or a recorded build directory. A build is refused when it
   writes in, at or above a live run's writable folder. The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
-  no path of the other run. Only a containment proved by identity chains
+  no path of the other run. The host log has the VM id of the live run or
+  build. Only a containment proved by identity chains
   refuses: a footprint that cannot be proved is no overlap, and no folder
   run adds a proof (audit or file system list) to a build. Writable folders
   of two runs may overlap, and a read-only exact file may be in another
@@ -570,6 +571,9 @@ Sealed folder grants:
 - Between live runs and builds, a folder run is compared by proved
   containment only: a bind mount of part of a live writable folder, granted
   as another folder, is not seen as an overlap.
+- The recorded chains are from admission. After the host renames an
+  ancestor of a live writable folder, the check can miss a build above the
+  root, or refuse one at the old place.
 - When a host process moves an object out of a granted folder, each request
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an

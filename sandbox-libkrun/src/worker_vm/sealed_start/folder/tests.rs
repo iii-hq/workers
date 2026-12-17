@@ -1268,3 +1268,71 @@ fn a_build_into_a_live_folder_is_refused_next_to_a_seal() {
     drop(a);
     drop(claim("b", &p.roots.join("out2"), &[mount(&inside)]).unwrap());
 }
+
+/// What `f` logs with `tracing`, as text.
+fn logged(f: impl FnOnce()) -> String {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+}
+
+/// Rev 3.6: the refusal names no path; the host log has the live run's VM
+/// id, for both orders and for a recorded build directory.
+#[test]
+fn a_live_overlap_logs_the_live_vm_on_the_host() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = notes.join("out");
+    let log = logged(|| {
+        live_overlap(
+            p.vms
+                .claim_build_output("project", "b", &out, out.to_str().unwrap(), &[]),
+            &p.host,
+        )
+    });
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("a"))),
+        "{log}"
+    );
+    drop(a);
+    let file = notes.join("f");
+    owner_only(&file);
+    let s = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    let log = logged(|| live_overlap(run(&p, "a", &[], &[&notes]), &p.host));
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("s"))),
+        "{log}"
+    );
+    drop(s);
+    let built = notes.join("built");
+    fixture::directory(&built);
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(&scoped, "builder", &built, "build_dir", None, None)
+        .unwrap();
+    let log = logged(|| live_overlap(run(&p, "a", &[], &[&notes]), &p.host));
+    assert!(
+        log.contains(&format!("live_vm={}", crate::worker_vm::vm_id("builder"))),
+        "{log}"
+    );
+    assert!(!log.contains(p.host.to_str().unwrap()), "{log}");
+}
