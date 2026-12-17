@@ -366,6 +366,10 @@ const HOLDER_FIX: &str = "run `chmod g-w` on that folder (the warning log names 
 /// rule guards against. So `/tmp`, the home when HOME is unset and the uid
 /// has no passwd home, is not refused.
 fn group_rule(dir: &File, path: &Path, name: &str, fix: &str) -> Result<(), SandboxError> {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_GROUP.get() {
+        hook(path);
+    }
     #[allow(unused_mut)]
     let mut st =
         nix::sys::stat::fstat(dir).map_err(|e| io(name, path, "cannot be read", e.into()))?;
@@ -420,6 +424,10 @@ thread_local! {
     /// Tests only: the group set on the records of `$HOME` and `~/.iii`
     /// that `group_rule` reads on this thread.
     pub(crate) static HOME_GID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests only: runs with the path of each folder before `group_rule`
+    /// reads it on this thread.
+    pub(crate) static BEFORE_GROUP: std::cell::Cell<Option<fn(&Path)>> =
         const { std::cell::Cell::new(None) };
     /// Tests only: the one group `private_group` takes as private on this
     /// thread.

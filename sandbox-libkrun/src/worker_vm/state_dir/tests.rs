@@ -259,6 +259,46 @@ fn home_folders_hold_every_folder_on_the_iii_chain_to_the_group_rule() {
     }
 }
 
+/// Review F6: `group_rule` reads the folder the walk holds, not its path. A
+/// folder its group can write, put at the path of `~/.iii` after the walk,
+/// is not the one checked; on a new walk it is refused.
+#[test]
+fn the_group_rule_reads_the_held_folder_not_its_path() {
+    fn swap(path: &Path) {
+        let old = path.with_file_name(".iii.old");
+        if path.file_name() == Some(".iii".as_ref()) && !old.exists() {
+            std::fs::rename(path, &old).unwrap();
+            std::fs::create_dir(path).unwrap();
+            std::fs::set_permissions(path, Permissions::from_mode(0o770)).unwrap();
+        }
+    }
+    let t = private_tempdir();
+    let iii = t.path().canonicalize().unwrap().join("home/.iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = |hook: Option<fn(&Path)>| {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        BEFORE_GROUP.set(hook);
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        BEFORE_GROUP.set(None);
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    assert_eq!(check(Some(swap)), Ok(()));
+    assert!(
+        iii.with_file_name(".iii.old").is_dir(),
+        "the folder was swapped"
+    );
+    assert_eq!(
+        check(None),
+        Err(
+            "`~/.iii` is writable by a group that other users share; run `chmod g-w ~/.iii`".into()
+        )
+    );
+}
+
 /// Review round 2: a linked `~/.iii` takes the rule on both chains: the
 /// folders that hold the link (`$HOME` and above) and the folders of its
 /// target. Under a sane `$HOME` it passes, as an absolute or a relative link.
