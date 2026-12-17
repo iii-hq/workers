@@ -314,6 +314,9 @@ fn fork_holder() -> Res<libc::pid_t> {
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
         "getrlimit(RLIMIT_NOFILE)",
     )?;
+    // The soft limit is at most `fs.nr_open`, 1 << 20 unless the host
+    // raised it; the cap keeps the loop below short when the limit reads as
+    // RLIM_INFINITY.
     let below = lim.rlim_cur.min(1 << 20) as libc::c_int;
     // SAFETY: the child makes raw syscalls only.
     let pid = check(unsafe { libc::fork() }, "fork (the holder)")?;
@@ -633,5 +636,79 @@ mod tests {
             libc::waitpid(pid, std::ptr::null_mut(), 0);
         }
         assert_eq!(left, 0, "fds left in the holder");
+    }
+
+    /// The holder has PID 1's limits: init forks it after the capability
+    /// drop, `no_new_privs` and the filter, and the holder keeps them.
+    #[test]
+    fn the_holder_has_no_capability_and_the_filter() {
+        let src = include_str!("mod.rs");
+        let init = &src[src.find("fn init(args").unwrap()..src.find("\nfn fork_holder").unwrap()];
+        let at = |step: &str| init.find(step).unwrap_or_else(|| panic!("{step}"));
+        assert!(at("drop_capabilities()") < at("PR_SET_DUMPABLE"));
+        assert!(at("PR_SET_DUMPABLE") < at("tty_filter::install()"));
+        assert!(at("tty_filter::install()") < at("fork_holder()"));
+        assert!(at("fork_holder()") < at("thread::Builder"));
+
+        // The same steps in a child (no securebits: they need privilege).
+        let mut p = tty_filter::policy();
+        let prog = libc::sock_fprog {
+            len: p.len() as u16,
+            filter: p.as_mut_ptr(),
+        };
+        let header = CapHeader {
+            version: LINUX_CAPABILITY_VERSION_3,
+            pid: 0,
+        };
+        let caps = [CapData::default(); 2];
+        let mut pipe = [0; 2];
+        // SAFETY: valid out array.
+        assert_eq!(
+            unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: the child makes raw syscalls only, then `_exit`.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            // SAFETY: raw syscalls on this child's own state.
+            unsafe {
+                let ok = libc::syscall(libc::SYS_capset, &header, caps.as_ptr()) == 0
+                    && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                    && libc::prctl(libc::PR_SET_DUMPABLE, 0) == 0
+                    && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) == 0;
+                let holder = if ok { fork_holder().unwrap_or(-1) } else { -1 };
+                libc::write(pipe[1], (&holder as *const libc::pid_t).cast(), 4);
+                libc::_exit(0)
+            }
+        }
+        let mut holder: libc::pid_t = -1;
+        // SAFETY: valid buffers; our fds and child.
+        unsafe {
+            libc::close(pipe[1]);
+            assert_eq!(
+                libc::read(pipe[0], (&mut holder as *mut libc::pid_t).cast(), 4),
+                4
+            );
+            libc::close(pipe[0]);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        assert!(holder > 0, "the child failed");
+        let status = std::fs::read_to_string(format!("/proc/{holder}/status"));
+        // SAFETY: the holder runs as our uid.
+        unsafe { libc::kill(holder, libc::SIGKILL) };
+        let status = status.unwrap();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+                .unwrap_or_else(|| panic!("no {name}"))
+                .trim()
+                .to_string()
+        };
+        assert_eq!(field("Seccomp"), "2");
+        assert_eq!(field("NoNewPrivs"), "1");
+        assert_eq!(field("CapEff"), "0000000000000000");
+        assert_eq!(field("CapPrm"), "0000000000000000");
     }
 }
