@@ -655,7 +655,7 @@ impl<'a> MarkdownConverter<'a> {
 
     fn can_ignore_child(&self, child: usize, remove_inside: bool) -> bool {
         match &self.tree.nodes[child].kind {
-            MarkdownNodeKind::Element { .. } => false,
+            MarkdownNodeKind::Element { name, .. } => matches!(name.as_str(), "script" | "style"),
             MarkdownNodeKind::Comment | MarkdownNodeKind::Doctype => true,
             MarkdownNodeKind::Text(text) => {
                 if !text.trim().is_empty() {
@@ -794,7 +794,6 @@ impl<'a> MarkdownConverter<'a> {
             "p" => self.convert_p(text, parent_tags),
             "pre" => self.convert_pre(text),
             "q" => format!("\"{text}\""),
-            "script" | "style" => String::new(),
             "table" => format!("\n\n{}\n\n", text.trim()),
             "caption" => format!("{}\n\n", text.trim()),
             "figcaption" => format!("\n\n{}\n\n", text.trim()),
@@ -1315,6 +1314,10 @@ mod tests {
             let text = markdownify(&html, usize::MAX).unwrap();
             assert!(markdownify(&html, text.len()).is_ok(), "{}", &html[..40]);
         }
+
+        // What an open `<script>` holds is never written.
+        let script = "<script><table><tr><th colspan=1000>";
+        assert_eq!(markdownify(script, 0), Ok(String::new()));
     }
 
     #[test]
