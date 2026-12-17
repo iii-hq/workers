@@ -11,7 +11,9 @@ member=$(sed -n 's/^0:://p' /proc/self/cgroup)
 [[ $member == /system.slice/r7-accept.service ]]
 cg=/sys/fs/cgroup$member
 [[ $(stat -f -c %T "$cg") == cgroup2fs ]]
-mkdir "$cg/owner"; echo $$ > "$cg/owner/cgroup.procs"
+# 0755 (umask 077 would give 0700): the unprivileged verifier lists the unit's
+# tree for the drain check; root keeps the folder, so no child cgroup there.
+mkdir -m 0755 "$cg/owner"; echo $$ > "$cg/owner/cgroup.procs"
 echo '+cpu +pids +memory' > "$cg/cgroup.subtree_control"
 chown "$uid:$gid" "$cg" "$cg/cgroup.procs" "$cg/owner/cgroup.procs"
 phase=62
