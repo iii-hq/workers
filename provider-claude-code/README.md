@@ -421,7 +421,12 @@ harness) changes nothing.
   not happen (a Stop, a restart on its sign-in that held), the next one
   passes every flag, even for a turn that asks what the old start
   recorded, since no daemon keeps those options any more (resumed with no
-  flag, Claude Code would run without the worker's settings).
+  flag, Claude Code would run without the worker's settings). So does a
+  session its daemon no longer lists at all (the person ran `claude rm`,
+  or the daemon lost it): the daemon is asked once, right before a resume
+  with no flag, and a session it does not list, or no answer, starts with
+  every flag (a daemon that did keep it then starts a copy, under a new
+  id).
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
   turn (`claude agents` lists it `busy`), waits on the person (a permission,
@@ -723,12 +728,14 @@ choice of the person's (a permission dialog, or any other dialog, holds it
 even listed idle, and so does one whose footer a hint such as "ctrl+d
 again to cancel" took, its options numbered or not (the account question's
 "❯ Go Back" is no prompt: only a prompt whose box closes under it, right
-under it or under more lines of a draft (several lines, numbered or not,
-or one a narrow pane wraps) when the box's frame is right over it, Claude
-Code's mode and status lines below, is), or Claude Code at work (work that
-began after the listing): its running spinner over the prompt's box, its
-glyph at the line's start (a code block's "* item…" in a reply is
-indented under it, and no spinner), tips under it
+under it or under more lines of a draft (several lines, or one a narrow
+pane wraps) when the box's frame is right over it, Claude Code's mode and
+status lines below, is; a draft whose `❯` is on a numbered line with
+another numbered line in the box holds, as a dialog framed so would),
+or Claude Code at work (work that began after the listing): its running
+spinner over the prompt's box, its glyph at the line's start, or indented
+with its clock or "esc to interrupt" right after the "…" (a code block's
+"* item…" in a reply is indented under it, and no spinner), tips under it
 ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)"; a
 finished turn's "✻ Sautéed for 0s" is none), or "esc to interrupt" in
 the footer under the box, which a narrow pane may cut (a line of the
@@ -815,8 +822,9 @@ one or stopped being it, so Claude Code did not restart on it: retry
 this conversation."; the next message finds the account where it is
 then). tmux is asked again right before the conversation moves (after
 the old folder's daemon said the session ended) and right before the
-start, for either folder (an answer after the 10 seconds starts
-nothing): the sign-in elsewhere by then holds it the same way, the
+start, for either folder, within what is left of the 10 seconds and only
+within them (no answer by then, or one after them, and it holds as
+late): the sign-in elsewhere by then holds it the same way, the
 conversation left where it ran when the change came before the move.
 Those answers are what holds: a switch tmux makes during the move leaves
 the conversation copied into the folder it moved to (a move copies, it

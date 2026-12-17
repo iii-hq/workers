@@ -856,8 +856,41 @@ impl Worker {
         // one forgot it since, and the start that was to follow did not
         // happen (stopped, or held), every flag again.
         let held_by_daemon = launch.as_ref().is_some_and(|l| !l.forgotten);
-        let resume_as_it_was =
+        let mut resume_as_it_was =
             fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
+        // Nor once the daemon no longer lists the session at all (the
+        // person ran `claude rm`, or the daemon lost it): asked once, right
+        // before a resume with no flag (a restart on its sign-in within
+        // what is left of its wait; a Stop meanwhile ends the turn at
+        // once). Not listed, or no answer, and every flag again: a daemon
+        // that did keep it then starts a copy, under a new id.
+        if resume_as_it_was
+            && has_transcript
+            && let Some(bg_id) = &bg_id
+        {
+            let limit = restart.map_or(bg::AGENTS_TIMEOUT, SignInRestart::left);
+            let (listed, ended) = self
+                .watching_stop(
+                    id,
+                    asking.as_deref(),
+                    bg::find_strict_all_within(&config, bg_id, limit),
+                )
+                .await;
+            if ended {
+                return Err(EnsureError::Stopped);
+            }
+            match listed {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    tracing::info!(session = %id, bg = %bg_id, "the daemon no longer lists the background session: Claude Code starts with every flag");
+                    resume_as_it_was = false;
+                }
+                Err(error) => {
+                    tracing::warn!(session = %id, bg = %bg_id, %error, "the daemon could not say whether it still holds the background session: Claude Code starts with every flag");
+                    resume_as_it_was = false;
+                }
+            }
+        }
         let plain_resume = has_transcript && resume_as_it_was;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
@@ -2008,13 +2041,14 @@ impl Worker {
         folder: Option<&Path>,
         asking: Option<&str>,
     ) -> Result<(), EnsureError> {
-        // Within what is left of the wait: an answer after it authorizes
-        // nothing.
+        // Within what is left of the wait, and only within it (not tmux's
+        // own seconds for a question): no answer by then, or one after it,
+        // authorizes nothing, and the turn holds as late.
         let (asked, ended) = self
             .watching_stop(
                 id,
                 asking,
-                tokio::time::timeout(restart.left(), self.sign_in_now_asking(Some(account), 1)),
+                tokio::time::timeout(restart.left(), self.accounts.sign_in(Some(account))),
             )
             .await;
         if ended {
@@ -2024,7 +2058,7 @@ impl Worker {
             tracing::info!(session = %id, turn = %restart.turn_id, %account, "tmux did not say within the wait where the pinned account's sign-in is: nothing starts");
             return Err(EnsureError::SignInHeld(Held::Late));
         };
-        match asked {
+        match crate::cli::accounts::sign_in_read(Some(account), asked) {
             Ok(place) if crate::cli::folder::sign_in_folder(&place.home).as_deref() == folder => {
                 Ok(())
             }

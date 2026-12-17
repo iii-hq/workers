@@ -401,6 +401,15 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     static SPINNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…(?:\s*\(.*)?$").unwrap()
     });
+    // The same spinner indented (another version, a narrow pane), only in
+    // its working shape: its clock, or "esc to interrupt", right after the
+    // "…". A code block's "* item…" in a reply has neither.
+    static SPINNER_INDENTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^\s+[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…\s*\((?:\d+[smh]\b|esc to interrupt\b)",
+        )
+        .unwrap()
+    });
     static INTERRUPT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\besc to interrupt\b").unwrap());
     // What Claude Code draws right under its prompt with no frame between:
@@ -433,7 +442,7 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
             .filter(|l| !DIALOG_FRAME.is_match(l.trim()))
             .take_while(|l| !l.trim().starts_with('❯'))
             .take(12)
-            .any(|l| SPINNER.is_match(l));
+            .any(|l| SPINNER.is_match(l) || SPINNER_INDENTED.is_match(l));
         let below = &lines[p + 1..];
         let footer = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
             Some(end) => &below[end + 1..],
@@ -458,18 +467,28 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
     // The prompt's box closes right under its `❯`, or under more lines of
     // a draft (several lines, or one a narrow pane wraps) when its frame is
     // right over the `❯`; with no frame, only its mode and shortcuts lines
-    // follow it. A draft's lines are no dialog's, numbered or not: what
-    // follows is read from the box's bottom frame on.
+    // follow it. A draft's lines are no dialog's: what follows is read from
+    // the box's bottom frame on. Unless the `❯` is on a numbered line and
+    // another numbered line is in the box: a dialog framed the same way
+    // ("❯ 1. Yes", "2. No") cannot be told from such a draft, and holds.
     let framed = prompt > 0 && DIALOG_FRAME.is_match(lines[prompt - 1]);
     let bottom = below.iter().position(|l| DIALOG_FRAME.is_match(l));
-    let (boxed, after) = match bottom {
-        Some(0) => (true, below),
-        Some(end) if framed => (true, &below[end..]),
-        Some(_) => (false, below),
-        None => (below.iter().all(|l| IDLE_FOOTER.is_match(l)), below),
+    let none: &[&str] = &[];
+    let (boxed, inside, after) = match bottom {
+        Some(0) => (true, none, below),
+        Some(end) if framed => (true, &below[..end], &below[end..]),
+        Some(_) => (false, none, below),
+        None => (below.iter().all(|l| IDLE_FOOTER.is_match(l)), none, below),
     };
-    // The options around it, up to the dialog's frame or rule.
-    let options = usize::from(numbered(lines[prompt]))
+    let on_an_option = numbered(lines[prompt]);
+    // The options around it, up to the dialog's frame or rule, and in its
+    // box when the `❯` is on one.
+    let options = usize::from(on_an_option)
+        + if on_an_option {
+            inside.iter().filter(|l| numbered(l)).count()
+        } else {
+            0
+        }
         + lines[..prompt]
             .iter()
             .rev()
@@ -477,7 +496,7 @@ pub fn quiet_for_restart(screen: &str) -> Option<bool> {
             .filter(|l| numbered(l))
             .count()
         + after.iter().filter(|l| numbered(l)).count();
-    if numbered(lines[prompt]) && options > 1 {
+    if on_an_option && options > 1 {
         return Some(false);
     }
     let body = !boxed
@@ -1000,15 +1019,30 @@ pub(crate) mod tests {
         let wrapped_numbered =
             DRAFT_WRAPPED.replace("  notes in the docs folder and tell me", "  2. Add a test");
         assert_ne!(wrapped_numbered, DRAFT_WRAPPED);
+        // A code block's "* item…" with words in parentheses after it.
+        let code_with_note =
+            REPLY_WITH_CODE.replace("  * inside code…", "  * inside code… (see notes)");
+        assert_ne!(code_with_note, REPLY_WITH_CODE);
+        assert_eq!(quiet_for_restart(&drawn(&code_with_note)), Some(true));
+        // A numbered line typed alone in the box.
+        let one_numbered = "● ok\n{frame}\n❯ 1. Fix the login page\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
         for draft in [
             DRAFT_TWO_LINES,
             DRAFT_WRAPPED,
             REFUSED_AFTER_THINKING,
-            numbered,
+            one_numbered,
             &wrapped_numbered,
             REPLY_WITH_CODE,
         ] {
             assert_eq!(quiet_for_restart(&drawn(draft)), Some(true), "{draft}");
+        }
+        // The `❯` on a numbered line with another numbered line in the box:
+        // a dialog framed so ("❯ 1. Yes", "2. No", a hint under it) cannot
+        // be told from such a draft, and holds; so does the draft (PR #2313
+        // review).
+        let framed_dialog = "● ok\n{frame}\n❯ 1. Yes\n  2. No\n{frame}\n  ctrl+d again to cancel";
+        for screen in [framed_dialog, numbered] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
         }
         // The same numbered lines with a title between the frame and the
         // `❯`: a dialog's options.
@@ -1038,6 +1072,13 @@ pub(crate) mod tests {
             // Its spinner out of sight (a long task list under it), its
             // footer still saying so.
             "● Working through the list\n{frame}\n❯ \n{frame}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+            // Its spinner indented (another version, a narrow pane), with
+            // its clock or "esc to interrupt", the footer saying nothing
+            // (PR #2313 review).
+            &WORKING_NARROW
+                .replace("✢ Lollygagging… (56s)", "  ✢ Lollygagging… (56s)")
+                .replace(" · esc to interrupt", ""),
+            "❯ Plan it\n   ✻ Working… (esc to interrupt)\n{frame}\n❯ \n{frame}\n  ? for shortcuts",
         ] {
             assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
         }

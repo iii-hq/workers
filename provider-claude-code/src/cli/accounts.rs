@@ -621,6 +621,36 @@ impl SignInEnd {
     }
 }
 
+/// What tmux's answer about `pinned`'s sign-in (`None`: the global
+/// account's) says: where it lives, when it holds one; else how a turn that
+/// needs it ends.
+pub(crate) fn sign_in_read(
+    pinned: Option<&str>,
+    asked: Result<crate::accounts::SignInPlace, AccountError>,
+) -> Result<crate::accounts::SignInPlace, SignInEnd> {
+    let place = match asked {
+        Err(AccountError::UnknownAccount(id)) => return Err(SignInEnd::NoSuchAccount(id)),
+        Err(AccountError::NotSignedIn(_)) => {
+            return Err(SignInEnd::Fail(match pinned {
+                Some(id) => signed_out(id),
+                None => global_signed_out(None),
+            }));
+        }
+        Err(error) => {
+            return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
+        }
+        Ok(place) => place,
+    };
+    if !place.signed_in {
+        return Err(SignInEnd::Fail(if place.global {
+            global_signed_out(Some(&place.label))
+        } else {
+            signed_out(&place.label)
+        }));
+    }
+    Ok(place)
+}
+
 /// Why the accounts could not be asked about, in words without a token.
 fn unchecked_why(error: &AccountError) -> String {
     match error {
@@ -707,27 +737,7 @@ impl Worker {
                 }
             }
         };
-        let place = match asked {
-            Err(AccountError::UnknownAccount(id)) => return Err(SignInEnd::NoSuchAccount(id)),
-            Err(AccountError::NotSignedIn(_)) => {
-                return Err(SignInEnd::Fail(match pinned {
-                    Some(id) => signed_out(id),
-                    None => global_signed_out(None),
-                }));
-            }
-            Err(error) => {
-                return Err(SignInEnd::Fail(accounts_unchecked(&unchecked_why(&error))));
-            }
-            Ok(place) => place,
-        };
-        if !place.signed_in {
-            return Err(SignInEnd::Fail(if place.global {
-                global_signed_out(Some(&place.label))
-            } else {
-                signed_out(&place.label)
-            }));
-        }
-        Ok(place)
+        sign_in_read(pinned, asked)
     }
 
     /// Whether the worker's own folder, where the conversations on the
@@ -4138,8 +4148,7 @@ esac
     // Prevents: a pinned account found global restarting Claude Code in
     // the slot on tmux's answer read after the wait (its session stopped in
     // time, the answer late): an answer within the wait restarts it; none
-    // by then starts nothing, the turn held as late or failed on tmux not
-    // answering, whichever bound comes first (PR #2313 review).
+    // by then starts nothing, the turn held as late (PR #2313 review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pinned_account_in_the_slot_restarts_only_on_an_answer_within_the_wait() {
         for late in [false, true] {
@@ -4172,18 +4181,7 @@ esac
             if late {
                 eventually("the turn fails", || !live.reports().is_empty()).await;
                 assert!(live.exists("stopped"), "stopped in time");
-                let unanswered = accounts_unchecked(&format!(
-                    "tmux did not answer within {} s",
-                    SIGNED_IN_CHECK.as_secs()
-                ));
-                let reason = live.report("t1")["reason"].clone();
-                assert!(
-                    reason == restart_late("Personal") || reason == unanswered,
-                    "{reason}"
-                );
-                assert_eq!(live.report("t1")["failure"]["retryable"], true);
-                assert_eq!(live.starts(), 1, "nothing restarted");
-                assert_eq!(live.typed(), pasted("Fix the login page."));
+                assert_held(&live, restart_late("Personal"));
                 let _ = open.send(true);
                 continue;
             }
@@ -4420,8 +4418,9 @@ esac
     // Prevents: a restart after a sign-in error asking tmux where a pinned
     // account runs for tmux's ordinary 15 seconds before its bounded
     // question under the launch's lock: past the wait, it held the turn
-    // that long (or failed it on the account). It asks only within its
-    // wait, and holds as late at its end (PR #2313 review).
+    // that long (or failed it on the account). Every question the launch
+    // asks is under its lock, within its wait, and the turn holds as late
+    // at its end (PR #2313 review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restart_asks_where_its_account_runs_only_within_its_wait() {
         let listing = listing_of(Some("work"), &["personal", "work"]);
@@ -4435,29 +4434,31 @@ esac
             "Fix the login page.",
         )
         .await;
-        // Once the turn's end asked: every question after it answers only
-        // once the test is over.
+        // Once the turn's end asked: every question after it notes whether
+        // the launch held its lock then, and answers only once the test is
+        // over.
         let (open, gate) = tokio::sync::watch::channel(false);
-        let tmux = live.tmux.clone();
+        let under_lock = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let launching = live.w.with("c1", |s| s.launching.clone()).unwrap();
+        let (tmux, noted) = (live.tmux.clone(), under_lock.clone());
         *during.lock().unwrap() = Some(Box::new(move || {
             for _ in 0..3 {
-                let mut gate = gate.clone();
+                let (mut gate, noted, launching) = (gate.clone(), noted.clone(), launching.clone());
                 tmux.pause_next(async move {
+                    noted.lock().unwrap().push(launching.try_lock().is_err());
                     let _ = gate.wait_for(|open| *open).await;
                 });
             }
         }));
-        let ended = std::time::Instant::now();
         live.w.end_turn("c1", "completed", json!({}), false).await;
-        let within = std::time::Duration::from_millis(SIGN_IN_IDLE_MS + 3_000);
-        while live.reports().is_empty() {
-            assert!(
-                ended.elapsed() < within,
-                "the restart waited on tmux past its wait"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        eventually("the turn fails", || !live.reports().is_empty()).await;
         assert_held(&live, restart_late("Personal"));
+        let noted = under_lock.lock().unwrap().clone();
+        assert!(!noted.is_empty(), "the launch asked tmux");
+        assert!(
+            noted.iter().all(|held| *held),
+            "a question outside the launch's lock: {noted:?}"
+        );
         let _ = open.send(true);
     }
 

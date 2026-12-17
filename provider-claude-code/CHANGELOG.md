@@ -172,7 +172,11 @@
   no flag at all: without the worker's settings, and without the recorded
   permission flags. The record is now marked when a daemon forgets the
   session (`launch.forgotten` in `sessions.json`, absent in older files),
-  and the next start passes every flag (PR #2313 review).
+  and the next start passes every flag. A session its daemon no longer
+  lists at all (the person ran `claude rm`, or the daemon lost it) does
+  too: the daemon is asked once right before a resume with no flag, and
+  one it does not list, or no answer, starts with every flag (a copy,
+  under a new id, when the daemon did keep it) (PR #2313 review).
 
 - **No Claude Code conversation asks for `/login`: the worker recovers from a
   sign-in error by itself.** The sign-ins are tmux's Claude Code accounts,
@@ -265,11 +269,14 @@
   such as "ctrl+d again to cancel" took, its options numbered or not, as
   the account question's "❯ Go Back": a prompt is one whose box closes
   under it, right under it or under more lines of a draft, several lines
-  (numbered or not) or one a narrow pane wraps, when the box's frame is
-  right over it, Claude Code's mode and status lines below; or Claude Code
-  at work, as work began after the listing: its running spinner over the
-  prompt's box, its glyph at the line's start (a code block's "* item…"
-  in a reply is indented, and no spinner), tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
+  or one a narrow pane wraps, when the box's frame is right over it,
+  Claude Code's mode and status lines below (a draft whose `❯` is on a
+  numbered line with another numbered line in the box holds, as a dialog
+  framed so would); or Claude Code at work, as work began after the
+  listing: its running spinner over the prompt's box, its glyph at the
+  line's start, or indented with its clock or "esc to interrupt" right
+  after the "…" (a code block's "* item…" in a reply is indented, and no
+  spinner), tips under it ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s ·
   ↓ 110.0k tokens)", read from Claude Code 2.1.348 and the tmux worker's
   screen, where "esc to interrupt" is only in the footer), or "esc to
   interrupt" in the footer under the box, which a narrow pane may cut;
@@ -339,9 +346,10 @@
   left where it ran ("…while Claude Code was restarting on it the account
   became the global one or stopped being it, so Claude Code did not
   restart on it: retry this conversation."; the next message finds the
-  account where it is then). tmux is asked again, within the wait (a
-  later answer starts nothing), right before the conversation moves and
-  right before the start, for either folder: the sign-in elsewhere by then
+  account where it is then). tmux is asked again, within what is left of
+  the wait and only within it (no answer by then, or a later one, and it
+  holds as late), right before the conversation moves and right before
+  the start, for either folder: the sign-in elsewhere by then
   holds it the same way, the conversation left where it ran when the
   change came before the move. Those answers are what holds: a switch
   during the move leaves the conversation copied into the folder it moved

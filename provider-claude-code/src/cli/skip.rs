@@ -1273,6 +1273,58 @@ esac
         w.stop();
     }
 
+    // Prevents: a session the daemon no longer lists at all (it ended, and
+    // the person ran `claude rm`) resumed with no flag by the next turn
+    // that asks what its start recorded: no daemon keeps those options, and
+    // Claude Code would run without the worker's settings and the flag.
+    // Asked right before such a resume, it starts with every flag (PR
+    // #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_the_daemon_no_longer_lists_starts_with_every_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code ended; the daemon lists it ended, then not at all.
+        w.set_pane("c1", None);
+        std::fs::write(out.join("stopped"), "").unwrap();
+        for (removed, resumed) in [
+            (false, format!("--bg --resume {UUID}")),
+            (
+                true,
+                format!(
+                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
+                ),
+            ),
+        ] {
+            if removed {
+                w.set_pane("c1", None);
+                std::fs::write(out.join("stopped"), "").unwrap();
+                std::fs::write(out.join("removed"), "").unwrap();
+            }
+            let n = lines(&starts).len();
+            let turn_id = if removed { "t3" } else { "t2" };
+            w.on_turn(turn(turn_id, &cwd, turn_id, Some(true))).await;
+            eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
+            assert_eq!(lines(&starts).last(), Some(&resumed), "removed {removed}");
+            eventually("the message", || file(&typed).contains(turn_id)).await;
+            w.end_turn("c1", "completed", json!({}), false).await;
+        }
+        w.stop();
+    }
+
     // Prevents: a turn that hangs or fails as any other start when Claude
     // Code refuses the flag, or a running session stopped for a start that
     // cannot happen (contract §4: `harness.skip_permissions_refused`).
