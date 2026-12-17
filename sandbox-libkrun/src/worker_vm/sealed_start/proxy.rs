@@ -123,7 +123,7 @@ impl AdmittedFolders {
         self.folders
             .iter()
             .filter(|f| !f.read_only)
-            .map(|f| mount_claims::FolderRoot::of(&f.pin))
+            .map(|f| mount_claims::writable_root(&f.pin))
             .collect()
     }
 }

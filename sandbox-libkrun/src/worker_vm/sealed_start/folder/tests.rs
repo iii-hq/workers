@@ -837,7 +837,7 @@ fn run<'a>(
     folders: &[&Path],
 ) -> Result<crate::worker_vm::mount_claims::SealedWriteReservation<'a>, SandboxError> {
     use crate::sealed::mounts::{PinnedMountSet, ProjectMountRoot};
-    use crate::worker_vm::mount_claims::{FolderRoot, ReservationPins};
+    use crate::worker_vm::mount_claims::{ReservationPins, writable_root};
     let folders: Vec<_> = folders
         .iter()
         .enumerate()
@@ -849,7 +849,7 @@ fn run<'a>(
         let (admitted, _) = p.vms.admit_folders(&folders.iter().collect::<Vec<_>>())?;
         admitted
             .iter()
-            .map(|f| FolderRoot::of(&f.pin))
+            .map(|f| writable_root(&f.pin))
             .collect::<Result<Vec<_>, _>>()?
     };
     if files.is_empty() {
@@ -1136,4 +1136,28 @@ fn a_fifo_never_blocks_the_containment_check() {
     std::fs::remove_dir(&built).unwrap();
     nix::unistd::mkfifo(&built, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
     drop(without_fifo_open(&built, || run(&p, "a", &[], &[&notes])).unwrap());
+}
+
+/// Rev 3.6: a writable folder whose root chain cannot be read (here the
+/// `..` walk stops at a folder above it with no search permission) is
+/// refused: S501 with no path.
+#[test]
+fn a_writable_folder_with_no_root_chain_is_refused() {
+    use crate::worker_vm::mount_claims::writable_root;
+    use std::os::unix::fs::PermissionsExt;
+    let p = placed();
+    let notes = grant(&p.roots.join("notes"), "/notes", SealMountKind::Directory);
+    let (admitted, _) = p.vms.admit_folders(&[&notes]).unwrap();
+    let mode = |m| std::fs::set_permissions(&p.roots, std::fs::Permissions::from_mode(m));
+    mode(0o600).unwrap();
+    let refused = writable_root(&admitted[0].pin).err();
+    mode(0o700).unwrap();
+    let refused = refused.unwrap();
+    assert_eq!(
+        refused.to_string(),
+        "worker source rejected: a writable folder's identity chain cannot be read \
+         (writable folder grants need Linux 5.8 or newer: statx STATX_MNT_ID)"
+    );
+    assert_eq!(refused.code().as_str(), "S501");
+    assert!(writable_root(&admitted[0].pin).is_ok());
 }

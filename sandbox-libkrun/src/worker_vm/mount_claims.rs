@@ -75,6 +75,18 @@ pub(super) fn live_overlap() -> SandboxError {
         "a writable grant overlaps a live sealed run's writable grant".into(),
     )
 }
+/// Rev 3.6: the ledger holds each live writable folder by its root chain.
+/// A folder whose chain cannot be read is refused, with no path.
+#[cfg(target_os = "linux")]
+pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
+    FolderRoot::of(pin).map_err(|_| {
+        SandboxError::SourceRejected(
+            "a writable folder's identity chain cannot be read (writable folder \
+             grants need Linux 5.8 or newer: statx STATX_MNT_ID)"
+                .into(),
+        )
+    })
+}
 fn state_io(e: io::Error) -> SandboxError {
     SandboxError::FsIo(format!("cannot verify mount reservation state: {e}"))
 }

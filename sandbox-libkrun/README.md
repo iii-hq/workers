@@ -127,7 +127,10 @@ process starts.
   refuses: a footprint that cannot be proved is no overlap, and no folder
   run adds a proof (audit or file system list) to a build. Writable folders
   of two runs may overlap, and a read-only exact file may be in another
-  run's writable folder.
+  run's writable folder. The ledger holds each live writable folder by the
+  identity chain from `/` to it: writable folder grants need Linux 5.8 or
+  newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
+  is refused with S501.
 - **Exact files.** One host-side mediator serves them, with the same
   semantics on both boundaries. A read-write file allows positional reads
   and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
