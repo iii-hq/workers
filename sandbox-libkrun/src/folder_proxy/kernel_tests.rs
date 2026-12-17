@@ -4,7 +4,7 @@ use super::serve::tests::proxy;
 use crate::cli::test_support::FuseMount;
 use iii_filesystem::TreeViewFs;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -367,16 +367,18 @@ fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
     }
 }
 
-/// Rev 3.5d set-ID rule through a real kernel. The view reports the test
+/// Rev 3.5e set-ID rule through a real kernel. The view reports the test
 /// user as the owner, so the kernel passes each chmod on to the proxy. A
-/// file's chmod with a set-ID bit is EPERM, clearing works; a directory's
-/// may keep or clear its own bits, never add one. CREATE strips them; a
-/// new directory under a g+s parent inherits g+s.
+/// file's chmod with set-user-ID, or set-group-ID with group execute, is
+/// EPERM, clearing works; a write or truncation of a set-ID file passes; a
+/// directory's may keep or clear its own bits, never add one. CREATE
+/// strips them; a new directory under a g+s parent inherits g+s.
 #[test]
 #[ignore]
 fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
-    // SAFETY: plain id queries.
-    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: plain id queries; umask sets this process's creation mask (a
+    // known one for the permission bits below; the proxy runs here too).
+    let (me, umask) = unsafe { ((libc::geteuid(), libc::getegid()), libc::umask(0o022)) };
     let dir = tempfile::tempdir().unwrap();
     let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
     fs::create_dir(&rw).unwrap();
@@ -388,6 +390,8 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
     open_to_all(&rw.join("suid"), 0o4755);
     fs::create_dir(rw.join("shared")).unwrap();
     open_to_all(&rw.join("shared"), 0o2755);
+    fs::write(rw.join("six"), b"data").unwrap();
+    open_to_all(&rw.join("six"), 0o6745);
 
     let (view, manager, served) = proxy(&[(&rw, false)]);
     let fs = TreeViewFs::new(view).unwrap().owned_by(me.0, me.1);
@@ -403,10 +407,36 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         ))
     };
 
-    // Adding a set-ID bit is EPERM; nothing changes.
-    assert_eq!(chmod("plain", 0o4755), Some(libc::EPERM));
-    assert_eq!(host("plain"), 0o755);
+    // Adding a set-ID bit that grants is EPERM; nothing changes.
+    for grants in [0o4755, 0o2755, 0o4644] {
+        assert_eq!(chmod("plain", grants), Some(libc::EPERM), "{grants:o}");
+        assert_eq!(host("plain"), 0o755);
+    }
     assert_eq!(fs::read(rw.join("plain")).unwrap(), b"data");
+    // Rev 3.5e: set-group-ID without g+x grants nothing and passes.
+    assert_eq!(chmod("plain", 0o2644), None);
+    assert_eq!(host("plain"), 0o2644);
+    // A write, then a truncation, of a 0o6745 file pass; the file ends
+    // 0o2745. A guest kernel may send SETATTR MODE 0o2745 first (killpriv;
+    // the unit test covers it); this host kernel sends none, and the host's
+    // write or truncation clears set-user-ID itself.
+    let mut six = OpenOptions::new()
+        .write(true)
+        .open(top.join("six"))
+        .unwrap();
+    six.write_all(b"DATA").unwrap();
+    drop(six);
+    assert_eq!(fs::read(rw.join("six")).unwrap(), b"DATA");
+    assert_eq!(host("six"), 0o2745);
+    open_to_all(&rw.join("six"), 0o6745);
+    let six = OpenOptions::new()
+        .write(true)
+        .open(top.join("six"))
+        .unwrap();
+    six.set_len(1).unwrap();
+    drop(six);
+    assert_eq!(fs::read(rw.join("six")).unwrap(), b"D");
+    assert_eq!(host("six"), 0o2745);
     // A g+s directory shows its bit; a chmod that keeps it passes, so does
     // one that clears it; adding it back is EPERM.
     assert_eq!(
@@ -417,11 +447,13 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
     assert_eq!(host("shared"), 0o2775);
     // A new directory inherits g+s from the host; an asked one is not set.
     fs::create_dir(top.join("shared/sub")).unwrap();
-    assert_ne!(host("shared/sub") & 0o2000, 0);
+    assert_eq!(host("shared/sub"), 0o2755);
+    // The guest's vfs_mkdir strips an asked S_ISGID before MKDIR, so this
+    // passes without the proxy's mask too (the unit test covers the mask).
     std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o2755)
         .create(top.join("asked"))
         .unwrap();
-    assert_eq!(host("asked") & 0o7000, 0);
+    assert_eq!(host("asked"), 0o755);
     assert_eq!(chmod("shared", 0o755), None);
     assert_eq!(host("shared"), 0o755);
     assert_eq!(chmod("shared", 0o2755), Some(libc::EPERM));
@@ -438,10 +470,12 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         .mode(0o4755)
         .open(top.join("new"))
         .unwrap();
-    assert_eq!(host("new") & 0o7000, 0);
+    assert_eq!(host("new"), 0o755);
 
     mount.unmount();
     kernel.join().unwrap().unwrap();
     drop(manager);
     served.join().unwrap().unwrap();
+    // SAFETY: as above.
+    unsafe { libc::umask(umask) };
 }

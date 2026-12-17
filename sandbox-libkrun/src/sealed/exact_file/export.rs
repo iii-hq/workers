@@ -92,9 +92,14 @@ impl DynFileSystem for ExportSet {
             entry_timeout: Duration::ZERO,
         })
     }
-    /// No attribute changes: the host mode never changes. Rev 3.5, as the
-    /// folder proxy: a mode that adds a set-ID bit the host file lacks now
-    /// is EPERM, on the VM and the jail alike; the owner checks it.
+    /// No attribute changes: the host file never changes. A read-only slot
+    /// is EROFS first. Rev 3.5e: a mode that grants a set-ID privilege
+    /// (`grants_set_id`) is EPERM, decided here with no owner query; any
+    /// other change is ENOSYS (a write's killpriv SETATTR among them). The
+    /// export answers the same on both boundaries. In the jail, the guest
+    /// filter refuses a set-ID chmod before it. In the VM, the export shows
+    /// uid 0 to worker 65534, so the guest kernel (`default_permissions`)
+    /// refuses every chmod first: there only the unit tests prove this rule.
     fn setattr(
         &self,
         _: Context,
@@ -103,16 +108,13 @@ impl DynFileSystem for ExportSet {
         _: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
-        if !valid.contains(SetattrValid::MODE) {
-            return Err(errno(libc::ENOSYS));
+        if self.entry(ino).is_some_and(Slot::read_only) {
+            return Err(errno(libc::EROFS));
         }
-        if ino == ROOT {
-            // The root (0555) has no set-ID bit.
-            let set_id = attr.st_mode & (libc::S_ISUID | libc::S_ISGID) != 0;
-            return Err(errno(if set_id { libc::EPERM } else { libc::ENOSYS }));
+        if valid.contains(SetattrValid::MODE) && iii_filesystem::grants_set_id(attr.st_mode) {
+            return Err(errno(libc::EPERM));
         }
-        let slot = self.entry(ino).ok_or_else(|| errno(libc::ENOENT))?;
-        slot.chmod(attr.st_mode).and(Err(errno(libc::ENOSYS)))
+        Err(errno(libc::ENOSYS))
     }
     fn open(
         &self,
@@ -278,56 +280,78 @@ mod tests {
         r.err().and_then(|e| e.raw_os_error())
     }
 
-    /// Rev 3.5, as the folder proxy: a chmod that adds a set-ID bit the
-    /// host file lacks now is EPERM; one that keeps or clears the host's
-    /// bits passes that rule (ENOSYS: an exact file keeps its host mode).
-    /// The owner reads the host mode at each request. The host mode never
-    /// changes.
+    /// One SETATTR of `mode` (and size 0) on `ino`: its errno.
+    fn setattr(fs: &dyn DynFileSystem, ino: u64, mode: u32, valid: SetattrValid) -> Option<i32> {
+        // SAFETY: stat64 is a plain C aggregate.
+        let mut attr: stat64 = unsafe { std::mem::zeroed() };
+        attr.st_mode = libc::S_IFREG | mode;
+        code(fs.setattr(ctx(), ino, attr, None, valid))
+    }
+
+    /// Rev 3.5e: on any host mode, a chmod of a read-write exact file that
+    /// grants a set-ID privilege is EPERM, also with SIZE in the same
+    /// request. Any other mode, as the killpriv 02745 of a write to a 06745
+    /// file, is ENOSYS. The host file never changes.
     #[test]
-    fn only_a_chmod_that_adds_a_set_id_bit_is_eperm() -> io::Result<()> {
+    fn a_chmod_that_grants_set_id_is_eperm_on_any_host_mode() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let file = tempfile::tempfile()?;
-        let host = |mode: u32| -> io::Result<()> {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, mode);
-            Ok(())
-        };
-        host(0o644)?;
+        file.write_all_at(b"kept", 0)?;
         let g = [5; 32];
         let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadWrite)])?;
         let fs = Client::new(g, ends, vec![GrantMode::ReadWrite])?.export_set()?;
-        let chmod = |ino: u64, mode: u32| {
-            // SAFETY: stat64 is a plain C aggregate.
-            let mut attr: stat64 = unsafe { std::mem::zeroed() };
-            attr.st_mode = libc::S_IFREG | mode;
-            code(fs.setattr(ctx(), ino, attr, None, SetattrValid::MODE))
-        };
-        let cases = [
-            // (host mode, requested mode, answer)
-            (0o644, 0o4755, libc::EPERM),
-            (0o644, 0o2755, libc::EPERM),
-            (0o644, 0o6755, libc::EPERM),
-            (0o644, 0o755, libc::ENOSYS),
-            (0o2755, 0o2775, libc::ENOSYS),
-            (0o2755, 0o755, libc::ENOSYS),
-            (0o2755, 0o6755, libc::EPERM),
-            (0o6755, 0o4755, libc::ENOSYS),
-            (0o6755, 0o2755, libc::ENOSYS),
-            (0o4755, 0o755, libc::ENOSYS),
-            (0o644, 0o2775, libc::EPERM),
-        ];
-        for (before, mode, answer) in cases {
-            host(before)?;
-            assert_eq!(chmod(LEAF, mode), Some(answer), "{before:o} to {mode:o}");
-            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, before);
+        let both = SetattrValid::MODE | SetattrValid::SIZE;
+        for host in [0o644, 0o2755, 0o4755, 0o6755, 0o6745] {
+            file.set_permissions(std::fs::Permissions::from_mode(host))?;
+            assert_eq!(file.metadata()?.permissions().mode() & 0o7777, host);
+            for (mode, answer) in [
+                (0o4755, libc::EPERM),
+                (0o4644, libc::EPERM),
+                (0o2755, libc::EPERM),
+                (0o6755, libc::EPERM),
+                (0o2775, libc::EPERM),
+                (0o2745, libc::ENOSYS),
+                (0o2644, libc::ENOSYS),
+                (0o755, libc::ENOSYS),
+                (0o644, libc::ENOSYS),
+            ] {
+                for valid in [SetattrValid::MODE, both] {
+                    let got = setattr(&*fs, LEAF, mode, valid);
+                    assert_eq!(got, Some(answer), "{host:o} to {mode:o}, {valid:?}");
+                    let meta = file.metadata()?;
+                    assert_eq!(meta.permissions().mode() & 0o7777, host);
+                    assert_eq!(meta.len(), 4);
+                }
+            }
         }
-        assert_eq!(chmod(ROOT, 0o4555), Some(libc::EPERM));
-        assert_eq!(chmod(ROOT, 0o755), Some(libc::ENOSYS));
-        assert_eq!(chmod(LEAF + 1, 0o755), Some(libc::ENOENT));
-        // SAFETY: stat64 is a plain C aggregate.
-        let attr: stat64 = unsafe { std::mem::zeroed() };
-        let size = fs.setattr(ctx(), LEAF, attr, None, SetattrValid::SIZE);
-        assert_eq!(code(size), Some(libc::ENOSYS));
+        owner.revoke()?;
+        owner.drain()
+    }
+
+    /// A read-only exact slot refuses every SETATTR with EROFS before any
+    /// other rule, as a read-only folder does. The host file never changes.
+    #[test]
+    fn a_read_only_slot_refuses_every_setattr_with_erofs() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let file = tempfile::tempfile()?;
+        file.write_all_at(b"kept", 0)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        let g = [6; 32];
+        let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadOnly)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadOnly])?.export_set()?;
+        for valid in [
+            SetattrValid::MODE,
+            SetattrValid::SIZE,
+            SetattrValid::MODE | SetattrValid::SIZE,
+        ] {
+            for mode in [0o4755, 0o755] {
+                let got = setattr(&*fs, LEAF, mode, valid);
+                assert_eq!(got, Some(libc::EROFS), "{mode:o}, {valid:?}");
+            }
+        }
+        let meta = file.metadata()?;
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        assert_eq!(meta.len(), 4);
         owner.revoke()?;
         owner.drain()
     }

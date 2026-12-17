@@ -12,6 +12,8 @@ pub mod init;
 pub mod tree_proto;
 #[cfg(target_os = "linux")]
 pub use idle::require_idle;
+mod set_id;
+pub use set_id::grants_set_id;
 
 // Re-export DynFileSystem types from msb_krun (per D-08)
 pub use msb_krun::backends::fs::{

@@ -571,8 +571,11 @@ On a Linux host where the adapter cannot boot a build VM (no usable
 `/dev/kvm`, or no embedded iii-init) and the jail works, `worker::build` runs
 the build in a jail. It also needs a delegated cgroup v2 parent with
 `cgroup.kill` that the adapter can write, and an adapter that does not run as
-root; otherwise the build takes the VM path, as before. A host with KVM always
-builds in a VM.
+root; otherwise the build takes the VM path when the host has KVM, and fails
+with S305 (`BoundaryUnavailable`) when the host has neither, naming the
+reason. The adapter proves the cgroup before each build: it makes and removes
+an empty leaf `iii-build-probe-<uuid>`. A host with KVM and an embedded
+iii-init always builds in a VM.
 
 - The adapter copies the worker's code to a private folder in the build
   scratch, with the same names left out as the VM copy (`.iii` in any case,
@@ -726,6 +729,28 @@ A VM that ran on an adapter before 0.3.1 with `.iii` in its directory keeps the
 bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
+
+The adapter makes `~/.iii/sandbox` and `~/.iii/sandbox/workers` 0700 whatever
+the umask, and sets one it owns that is group- or other-writable back to 0700,
+with a warning. If one of them is a link, is not a folder, or another user owns
+it, the adapter refuses it (S300, `adapter state folder refused`). A folder above
+them is refused (S300) only when a user other than the adapter's user or root
+owns it, or when others can write it without the sticky bit. Group write on those
+folders is allowed, so members of the group that owns `~/.iii` or a folder above
+it can replace the adapter's state folder. On hosts with shared groups, keep them
+0755.
+
+A writable exact file of a sealed start, and every folder above it, is refused
+(S501) only when another user than the adapter's or root owns one, when one is
+writable by others, or when the file is a link, a special file, or a file with
+more than one hard link. A sticky bit excepts a folder above the file. While a
+sealed write run is live, a `worker::build` output folder and the folders above
+it take the same rule (S505); the output folder itself is never a shared sticky
+folder. Folder grants have no owner or mode rule. Group write is allowed, so the
+0664 files and 0775 folders of a umask 002 host work. On a host where other
+users share the file's group, those users can change or replace a granted file
+or folder while a run uses it; the run sees ESTALE or the new content, never a
+path outside the grant.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 

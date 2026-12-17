@@ -559,6 +559,15 @@ impl WorkerVms {
             attempting!(FolderEnrollment);
             Some(self.admit_run_folders(&folders, files.len())?)
         };
+        // Rev 3.4, the managed route: the exact files by the host folder
+        // rules, before backend selection as the folders.
+        #[cfg(target_os = "linux")]
+        let managed = {
+            attempting!(FileGrant);
+            self.admit_managed_files(&grants)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let managed = None;
         attempting!(SourceAdmission);
         let source = Source::of(&req.source);
         if source.executable.is_some() && req.build.is_none() {
@@ -576,7 +585,7 @@ impl WorkerVms {
         takes_files(selected, &files)?;
         attempting!(SourceAdmission);
         let (source_fd, pins) = self
-            .pin_grants(grants, &dir, !mounts.is_empty(), &process)
+            .pin_grants(grants, &dir, !mounts.is_empty(), managed, &process)
             .await?;
         // Rev 3.4, before the proxy starts: a writable folder must not hold
         // an exact file (or the placement), on both routes.
@@ -602,14 +611,22 @@ impl WorkerVms {
         };
         #[cfg(not(target_os = "linux"))]
         let roots = vec![];
-        let reservation = self.reserve_sealed_generation(
-            &req.auth,
-            &req.state_key,
-            evidence,
-            &labels,
-            &roots,
-            Some(process.clone()),
-        )?;
+        // A refused write reservation is about the run's grants, not a
+        // build directory: S501 with the same reason.
+        let reservation = blocking(|| {
+            self.reserve_sealed_generation(
+                &req.auth,
+                &req.state_key,
+                evidence,
+                &labels,
+                &roots,
+                Some(process.clone()),
+            )
+        })
+        .map_err(|e| match e {
+            SandboxError::BuildDirRefused(reason) => SandboxError::SourceRejected(reason),
+            e => e,
+        })?;
         let finished = unallocated.take().expect("single preparation owner");
         reservation.marker().retain();
         let run = SealRun {
@@ -645,12 +662,14 @@ impl WorkerVms {
                 .as_ref()
                 .map(|build| {
                     attempting!(BuildAdmission);
-                    self.admit_build_for(
-                        &req.auth,
-                        &req.state_key,
-                        build,
-                        Some(reservation.marker()),
-                    )
+                    blocking(|| {
+                        self.admit_build_for(
+                            &req.auth,
+                            &req.state_key,
+                            build,
+                            Some(reservation.marker()),
+                        )
+                    })
                 })
                 .transpose()?;
             attempting!(Staging);
@@ -836,20 +855,42 @@ impl WorkerVms {
         result
     }
 
+    /// Rev 3.4, the managed route (no provisioned placement): each exact
+    /// file by the host folder rules. `None` with no files or a placement.
+    #[cfg(target_os = "linux")]
+    fn admit_managed_files(
+        &self,
+        grants: &BootFileGrants<'_>,
+    ) -> Result<Option<Pins>, SandboxError> {
+        let (files, authority) = grants.declarations();
+        if files.is_empty() || self.project_placement.is_some() {
+            return Ok(None);
+        }
+        crate::sealed::exact_file::reserve_descriptors(files.len())
+            .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
+        Ok(Some(Pins::Exact(self.admit_host_files(files, authority)?)))
+    }
+
+    /// `managed`: the exact files of the managed route, admitted before
+    /// selection (`admit_managed_files`).
     async fn pin_grants(
         &self,
         grants: BootFileGrants<'_>,
         source: &Path,
         has_mounts: bool,
+        managed: Option<Pins>,
         _process: &Process,
     ) -> Result<(PinnedSource, Pins), SandboxError> {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
         let roots =
             ProjectMountRoot::for_source(&self.roots, source, has_mounts).map_err(denied)?;
-        std::fs::create_dir_all(&self.base).map_err(boot_error)?;
+        super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;
+        if let Some(managed) = managed {
+            return Ok((source, managed));
+        }
         let root = roots.selected();
         #[cfg(target_os = "linux")]
         let (files, authority) = {
@@ -860,14 +901,9 @@ impl WorkerVms {
         #[cfg(target_os = "linux")]
         if !files.is_empty() {
             let Some(placement) = self.project_placement.as_ref() else {
-                // Rev 3.4, the managed route: no provisioned placement. Each
-                // file by the host folder rules, served by the same owner.
-                crate::sealed::exact_file::reserve_descriptors(files.len())
-                    .map_err(|e| SandboxError::BoundaryUnavailable(e.to_string()))?;
-                return Ok((
-                    source,
-                    Pins::Exact(self.admit_host_files(files, authority)?),
-                ));
+                // The managed route, when the caller did not admit it first.
+                let managed = self.admit_managed_files(&grants)?;
+                return Ok((source, managed.expect("files and no placement")));
             };
             // F10b: the exact files' own project, never the source root.
             let exact_root = self
