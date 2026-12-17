@@ -296,8 +296,8 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
             .unwrap_err();
         assert!(
             matches!(&error, SandboxError::BoundaryUnavailable(m)
-                if *m == format!("folder /in/{p}: a writable folder must not contain \
-                    another grant (the exact files)")),
+                if *m == format!("folder grant at guest path /in/{p}: a writable folder must \
+                    not contain another grant (the exact files)")),
             "{error}"
         );
         assert!(!error.to_string().contains(h.root.to_str().unwrap()));
@@ -490,7 +490,7 @@ fn file_systems_with_unstable_names_or_identities_are_refused() {
         assert_eq!(
             error.to_string(),
             SandboxError::BoundaryUnavailable(format!(
-                "folder /data/in: filesystem {name} is not supported \
+                "folder grant at guest path /data/in: filesystem {name} is not supported \
                  (names and identities are not stable)"
             ))
             .to_string()

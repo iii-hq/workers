@@ -119,7 +119,7 @@ impl Refusal {
         }
     }
     pub(super) fn error(self, path: &str) -> SandboxError {
-        SandboxError::SourceRejected(format!("folder {path} {}", self.text()))
+        SandboxError::SourceRejected(format!("folder grant at host path {path} {}", self.text()))
     }
     fn file_error(self, path: &str) -> SandboxError {
         SandboxError::SourceRejected(format!("exact file {path} {}", self.text()))
@@ -158,7 +158,7 @@ pub(super) fn holds_open_reserved(root: ObjectIdentity, reserved_paths: &[PathBu
 /// stable (`unstable_filesystem`). The text names the guest path and the
 /// file system, never the host path.
 pub(super) fn check_filesystem(guest_path: &str, kind: FsType) -> Result<(), SandboxError> {
-    refuse_unstable(&format!("folder {guest_path}"), kind)
+    refuse_unstable(&format!("folder grant at guest path {guest_path}"), kind)
 }
 
 fn refuse_unstable(grant: &str, kind: FsType) -> Result<(), SandboxError> {
@@ -231,7 +231,8 @@ impl ExactOverlap for [AdmittedFolder] {
             None => Ok(()),
             // The guest path: the text names no host path.
             Some(f) => Err(SandboxError::BoundaryUnavailable(format!(
-                "folder {}: a writable folder must not contain another grant (the exact files)",
+                "folder grant at guest path {}: a writable folder must not contain another grant \
+                 (the exact files)",
                 f.guest_path
             ))),
         }
@@ -252,7 +253,8 @@ fn refuse_writable_overlap(
     match writable_overlap(&lineages, &writable) {
         None => Ok(()),
         Some((outer, inner)) => Err(SandboxError::BoundaryUnavailable(format!(
-            "folder {}: a writable folder must not contain another grant ({})",
+            "folder grant at host path {}: a writable folder must not contain another grant \
+             (the folder grant at host path {})",
             mounts[outer].host_path, mounts[inner].host_path
         ))),
     }
@@ -572,7 +574,7 @@ impl WorkerVms {
         for (m, folder) in mounts.iter().zip(&folders) {
             if !m.read_only && holds_open_reserved(folder.identity, &policy.reserved_paths) {
                 return Err(SandboxError::BoundaryUnavailable(format!(
-                    "folder {}: a writable folder must not contain iii state \
+                    "folder grant at host path {}: a writable folder must not contain iii state \
                      (the adapter's or Compose's state, or the exact files' project) \
                      outside a `.iii` folder",
                     m.host_path

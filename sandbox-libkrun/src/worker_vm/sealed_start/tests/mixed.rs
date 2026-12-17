@@ -169,7 +169,7 @@ async fn a_folder_is_admitted_before_selection() {
         assert_eq!(
             error.to_string(),
             format!(
-                "worker source rejected: folder {} does not exist",
+                "worker source rejected: folder grant at host path {} does not exist",
                 f.root.join("notes/1").display()
             )
         );
