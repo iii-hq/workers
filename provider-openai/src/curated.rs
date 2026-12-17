@@ -156,7 +156,7 @@ pub fn enrich(id: &str) -> Model {
             }),
             context_window,
             max_output_tokens,
-            input_limit: None,
+            input_limit: documented_input_limit(model),
             supports_thinking: Some(true),
             supports_xhigh: xhigh,
             supports_thinking_off: Some(crate::reasoning::can_disable(id)),
@@ -193,6 +193,16 @@ pub fn enrich(id: &str) -> Model {
                 speech: None,
             }
         }
+    }
+}
+
+/// Maximum input tokens, where a model page documents one below
+/// `context_window - max_output_tokens`. Callers that request a smaller
+/// output would otherwise derive an input budget past the API's limit.
+fn documented_input_limit(base: &str) -> Option<u64> {
+    match base {
+        "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" => Some(922_000),
+        _ => None,
     }
 }
 
@@ -431,6 +441,24 @@ mod tests {
             let m = enrich(id);
             assert_eq!(m.context_window, 400_000, "{id}");
             assert_eq!(m.max_output_tokens, 128_000, "{id}");
+        }
+    }
+
+    #[test]
+    fn enrich_caps_input_where_the_model_page_documents_a_maximum() {
+        // gpt-6.3-astra, gpt-6.2-astra and gpt-6.2-sol list 922,000 max input
+        // tokens; gpt-6.1-terra and gpt-6-astra list none.
+        for id in [
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra-healthcare",
+            "gpt-6.2-sol-2026-10-01",
+        ] {
+            assert_eq!(enrich(id).input_limit, Some(922_000), "{id}");
+        }
+        for id in ["gpt-6.1-terra", "gpt-6-astra", "gpt-5.2-pro"] {
+            assert_eq!(enrich(id).input_limit, None, "{id}");
         }
     }
 
