@@ -201,6 +201,29 @@ impl FolderRoot {
     }
 }
 
+/// Rev 3.6: how many entries of `chain`, from `/`, are above the deepest
+/// `.iii` name of `named` and `rest`. A root among them holds the candidate
+/// only through Compose state, which the folder proxy hides and never
+/// creates, renames or links at any depth: no overlap. `named` names `chain`
+/// one part per entry and `rest` (a part not made yet) is plain names, or
+/// this is 0.
+pub(super) fn hidden_depth(chain: &[Id], named: &Path, rest: &Path) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let parts: Vec<_> = named.components().chain(rest.components()).collect();
+    let aligned = named.components().count() == chain.len()
+        && parts.first() == Some(&Component::RootDir)
+        && parts[1..].iter().all(|c| matches!(c, Component::Normal(_)));
+    let hidden = |c: &Component| {
+        matches!(c, Component::Normal(n)
+            if crate::cli::source_watcher::is_compose_state(n.as_bytes()))
+    };
+    match parts.iter().rposition(hidden) {
+        Some(deepest) if aligned => deepest.min(chain.len()),
+        _ => 0,
+    }
+}
+
 /// The (device, inode) of each root of a set: `holds` in O(depth).
 pub(super) struct RootSet(std::collections::HashSet<(u64, u64)>);
 
@@ -286,6 +309,16 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
 impl Witness {
     pub(super) fn chain(&self) -> &[Id] {
         &self.chain
+    }
+
+    pub(super) fn label(&self) -> &Path {
+        &self.label
+    }
+
+    /// Rev 3.6: the part of the chain a live writable folder can hold: below
+    /// the deepest `.iii` name of the label (`hidden_depth`).
+    pub(super) fn visible(&self) -> &[Id] {
+        &self.chain[hidden_depth(&self.chain, &self.label, Path::new(""))..]
     }
 
     /// One regular file, a host or a placement leaf: compared by `host_rule`.

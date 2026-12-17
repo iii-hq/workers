@@ -65,9 +65,11 @@ pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError 
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
-/// Rev 3.6: the object at the end of `chain` is in, at or above one of `roots`.
-fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id]) -> bool {
-    roots.iter().any(|r| r.holds(chain) || r.within(chain))
+/// Rev 3.6: the object at the end of `chain` (named by `named`) is in, at or
+/// above one of `roots`; not in one through a `.iii` name.
+fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id], named: &Path) -> bool {
+    let visible = &chain[index::hidden_depth(chain, named, Path::new(""))..];
+    roots.iter().any(|r| r.holds(visible) || r.within(chain))
 }
 /// Rev 3.6: the first run wins. Never names the other run's path or worker.
 pub(super) fn live_overlap() -> SandboxError {
@@ -107,13 +109,21 @@ impl Exclusions {
         }
     }
     /// Rev 3.6: a build writes neither in nor above a live run's writable
-    /// folder, by the build path's chain. A missing suffix is made below the
-    /// chain's end, never above a root.
-    fn check_roots(&self, chain: &[index::Id], missing: bool) -> Result<(), SandboxError> {
+    /// folder, by the chain of `named`, the existing part of the build path.
+    /// The rest is made below the chain's end, never above a root. In a
+    /// folder through a `.iii` name is no overlap (`hidden_depth`).
+    fn check_roots(
+        &self,
+        chain: &[index::Id],
+        named: &Path,
+        rest: &Path,
+    ) -> Result<(), SandboxError> {
+        let missing = !rest.as_os_str().is_empty();
+        let visible = &chain[index::hidden_depth(chain, named, rest)..];
         if self
             .roots
             .iter()
-            .any(|r| r.holds(chain) || (!missing && r.within(chain)))
+            .any(|r| r.holds(visible) || (!missing && r.within(chain)))
         {
             return Err(live_overlap());
         }
@@ -130,10 +140,22 @@ impl Exclusions {
             };
             existing = parent;
         }
+        let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+        let Ok(existing) = existing.canonicalize() else {
+            return Ok(());
+        };
         #[cfg(target_os = "linux")]
-        if let Some(lineage) = FolderRoot::at(existing) {
-            return self.check_roots(lineage.chain(), existing != path);
+        if let Some(lineage) = FolderRoot::at(&existing) {
+            return self.check_roots(lineage.chain(), &existing, rest);
         }
+        // A file: in a folder when its directory is.
+        #[cfg(target_os = "linux")]
+        if let (Some(dir), Some(name)) = (existing.parent(), existing.file_name())
+            && let Some(lineage) = FolderRoot::at(dir)
+        {
+            return self.check_roots(lineage.chain(), dir, &Path::new(name).join(rest));
+        }
+        let _ = rest;
         Ok(())
     }
     fn hold(&mut self, w: Witness) {
@@ -186,7 +208,8 @@ impl Exclusions {
         }
         let (w, _) = Witness::locate(existing)?;
         self.compare(&w, existing != path)?;
-        self.check_roots(w.chain(), existing != path)?;
+        let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+        self.check_roots(w.chain(), existing, rest)?;
         if path == existing {
             self.audit(vms, &w)?;
         }
@@ -486,9 +509,12 @@ impl WorkerVms {
             let seal = record.is_seal();
             let theirs = RootSet::of(record.roots()?);
             let proved = record.proved();
-            if batch.held.iter().any(|w| theirs.holds(w.chain()))
-                || (seal && proved.iter().any(|w| mine.holds(w.chain())))
-                || (!seal && proved.iter().any(|w| holds_or_within(roots, w.chain())))
+            if batch.held.iter().any(|w| theirs.holds(w.visible()))
+                || (seal && proved.iter().any(|w| mine.holds(w.visible())))
+                || (!seal
+                    && proved
+                        .iter()
+                        .any(|w| holds_or_within(roots, w.chain(), w.label())))
             {
                 return Err(live_overlap());
             }
@@ -507,7 +533,10 @@ impl WorkerVms {
         if !roots.is_empty() {
             let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
             for (_, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
-                if FolderRoot::at(&dir).is_some_and(|l| holds_or_within(roots, l.chain())) {
+                let Ok(dir) = dir.canonicalize() else {
+                    continue;
+                };
+                if FolderRoot::at(&dir).is_some_and(|l| holds_or_within(roots, l.chain(), &dir)) {
                     return Err(live_overlap());
                 }
             }

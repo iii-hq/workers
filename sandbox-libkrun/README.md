@@ -127,7 +127,10 @@ process starts.
   refuses: a footprint that cannot be proved is no overlap, and no folder
   run adds a proof (audit or file system list) to a build. Writable folders
   of two runs may overlap, and a read-only exact file may be in another
-  run's writable folder. The ledger holds each live writable folder by the
+  run's writable folder. Compose build state under `.iii` is never visible
+  to a writable folder grant and does not count as an overlap: a path in a
+  folder through a `.iii` name (any case, also with trailing dots or
+  spaces) is no overlap. The ledger holds each live writable folder by the
   identity chain from `/` to it: writable folder grants need Linux 5.8 or
   newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
   is refused with S501.

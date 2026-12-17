@@ -1161,3 +1161,74 @@ fn a_writable_folder_with_no_root_chain_is_refused() {
     assert_eq!(refused.code().as_str(), "S501");
     assert!(writable_root(&admitted[0].pin).is_ok());
 }
+
+/// Review probe: a build into `.iii` below a live writable folder (the
+/// folder view hides `.iii`).
+#[test]
+fn probe_build_into_hidden_iii() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    fixture::directory(notes.join(".iii").join("build"));
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let out = notes.join(".iii").join("build").join("c");
+    let r = p
+        .vms
+        .claim_build_output("project", "c", &out, out.to_str().unwrap(), &[])
+        .map(|_| ());
+    drop(a);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Rev 3.6: Compose state under `.iii` (any case, also with trailing dots
+/// or spaces, at any depth) below a live writable folder is no overlap, in
+/// both orders, also for a recorded build directory: the folder proxy hides
+/// it and never creates, renames or links a `.iii` name (`folder_proxy`
+/// write tests). A build at or above the folder, or into it by a `..` past
+/// `.iii`, is still refused.
+#[test]
+fn compose_state_under_iii_is_no_overlap() {
+    use crate::worker_vm::mount_claims::fixture;
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let claim = |key: &str, out: &Path| {
+        p.vms
+            .claim_build_output("project", key, out, out.to_str().unwrap(), &[])
+            .map(|(_, writer)| writer)
+    };
+    fixture::directory(notes.join("x").join(".III.").join("b"));
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    // Existing, made below an existing `.iii`, and a `.iii` not made yet.
+    drop(claim("b", &notes.join("x/.III./b")).unwrap());
+    drop(claim("b", &notes.join("x/.III./b/new")).unwrap());
+    drop(claim("b", &notes.join(".iii /build/c")).unwrap());
+    live_overlap(claim("b", &notes.join("x/.iii2")), &p.host);
+    live_overlap(claim("b", &notes.join(".iii/../y")), &p.host);
+    live_overlap(claim("b", &notes), &p.host);
+    // Next to a live exact-file seal, by the proof too.
+    let file = p.roots.join("f");
+    owner_only(&file);
+    let seal = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    drop(claim("b", &notes.join("x/.III./b")).unwrap());
+    live_overlap(claim("b", &notes.join("y")), &p.host);
+    drop(seal);
+    drop(a);
+    // A live build in `.iii` first, then the folder run. (No exact file is
+    // admitted under `.iii`.)
+    let writer = claim("b", &notes.join("x/.III./b")).unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+    drop(writer);
+    // A recorded build directory in `.iii`.
+    let scoped = crate::wire::scoped_auth_token("project", "builder");
+    p.vms
+        .claim_build_dir_for(
+            &scoped,
+            "builder",
+            &notes.join("x/.III./b"),
+            "build_dir",
+            None,
+            None,
+        )
+        .unwrap();
+    drop(run(&p, "a", &[], &[&notes]).unwrap());
+}
