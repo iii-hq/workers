@@ -623,9 +623,10 @@ fn adapter_state_limits_are_typed() {
     );
 }
 
-/// Under umask 002, the folders the adapter makes for a build output have
-/// no group or other write, so a build next to a sealed write is not
-/// refused. In its own process: the umask is process-wide.
+/// The folders the adapter makes for a build output are 0755 under umask
+/// 002 and 000, and 0700 under 077: never writable by others, so a build
+/// next to a sealed write is not refused. In its own process: the umask is
+/// process-wide.
 #[cfg(target_os = "linux")]
 #[test]
 fn build_output_folders_are_trusted_under_any_umask() {
@@ -633,21 +634,25 @@ fn build_output_folders_are_trusted_under_any_umask() {
     if !forked("build_output_folders_are_trusted_under_any_umask") {
         return;
     }
-    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
     let (_t, root) = root();
     let vms = manager(&root);
     let file = root.join("f");
     private(&file);
     let seal = reserve(&vms, &root, "seal", &file).unwrap();
-    let out = root.join("new/out");
-    let (_, writer) = vms
-        .claim_build_output("project", "build", &out, out.to_str().unwrap(), &[])
-        .unwrap();
-    for dir in [root.join("new"), out] {
-        let mode = std::fs::metadata(&dir).unwrap().mode() & 0o7777;
-        assert_eq!(mode, 0o755, "{}", dir.display());
+    for (umask, expected) in [(0o002, 0o755), (0o000, 0o755), (0o077, 0o700)] {
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(umask));
+        let new = root.join(format!("new-{umask:03o}"));
+        let out = new.join("out");
+        let (_, writer) = vms
+            .claim_build_output("project", "build", &out, out.to_str().unwrap(), &[])
+            .unwrap();
+        for dir in [new, out] {
+            let mode = std::fs::metadata(&dir).unwrap().mode() & 0o7777;
+            assert_eq!(mode, expected, "umask {umask:03o}: {}", dir.display());
+        }
+        drop(writer);
     }
-    drop((writer, seal));
+    drop(seal);
 }
 
 /// Rev 3.6d, under umask 002 with a fresh home: a writable sealed
@@ -770,6 +775,13 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
 /// with `pad` spaces, as a manager would store it.
 #[cfg(target_os = "linux")]
 fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
+    let witness = r#"{"label":"/x","chain":[{"dev":1,"ino":2,"mount":3}]}"#;
+    stored_record_with(base, vm, witness, scopes, pad);
+}
+
+/// As `stored_record`, with `witness` as each scope; returns the size.
+#[cfg(target_os = "linux")]
+fn stored_record_with(base: &Path, vm: &str, witness: &str, scopes: usize, pad: usize) -> usize {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = base.join(".sealed-write-claims-v1");
     std::fs::DirBuilder::new()
@@ -777,7 +789,6 @@ fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
         .recursive(true)
         .create(&dir)
         .unwrap();
-    let witness = r#"{"label":"/x","chain":[{"dev":1,"ino":2,"mount":3}]}"#;
     let text = format!(
         r#"{{"version":1,"vm":"{vm}","generation":"{}","start":1,"scopes":[{}]}}{}"#,
         uuid::Uuid::new_v4(),
@@ -792,11 +803,13 @@ fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
         .unwrap()
         .write_all(text.as_bytes())
         .unwrap();
+    text.len()
 }
 
 /// A record is read by its own count and size, not by this manager's
-/// descriptor limit: 100 scopes read under a hard `RLIMIT_NOFILE` of 64. A
-/// record larger than its count allows is refused.
+/// descriptor limit: 100 scopes read under a hard `RLIMIT_NOFILE` of 64,
+/// also when the record is bigger than this manager's own ceiling. A record
+/// larger than its count allows is refused.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
@@ -819,6 +832,15 @@ fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
         records.into_iter().next().unwrap().scopes().unwrap().len(),
         100
     );
+    // Bigger than this manager's ceiling, within its own count's: read.
+    let row = format!(r#"{{"dev":{m},"ino":{m},"mount":{m}}}"#, m = u64::MAX);
+    let chain = vec![row.as_str(); 2048].join(",");
+    let long = format!(r#"{{"label":"/{}","chain":[{chain}]}}"#, "x".repeat(4000));
+    let size = stored_record_with(&base, &"c".repeat(32), &long, 100, 0);
+    assert!(size > ledger::ceiling_for(scope_limit()), "{size}");
+    assert!(size <= ledger::ceiling_for(100), "{size}");
+    let records = ledger::seals(&base).unwrap();
+    assert_eq!(records.len(), 2);
     stored_record(&base, &"b".repeat(32), 0, 200 * 1024);
     let refused = ledger::seals(&base).err().unwrap();
     assert!(

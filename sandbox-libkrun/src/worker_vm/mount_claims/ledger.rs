@@ -22,7 +22,7 @@ pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::
 fn ceiling() -> usize {
     ceiling_for(scope_limit())
 }
-fn ceiling_for(scopes: usize) -> usize {
+pub(super) fn ceiling_for(scopes: usize) -> usize {
     scopes.saturating_mul(WITNESS_ROW).saturating_add(FIXED)
 }
 
