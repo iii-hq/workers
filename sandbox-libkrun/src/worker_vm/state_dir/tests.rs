@@ -208,6 +208,31 @@ fn a_sticky_home_of_this_user_passes_with_a_shared_group() {
     }
 }
 
+/// Review G3: `.iii` is resolved from the `$HOME` the walk holds, not by a
+/// new walk by path: a `$HOME` swapped after its check does not change the
+/// `~/.iii` that is checked.
+#[test]
+fn home_iii_is_resolved_from_the_held_home() {
+    fn swap(path: &Path) {
+        let old = path.with_file_name("home.old");
+        if path.file_name() == Some("home".as_ref()) && !old.exists() {
+            std::fs::rename(path, &old).unwrap();
+            std::fs::create_dir(path).unwrap();
+        }
+    }
+    let t = private_tempdir();
+    let home = t.path().canonicalize().unwrap().join("home");
+    private_dirs(&home.join(".iii")).unwrap();
+    BEFORE_GROUP.set(Some(swap));
+    let out = home_folders(&home.join(".iii"))
+        .map(drop)
+        .map_err(|e| e.to_string());
+    BEFORE_GROUP.set(None);
+    assert_eq!(out, Ok(()));
+    assert!(home.with_file_name("home.old").join(".iii").is_dir());
+    assert!(!home.join(".iii").exists(), "the new `$HOME` has no `.iii`");
+}
+
 /// Review G2: a `~/.iii` that resolves to `/`, by an absolute link or by a
 /// relative one up past `/`, is refused with no path, not a panic.
 #[test]
