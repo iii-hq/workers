@@ -103,6 +103,18 @@ async fn common(provider: &str, state: &AppState) {
     .await
     .unwrap();
     assert!(moved.server_side && moved.source_deleted, "{p}: {moved:?}");
+    // MinIO ignores `If-Match` on DeleteObject: the source is removed after
+    // a HEAD, and the answer says so. Local and GCS delete atomically.
+    let expected_check = if provider == "s3" {
+        "head"
+    } else {
+        "conditional"
+    };
+    assert_eq!(
+        serde_json::to_value(moved.source_check).unwrap(),
+        expected_check,
+        "{p}"
+    );
     assert_eq!(moved.size, 6, "{p}");
     assert_eq!(body(state, "w3/to.txt").await.unwrap(), b"moving", "{p}");
     let error = body(state, "w3/from.txt").await.unwrap_err();
@@ -274,8 +286,7 @@ async fn common(provider: &str, state: &AppState) {
 /// The provider's own precondition, without the worker's early check: a
 /// relay upload (and, with `copies`, a copy and a move) onto a key that is
 /// taken by the time it commits. fake-gcs-server ignores generation
-/// preconditions on copies and resumable uploads, and the e2e MinIO ignores
-/// `If-None-Match` on CopyObject (AWS honours it), so those skip parts.
+/// preconditions on copies and resumable uploads, so GCS skips those.
 async fn atomic(provider: &str, state: &AppState, backend: &dyn Backend, copies: bool) {
     let p = provider;
     put(state, "atomic/src", b"src", false).await.unwrap();
@@ -504,8 +515,175 @@ async fn write_controls_on_s3() {
     let backend: Arc<dyn Backend> = Arc::new(backend);
     let state = state(backend.clone());
     common("s3", &state).await;
-    atomic("s3", &state, backend.as_ref(), false).await;
+    atomic("s3", &state, backend.as_ref(), true).await;
     s3_extras(&state).await;
+    racing_copies(&state).await;
+    let probes = storage::handlers::list_objects::handle(
+        &state,
+        from(json!({"bucket": BUCKET, "prefix": ".iii-storage/"})),
+    )
+    .await
+    .unwrap();
+    assert!(
+        probes.objects.is_empty(),
+        "the If-Match probe cleans up: {probes:?}"
+    );
+}
+
+/// Conditional copies and moves racing for one key: exactly one wins, the
+/// others answer OBJECT_EXISTS, and the winner's bytes are never replaced
+/// (the e2e MinIO ignores `If-None-Match` on CopyObject; the multipart
+/// copy's completion is where the condition holds).
+async fn racing_copies(state: &AppState) {
+    for round in 0..4 {
+        let target = format!("race/{round}/target");
+        let sources: Vec<String> = (0..6).map(|i| format!("race/{round}/src-{i}")).collect();
+        for (i, source) in sources.iter().enumerate() {
+            put(state, source, format!("source {i}").as_bytes(), false)
+                .await
+                .unwrap();
+        }
+        let moves = round % 2 == 1;
+        let target = target.as_str();
+        let attempts = sources.iter().map(|source| async move {
+            let request = json!({
+                "bucket": BUCKET, "source_bucket": BUCKET,
+                "source_key": source, "key": target, "if_none_match": "*",
+            });
+            if moves {
+                let mut request = request;
+                request.as_object_mut().unwrap().remove("source_bucket");
+                move_object::handle(state, from(request)).await.map(|_| ())
+            } else {
+                copy_object::handle(state, from(request)).await.map(|_| ())
+            }
+        });
+        let results = futures_util::future::join_all(attempts).await;
+        let winners: Vec<usize> = (0..results.len()).filter(|i| results[*i].is_ok()).collect();
+        assert_eq!(winners.len(), 1, "round {round}: {results:?}");
+        for result in results.iter().filter(|r| r.is_err()) {
+            assert_eq!(
+                code(result.as_ref().unwrap_err()),
+                "OBJECT_EXISTS",
+                "round {round}"
+            );
+        }
+        let winner = winners[0];
+        assert_eq!(
+            body(state, target).await.unwrap(),
+            format!("source {winner}").as_bytes(),
+            "round {round}: the winner's bytes"
+        );
+        for (i, source) in sources.iter().enumerate() {
+            let kept = body(state, source).await;
+            if moves && i == winner {
+                assert_eq!(
+                    code(&kept.unwrap_err()),
+                    "OBJECT_NOT_FOUND",
+                    "round {round}"
+                );
+            } else {
+                assert!(
+                    kept.is_ok(),
+                    "round {round}: a refused move keeps its source"
+                );
+            }
+        }
+    }
+}
+
+/// A create-only copy in several parts (5 MiB here, 1 GiB in production)
+/// keeps the bytes in order and the source's headers.
+#[tokio::test]
+async fn s3_multipart_copy_in_parts() {
+    let Ok(endpoint) = std::env::var("STORAGE_E2E_S3_ENDPOINT") else {
+        eprintln!("e2e:writes — skip s3 multipart copy: STORAGE_E2E_S3_ENDPOINT not set");
+        return;
+    };
+    let key = |name: &str| std::env::var(name).unwrap_or_else(|_| "minioadmin".into());
+    let backend = storage::backend::s3::S3Backend::build(
+        storage::backend::s3::S3BackendOpts {
+            region: "us-east-1",
+            credentials: Some(storage::backend::s3::S3StaticCreds {
+                access_key_id: key("STORAGE_E2E_S3_ACCESS_KEY_ID"),
+                secret_access_key: key("STORAGE_E2E_S3_SECRET_ACCESS_KEY"),
+                session_token: None,
+            }),
+            endpoint_url: Some(endpoint),
+            force_path_style: true,
+            provider_tag: "s3",
+            fast_fail: false,
+        },
+        format!(
+            "w-e2e-parts-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ),
+    )
+    .await
+    .unwrap()
+    .with_copy_part_size(5 * 1024 * 1024);
+    backend.ensure_bucket().await.unwrap();
+    let state = state(Arc::new(backend));
+    let size = 12 * 1024 * 1024 + 7;
+    let data: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
+    let started = upload::start(
+        &state,
+        from(json!({"bucket": BUCKET, "key": "parts/src.bin", "content_type": "application/x-test", "size": size})),
+    )
+    .await
+    .unwrap();
+    let mut offset = 0;
+    for chunk in data.chunks(upload::CHUNK_BYTES as usize) {
+        upload::chunk(
+            &state,
+            from(json!({"upload_id": started.upload_id, "offset": offset, "body_base64": B64.encode(chunk)})),
+        )
+        .await
+        .unwrap();
+        offset += chunk.len();
+    }
+    upload::finish(&state, from(json!({"upload_id": started.upload_id})))
+        .await
+        .unwrap();
+    for (function, request) in [
+        (
+            "copy",
+            json!({"source_bucket": BUCKET, "source_key": "parts/src.bin", "bucket": BUCKET, "key": "parts/copy.bin", "if_none_match": "*"}),
+        ),
+        (
+            "move",
+            json!({"bucket": BUCKET, "source_key": "parts/copy.bin", "key": "parts/moved.bin", "if_none_match": "*"}),
+        ),
+    ] {
+        if function == "copy" {
+            copy_object::handle(&state, from(request)).await.unwrap();
+        } else {
+            let moved = move_object::handle(&state, from(request)).await.unwrap();
+            assert!(moved.source_deleted);
+        }
+    }
+    let head = head_object::handle(
+        &state,
+        from(json!({"bucket": BUCKET, "key": "parts/moved.bin"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(head.size, size as u64);
+    assert_eq!(head.content_type, "application/x-test");
+    assert!(head.etag.ends_with("-3\""), "three parts: {}", head.etag);
+    for at in [0, 5 * 1024 * 1024 - 3, 10 * 1024 * 1024 - 3, size - 100] {
+        let got = get_object::handle(
+            &state,
+            from(json!({"bucket": BUCKET, "key": "parts/moved.bin", "offset": at, "length": 100})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            B64.decode(got.body_base64).unwrap(),
+            data[at..(at + 100).min(size)],
+            "at {at}"
+        );
+    }
 }
 
 #[tokio::test]

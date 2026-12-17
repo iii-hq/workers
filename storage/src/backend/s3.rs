@@ -32,6 +32,10 @@ pub struct S3Backend {
     /// addressing and access key) are reachable with one set of credentials,
     /// so one can `CopyObject` from the other.
     copy_scope: String,
+    /// The part size of a server-side multipart copy ([`COPY_PART_SIZE`]).
+    copy_part_size: u64,
+    /// Whether DeleteObject honours `If-Match`, once probed.
+    delete_if_match: tokio::sync::OnceCell<bool>,
 }
 
 pub struct S3BackendOpts<'a> {
@@ -104,7 +108,18 @@ impl S3Backend {
             provider_tag: opts.provider_tag,
             location_constraint,
             copy_scope,
+            copy_part_size: COPY_PART_SIZE,
+            delete_if_match: tokio::sync::OnceCell::new(),
         })
+    }
+
+    /// Copy in parts of `bytes` (at least 5 MiB) instead of
+    /// [`COPY_PART_SIZE`], so tests can exercise a multipart copy of a few
+    /// parts on a small object.
+    #[doc(hidden)]
+    pub fn with_copy_part_size(mut self, bytes: u64) -> Self {
+        self.copy_part_size = bytes;
+        self
     }
 
     /// R2 implements no SHA-256 checksum on multipart parts.
@@ -846,111 +861,123 @@ impl Backend for S3Backend {
         // The CopyObject answer carries no size, and REPLACE needs the
         // source's content type and metadata: read them, and pin the copy to
         // the object they describe.
-        let head = source
-            .head(HeadReq {
-                key: req.source_key.clone(),
+        let from = source.copy_source_head(&req.source_key).await?;
+        let headers = if req.keeps_headers() {
+            from.headers()
+        } else {
+            CopyHeaders {
+                content_type: Some(
+                    req.content_type
+                        .clone()
+                        .unwrap_or_else(|| from.content_type.clone()),
+                ),
+                cache_control: req.cache_control.clone(),
+                metadata: req
+                    .metadata
+                    .clone()
+                    .unwrap_or_else(|| from.metadata.clone()),
                 ..Default::default()
-            })
-            .await?;
+            }
+        };
+        if req.if_none_match || from.size > COPY_OBJECT_MAX {
+            let (etag, version_id) = self
+                .multipart_copy(
+                    source,
+                    &req.source_key,
+                    &req.key,
+                    &from,
+                    &headers,
+                    req.if_none_match,
+                )
+                .await?;
+            return Ok(Some(CopyResp {
+                etag,
+                size: from.size,
+                version_id,
+            }));
+        }
         let mut copy = self
             .client
             .copy_object()
             .bucket(&self.bucket)
             .key(&req.key)
             .copy_source(copy_source(&source.bucket, &req.source_key));
-        if !head.etag.is_empty() {
-            copy = copy.copy_source_if_match(&head.etag);
+        if !from.etag.is_empty() {
+            copy = copy.copy_source_if_match(&from.etag);
         }
         if !req.keeps_headers() {
             copy = copy
                 .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
-                .content_type(
-                    req.content_type
-                        .clone()
-                        .unwrap_or_else(|| head.content_type.clone()),
-                );
-            if let Some(cache_control) = &req.cache_control {
-                copy = copy.cache_control(cache_control);
-            }
-            let metadata = req
-                .metadata
-                .clone()
-                .or_else(|| head.metadata.clone())
-                .unwrap_or_default();
-            for (name, value) in metadata {
-                copy = copy.metadata(name, value);
-            }
-        }
-        if req.if_none_match {
-            copy = copy.if_none_match("*");
+                .set_content_type(headers.content_type.clone())
+                .set_cache_control(headers.cache_control.clone())
+                .set_metadata(Some(headers.metadata.clone()));
         }
         let resp = match copy.send().await {
             Ok(resp) => resp,
-            Err(error) if precondition_failed(&error) => {
-                return Err(self.copy_refused(&req.key, req.if_none_match).await);
-            }
+            Err(error) if precondition_failed(&error) => return Err(source_changed()),
             Err(error) => return Err(map_s3_error(error)),
         };
         let etag = resp
             .copy_object_result
             .and_then(|result| result.e_tag)
-            .unwrap_or(head.etag);
+            .unwrap_or(from.etag);
         Ok(Some(CopyResp {
             etag,
-            size: head.size,
+            size: from.size,
             version_id: resp.version_id,
         }))
     }
 
-    /// CopyObject pinned to the source's ETag, then DeleteObject of the
-    /// source while it is still that version. Objects over CopyObject's
-    /// 5 GiB limit are left to the handler.
+    /// A copy pinned to the source's ETag, then the source removed only
+    /// while it is still that version. A create-only move (and one over
+    /// CopyObject's 5 GiB) copies with a server-side multipart copy whose
+    /// completion carries the condition.
     async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
-        let head = self
-            .head(HeadReq {
-                key: req.source_key.clone(),
-                ..Default::default()
-            })
-            .await?;
-        if head.size > COPY_OBJECT_MAX {
-            return Ok(None);
+        if req.source_key == req.key {
+            return Err(same_key());
         }
-        let mut copy = self
-            .client
-            .copy_object()
-            .bucket(&self.bucket)
-            .key(&req.key)
-            .copy_source(copy_source(&self.bucket, &req.source_key));
-        if !head.etag.is_empty() {
-            copy = copy.copy_source_if_match(&head.etag);
-        }
-        if req.if_none_match {
-            copy = copy.if_none_match("*");
-        }
-        let resp = match copy.send().await {
-            Ok(resp) => resp,
-            Err(error) if precondition_failed(&error) => {
-                return Err(self.copy_refused(&req.key, req.if_none_match).await);
+        let from = self.copy_source_head(&req.source_key).await?;
+        let (etag, version_id) = if req.if_none_match || from.size > COPY_OBJECT_MAX {
+            self.multipart_copy(
+                self,
+                &req.source_key,
+                &req.key,
+                &from,
+                &from.headers(),
+                req.if_none_match,
+            )
+            .await?
+        } else {
+            let mut copy = self
+                .client
+                .copy_object()
+                .bucket(&self.bucket)
+                .key(&req.key)
+                .copy_source(copy_source(&self.bucket, &req.source_key));
+            if !from.etag.is_empty() {
+                copy = copy.copy_source_if_match(&from.etag);
             }
-            Err(error) => return Err(map_s3_error(error)),
+            let resp = match copy.send().await {
+                Ok(resp) => resp,
+                Err(error) if precondition_failed(&error) => return Err(source_changed()),
+                Err(error) => return Err(map_s3_error(error)),
+            };
+            (
+                resp.copy_object_result
+                    .and_then(|result| result.e_tag)
+                    .unwrap_or_else(|| from.etag.clone()),
+                resp.version_id,
+            )
         };
-        let etag = resp
-            .copy_object_result
-            .and_then(|result| result.e_tag)
-            .unwrap_or_else(|| head.etag.clone());
-        let source_deleted = self
-            .delete_if_unchanged(&req.source_key, &head.etag)
-            .await?;
+        let source = self.remove_if_unchanged(&req.source_key, &from.etag).await;
         Ok(Some(MoveResp {
             etag,
-            size: head.size,
-            version_id: resp.version_id,
-            source_deleted,
+            size: from.size,
+            version_id,
+            source,
         }))
     }
 
-    /// One DeleteObjects request for up to 1,000 keys. A key that was not
-    /// there is reported deleted, as S3 does.
     async fn delete_many(&self, keys: &[String]) -> Result<Vec<DeleteOutcome>, BackendError> {
         use aws_sdk_s3::types::{Delete, ObjectIdentifier};
         let objects = keys
@@ -1288,31 +1315,193 @@ impl RelayUpload for S3RelayUpload {
 }
 
 impl S3Backend {
-    /// A CopyObject answered 412: with `if_none_match` and a destination
-    /// that is there, the key is taken; otherwise the source changed after
-    /// it was read (its ETag no longer matches).
-    async fn copy_refused(&self, key: &str, if_none_match: bool) -> BackendError {
-        if if_none_match
-            && self
-                .head(HeadReq {
-                    key: key.to_string(),
-                    ..Default::default()
-                })
-                .await
-                .is_ok()
-        {
-            return BackendError::AlreadyExists;
-        }
-        BackendError::Provider {
-            inner_code: Some("PreconditionFailed".into()),
-            message: "the source object changed during the copy; retry".into(),
-        }
+    /// Read a copy's source: what pins the copy (its ETag) and the headers
+    /// the copy keeps.
+    async fn copy_source_head(&self, key: &str) -> Result<CopySource, BackendError> {
+        let resp = self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        Ok(CopySource {
+            etag: resp.e_tag.unwrap_or_default(),
+            size: resp.content_length.unwrap_or(0).max(0) as u64,
+            content_type: resp
+                .content_type
+                .unwrap_or_else(|| "application/octet-stream".to_string()),
+            cache_control: resp.cache_control,
+            content_disposition: resp.content_disposition,
+            content_encoding: resp.content_encoding,
+            content_language: resp.content_language,
+            metadata: resp.metadata.unwrap_or_default(),
+        })
     }
 
-    /// Delete `key` only while its ETag is still `etag`: false when it
-    /// changed (or vanished before the check). A HEAD checks first, and the
-    /// DeleteObject carries `If-Match` where the provider honours it.
-    async fn delete_if_unchanged(&self, key: &str, etag: &str) -> Result<bool, BackendError> {
+    /// Copy `source_key` of `source` to `key` server-side, part by part
+    /// (UploadPartCopy, each part pinned to the source's ETag), and commit
+    /// with CompleteMultipartUpload, which carries `If-None-Match: *` when
+    /// asked: S3, R2 and MinIO refuse it on a taken key at commit, where
+    /// MinIO ignores the header on CopyObject. Any size up to 5 TiB. The
+    /// upload is aborted on any failure. Returns the ETag and version.
+    async fn multipart_copy(
+        &self,
+        source: &S3Backend,
+        source_key: &str,
+        key: &str,
+        from: &CopySource,
+        headers: &CopyHeaders,
+        if_none_match: bool,
+    ) -> Result<(String, Option<String>), BackendError> {
+        if from.size == 0 {
+            // No byte to copy part by part: an empty conditional PutObject
+            // (the source's ETag is the empty object's whatever its version).
+            let mut put = self
+                .client
+                .put_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .body(ByteStream::from(Vec::new()))
+                .set_content_type(headers.content_type.clone())
+                .set_cache_control(headers.cache_control.clone())
+                .set_content_disposition(headers.content_disposition.clone())
+                .set_content_encoding(headers.content_encoding.clone())
+                .set_content_language(headers.content_language.clone())
+                .set_metadata(Some(headers.metadata.clone()));
+            if if_none_match {
+                put = put.if_none_match("*");
+            }
+            let resp = put
+                .send()
+                .await
+                .map_err(|error| conditional_error(error, if_none_match))?;
+            return Ok((resp.e_tag.unwrap_or_default(), resp.version_id));
+        }
+        let created = self
+            .client
+            .create_multipart_upload()
+            .bucket(&self.bucket)
+            .key(key)
+            .set_content_type(headers.content_type.clone())
+            .set_cache_control(headers.cache_control.clone())
+            .set_content_disposition(headers.content_disposition.clone())
+            .set_content_encoding(headers.content_encoding.clone())
+            .set_content_language(headers.content_language.clone())
+            .set_metadata(Some(headers.metadata.clone()))
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        let upload_id = created
+            .upload_id()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| multipart_invalid("missing upload id"))?
+            .to_string();
+        let copied = self
+            .copy_parts(source, source_key, key, &upload_id, from, if_none_match)
+            .await;
+        if copied.is_err()
+            && let Err(error) = self
+                .client
+                .abort_multipart_upload()
+                .bucket(&self.bucket)
+                .key(key)
+                .upload_id(&upload_id)
+                .send()
+                .await
+        {
+            tracing::warn!(error = %describe_sdk_error(&error), "abort multipart copy");
+        }
+        copied
+    }
+
+    async fn copy_parts(
+        &self,
+        source: &S3Backend,
+        source_key: &str,
+        key: &str,
+        upload_id: &str,
+        from: &CopySource,
+        if_none_match: bool,
+    ) -> Result<(String, Option<String>), BackendError> {
+        use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
+        use futures_util::{StreamExt, TryStreamExt};
+        let ranges = copy_ranges(from.size, self.copy_part_size);
+        let whole = ranges.len() == 1;
+        let parts: Vec<CompletedPart> = futures_util::stream::iter(ranges.into_iter().enumerate())
+            .map(|(index, (start, end))| async move {
+                let number = index as i32 + 1;
+                let mut part = self
+                    .client
+                    .upload_part_copy()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .upload_id(upload_id)
+                    .part_number(number)
+                    .copy_source(copy_source(&source.bucket, source_key));
+                if !whole {
+                    part = part.copy_source_range(format!("bytes={start}-{end}"));
+                }
+                if !from.etag.is_empty() {
+                    part = part.copy_source_if_match(&from.etag);
+                }
+                let copied = part.send().await.map_err(|error| {
+                    if precondition_failed(&error) {
+                        source_changed()
+                    } else {
+                        map_s3_error(error)
+                    }
+                })?;
+                let etag = copied
+                    .copy_part_result
+                    .and_then(|result| result.e_tag)
+                    .filter(|etag| !etag.is_empty())
+                    .ok_or_else(|| multipart_invalid("UploadPartCopy returned no ETag"))?;
+                Ok::<_, BackendError>(
+                    CompletedPart::builder()
+                        .part_number(number)
+                        .e_tag(etag)
+                        .build(),
+                )
+            })
+            .buffered(COPY_PART_CONCURRENCY)
+            .try_collect()
+            .await?;
+        let mut complete = self
+            .client
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            );
+        if if_none_match {
+            complete = complete.if_none_match("*");
+        }
+        let resp = complete
+            .send()
+            .await
+            .map_err(|error| conditional_error(error, if_none_match))?;
+        Ok((resp.e_tag.unwrap_or_default(), resp.version_id))
+    }
+
+    /// Remove a moved object's source while its ETag is still `etag`.
+    ///
+    /// A HEAD compares first. Where the provider honours `If-Match` on
+    /// DeleteObject (probed once per bucket), the delete carries it and the
+    /// check is atomic; elsewhere (MinIO) the delete follows the HEAD
+    /// unconditionally and the answer says so (`SourceCheck::Head`).
+    async fn remove_if_unchanged(&self, key: &str, etag: &str) -> SourceRemoval {
+        let conditional = !etag.is_empty() && self.delete_honours_if_match().await;
+        let check = if conditional {
+            SourceCheck::Conditional
+        } else {
+            SourceCheck::Head
+        };
         match self
             .head(HeadReq {
                 key: key.to_string(),
@@ -1320,29 +1509,139 @@ impl S3Backend {
             })
             .await
         {
-            Ok(current) if current.etag == etag => {}
-            Ok(_) => return Ok(false),
-            Err(BackendError::NotFound) => return Ok(true),
-            Err(error) => return Err(error),
+            Ok(current) if current.etag != etag => return SourceRemoval::changed(check),
+            Ok(_) => {}
+            Err(BackendError::NotFound) => return SourceRemoval::deleted(check),
+            Err(error) => return SourceRemoval::failed(check, error),
         }
-        let delete = self.client.delete_object().bucket(&self.bucket).key(key);
-        let conditional = if etag.is_empty() {
-            delete.clone().send().await
-        } else {
-            delete.clone().if_match(etag).send().await
-        };
-        match conditional {
-            Ok(_) => Ok(true),
-            Err(error) if precondition_failed(&error) => Ok(false),
-            Err(error) if status_of(&error) == Some(404) => Ok(true),
-            // A provider without conditional deletes (501, or 400 naming
-            // the header): the HEAD above was the check.
-            Err(error) if matches!(status_of(&error), Some(400 | 501)) => {
-                delete.send().await.map_err(map_s3_error)?;
-                Ok(true)
+        let mut delete = self.client.delete_object().bucket(&self.bucket).key(key);
+        if conditional {
+            delete = delete.if_match(etag);
+        }
+        match delete.send().await {
+            Ok(_) => SourceRemoval::deleted(check),
+            Err(error) if conditional && precondition_failed(&error) => {
+                SourceRemoval::changed(check)
             }
-            Err(error) => Err(map_s3_error(error)),
+            Err(error) if status_of(&error) == Some(404) => SourceRemoval::deleted(check),
+            Err(error) => SourceRemoval::failed(check, map_s3_error(error)),
         }
+    }
+
+    /// Whether this bucket's DeleteObject refuses a wrong `If-Match` with
+    /// 412 (AWS S3 does; MinIO ignores the header and deletes). Probed once
+    /// with a throwaway object under `.iii-storage/probe/`; a probe that
+    /// cannot run counts as "no" and is tried again next time.
+    async fn delete_honours_if_match(&self) -> bool {
+        if let Some(known) = self.delete_if_match.get() {
+            return *known;
+        }
+        match self.probe_delete_if_match().await {
+            Some(known) => *self.delete_if_match.get_or_init(|| async { known }).await,
+            None => false,
+        }
+    }
+
+    async fn probe_delete_if_match(&self) -> Option<bool> {
+        let key = format!(
+            ".iii-storage/probe/delete-if-match-{}",
+            hex::encode(rand::random::<[u8; 8]>())
+        );
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(&key)
+            .body(ByteStream::from_static(b"probe"))
+            .send()
+            .await
+            .ok()?;
+        let wrong = self
+            .client
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(&key)
+            .if_match("\"00000000000000000000000000000000\"")
+            .send()
+            .await;
+        let honoured = matches!(&wrong, Err(error) if precondition_failed(error));
+        if honoured || wrong.is_err() {
+            let _ = self
+                .client
+                .delete_object()
+                .bucket(&self.bucket)
+                .key(&key)
+                .send()
+                .await;
+        }
+        tracing::debug!(bucket = %self.bucket, honoured, "probed If-Match on DeleteObject");
+        Some(honoured)
+    }
+}
+
+/// The source of a server-side copy, as one HEAD read it.
+struct CopySource {
+    etag: String,
+    size: u64,
+    content_type: String,
+    cache_control: Option<String>,
+    content_disposition: Option<String>,
+    content_encoding: Option<String>,
+    content_language: Option<String>,
+    metadata: HashMap<String, String>,
+}
+
+impl CopySource {
+    /// The headers a copy that keeps the source's carries over.
+    fn headers(&self) -> CopyHeaders {
+        CopyHeaders {
+            content_type: Some(self.content_type.clone()),
+            cache_control: self.cache_control.clone(),
+            content_disposition: self.content_disposition.clone(),
+            content_encoding: self.content_encoding.clone(),
+            content_language: self.content_language.clone(),
+            metadata: self.metadata.clone(),
+        }
+    }
+}
+
+/// The headers a multipart copy sets on its new object.
+#[derive(Default)]
+struct CopyHeaders {
+    content_type: Option<String>,
+    cache_control: Option<String>,
+    content_disposition: Option<String>,
+    content_encoding: Option<String>,
+    content_language: Option<String>,
+    metadata: HashMap<String, String>,
+}
+
+/// UploadPartCopy's part size: parts are 5 MiB to 5 GiB, and 1 GiB keeps
+/// the largest object (5 TiB) under 10,000 parts.
+const COPY_PART_SIZE: u64 = 1024 * 1024 * 1024;
+/// UploadPartCopy requests in flight at once.
+const COPY_PART_CONCURRENCY: usize = 4;
+
+/// The inclusive byte ranges of a `size`-byte copy in `part`-byte parts.
+fn copy_ranges(size: u64, part: u64) -> Vec<(u64, u64)> {
+    let part = part.max(1);
+    (0..size.div_ceil(part))
+        .map(|index| (index * part, ((index + 1) * part).min(size) - 1))
+        .collect()
+}
+
+/// A copy refused because its source is no longer the version it was
+/// pinned to.
+fn source_changed() -> BackendError {
+    BackendError::Provider {
+        inner_code: Some("PreconditionFailed".into()),
+        message: "the source object changed during the copy; retry".into(),
+    }
+}
+
+fn same_key() -> BackendError {
+    BackendError::Provider {
+        inner_code: Some("InvalidRequest".into()),
+        message: "the source and the destination are the same key".into(),
     }
 }
 
@@ -1484,6 +1783,24 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn multipart_copies_cover_the_object_in_order() {
+        const MIB: u64 = 1024 * 1024;
+        assert!(copy_ranges(0, 5 * MIB).is_empty());
+        assert_eq!(copy_ranges(1, 5 * MIB), vec![(0, 0)]);
+        assert_eq!(copy_ranges(5 * MIB, 5 * MIB), vec![(0, 5 * MIB - 1)]);
+        assert_eq!(
+            copy_ranges(12 * MIB, 5 * MIB),
+            vec![
+                (0, 5 * MIB - 1),
+                (5 * MIB, 10 * MIB - 1),
+                (10 * MIB, 12 * MIB - 1)
+            ]
+        );
+        // The largest object fits in under 10,000 parts.
+        assert!(copy_ranges(5 * 1024 * 1024 * MIB, COPY_PART_SIZE).len() <= 10_000);
     }
 
     #[test]

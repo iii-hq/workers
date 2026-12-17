@@ -551,6 +551,12 @@ impl Backend for GcsBackend {
     /// A server-side copy pinned to the source's generation, then a delete
     /// of the source only while it is still that generation.
     async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        if req.source_key == req.key {
+            return Err(BackendError::Provider {
+                inner_code: Some("InvalidRequest".into()),
+                message: "the source and the destination are the same key".into(),
+            });
+        }
         let object = self.object(&req.source_key).await?;
         let copied = self
             .server_copy(&self.bucket, &object, &req.key, None, req.if_none_match)
@@ -564,19 +570,21 @@ impl Backend for GcsBackend {
                 ..Default::default()
             })
             .await;
-        let source_deleted = match deleted {
-            Ok(()) => true,
+        // `ifGenerationMatch`: GCS deletes the source only while it is the
+        // generation that was copied.
+        let source = match deleted {
+            Ok(()) => SourceRemoval::deleted(SourceCheck::Conditional),
             Err(error) => match gcs_status(&error) {
-                Some(412) => false,
-                Some(404) => true,
-                _ => return Err(self.map_error(error)),
+                Some(412) => SourceRemoval::changed(SourceCheck::Conditional),
+                Some(404) => SourceRemoval::deleted(SourceCheck::Conditional),
+                _ => SourceRemoval::failed(SourceCheck::Conditional, self.map_error(error)),
             },
         };
         Ok(Some(MoveResp {
             etag: copied.etag,
             size: copied.size.max(0) as u64,
             version_id: Some(copied.generation.to_string()),
-            source_deleted,
+            source,
         }))
     }
 

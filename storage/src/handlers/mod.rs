@@ -181,6 +181,20 @@ pub fn parse_request<T: serde::de::DeserializeOwned>(
     })
 }
 
+/// The `code` and a readable message of an error, for answers that report
+/// failures per item instead of failing the call.
+pub fn error_parts(error: StorageError) -> (String, String) {
+    let code = serde_json::to_value(&error)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("code")
+                .and_then(|code| code.as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| "PROVIDER_ERROR".to_string());
+    (code, error.to_string())
+}
+
 /// Fail with `OBJECT_EXISTS` when `key` already holds an object: the early,
 /// cheap check of a conditional write that would otherwise move bytes first
 /// (the provider's own precondition still decides the race).

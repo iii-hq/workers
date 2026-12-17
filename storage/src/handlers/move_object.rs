@@ -1,18 +1,19 @@
 //! `storage::moveObject` — rename an object inside one bucket.
 //!
-//! The provider moves it itself where it can, whatever the size: a local
-//! bucket renames (a hard link, no byte copied), S3 and R2 copy with
-//! `CopyObject` pinned to the source's ETag, GCS copies pinned to the
-//! source's generation. The source is then removed only while it is still
-//! the version that was copied. Otherwise the object goes through the worker
-//! (read, write, delete), up to [`COPY_THROUGH_WORKER_CAP`].
+//! The provider moves it itself where it can: a local bucket renames (a hard
+//! link, no byte copied), S3 and R2 copy server-side pinned to the source's
+//! ETag, GCS pinned to the source's generation. The source is then removed
+//! only while it is still the version that was copied; the answer says how
+//! that was checked (`source_check`). Otherwise the object goes through the
+//! worker (read, write, delete), up to [`COPY_THROUGH_WORKER_CAP`].
 //!
 //! [`COPY_THROUGH_WORKER_CAP`]: super::copy_object::COPY_THROUGH_WORKER_CAP
 
 use super::copy_object::copy_through_worker;
-use super::{AppState, IfNoneMatch, ensure_absent, err_to_str, validate_key};
+use super::{AppState, IfNoneMatch, ensure_absent, err_to_str, error_parts, validate_key};
 use crate::backend::{
-    Backend, BackendError, CopyReq as BackendCopyReq, DeleteReq, HeadReq, MoveReq as BackendMoveReq,
+    Backend, BackendError, CopyReq as BackendCopyReq, DeleteReq, HeadReq,
+    MoveReq as BackendMoveReq, SourceCheck, SourceKept, SourceRemoval,
 };
 use crate::error::{StorageError, backend_error_to_storage};
 use schemars::JsonSchema;
@@ -41,9 +42,40 @@ pub struct MoveResp {
     /// True when the provider moved the object itself; false when the bytes
     /// went through the worker.
     pub server_side: bool,
-    /// False only when the source was replaced while it moved: `key` holds
-    /// the version that was moved and `source_key` keeps the newer one.
+    /// True when the source is gone. False when it was left in place
+    /// (`source_error` says why): `key` holds the version that was moved.
     pub source_deleted: bool,
+    /// How the move kept from deleting a source replaced after the copy:
+    /// `conditional` (atomic: the local store's lock, or a delete the
+    /// provider refuses for another version) or `head` (a HEAD just before
+    /// the delete; a write landing in between is deleted with it).
+    pub source_check: SourceCheckName,
+    /// Why the source is still there: `SOURCE_CHANGED`, or the code of
+    /// the failed delete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_error: Option<SourceError>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceCheckName {
+    Conditional,
+    Head,
+}
+
+impl From<SourceCheck> for SourceCheckName {
+    fn from(check: SourceCheck) -> Self {
+        match check {
+            SourceCheck::Conditional => Self::Conditional,
+            SourceCheck::Head => Self::Head,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SourceError {
+    pub code: String,
+    pub message: String,
 }
 
 pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> {
@@ -79,13 +111,15 @@ pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> 
         .await
         .map_err(|error| fail(error, backend.provider()))?;
     if let Some(done) = moved {
-        return Ok(MoveResp {
-            etag: done.etag,
-            size: done.size,
-            version_id: done.version_id,
-            server_side: true,
-            source_deleted: done.source_deleted,
-        });
+        return Ok(answer(
+            &req,
+            backend.as_ref(),
+            done.etag,
+            done.size,
+            done.version_id,
+            true,
+            done.source,
+        ));
     }
 
     let copy = BackendCopyReq {
@@ -97,32 +131,60 @@ pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> 
     let (written, source_etag) = copy_through_worker(backend.as_ref(), backend.as_ref(), &copy)
         .await
         .map_err(|(error, provider)| fail(error, provider))?;
-    let source_deleted = delete_if_unchanged(backend.as_ref(), &req.source_key, &source_etag)
-        .await
-        .map_err(|error| {
-            err_to_str(backend_error_to_storage(
+    let source = remove_if_unchanged(backend.as_ref(), &req.source_key, &source_etag).await;
+    Ok(answer(
+        &req,
+        backend.as_ref(),
+        written.etag,
+        written.size,
+        written.version_id,
+        false,
+        source,
+    ))
+}
+
+/// The answer of a move whose copy succeeded: whatever became of the
+/// source, the call succeeds.
+fn answer(
+    req: &MoveReq,
+    backend: &dyn Backend,
+    etag: String,
+    size: u64,
+    version_id: Option<String>,
+    server_side: bool,
+    source: SourceRemoval,
+) -> MoveResp {
+    let source_error = match source.kept {
+        None => None,
+        Some(SourceKept::Changed) => Some(SourceError {
+            code: "SOURCE_CHANGED".into(),
+            message: "the source was replaced after it was copied; it was left in place".into(),
+        }),
+        Some(SourceKept::Failed(error)) => {
+            let (code, message) = error_parts(backend_error_to_storage(
                 error,
                 backend.provider(),
                 &req.bucket,
                 &req.source_key,
-            ))
-        })?;
-    Ok(MoveResp {
-        etag: written.etag,
-        size: written.size,
-        version_id: written.version_id,
-        server_side: false,
-        source_deleted,
-    })
+            ));
+            tracing::warn!(bucket = %req.bucket, %code, "moved an object but could not remove its source");
+            Some(SourceError { code, message })
+        }
+    };
+    MoveResp {
+        etag,
+        size,
+        version_id,
+        server_side,
+        source_deleted: source.deleted,
+        source_check: source.check.into(),
+        source_error,
+    }
 }
 
-/// Delete `key` only while its ETag is still `etag` (checked with a HEAD
-/// just before): false when it changed, true when it is gone.
-async fn delete_if_unchanged(
-    backend: &dyn Backend,
-    key: &str,
-    etag: &str,
-) -> Result<bool, BackendError> {
+/// Delete `key` only while its ETag is still `etag`, checked with a HEAD
+/// just before an unconditional delete (a backend without its own move).
+async fn remove_if_unchanged(backend: &dyn Backend, key: &str, etag: &str) -> SourceRemoval {
     match backend
         .head(HeadReq {
             key: key.to_string(),
@@ -130,18 +192,21 @@ async fn delete_if_unchanged(
         })
         .await
     {
-        Ok(current) if current.etag != etag => return Ok(false),
+        Ok(current) if current.etag != etag => return SourceRemoval::changed(SourceCheck::Head),
         Ok(_) => {}
-        Err(BackendError::NotFound) => return Ok(true),
-        Err(error) => return Err(error),
+        Err(BackendError::NotFound) => return SourceRemoval::deleted(SourceCheck::Head),
+        Err(error) => return SourceRemoval::failed(SourceCheck::Head, error),
     }
-    backend
+    match backend
         .delete(DeleteReq {
             key: key.to_string(),
             version_id: None,
         })
-        .await?;
-    Ok(true)
+        .await
+    {
+        Ok(_) | Err(BackendError::NotFound) => SourceRemoval::deleted(SourceCheck::Head),
+        Err(error) => SourceRemoval::failed(SourceCheck::Head, error),
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +264,8 @@ mod tests {
         .unwrap();
         assert!(!moved.server_side);
         assert!(moved.source_deleted);
+        assert!(matches!(moved.source_check, SourceCheckName::Head));
+        assert!(moved.source_error.is_none());
         let calls = mock.calls.lock().unwrap();
         let put = calls
             .iter()
@@ -235,6 +302,7 @@ mod tests {
         .await
         .unwrap();
         assert!(!moved.source_deleted);
+        assert_eq!(moved.source_error.as_ref().unwrap().code, "SOURCE_CHANGED");
         assert!(
             !mock
                 .calls
@@ -243,6 +311,33 @@ mod tests {
                 .iter()
                 .any(|call| matches!(call, MockCall::Delete(_)))
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_source_delete_still_answers_the_move() {
+        let (state, mock) = state();
+        {
+            let mut responses = mock.responses.lock().unwrap();
+            responses.get = Some(Ok(GetResp {
+                body: b"abc".to_vec(),
+                content_type: "text/plain".into(),
+                etag: "\"v1\"".into(),
+                last_modified: Utc::now(),
+                size: 3,
+                offset: 0,
+            }));
+            responses.head = Some(Ok(head("\"v1\"")));
+            responses.delete = Some(Err(BackendError::AuthFailed("no delete".into())));
+        }
+        let moved = handle(
+            &state,
+            req(json!({"bucket": "files", "source_key": "a.txt", "key": "b.txt"})),
+        )
+        .await
+        .expect("the copy happened: the move answers");
+        assert!(!moved.source_deleted);
+        let error = moved.source_error.expect("why the source stays");
+        assert_eq!(error.code, "PROVIDER_AUTH_FAILED");
     }
 
     #[tokio::test]

@@ -346,15 +346,83 @@ pub struct MoveReq {
     pub if_none_match: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct MoveResp {
     pub etag: String,
     pub size: u64,
     pub version_id: Option<String>,
-    /// False when the source changed between the copy and its removal: the
-    /// destination holds the version that was copied and the source keeps
-    /// the newer one.
-    pub source_deleted: bool,
+    /// What became of the source once the copy was made.
+    pub source: SourceRemoval,
+}
+
+/// The removal of a moved object's source, after the copy succeeded.
+#[derive(Debug)]
+pub struct SourceRemoval {
+    /// The source is gone (removed, or already absent).
+    pub deleted: bool,
+    /// How the removal was kept from deleting a newer source.
+    pub check: SourceCheck,
+    /// Why the source is still there, when `deleted` is false.
+    pub kept: Option<SourceKept>,
+}
+
+impl SourceRemoval {
+    pub fn deleted(check: SourceCheck) -> Self {
+        Self {
+            deleted: true,
+            check,
+            kept: None,
+        }
+    }
+
+    pub fn changed(check: SourceCheck) -> Self {
+        Self {
+            deleted: false,
+            check,
+            kept: Some(SourceKept::Changed),
+        }
+    }
+
+    pub fn failed(check: SourceCheck, error: BackendError) -> Self {
+        Self {
+            deleted: false,
+            check,
+            kept: Some(SourceKept::Failed(error)),
+        }
+    }
+}
+
+/// How a move made sure it only removed the version it copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceCheck {
+    /// Atomically: under the local store's lock, or a delete the provider
+    /// refuses when the object is no longer that version (S3 `If-Match`,
+    /// GCS `ifGenerationMatch`).
+    Conditional,
+    /// A HEAD compared just before an unconditional delete: a write landing
+    /// between the two is deleted too (on a versioned bucket it stays as a
+    /// noncurrent version). Used where the provider ignores `If-Match` on
+    /// DeleteObject (MinIO).
+    Head,
+}
+
+impl SourceCheck {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conditional => "conditional",
+            Self::Head => "head",
+        }
+    }
+}
+
+/// Why a moved object's source was left in place.
+#[derive(Debug)]
+pub enum SourceKept {
+    /// It was replaced after the copy: the destination holds the version
+    /// that was copied, the source the newer one.
+    Changed,
+    /// Its delete failed.
+    Failed(BackendError),
 }
 
 /// How many deletes `Backend::delete_many` runs at once by default.

@@ -1266,6 +1266,12 @@ impl Backend for LocalBackend {
     /// removed, all under the commit lock. No byte is copied. `Ok(None)`
     /// when the filesystem cannot link (the handler copies instead).
     async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        if req.source_key == req.key {
+            return Err(BackendError::Provider {
+                inner_code: Some("InvalidRequest".into()),
+                message: "the source and the destination are the same key".into(),
+            });
+        }
         let source_path = self.store.metadata_path(&req.source_key);
         let target_path = self.store.metadata_path(&req.key);
         let parent = target_path
@@ -1323,16 +1329,30 @@ impl Backend for LocalBackend {
         if let Some(previous) = previous {
             let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
         }
-        let _ = tokio::fs::remove_file(&source_path).await;
-        let _ = tokio::fs::remove_file(self.store.data_path(&source.data_file)).await;
+        // Still under the lock: the source is the version that was linked.
+        let source_removal = match tokio::fs::remove_file(&source_path).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(self.store.data_path(&source.data_file)).await;
+                SourceRemoval::deleted(SourceCheck::Conditional)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                SourceRemoval::deleted(SourceCheck::Conditional)
+            }
+            Err(error) => SourceRemoval::failed(
+                SourceCheck::Conditional,
+                provider_error(format!("remove the moved source's metadata: {error}")),
+            ),
+        };
         drop(guard);
         self.emit_created(&stored);
-        self.emit_deleted(req.source_key.clone());
+        if source_removal.deleted {
+            self.emit_deleted(req.source_key.clone());
+        }
         Ok(Some(MoveResp {
             etag: stored.etag,
             size: stored.size,
             version_id: None,
-            source_deleted: true,
+            source: source_removal,
         }))
     }
 
@@ -2674,7 +2694,8 @@ mod tests {
             .await
             .unwrap()
             .expect("a local bucket moves server-side");
-        assert!(moved.source_deleted);
+        assert!(moved.source.deleted);
+        assert_eq!(moved.source.check, crate::backend::SourceCheck::Conditional);
         assert_eq!(moved.size, 5);
         assert_eq!(body_of(&backend, "dir/b.txt").await.unwrap(), b"moved");
         assert!(matches!(

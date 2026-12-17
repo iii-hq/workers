@@ -2,7 +2,7 @@
 //! call: one DeleteObjects request on S3 and R2, one delete per key (a few
 //! at a time) on GCS and local buckets.
 
-use super::{AppState, err_to_str, validate_key};
+use super::{AppState, err_to_str, error_parts, validate_key};
 use crate::backend::BackendError;
 use crate::error::{StorageError, backend_error_to_storage};
 use schemars::JsonSchema;
@@ -107,19 +107,8 @@ pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObj
 }
 
 fn entry(key: String, error: StorageError) -> DeleteObjectsError {
-    let code = serde_json::to_value(&error)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("code")
-                .and_then(|code| code.as_str().map(str::to_string))
-        })
-        .unwrap_or_else(|| "PROVIDER_ERROR".to_string());
-    DeleteObjectsError {
-        key,
-        code,
-        message: error.to_string(),
-    }
+    let (code, message) = error_parts(error);
+    DeleteObjectsError { key, code, message }
 }
 
 #[cfg(test)]
