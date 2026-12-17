@@ -8,6 +8,7 @@ import { Count } from './parts'
 
 /** The header: the mark and "Cloud" (a button to Home), the scope's `switchers`, then Find, Open in iii cloud, the bell and the account at the end. A phone keeps the mark, the switcher, the bell and the account. */
 export function CloudHeader({
+  measure,
   narrow,
   held,
   onHome,
@@ -18,6 +19,7 @@ export function CloudHeader({
   account,
   onClose,
 }: {
+  measure?: (node: HTMLElement | null) => void
   narrow: boolean
   /** A deployment waits for the person on another screen: the mark wears an amber dot. */
   held?: boolean
@@ -33,7 +35,7 @@ export function CloudHeader({
   onClose?: () => void
 }) {
   return (
-    <header className="cl-head" data-narrow={narrow ? '' : undefined}>
+    <header ref={measure} className="cl-head" data-narrow={narrow ? '' : undefined}>
       {onHome ? (
         <button
           type="button"

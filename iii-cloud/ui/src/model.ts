@@ -78,6 +78,17 @@ export const isConnected = (c: Connection) => c.status === 'connected'
 export const needsConnect = (s: Status) => !isConnected(s.connection)
 export const needsProject = (s: Status) => !s.project?.workspace
 
+/** The selected cloud project is safe to talk about here: every local and cloud record names the same environment. */
+export function hasAgentContext(s: Status, environmentId?: string): boolean {
+  const p = s.project
+  const env = p?.environment
+  if (!isConnected(s.connection) || !p?.workspace || !p.cloud_project || !env) return false
+  if (environmentId && environmentId !== env.id) return false
+  if (s.check && s.check.environment_id !== env.id) return false
+  if (s.agent?.environment_id && s.agent.environment_id !== env.id) return false
+  return !s.agent?.cloud_project_id || s.agent.cloud_project_id === p.cloud_project.id
+}
+
 export function envName(s: Status): string {
   const p = s.project
   if (!p?.environment) return ''
@@ -263,6 +274,9 @@ const PLAIN: Record<string, string> = {
   NO_AGENT: 'No agent has a chat for this environment.',
   NOT_SENT: "Your agent's chat didn't take the message. Try again, or open the full chat.",
   NOT_OPEN: 'Your agent is not waiting for that answer any more.',
+  NOT_AUTHORIZED: 'You asked a question, so your agent changes nothing. Let it fix, or continue the fix, to go on.',
+  WRONG_CHAT: 'This chat is for another environment now. Look at the page again before you send.',
+  ALREADY_BOUND: 'This hand-off already has its chat.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
   WORKTREE_PATH_TAKEN: 'Remove or rename that folder, then try again.',
@@ -1605,7 +1619,7 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
   }
   const taken = new Map<string, number>()
   const rows: CheckRow[] = [
-    ...brief.agent_problems.map((b) => ({ b, owner: 'agent' })),
+    ...(s.check_baseline ?? brief.agent_problems).map((b) => ({ b, owner: 'agent' })),
     ...brief.person_problems.map((b) => ({ b, owner: 'person' })),
   ]
     // The person's values are the values card's, whatever became of them since: not rows to match, never "fixed".

@@ -1058,7 +1058,7 @@ describe('"Do it for me" on the Next card: every state, while no agent is at wor
 
   it('while a deploy-fix agent works, the window is open on the Overview too', async () => {
     const working = { ...dev(), agent: { ...agent('working'), kind: 'deploy_fix' as const } } as Status
-    await mount(working, ctx({ at: 'env', env: ENV.id }), cloudAnswers({}))
+    await mount(working, ctx({ at: 'env', env: working.project?.environment?.id ?? '' }), cloudAnswers({}))
     await settle()
     expect(el.querySelector('section[aria-label="Your agent"].iii-cloud-mini')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-pill')).toBeNull()

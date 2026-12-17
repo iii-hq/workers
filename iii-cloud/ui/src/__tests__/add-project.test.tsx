@@ -172,7 +172,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(note()).toContain("Push one to the repository's default branch, then press Read again.")
   })
 
-  it('no compose file on the default branch: the agent can write one and open the pull request (DJ-02)', async () => {
+  it('no compose file before the cloud project exists: setup does not create an agent', async () => {
     const none = { ...notImported, importable: { ...notImported.importable!, manifests: [] } }
     const h = fakeHost(
       { ...base, project: none, compose_files: [], check: null },
@@ -182,11 +182,10 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
       root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
     )
     await flush()
-    await click(btn('Ask your agent to write it'))
-    expect(of(h, 'iii-cloud::handoff')[0]).toMatchObject({ kind: 'import' })
-    expect(h.compose.mock.calls[0][0].text).toContain('worker-compose.yaml')
-    expect(h.compose.mock.calls[0][0].text).toContain('pull request to main')
-    // Without an agent chat the button is not there.
+    expect(btn('Ask your agent to write it')).toBeNull()
+    expect(of(h, 'iii-cloud::handoff')).toEqual([])
+    expect(h.compose).not.toHaveBeenCalled()
+    // It also stays hidden when the host has no chat.
     ;(h.host as { chat?: unknown }).chat = undefined
     await act(async () =>
       root.render(

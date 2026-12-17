@@ -1124,6 +1124,85 @@ async fn a_failed_deploy_brings_the_stage_the_code_and_the_last_lines() {
 }
 
 #[tokio::test]
+async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let mut failed = deployment(DEP_ID, "abc1234", "failed", "manual");
+    failed["error"] = json!({"stage": "workers", "worker": "web", "code": "WORKER_EXITED", "hint": "Worker stopped.", "action": null});
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(failed))
+        .mount(&s.server)
+        .await;
+    // Newest first, as the cloud sends them. The causes are on separate pages.
+    let mut newer: Vec<Value> = (392..=1391)
+        .rev()
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    newer[205] = json!({"source": "worker", "worker": "web", "message": "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters"});
+    let mut older: Vec<Value> = (1..=391)
+        .rev()
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    older[54] = json!({"source": "worker", "worker": "auth", "message": "SQLSTATE 42P01: relation accounts does not exist"});
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .and(wiremock::matchers::query_param("cursor", "older"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"lines": older, "next_cursor": null})),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"lines": newer, "next_cursor": "older"})),
+        )
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/health$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"status": "down", "engine": "ready", "workers": []})),
+        )
+        .mount(&s.server)
+        .await;
+    let failure = watch(
+        &s.h.ctx,
+        WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DEP_ID.into()),
+        },
+    )
+    .await
+    .unwrap()
+    .failure
+    .unwrap();
+    assert_eq!(failure.log_tail.len(), 40);
+    assert!(
+        failure.log_tail[0].contains("[auth] SQLSTATE 42P01"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert!(
+        failure.log_tail[1].contains("[web] RuntimeError: EXAMPLE_SESSION_SECRET"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert_eq!(
+        failure.log_tail.last().map(String::as_str),
+        Some("[worker-23] line 1391")
+    );
+}
+
+#[tokio::test]
 async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
@@ -2586,6 +2665,8 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
         },
     )
     .await
@@ -2727,6 +2808,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
         },
     )
     .await
@@ -2774,6 +2857,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
         },
     )
     .await
@@ -4971,6 +5056,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
             problem_ids: None,
             draft: None,
             mode,
+            intent: None,
+            context: None,
         },
     )
     .await
@@ -5515,6 +5602,8 @@ async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_pers
         problem_ids: None,
         draft: None,
         mode,
+        intent: None,
+        context: None,
     };
     let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
     let ctx = &s.h.ctx;
