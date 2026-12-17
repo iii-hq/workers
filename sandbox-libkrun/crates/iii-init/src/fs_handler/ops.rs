@@ -122,9 +122,7 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Gives a new file the owner and mode of the one it replaces. A chown that
-/// is refused keeps PID 1 the owner ([`mode_after_chown`]). An overflow id
-/// hides an id with no mapping here, so a source that shows one loses its
-/// set-ID bits too.
+/// is refused keeps PID 1 the owner ([`mode_after_chown`]).
 pub(super) fn take_owner_and_mode(
     f: &std::fs::File,
     uid: u32,
@@ -138,10 +136,7 @@ pub(super) fn take_owner_and_mode(
         (None, None) => Ok(()),
         (uid, gid) => std::os::unix::fs::fchown(f, uid, gid),
     };
-    let mut mode = mode_after_chown(chown, mode & 0o7777)?;
-    if uid == overflow.0 || gid == overflow.1 {
-        mode &= !0o6000;
-    }
+    let mode = mode_after_chown(chown, mode & 0o7777, (uid, gid), overflow)?;
     f.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
@@ -160,29 +155,36 @@ pub(super) fn ids_to_give(
 }
 
 /// The kernel's overflow uid and gid: what an id with no mapping shows.
+/// Read on each call, with no lock that a fork could leave held.
 fn overflow_ids() -> (u32, u32) {
-    static IDS: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
-    *IDS.get_or_init(|| {
-        let read = |file| {
-            std::fs::read_to_string(file)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(65534)
-        };
-        (
-            read("/proc/sys/kernel/overflowuid"),
-            read("/proc/sys/kernel/overflowgid"),
-        )
-    })
+    let read = |file| {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(65534)
+    };
+    (
+        read("/proc/sys/kernel/overflowuid"),
+        read("/proc/sys/kernel/overflowgid"),
+    )
 }
 
 /// The mode a new file gets after its chown. Only root may give a file away
 /// (EPERM), and an id with no mapping here cannot be given (EINVAL: the jail
 /// maps one uid and one gid, and shows any other as 65534). The file then
 /// stays PID 1's, and loses its set-ID bits, which would run as PID 1's ids.
-pub(super) fn mode_after_chown(chown: std::io::Result<()>, mode: u32) -> std::io::Result<u32> {
+/// A source `ids` with an overflow id loses them too, though its chown
+/// works: the overflow id hides which id the source had.
+pub(super) fn mode_after_chown(
+    chown: std::io::Result<()>,
+    mode: u32,
+    ids: (u32, u32),
+    overflow: (u32, u32),
+) -> std::io::Result<u32> {
+    let unknown = ids.0 == overflow.0 || ids.1 == overflow.1;
     match chown {
-        Ok(()) => Ok(mode),
+        Ok(()) if !unknown => Ok(mode),
+        Ok(()) => Ok(mode & !0o6000),
         Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EINVAL)) => {
             Ok(mode & !0o6000)
         }

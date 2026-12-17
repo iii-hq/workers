@@ -1956,19 +1956,26 @@ fn grep_keeps_a_line_of_exactly_the_limit_with_either_ending() {
 
 /// A refused chown, EPERM or EINVAL (an id with no mapping, as in the
 /// jail), keeps the copy and drops its set-ID bits; another error fails it.
+/// A source with an overflow id drops them even when its chown works, as
+/// root's does.
 #[test]
 fn a_refused_chown_keeps_the_file_without_set_id_bits() {
     let err = std::io::Error::from_raw_os_error;
-    assert_eq!(ops::mode_after_chown(Ok(()), 0o6755).unwrap(), 0o6755);
-    assert_eq!(
-        ops::mode_after_chown(Err(err(libc::EPERM)), 0o6755).unwrap(),
-        0o755
-    );
-    assert_eq!(
-        ops::mode_after_chown(Err(err(libc::EINVAL)), 0o6755).unwrap(),
-        0o755
-    );
-    assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755).is_err());
+    let over = (65534, 65534);
+    let cases = [
+        (Ok(()), (1, 2), 0o6755),
+        (Ok(()), (65534, 2), 0o755),
+        (Ok(()), (1, 65534), 0o755),
+        (Ok(()), (65534, 65534), 0o755),
+        (Err(libc::EPERM), (1, 2), 0o755),
+        (Err(libc::EINVAL), (1, 2), 0o755),
+        (Err(libc::EINVAL), (1, 65534), 0o755),
+    ];
+    for (chown, ids, want) in cases {
+        let got = ops::mode_after_chown(chown.map_err(err), 0o6755, ids, over).unwrap();
+        assert_eq!(got, want, "{chown:?} {ids:?}");
+    }
+    assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755, (1, 2), over).is_err());
 }
 
 /// sed refuses a result larger than its limit, before it is built: an empty
@@ -2050,6 +2057,8 @@ fn sed_replaces_as_the_regex_crate_does() {
         ("(a)", "${1"),
         ("(a)", "a$"),
         ("(a)", "$ {1} $-"),
+        ("(a)|(b)", "[$1|$2]"),
+        ("(b)?c", "<$1>"),
     ];
     let text = "ab ab baaac\ncafé éé abc\n\nxyz";
     for (pattern, replacement) in cases {
@@ -2082,7 +2091,14 @@ fn a_templates_size_is_its_expansion() {
     let alphabet = [
         '$', '{', '}', '0', '1', '2', '9', 'a', 'w', '_', 'x', 'é', ' ',
     ];
-    let regexes = [r"(?P<w>a)(b)?(c*)", r"abc", r"(?P<a1>a)(?P<_x>b)(c)"];
+    // Groups 2 of the 2nd and 4th take no part in the match.
+    let regexes = [
+        r"(?P<w>a)(b)?(c*)",
+        r"(?P<w>a)(x)?(c*)",
+        r"abc",
+        r"(a)|(b)",
+        r"(?P<a1>a)(?P<_x>b)(c)",
+    ];
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = || {
         seed ^= seed << 13;
@@ -2179,10 +2195,9 @@ fn the_chown_gives_only_the_ids_that_differ() {
     }
 }
 
-/// A file given its own ids keeps its set-ID bits (no chown is made); a
-/// source with the overflow gid loses them, though the ids look equal.
+/// A file given its own ids keeps its set-ID bits.
 #[test]
-fn an_overflow_id_clears_the_set_id_bits() {
+fn a_file_given_its_own_ids_keeps_its_set_id_bits() {
     use std::os::unix::fs::MetadataExt;
     let dir = tmpdir();
     let path = dir.path().join("f");
@@ -2193,9 +2208,4 @@ fn an_overflow_id_clears_the_set_id_bits() {
     let md = f.metadata().unwrap();
     ops::take_owner_and_mode(&f, md.uid(), md.gid(), 0o6755).unwrap();
     assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o6755);
-    let overflow: u32 = std::fs::read_to_string("/proc/sys/kernel/overflowgid")
-        .map_or(65534, |s| s.trim().parse().unwrap());
-    // As root the chown to it works; else it is refused. Either way the bits go.
-    ops::take_owner_and_mode(&f, md.uid(), overflow, 0o6755).unwrap();
-    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o755);
 }
