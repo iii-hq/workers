@@ -438,7 +438,7 @@ mod tests {
         // SAFETY: TEST_HOME_LOCK serializes all env mutation.
         unsafe { std::env::set_var("HOME", home.path()) };
         let oci_ref = "ghcr.io/acme/jail-app:1";
-        std::fs::create_dir_all(rootfs_cache::canonical_path(oci_ref).join("bin")).unwrap();
+        rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
         cfg.custom_images.insert("jail-app".into(), oci_ref.into());
         cfg.image_allowlist.push("jail-app".into());
@@ -572,7 +572,7 @@ mod tests {
         // SAFETY: TEST_HOME_LOCK serializes all env mutation.
         unsafe { std::env::set_var("HOME", home.path()) };
         let oci_ref = "ghcr.io/acme/my-app:1";
-        std::fs::create_dir_all(rootfs_cache::canonical_path(oci_ref).join("bin")).unwrap();
+        rootfs_cache::warm(&rootfs_cache::canonical_path(oci_ref));
         let mut cfg = cfg_with_python_allowed();
         cfg.custom_images.insert("my-app".into(), oci_ref.into());
         cfg.image_allowlist.push("my-app".into());

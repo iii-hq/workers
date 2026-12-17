@@ -564,17 +564,32 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         .write_all(digest.as_bytes())
         .unwrap();
     let (file, build) = image(&home, &[]);
-    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
+    let erofs = cache.join(format!("{slug}.erofs"));
+    fs::rename(file, &erofs).unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let chmod = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
 
-    // Even a complete warm cache is not trusted with a group-writable witness.
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o660)).unwrap();
+    // Rev 3.6f: even a complete warm cache is not trusted with a witness
+    // that others can write.
+    chmod(&sidecar, 0o666);
     assert!(matches!(
         unbuilt(&req, &run).await,
         Err(SandboxError::BoundaryUnavailable(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(mode(&sidecar), 0o666);
+    // The layout an older adapter left under umask 002: a sealed start
+    // cannot pull again, so it sets the group-writable entries private (the
+    // shared-group known limit) and starts.
+    chmod(&cache, 0o770);
+    chmod(&cache.join(&slug), 0o775);
+    for file in [&sidecar, &erofs] {
+        chmod(file, 0o664);
+    }
     let workload = unbuilt(&req, &run).await.unwrap();
+    assert_eq!(mode(&cache), 0o700);
+    assert_eq!(mode(&cache.join(&slug)), 0o755);
+    assert_eq!((mode(&sidecar), mode(&erofs)), (0o600, 0o600));
     let Lower::Erofs(lower) = &workload.lower else {
         panic!("wrong lower")
     };
@@ -943,4 +958,17 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
     assert_eq!(env["III_URL"], gateway);
     assert_eq!(env["III_ENGINE_URL"], gateway);
     assert_eq!(env["III_WORKER_NAME"], "orders");
+}
+
+/// Rev 3.6f: a cache entry of another user is refused, never set private.
+#[test]
+fn a_cache_entry_of_another_user_is_refused() {
+    if super::linux::effective_uid() == 0 {
+        return;
+    }
+    let mode = || fs::metadata("/").unwrap().permissions().mode();
+    let before = mode();
+    let root = File::open("/").unwrap();
+    assert!(!super::artifact::cache_entry(&root, "rootfs folder", 0o700));
+    assert_eq!(mode(), before);
 }

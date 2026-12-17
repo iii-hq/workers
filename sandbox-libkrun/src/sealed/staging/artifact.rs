@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::linux::{Result, check, directory, io_error, limit, rejected, unsupported};
-use super::snapshot::{pin, private_file, readable, transfer};
+use super::snapshot::{pin, private_file, proc_fd, readable, transfer};
 use super::{SandboxError, SealBoundary};
 use crate::cli::project::WORKER_MANIFEST;
 use crate::cli::{
@@ -56,6 +56,38 @@ fn digest(s: &str) -> bool {
     })
 }
 
+/// Rev 3.6d: a folder the adapter did not make, held by this user or root
+/// and not writable by others without the sticky bit.
+fn host_folder(m: &std::fs::Metadata, uid: u32) -> bool {
+    (m.uid() == uid || m.uid() == 0) && (m.mode() & 0o002 == 0 || m.mode() & 0o1000 != 0)
+}
+
+/// Rev 3.6f: a cache entry is this user's, with no group or other write. A
+/// sealed start cannot fetch or extract it again, so a group-writable one is
+/// set to `private` with a warning that names no path (the shared-group
+/// known limit). Another owner, or write by others, is refused.
+pub(super) fn cache_entry(f: &File, entry: &'static str, private: u32) -> bool {
+    let Ok(m) = f.metadata() else {
+        return false;
+    };
+    if m.uid() != super::linux::effective_uid() || m.mode() & 0o002 != 0 {
+        return false;
+    }
+    if m.mode() & 0o020 != 0 {
+        if fs::set_permissions(proc_fd(f), fs::Permissions::from_mode(private)).is_err() {
+            return false;
+        }
+        tracing::warn!(entry, "set a group-writable image cache entry private");
+    }
+    true
+}
+
+/// A folder's mode without group and other write: a rootfs folder's mode is
+/// the guest's `/`, so it stays readable.
+fn unwritable(f: &File) -> u32 {
+    f.metadata().map_or(0o700, |m| m.mode() & 0o7777 & !0o022)
+}
+
 // This is the adapter's own provisioned cache, not a user-supplied image
 // pathname. A completed pull's sidecar must vouch for the selected variant.
 // No pull, executable, extractor or fallback to another tag/kind on a miss.
@@ -66,14 +98,14 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
     }
     let cache = home.join(".iii/cache");
     let uid = super::linux::effective_uid();
-    let trusted = |f: &File| {
-        f.metadata()
-            .is_ok_and(|m| m.uid() == uid && m.mode() & 0o022 == 0)
-    };
-    for dir in [home, &home.join(".iii"), &cache] {
-        if !pin(dir, true).is_ok_and(|d| trusted(&d)) {
+    // Rev 3.6d: `$HOME` and `~/.iii` are the host's; group write is allowed.
+    for dir in [home, &home.join(".iii")] {
+        if !pin(dir, true).is_ok_and(|d| d.metadata().is_ok_and(|m| host_folder(&m, uid))) {
             return Err(unsupported());
         }
+    }
+    if !pin(&cache, true).is_ok_and(|d| cache_entry(&d, "image cache folder", 0o700)) {
+        return Err(unsupported());
     }
     let pin_digest = oci_ref::pinned_digest(&reference);
     for key in [oci_ref::canonical_cache_key(&reference), reference.as_str()] {
@@ -84,7 +116,10 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
         let Ok(sidecar) = pin(&cache.join(format!("{slug}.digest")), false) else {
             continue;
         };
-        if !trusted(&root) || !trusted(&sidecar) {
+        // Before `version`: a mode change is a ctime change.
+        if !cache_entry(&root, "rootfs folder", unwritable(&root))
+            || !cache_entry(&sidecar, "rootfs digest", 0o600)
+        {
             return Err(unsupported());
         }
         let (root_version, sidecar_version) = (version(&root)?, version(&sidecar)?);
@@ -101,7 +136,7 @@ pub(super) fn cached(home: &Path, kind: &str, base: Option<&str>) -> Result<File
             continue;
         }
         let image = pin(&cache.join(format!("{slug}.erofs")), false).map_err(|_| unsupported())?;
-        if !trusted(&image)
+        if !cache_entry(&image, "rootfs image", 0o600)
             || image
                 .metadata()
                 .and_then(|m| m.modified())
