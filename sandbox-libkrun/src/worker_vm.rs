@@ -889,22 +889,43 @@ impl WorkerVms {
         let id = vm_id(state_key);
         let dir = self.base.join(&id);
         let stored = blocking(|| self.stored_instance(&id))?;
-        // Held to the insert, so two launches of one key cannot both spawn.
-        let mut slots = self.slots();
-        match (slots.get(&id), start) {
-            (slot, None) => refuse_busy(&id, slot)?,
-            (Some(Slot::Preparing(_, held, false)), Some(start)) if *held == start => {}
-            // `worker::stop` cancelled the reservation while the VM was being built.
-            _ => {
-                return Err(SandboxError::BootFailed(
-                    "worker::stop cancelled this start before its VM booted".to_string(),
-                ));
+        let cancelled = || {
+            SandboxError::BootFailed(
+                "worker::stop cancelled this start before its VM booted".to_string(),
+            )
+        };
+        // Review M3: the key is ours, as `Preparing`, before `slots` is let
+        // go for the flock wait, so two launches of one key cannot both
+        // spawn. A launch without a reservation marks it here; on an error
+        // its slot goes back as it was.
+        let (ours, mut placeholder) = {
+            let mut slots = self.slots();
+            match (slots.get(&id), start) {
+                (slot, None) => {
+                    refuse_busy(&id, slot)?;
+                    let instance = self.next_instance(&id, stored, slot)?;
+                    let ours = self.starts.fetch_add(1, Ordering::SeqCst);
+                    let prev = slots.insert(id.clone(), Slot::Preparing(instance, ours, false));
+                    let placeholder = mount_claims::Placeholder {
+                        owner: self,
+                        vm: id.clone(),
+                        start: ours,
+                        prev: Some(prev),
+                    };
+                    (ours, Some(placeholder))
+                }
+                (Some(Slot::Preparing(_, held, false)), Some(start)) if *held == start => {
+                    (start, None)
+                }
+                // `worker::stop` cancelled the reservation while the VM was being built.
+                _ => return Err(cancelled()),
             }
-        }
+        };
         // Serialize the key check with sealed admission across manager processes. A failed
         // close leaves the key reserved, even after this adapter restarts. The flock wait
-        // leaves the runtime worker (review L6).
-        let (generation_lock, instance, (console, lifeline, mut child)) = blocking(|| {
+        // leaves the runtime worker (review L6) and holds no `slots` (review M3): the
+        // lock order is the flock, then `slots`, and no path takes the flock under `slots`.
+        let (generation_lock, reread) = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
             let generation_lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
                 SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
@@ -916,16 +937,32 @@ impl WorkerVms {
             }
             mount_claims::launch_key(&self.base, &id, writable)?;
             // Rev 3.6g: `<vm_id>` is a real folder of this user, never a link.
-            state_dir::vm_folder(&base, &self.base, &id)?;
-            let instance = match (writable, slots.get(&id)) {
-                (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
-                (_, slot) => self.next_instance(&id, stored, slot)?,
-            };
-            let spawned = spawn(&dir, state_key, instance, cmd).map_err(|e| {
+            let vm = state_dir::vm_folder(&base, &self.base, &id)?;
+            // Review M3: another adapter process on this state folder may have
+            // booted the key since `stored` was read; under the flock it shows.
+            let reread = read_instance(&vm).map_err(|e| {
+                SandboxError::BootFailed(format!(
+                    "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+                ))
+            })?;
+            Ok((generation_lock, reread))
+        })?;
+        // Held to the insert of `Booted`.
+        let mut slots = self.slots();
+        // `worker::stop` cancels a `Preparing` slot while the flock is waited for.
+        let reserved = match slots.get(&id) {
+            Some(Slot::Preparing(instance, held, false)) if *held == ours => *instance,
+            _ => return Err(cancelled()),
+        };
+        let instance = match (writable, start) {
+            (Some(_), _) => reserved,
+            (None, None) => reserved.max(self.next_instance(&id, reread, None)?),
+            (None, Some(_)) => self.next_instance(&id, stored.max(reread), None)?,
+        };
+        let (console, lifeline, mut child) = blocking(|| spawn(&dir, state_key, instance, cmd))
+            .map_err(|e| {
                 SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
             })?;
-            Ok((generation_lock, instance, spawned))
-        })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
             dir,
@@ -961,6 +998,9 @@ impl WorkerVms {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
+        if let Some(placeholder) = placeholder.as_mut() {
+            placeholder.prev = None;
+        }
         slots.insert(id, Slot::Booted(vm.clone()));
         Ok(SpawnedVm {
             vm,
@@ -3724,6 +3764,106 @@ mod tests {
             assert!(!run.join().unwrap().unwrap().destroyed);
         });
         assert!(!vms.slots().contains_key(&id));
+    }
+
+    /// Review M3: a start waits for the state folder lock without `slots`:
+    /// its key shows as preparing and `slots` stays free. A stop in that
+    /// wait cancels the start, and the key goes back as it was.
+    #[test]
+    fn a_start_waits_for_the_lock_without_holding_slots() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        for cancel in [true, false] {
+            std::thread::scope(|s| {
+                // Inside the scope: a failed assert drops it, so the start ends.
+                let held = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+                held.lock().unwrap();
+                let run = s.spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async {
+                        vms.launch("k", sh("exit 0"), Vec::new(), None)
+                            .map(|r| r.instance)
+                    })
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    if let Ok(mut slots) = vms.slots.try_lock()
+                        && let Some(Slot::Preparing(1, _, cancelled)) = slots.get_mut(&id)
+                    {
+                        // As `worker::stop` does.
+                        *cancelled = cancel;
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the start held `slots` while it waited for the lock"
+                    );
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(vms.slots.try_lock().is_ok());
+                assert!(!run.is_finished());
+                drop(held);
+                let started = run.join().unwrap();
+                if cancel {
+                    let e = started.unwrap_err().to_string();
+                    assert!(e.contains("worker::stop cancelled this start"), "{e}");
+                    assert!(!vms.slots().contains_key(&id));
+                } else {
+                    assert_eq!(started.unwrap(), 1);
+                    assert!(matches!(vms.slots().get(&id), Some(Slot::Booted(_))));
+                }
+            });
+        }
+    }
+
+    /// Review M3: two adapter processes (two `WorkerVms` on one state folder)
+    /// that start one key together both read no instance before the flock;
+    /// the second reads the first's again under the flock and boots the next.
+    #[test]
+    fn two_adapters_never_boot_one_instance_twice() {
+        let t = state_dir::private_tempdir();
+        let (a, b) = (
+            vms(t.path(), Some("t"), vec![]),
+            vms(t.path(), Some("t"), vec![]),
+        );
+        let id = vm_id("k");
+        let launch = |vms: &WorkerVms| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                vms.launch("k", sh("exit 0"), Vec::new(), None)
+                    .map(|r| r.instance)
+            })
+        };
+        let instances = std::thread::scope(|s| {
+            let held = state_dir::ensure(&a.state_root, &a.base).unwrap();
+            held.lock().unwrap();
+            let runs = [s.spawn(|| launch(&a)), s.spawn(|| launch(&b))];
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // Both read the instance before the flock, and wait for it.
+            while ![&a, &b]
+                .iter()
+                .all(|v| matches!(v.slots().get(&id), Some(Slot::Preparing(1, ..))))
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no start waits for the lock"
+                );
+                std::thread::yield_now();
+            }
+            drop(held);
+            runs.map(|r| r.join().unwrap().unwrap())
+        });
+        let mut instances = instances.to_vec();
+        instances.sort();
+        assert_eq!(instances, [1, 2]);
     }
 
     /// `remove_dir_all` stops at the first entry it cannot remove, possibly

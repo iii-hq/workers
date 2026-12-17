@@ -246,11 +246,11 @@ impl Exclusions {
 
 /// The key's slot while a reservation runs: on an error it is put back as
 /// it was (an ended run keeps its final page). `prev: None` once reserved.
-struct Placeholder<'a> {
-    owner: &'a WorkerVms,
-    vm: String,
-    start: u64,
-    prev: Option<Option<Slot>>,
+pub(super) struct Placeholder<'a> {
+    pub(super) owner: &'a WorkerVms,
+    pub(super) vm: String,
+    pub(super) start: u64,
+    pub(super) prev: Option<Option<Slot>>,
 }
 impl Drop for Placeholder<'_> {
     fn drop(&mut self) {
@@ -509,8 +509,9 @@ impl WorkerVms {
                 },
             )
         };
-        // Lock order: `slots` before the flock, as in spawn and destroy, so
-        // `slots` is taken again only after the flock is released.
+        // No path waits for the flock while it holds `slots` (review M3: a
+        // spawn waits for `slots` while it holds the flock). `slots` is let
+        // go above and taken again after the flock is released.
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         let lock = self
             .lock_build_dirs()?
