@@ -295,8 +295,9 @@ upgrade, run the step again. On such a host, a sealed start without a matching
 copy stops before it runs anything: `worker::start-sealed` answers S300 with
 the message "VM boot failed: this host restricts unprivileged user namespaces:
 run the root step `sudo <adapter folder>/iii-jail install` (again after an
-upgrade)". Compose puts it in the worker's `last_error` as
-`FX_SEAL_START_REFUSED` and never retries the worker unsealed.
+upgrade)", with the same prefix on `jail`. Compose records it in the
+worker's `last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload,
+and never retries the worker unsealed.
 `sudo <adapter folder>/iii-jail uninstall` removes both copies and both
 profiles. Ubuntu 22.04, Debian and most other distributions need no root step.
 

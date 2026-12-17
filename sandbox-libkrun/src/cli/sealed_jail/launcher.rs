@@ -1,8 +1,9 @@
 //! Execute a pinned descriptor, not a path looked up twice. A matching,
 //! already-installed root-owned launcher may carry a path-based LSM profile.
 //! On a host that restricts user namespaces only that copy works: without it
-//! the start stops here with the root-step refusal (code 18). Otherwise use
-//! the adapter's embedded bytes on a sealed executable memfd.
+//! the start stops here with the root-step refusal (S300 to the caller; the
+//! private start hint is 18). Otherwise use the adapter's embedded bytes on a
+//! sealed executable memfd.
 use super::unsupported;
 use crate::sealed::root_step;
 use std::{
