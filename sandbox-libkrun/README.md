@@ -406,7 +406,15 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   and inode (a bind mount of one, or a `.iii` that is a symlink), and when it
   holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
-  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). The VM
+  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). A
+  writable mount must not hold `.iii` or the adapter's state: S001 when it
+  holds Compose's state under any name, a `.iii` name included, or a host
+  root's `.iii` that is a symlink (the guest could replace it), and when it
+  holds or lies in the adapter's own state, `~/.iii` (the image cache, the
+  firmware and the VM folders), by device and inode at or above it and by
+  path below it, also when `~/.iii` is a symlink or not made yet. Mount a
+  subfolder that holds no `.iii`, mount it read-only, or use a sealed worker
+  (a sealed mount hides `.iii`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -559,6 +567,9 @@ A VM that ran on an adapter before 0.3.1 with `.iii` in its directory keeps the
 bytes of the token on its disk: the boot deletes the copy but does not scrub the
 blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
+
+Sealed starts trust the adapter's base-image cache (`~/.iii/cache`), which
+your own user can write; do not give other programs write access to `~/.iii`.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 

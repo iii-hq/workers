@@ -96,6 +96,17 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
 
+### Fixed
+
+- **A writable mount must not hold `.iii` or the adapter's state.** Only a
+  read-only mount hides `.iii`; a writable one is the plain share, which
+  hides nothing. `worker::build` and `worker::start` now refuse (S001) a
+  writable mount that holds Compose's state under any name, a `.iii` name
+  or a root's `.iii` symlink included, or that holds or lies in the
+  adapter's own state (`~/.iii`: the image cache sealed starts boot on, the
+  firmware and the VM folders). Mount a subfolder that holds no `.iii`,
+  mount it read-only, or use a sealed worker (a sealed mount hides `.iii`).
+
 ## 0.5.3
 
 Sandbox contract 1.6: host folders in worker VMs. `adapter::info` advertises
