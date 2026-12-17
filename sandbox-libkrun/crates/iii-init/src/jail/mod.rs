@@ -314,6 +314,9 @@ fn fork_holder() -> Res<libc::pid_t> {
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
         "getrlimit(RLIMIT_NOFILE)",
     )?;
+    // The soft limit is at most `fs.nr_open`, 1 << 20 unless the host
+    // raised it; the cap keeps the loop below short when the limit reads as
+    // RLIM_INFINITY.
     let below = lim.rlim_cur.min(1 << 20) as libc::c_int;
     // SAFETY: the child makes raw syscalls only.
     let pid = check(unsafe { libc::fork() }, "fork (the holder)")?;
