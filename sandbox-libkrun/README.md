@@ -731,21 +731,26 @@ blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 
 The adapter makes `~/.iii/sandbox` and `~/.iii/sandbox/workers` 0700 whatever
-the umask, and sets one it owns that is group-writable back to 0700, with a
-warning. A folder above them is refused (S300, `adapter state folder refused`)
-only when a user other than the adapter's user or root owns it, or when others
-can write it without the sticky bit. Group write on those folders is allowed, so
-members of the group that owns `~/.iii` or a folder above it can replace the
-adapter's state folder. On hosts with shared groups, keep them 0755.
+the umask, and sets one it owns that is group- or other-writable back to 0700,
+with a warning. If one of them is a link, is not a folder, or another user owns
+it, the adapter refuses it (S300, `adapter state folder refused`). A folder above
+them is refused (S300) only when a user other than the adapter's user or root
+owns it, or when others can write it without the sticky bit. Group write on those
+folders is allowed, so members of the group that owns `~/.iii` or a folder above
+it can replace the adapter's state folder. On hosts with shared groups, keep them
+0755.
 
-A writable exact file or build output, and every folder above it, follows the
-same rule: S501 only when another user than the adapter's or root owns one, or
-when one is writable by others. A sticky bit excepts a folder above the grant,
-but never the grant itself. Folder grants have no owner or mode rule. Group write
-is allowed, so the 0664 files and 0775 folders of a umask 002 host work. On a
-host where other users share the file's group, those users can change or replace
-a granted file or folder while a run uses it; the run sees ESTALE or the new
-content, never a path outside the grant.
+A writable exact file of a sealed start, and every folder above it, is refused
+(S501) only when another user than the adapter's or root owns one, when one is
+writable by others, or when the file is a link, a special file, or a file with
+more than one hard link. A sticky bit excepts a folder above the file. While a
+sealed write run is live, a `worker::build` output folder and the folders above
+it take the same rule (S505); the output folder itself is never a shared sticky
+folder. Folder grants have no owner or mode rule. Group write is allowed, so the
+0664 files and 0775 folders of a umask 002 host work. On a host where other
+users share the file's group, those users can change or replace a granted file
+or folder while a run uses it; the run sees ESTALE or the new content, never a
+path outside the grant.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
