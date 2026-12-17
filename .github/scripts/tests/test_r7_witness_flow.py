@@ -750,6 +750,8 @@ class Guest:
         b.write(b'x' * 64 if self.tamper == 'write-b' else w.pattern(self.seed, 'b', 64))
         if self.tamper == 'mode':
             os.fchmod(b.fileno(), 0o644)
+        elif self.tamper == 'b-private':
+            os.fchmod(b.fileno(), 0o600)  # Not the group-writable mode the verifier made.
         self.done('write-b')
         self.listing('rw-tree', [(rw, '')])
 
@@ -795,6 +797,8 @@ class Guest:
         tree, t = self.host.tree, self.tamper
         if t == 'after-stop':
             (self.host.files / ('a' if scenario == 'mixed' else 'f3')).write_bytes(b'x' * 16)
+        elif t == 'rw-private':
+            os.chmod(tree / 'rw', 0o700)
         elif t == 'ro-change':
             (tree / 'ro/a/x').write_bytes(b'x' * 64)
         elif t == 'outside-extra':
@@ -1023,6 +1027,8 @@ class Lanes(unittest.TestCase):
             ('many-folders', 'aarch64', 'ro-folder', 'host tree changed', 'host-tree', 76),
             ('mixed', 'x86_64', 'write-b', 'witness bytes changed', 'held-inode-bytes', 74),
             ('mixed', 'aarch64', 'mode', 'granted file mode or owner changed', 'unchanged-mode-b', 74),
+            ('mixed', 'x86_64', 'b-private', 'granted file mode or owner changed', 'unchanged-mode-b', 74),
+            ('mixed', 'aarch64', 'rw-private', 'host tree changed', 'host-tree', 76),
             ('mixed', 'x86_64', 'after-stop', 'witness bytes changed', 'unchanged-after-stop', 76),
             ('mixed', 'aarch64', 'ro-change', 'host tree changed', 'host-tree', 76),
             ('mixed', 'x86_64', 'rw-extra', 'host tree differs from the peer view', 'host-tree', 76),
@@ -1281,6 +1287,9 @@ class Lanes(unittest.TestCase):
             self.assertEqual(h.trees.env, {'R7_TREE': str(h.tree)})
         with self.host('mixed', 'aarch64') as h:
             self.assertEqual(sorted(os.listdir(h.tree)), ['ro', 'rw'])
+            # Group-writable grants (a umask 002 user): rw 0770, and B 0660 (made in verify).
+            self.assertEqual((w.MIXED_RW_MODE, w.MIXED_B_MODE), (0o770, 0o660))
+            self.assertEqual(stat.S_IMODE((h.tree / 'rw').stat().st_mode), 0o770)
         # The real sizes of the lanes (the tests above shrink big.bin).
         self.assertEqual((w.BIG['x86_64'], w.BIG['aarch64'], w.BIG_MIB), (1 << 30, 256 << 20, 256))
         self.assertEqual((w.FILES, w.FOLDERS, len(range(0, w.FILES, w.RW_EVERY))), (5000, 40, 79))
