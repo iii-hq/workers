@@ -273,6 +273,29 @@ async fn a_late_write_of_the_chats_former_agent_is_refused() {
 }
 
 #[tokio::test]
+async fn a_late_write_after_the_chat_left_is_refused() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    s.host
+        .answer("session::get", json!({"meta": {"harness": "iii"}}));
+    // Released: its own record, emptied. And the next agent's, with only a reset that waits.
+    let released = json!({"session_id": "s1", "agent": "fake", "rev": 4, "values": {},
+        "waiting": [], "picks": []});
+    let theirs = json!({"session_id": "s2", "agent": "other", "rev": 4, "values": {},
+        "waiting": ["mode"], "picks": []});
+    for record in [released, theirs] {
+        let session = record["session_id"].as_str().unwrap();
+        s.host.set_state_value(SCOPE, session, record.clone());
+        for late in [
+            set(&s, session, "mode", json!("auto")).await,
+            s.host.invoke(RESET, json!({"session_id": session})).await,
+        ] {
+            assert_eq!(late.unwrap_err(), "This chat runs in another harness now.");
+        }
+        assert_eq!(s.host.state_value(SCOPE, session).unwrap(), record);
+    }
+}
+
+#[tokio::test]
 async fn one_chats_slow_write_does_not_hold_anothers_read() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let slow = Duration::from_millis(600);
@@ -807,6 +830,29 @@ async fn a_mode_the_agent_did_not_take_fails_the_turn() {
     assert!(logged(&s, "session/prompt").is_empty());
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!(["mode"]), "{record}");
+}
+
+#[tokio::test]
+async fn what_the_agent_says_after_its_answer_is_newer_than_the_answer() {
+    let two = ["default", "auto"];
+    // One write holds both lines, so both are here when the turn reads the answer.
+    let answer =
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"configOptions": modes("auto", &two)}});
+    let told = json!({"jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": "fake-1", "update": option_update(modes("default", &two))}});
+    let script = json!({
+        "answers": {"session/set_config_option": {"hang": true}},
+        "before": {"session/set_config_option": [format!("{answer}\n{told}\n")]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"auto\": it reports \"default\". Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
 }
 
 #[tokio::test]

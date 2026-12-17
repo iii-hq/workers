@@ -387,18 +387,13 @@ impl Manager {
         }
         let _write = self.records.writes.lock().await;
         self.load_options(session_id).await?;
-        let stored = lock(&self.records.chats)
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
         // A late write of the chat's former agent must not drop the picks
-        // that make the chat ask.
-        if stored.agent != key && !(stored.values.is_empty() && stored.picks.is_empty()) {
-            self.check_harness(key, session_id).await?;
-        }
+        // that make the chat ask, nor wait there for the chat to come back.
+        self.check_harness(key, session_id).await?;
+        // `rev` grows across agents too, so a window never takes the new
+        // record for an old one.
         let mut record = self.chat_record(session_id, key);
-        // Grows across agents too, so a window never takes the new record for an old one.
-        record.rev = stored.rev + 1;
+        record.rev += 1;
         f(&mut record);
         self.store_held(&record).await?;
         Ok(record)

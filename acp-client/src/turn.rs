@@ -962,8 +962,9 @@ impl Turn {
 
     /// Sends one option change. True when the answer listed the options,
     /// which then replace the session's: a new model can bring other effort
-    /// levels, so what comes next is checked against them. With `chat_option`,
-    /// its id, only what the agent said since the last read is its value after.
+    /// levels, so what comes next is checked against them. What the agent said
+    /// before its answer is older than that list, what it said after is newer.
+    /// With `chat_option`, its id, only what it said since the last read is its value after.
     async fn set(
         &mut self,
         live: &mut Live,
@@ -971,22 +972,26 @@ impl Turn {
         params: Value,
         chat_option: Option<&str>,
     ) -> Result<bool, Failure> {
-        let answer = self.call(&live.process, method, params).await?;
+        let limit = self.timings().rpc;
+        let (fence, answer) = live.process.rpc.send_fenced(method, params);
+        let answer = timeout(limit, answer).await;
+        let answer = answer.map_err(|_| too_late(method, limit))??;
         if let Some(id) = chat_option {
             live.values.forget_option(id);
         }
-        self.read_queued(live, true).await;
-        if !live.values.absorb_config_answer(&answer) {
-            return Ok(false);
+        self.read_until(live, true, Some(fence)).await;
+        let listed = live.values.absorb_config_answer(&answer);
+        if listed {
+            self.manager
+                .update_cache(&self.entry.key, self.sign_ins, |c| {
+                    c.keeping_currents(|c| {
+                        c.absorb_config_answer(&answer);
+                    });
+                })
+                .await;
         }
-        self.manager
-            .update_cache(&self.entry.key, self.sign_ins, |c| {
-                c.keeping_currents(|c| {
-                    c.absorb_config_answer(&answer);
-                });
-            })
-            .await;
-        Ok(true)
+        self.read_queued(live, true).await;
+        Ok(listed)
     }
 
     /// What the agent sent so far, read as between turns: it is older than
@@ -994,10 +999,18 @@ impl Turn {
     /// not hold off the turn. An option change that is the effect of the
     /// turn's `own` doing updates the session's list, never the chat's record.
     async fn read_queued(&self, live: &mut Live, own: bool) {
+        self.read_until(live, own, None).await;
+    }
+
+    /// `read_queued`, no further than the answer with this `fence`.
+    async fn read_until(&self, live: &mut Live, own: bool, fence: Option<u64>) {
         for _ in 0..live.inbound.len() {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
             };
+            if matches!(message, Inbound::Fence(id) if Some(id) == fence) {
+                break;
+            }
             between::handle(&self.manager, &self.entry.key, live, message, !own).await;
         }
     }
