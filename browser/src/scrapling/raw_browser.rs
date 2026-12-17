@@ -1812,18 +1812,18 @@ fn intercepts(options: &RawBrowserOptions) -> bool {
 /// Answers every paused request and auth challenge of one page until it closes.
 async fn serve_paused(session: CdpSession, mut events: EventReceiver, options: RawBrowserOptions) {
     let mut authenticated = HashSet::new();
+    // Answers do not wait for their replies: one round trip per request falls
+    // behind the event channel on a page with thousands of requests.
     while let Ok(event) = events.recv().await {
         let _ = match event.method.as_str() {
-            "Fetch.requestPaused" => intercept(&session, &event, &options).await,
-            "Fetch.authRequired" => {
-                authenticate(&session, &event, &options, &mut authenticated).await
-            }
+            "Fetch.requestPaused" => intercept(&session, &event, &options),
+            "Fetch.authRequired" => authenticate(&session, &event, &options, &mut authenticated),
             _ => Ok(()),
         };
     }
 }
 
-async fn intercept(
+fn intercept(
     session: &CdpSession,
     event: &CdpEvent,
     options: &RawBrowserOptions,
@@ -1863,15 +1863,11 @@ async fn intercept(
     } else {
         ("Fetch.continueRequest", json!({"requestId": request_id}))
     };
-    session
-        .send(method, params)
-        .map_err(|e| e.to_string())?
-        .await
-        .map_err(|e| e.to_string())?;
+    session.send(method, params).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-async fn authenticate(
+fn authenticate(
     session: &CdpSession,
     event: &CdpEvent,
     options: &RawBrowserOptions,
@@ -1904,8 +1900,6 @@ async fn authenticate(
             "Fetch.continueWithAuth",
             json!({"requestId": request_id, "authChallengeResponse": response}),
         )
-        .map_err(|error| error.to_string())?
-        .await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -3076,6 +3070,18 @@ mod tests {
             let shot = browser.screenshot(&page, &options, false, false, "png").await?;
             assert_eq!(shot.1, "image/png");
 
+            // Thousands of paused requests, more than the event channel holds.
+            let many = RawBrowserOptions::from_payload(
+                &json!({"retries": 1, "timeout": 30000, "blocked_domains": ["blocked.test"]}),
+            )
+            .unwrap();
+            origin_log.lock().unwrap().clear();
+            let started = Instant::now();
+            let url = format!("http://{origin}/many");
+            browser.fetch_session(&url, &many, false, false).await?;
+            let images = origin_log.lock().unwrap().iter().filter(|e| e.ends_with(".png")).count();
+            assert_eq!(images, 3000, "after {:?}", started.elapsed());
+
             // The image never answers: the page ends on its deadline and close() stops the task.
             let slow = RawBrowserOptions::from_payload(
                 &json!({"timeout": 2000, "network_idle": true, "blocked_domains": ["blocked.test"]}),
@@ -3149,6 +3155,7 @@ mod tests {
                         "/page" if authorization.is_some() => "<p>page</p><img src=\"/img.png\"><img src=\"http://blocked.test/b.png\"><script src=\"http://doubleclick.net/ads.js\"></script>".to_string(),
                         "/page" => "<p>page</p><img src=\"/img.png\">".to_string(),
                         "/slow" => "<p>slow</p><img src=\"/hang\">".to_string(),
+                        "/many" => (0..3000).map(|i| format!("<img src=\"/{i}.png\">")).collect(),
                         "/hang" => return std::future::pending().await,
                         _ => String::new(),
                     };
