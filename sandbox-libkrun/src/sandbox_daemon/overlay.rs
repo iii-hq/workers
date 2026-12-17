@@ -147,24 +147,54 @@ pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
 /// overlay leaves a mode-000 work folder, and its upper can hold read-only
 /// folders) gets mode 0700 first, through a descriptor of that folder, never
 /// by its path (review M3).
+///
+/// No recursion, so a guest's deep nest cannot overflow the stack, and one
+/// folder descriptor open at a time: a folder emptied is removed from its
+/// `..`, used only when it is still the folder it came from.
 pub(crate) fn remove_tree_at(parent: &File, name: &OsStr) -> io::Result<()> {
-    let st = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-        Err(Errno::ENOENT) => return Ok(()),
-        st => st?,
-    };
-    let flag = if SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR {
-        let dir = open_up(parent, name)?;
-        for entry in names(&dir)? {
-            remove_tree_at(&dir, &entry)?;
-        }
-        UnlinkatFlags::RemoveDir
-    } else {
-        UnlinkatFlags::NoRemoveDir
-    };
-    match unlinkat(parent, name, flag) {
+    let unlink = |dir: &File, name: &OsStr, flag| match unlinkat(dir, name, flag) {
         Ok(()) | Err(Errno::ENOENT) => Ok(()),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(io::Error::from(e)),
+    };
+    let folder = |st: &nix::sys::stat::FileStat| {
+        SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
+    };
+    match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(Errno::ENOENT) => return Ok(()),
+        Ok(st) if !folder(&st) => return unlink(parent, name, UnlinkatFlags::NoRemoveDir),
+        st => drop(st?),
     }
+    // Per level: its name, its identity, the names in it still to remove.
+    let mut cur = open_up(parent, name)?;
+    let id = |f: &File| fstat(f).map(|st| (st.st_dev, st.st_ino));
+    let mut levels = vec![(name.to_owned(), id(&cur)?, names(&cur)?)];
+    while let Some((_, _, todo)) = levels.last_mut() {
+        if let Some(entry) = todo.pop() {
+            match fstatat(&cur, entry.as_os_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Err(Errno::ENOENT) => {}
+                Ok(st) if folder(&st) => {
+                    let next = open_up(&cur, &entry)?;
+                    levels.push((entry, id(&next)?, names(&next)?));
+                    cur = next;
+                }
+                Ok(_) => unlink(&cur, &entry, UnlinkatFlags::NoRemoveDir)?,
+                Err(e) => return Err(e.into()),
+            }
+            continue;
+        }
+        let (done, ..) = levels.pop().expect("a level");
+        let Some((_, up, _)) = levels.last() else {
+            return unlink(parent, &done, UnlinkatFlags::RemoveDir);
+        };
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let next: File = openat(&cur, "..", flags, Mode::empty())?.into();
+        if id(&next)? != *up {
+            return Err(io::Error::other("a folder moved while it was removed"));
+        }
+        unlink(&next, &done, UnlinkatFlags::RemoveDir)?;
+        cur = next;
+    }
+    Ok(())
 }
 
 /// The folder `name` in `parent`, open, with mode 0700 if this user could not
@@ -284,6 +314,29 @@ mod tests {
         remove_tree(&base).unwrap();
         assert!(!base.exists());
         remove_tree(&base).unwrap();
+    }
+
+    /// A guest can nest folders deeper than any stack: the removal walks them
+    /// with no recursion, on a 2 MiB thread too.
+    #[test]
+    fn a_deep_nest_is_removed_without_recursion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = File::open(tmp.path()).unwrap();
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let mut dir = top.try_clone().unwrap();
+        for _ in 0..30_000 {
+            nix::sys::stat::mkdirat(&dir, "d", Mode::S_IRWXU).unwrap();
+            dir = openat(&dir, "d", flags, Mode::empty()).unwrap().into();
+        }
+        drop(dir);
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || remove_tree_at(&top, OsStr::new("d")))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]
