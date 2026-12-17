@@ -37,6 +37,7 @@ pub(super) enum Scenario {
     ManyFiles,
     ManyFolders,
     Mixed,
+    JailBuild,
 }
 impl Scenario {
     fn name(self) -> &'static str {
@@ -50,6 +51,7 @@ impl Scenario {
             Self::ManyFiles => "many-files",
             Self::ManyFolders => "many-folders",
             Self::Mixed => "mixed",
+            Self::JailBuild => "jail-build",
         }
     }
     /// Whether the run has host folders (under `R7_TREE`).
@@ -63,7 +65,12 @@ impl Scenario {
     pub(super) fn exact(self) -> bool {
         matches!(
             self,
-            Self::ExactFiles | Self::ExactRo | Self::ExactRw | Self::ManyFiles | Self::Mixed
+            Self::ExactFiles
+                | Self::ExactRo
+                | Self::ExactRw
+                | Self::ManyFiles
+                | Self::Mixed
+                | Self::JailBuild
         )
     }
     /// Whether the base names a never-granted sibling of the tree.

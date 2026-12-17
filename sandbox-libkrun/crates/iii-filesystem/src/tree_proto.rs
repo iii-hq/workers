@@ -87,9 +87,8 @@ pub struct Time {
     pub nsec: u32,
 }
 
-/// No owner or group: the view reports 0. `mode` has the file type; the
-/// proxy clears set-user-ID and set-group-ID, and every write bit in a
-/// read-only folder.
+/// No owner or group: the view reports the boundary's worker ids. `mode`
+/// is the host mode with the file type, set-ID bits included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attr {
     pub node: u64,

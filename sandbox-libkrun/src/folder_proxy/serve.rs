@@ -9,12 +9,15 @@
 //!   -> stream shut -> every handle and directory closes -> Ok(End)
 //! ```
 //!
-//! `End` is the exit code (rev 3.5): 0 when the view closed the stream (EOF
-//! between frames, or ECONNRESET when it exits with replies unread) or the
-//! manager revoked; 3 when the proxy ended the stream itself (a malformed
-//! or cut frame, a first request other than HELLO or a second HELLO, a
-//! duplicate id, a read error, a reply it could not write) or the view sent
-//! ABORT. The first cause wins.
+//! `End` is the exit code (rev 3.5): 0 when the view closed the stream (EOF,
+//! also inside a frame, or ECONNRESET when it exits with replies unread)
+//! or the manager revoked; 3 when the proxy ended the stream itself (a
+//! malformed frame, a first request other than HELLO or a second HELLO, a
+//! duplicate id, another read error, a reply write that fails for another
+//! cause than the view's close) or the view sent ABORT. The first cause
+//! wins. A reply write that finds the view gone (EPIPE, ECONNRESET) only
+//! revokes: the reader still reads what the view sent, and its EOF
+//! (Closed) or a buffered ABORT (Fault) is the cause.
 use super::tree::{Errno, Tree};
 use super::{read, write};
 use iii_filesystem::tree_proto::{self, Reply, Request};
@@ -238,18 +241,26 @@ impl Server {
         let why = loop {
             let (id, req) = match tree_proto::read_request(&mut reader) {
                 Ok(Some(frame)) => frame,
-                // The view's end between frames, or its exit with replies
-                // unread.
+                // The view's end, also inside a frame (a VMM killed mid
+                // write), or its exit with replies unread.
                 Ok(None) => break End::Closed,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break End::Closed,
                 Err(e) if e.raw_os_error() == Some(libc::ECONNRESET) => break End::Closed,
-                // A malformed or cut frame, or a read error.
+                // A malformed frame, or another read error.
                 Err(_) => break End::Fault,
             };
-            if shared.queue.revoked() {
-                break End::Revoked;
+            // Before the revoke check: a reply write may have revoked when
+            // the view went away right after its ABORT.
+            if matches!(req, Request::Abort) {
+                break End::Fault;
             }
-            // ABORT, or HELLO not first or not once.
-            if matches!(req, Request::Abort) || first != matches!(req, Request::Hello { .. }) {
+            // Revoked: no request starts; read on to the end (the revoke
+            // shut the read side, so only what is buffered remains).
+            if shared.queue.revoked() {
+                continue;
+            }
+            // HELLO not first or not once.
+            if first != matches!(req, Request::Hello { .. }) {
                 break End::Fault;
             }
             first = false;
@@ -261,7 +272,7 @@ impl Server {
                 break End::Fault;
             }
             if !shared.queue.push((id, req)) {
-                break End::Revoked;
+                continue;
             }
         };
         shared.ended(why);
@@ -301,7 +312,9 @@ fn work(shared: &Shared) {
         };
         if let Err(e) = sent {
             // The stream is done: no queued request starts after this.
-            shared.ended(reply_failed(&e));
+            if let Some(why) = reply_failed(&e) {
+                shared.ended(why);
+            }
             shared.revoke();
         }
     }
@@ -309,12 +322,13 @@ fn work(shared: &Shared) {
     shared.idle.notify_all();
 }
 
-/// A reply that cannot be written: the view gone (EPIPE, ECONNRESET) is
-/// its close; any other failure ends the stream from here.
-fn reply_failed(e: &io::Error) -> End {
+/// A reply that cannot be written: the view gone (EPIPE, ECONNRESET)
+/// sets no cause (the reader finds the view's EOF or ABORT); any other
+/// failure ends the stream from here.
+fn reply_failed(e: &io::Error) -> Option<End> {
     match e.raw_os_error() {
-        Some(libc::EPIPE | libc::ECONNRESET) => End::Closed,
-        _ => End::Fault,
+        Some(libc::EPIPE | libc::ECONNRESET) => None,
+        _ => Some(End::Fault),
     }
 }
 

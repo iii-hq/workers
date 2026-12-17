@@ -139,23 +139,8 @@ fn kernel_fuse_mount_writes_through_the_proxy() {
         .open(top.join("suid"))
         .unwrap();
     assert_eq!(fs::metadata(rw.join("suid")).unwrap().mode() & 0o7000, 0);
-    // A set-ID chmod is EPERM and the host mode stays (rev 3.5). The view
-    // reports owner 0: as a non-root user the kernel refuses every chmod
-    // here first; as root the proxy answers, and a plain chmod works.
-    // `kernel_set_id_bits_are_kept_or_cleared_never_added` reaches the
-    // proxy as the reported owner.
-    let host_mode = || fs::metadata(rw.join("suid")).unwrap().mode() & 0o7777;
-    let before = host_mode();
-    for set_id in [0o4755, 0o2755] {
-        let chmod = fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(set_id));
-        assert_eq!(errno(chmod), Some(libc::EPERM));
-        assert_eq!(host_mode(), before);
-    }
-    // SAFETY: a plain query of this process's ids.
-    if unsafe { libc::geteuid() } == 0 {
-        fs::set_permissions(top.join("suid"), fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(host_mode(), 0o700);
-    }
+    // The set-ID rule through the kernel needs the reported owner:
+    // `kernel_set_id_bits_are_kept_or_cleared_never_added`.
 
     // Rename, mkdir, unlink, rmdir.
     fs::create_dir(top.join("d")).unwrap();
@@ -382,10 +367,11 @@ fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
     }
 }
 
-/// Rev 3.5 set-ID rule through a real kernel. The view reports the test
-/// user as the owner, so the kernel passes each chmod on to the proxy: a
-/// chmod may keep or clear the object's own set-ID bits, never add one.
-/// CREATE strips them.
+/// Rev 3.5d set-ID rule through a real kernel. The view reports the test
+/// user as the owner, so the kernel passes each chmod on to the proxy. A
+/// file's chmod with a set-ID bit is EPERM, clearing works; a directory's
+/// may keep or clear its own bits, never add one. CREATE strips them; a
+/// new directory under a g+s parent inherits g+s.
 #[test]
 #[ignore]
 fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
@@ -417,7 +403,7 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         ))
     };
 
-    // Adding a bit: EPERM, nothing changes.
+    // Adding a set-ID bit is EPERM; nothing changes.
     assert_eq!(chmod("plain", 0o4755), Some(libc::EPERM));
     assert_eq!(host("plain"), 0o755);
     assert_eq!(fs::read(rw.join("plain")).unwrap(), b"data");
@@ -429,13 +415,22 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
     );
     assert_eq!(chmod("shared", 0o2775), None);
     assert_eq!(host("shared"), 0o2775);
+    // A new directory inherits g+s from the host; an asked one is not set.
+    fs::create_dir(top.join("shared/sub")).unwrap();
+    assert_ne!(host("shared/sub") & 0o2000, 0);
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o2755)
+        .create(top.join("asked"))
+        .unwrap();
+    assert_eq!(host("asked") & 0o7000, 0);
     assert_eq!(chmod("shared", 0o755), None);
     assert_eq!(host("shared"), 0o755);
     assert_eq!(chmod("shared", 0o2755), Some(libc::EPERM));
     assert_eq!(host("shared"), 0o755);
-    // A set-user-ID file keeps its bit.
-    assert_eq!(chmod("suid", 0o4700), None);
-    assert_eq!(host("suid"), 0o4700);
+    // A set-user-ID file cannot keep its bit; clearing works.
+    assert_eq!(chmod("suid", 0o4700), Some(libc::EPERM));
+    assert_eq!(host("suid"), 0o4755);
+    assert_eq!(chmod("suid", 0o700), None);
+    assert_eq!(host("suid"), 0o700);
     // CREATE strips the bits.
     OpenOptions::new()
         .write(true)
@@ -443,7 +438,7 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         .mode(0o4755)
         .open(top.join("new"))
         .unwrap();
-    assert_eq!(host("new"), 0o755);
+    assert_eq!(host("new") & 0o7000, 0);
 
     mount.unmount();
     kernel.join().unwrap().unwrap();

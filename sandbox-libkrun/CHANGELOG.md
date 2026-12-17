@@ -111,8 +111,19 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   guest kernel command line, which the guest kernel cuts at 2048 bytes
   without an error; the boot owner checks the command line before the VMM
   starts (`GuestCommandLine`, a typed refusal).
+- **`worker::build` in a jail.** On a Linux host with no usable KVM where the
+  jail works and the adapter's cgroup is delegated, `worker::build` runs in a
+  jail (`iii-jail build`) on a private copy of the worker's code and
+  read-only mounts. The build has the VM's memory (no swap) and CPU limits,
+  `pids.max` 4096, a disk guard and a seccomp deny-list, and it writes the
+  same `image.erofs` and `image.id`. A writable mount in such a build is S305.
+  The build log line `iii: build jail on <ref>` names the boundary.
 
 ### Changed
+
+- **A sealed jail start accepts an image that the adapter owns.** The image's
+  files can be owned by root or by the adapter's own uid and gid (a jail build
+  makes them as the adapter's user). Any other owner is S305, as before.
 
 - The sandbox folder is removed even when a guest left a folder without write
   permission in it.

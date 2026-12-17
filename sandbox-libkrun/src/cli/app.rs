@@ -30,4 +30,8 @@ pub enum Commands {
     #[cfg(target_os = "linux")]
     #[command(name = "__jail-boot", hide = true)]
     JailBoot(Box<super::jail_boot::JailBootArgs>),
+    /// Internal: run one `worker::build` in a jail (the build VM's `__vm-boot`)
+    #[cfg(target_os = "linux")]
+    #[command(name = "__jail-build", hide = true)]
+    JailBuild(Box<super::jail_build::JailBuildArgs>),
 }

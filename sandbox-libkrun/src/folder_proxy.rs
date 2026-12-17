@@ -19,9 +19,9 @@
 //! dropped unanswered), the ops already started end, every handle closes,
 //! and the process exits 0 (the drain receipt). Any other end of the stream
 //! drains the same way. Exit 0 also when the view closed the stream (EOF,
-//! or ECONNRESET from a VMM that exits with replies unread); exit 3 when
-//! the proxy ended the stream itself or the view sent ABORT (rev 3.5;
-//! `serve::End`). A start failure exits 1.
+//! also inside a frame, or ECONNRESET from a VMM that exits with replies
+//! unread); exit 3 when the proxy ended the stream itself or the view sent
+//! ABORT (rev 3.5; `serve::End`). A start failure exits 1.
 
 mod confine; // C
 mod read; // C

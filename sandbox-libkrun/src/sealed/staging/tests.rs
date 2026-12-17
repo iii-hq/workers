@@ -125,6 +125,15 @@ fn request() -> WorkerStartSealedRequest {
 }
 
 fn image(base: &Path, files: &[(&str, &[u8], u32)]) -> (PathBuf, WorkerBuildRef) {
+    image_owned(base, files, (0, 0))
+}
+
+/// [`image`] with every entry owned by `owner`.
+fn image_owned(
+    base: &Path,
+    files: &[(&str, &[u8], u32)],
+    owner: (u64, u64),
+) -> (PathBuf, WorkerBuildRef) {
     let tar_file = base.join("fixture.tar");
     let mut tar = tar::Builder::new(File::create(&tar_file).unwrap());
     let mut add = |name: &str, data: &[u8], mode, kind| {
@@ -132,8 +141,8 @@ fn image(base: &Path, files: &[(&str, &[u8], u32)]) -> (PathBuf, WorkerBuildRef)
         h.set_entry_type(kind);
         h.set_size(data.len() as u64);
         h.set_mode(mode);
-        h.set_gid(0);
-        h.set_uid(0);
+        h.set_uid(owner.0);
+        h.set_gid(owner.1);
         h.set_mtime(0);
         tar.append_data(&mut h, name, data).unwrap();
     };
@@ -348,6 +357,74 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
         fs::read(lower.join("workspace/tool")).unwrap(),
         b"benign built fixture"
     );
+}
+
+/// A VM build keeps the host owner of base files: the adapter's own ids,
+/// which a jail shows as root, lower as 0:0 do. Another owner cannot be shown
+/// in a one-id jail and stays refused.
+#[tokio::test]
+async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (src, run) = dirs(t);
+    fs::write(src.join("tool"), b"benign package fixture").unwrap();
+    fs::set_permissions(src.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut req = request();
+    req.source = WorkerSource::Binary {
+        package: "fixture".into(),
+        executable: "tool".into(),
+        host_path: "/not-an-input".into(),
+    };
+    // SAFETY: no preconditions.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let files: &[(&str, &[u8], u32)] = &[("workspace/tool", b"built by a VM", 0o755)];
+
+    let vm_built = t.join("vm-built");
+    fs::create_dir(&vm_built).unwrap();
+    let (artifact, build) = image_owned(&vm_built, files, (uid.into(), gid.into()));
+    req.build = Some(build);
+    let w = prepare(
+        &req,
+        fixture_pin(&src, &run),
+        Some(&artifact),
+        &run,
+        SealBoundary::Jail,
+    )
+    .await
+    .unwrap();
+    let Lower::Directory(lower) = w.lower else {
+        panic!("wrong lower")
+    };
+    assert_eq!(
+        fs::read(lower.join("workspace/tool")).unwrap(),
+        b"built by a VM"
+    );
+
+    for foreign in [
+        (u64::from(uid) + 1, u64::from(gid)),
+        (u64::from(uid), u64::from(gid) + 1),
+    ] {
+        let dir = t.join(format!("foreign-{}-{}", foreign.0, foreign.1));
+        fs::create_dir(&dir).unwrap();
+        let (artifact, build) = image_owned(&dir, files, foreign);
+        req.build = Some(build);
+        let run = t.join(format!("run-{}-{}", foreign.0, foreign.1));
+        super::linux::directory(&run).unwrap();
+        let err = prepare(
+            &req,
+            fixture_pin(&src, &run),
+            Some(&artifact),
+            &run,
+            SealBoundary::Jail,
+        )
+        .await
+        .err()
+        .expect("a foreign owner lowers in no jail");
+        assert!(
+            matches!(err, SandboxError::BoundaryUnavailable(_)),
+            "{foreign:?}: {err}"
+        );
+    }
 }
 
 #[tokio::test]
