@@ -239,6 +239,8 @@ fn policy() -> Vec<Ins> {
         SYS_vfork,
         SYS_getrlimit,
         SYS_time,
+        // glibc's getpgrp(): the same as getpgid(0). bash exits without it.
+        SYS_getpgrp,
     ] {
         simple(nr);
     }
@@ -261,7 +263,10 @@ fn policy() -> Vec<Ins> {
         | CLONE_PARENT_SETTID
         | CLONE_CHILD_SETTID
         | CLONE_CHILD_CLEARTID
-        | CLONE_VFORK;
+        | CLONE_VFORK
+        // musl's pthread_create sets it. Legacy clone() ignores it: its only
+        // use is EINVAL with CLONE_PIDFD (refused here), and clone3 is ENOSYS.
+        | CLONE_DETACHED;
     p.extend([
         eq(SYS_clone as u32, 0, 4),
         load(16),
@@ -316,6 +321,9 @@ fn policy() -> Vec<Ins> {
                 FIONREAD as u32,
                 TIOCGWINSZ as u32,
                 TCGETS as u32,
+                // The close-on-exec flag, as fcntl(F_SETFD); CPython sets it so.
+                FIOCLEX as u32,
+                FIONCLEX as u32,
             ][..],
         ),
     ] {
@@ -354,7 +362,177 @@ pub fn install() -> io::Result<()> {
 mod tests {
     use super::*;
     // Interpret only our four classic-BPF instructions against synthetic input;
-    // no kernel filter, namespace, process or socket is created by this test.
+    // no kernel filter, namespace, process or socket is created by this.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn run(p: &[Ins], abi: u32, nr: u32, [arg0, arg1, arg2]: [u32; 3]) -> u32 {
+        let (mut pc, mut acc) = (0usize, 0u32);
+        loop {
+            let ins = p[pc];
+            pc += 1;
+            match ins.code {
+                0x20 => {
+                    acc = match ins.k {
+                        0 => nr,
+                        4 => abi,
+                        16 => arg0,
+                        24 => arg1,
+                        32 => arg2,
+                        _ => panic!("unexpected load"),
+                    }
+                }
+                0x15 | 0x45 => {
+                    let yes = if ins.code == 0x15 {
+                        acc == ins.k
+                    } else {
+                        acc & ins.k != 0
+                    };
+                    pc += usize::from(if yes { ins.jt } else { ins.jf });
+                }
+                0x06 => break ins.k,
+                _ => panic!("unexpected instruction"),
+            }
+        }
+    }
+
+    /// Calls the same as allowed ones: glibc's getpgrp() (getpgid(0)) and
+    /// the close-on-exec ioctls (fcntl(F_SETFD)). Their neighbours stay out.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn getpgrp_and_the_cloexec_ioctls_pass_and_their_neighbours_do_not() {
+        #[cfg(target_arch = "x86_64")]
+        let arch = 0xc000003e;
+        #[cfg(target_arch = "aarch64")]
+        let arch = 0xc00000b7;
+        let p = policy();
+        let decide =
+            |nr: libc::c_long, arg1: libc::c_ulong| run(&p, arch, nr as u32, [0, arg1 as u32, 0]);
+        let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert_eq!(decide(libc::SYS_getpgrp, 0), libc::SECCOMP_RET_ALLOW);
+            assert_eq!(decide(libc::SYS_setreuid, 0), deny);
+        }
+        assert_eq!(decide(libc::SYS_getpgid, 0), libc::SECCOMP_RET_ALLOW);
+        for request in [libc::FIOCLEX, libc::FIONCLEX] {
+            assert_eq!(
+                decide(libc::SYS_ioctl, request as _),
+                libc::SECCOMP_RET_ALLOW
+            );
+        }
+        for request in [libc::FIOASYNC, libc::TCSETS, libc::TIOCSTI] {
+            assert_eq!(decide(libc::SYS_ioctl, request as _), deny);
+        }
+    }
+
+    /// The thread flags of glibc (after clone3's ENOSYS) and musl pass; other
+    /// flags, and CLONE_DETACHED with CLONE_PIDFD, stay out.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn libc_thread_clones_pass_and_other_clone_flags_do_not() {
+        use libc::*;
+        #[cfg(target_arch = "x86_64")]
+        let arch = 0xc000003e;
+        #[cfg(target_arch = "aarch64")]
+        let arch = 0xc00000b7;
+        let p = policy();
+        let clone = |flags: c_int| run(&p, arch, SYS_clone as u32, [flags as u32, 0, 0]);
+        let deny = SECCOMP_RET_ERRNO | EPERM as u32;
+        let glibc = CLONE_VM
+            | CLONE_FS
+            | CLONE_FILES
+            | CLONE_SIGHAND
+            | CLONE_THREAD
+            | CLONE_SYSVSEM
+            | CLONE_SETTLS
+            | CLONE_PARENT_SETTID
+            | CLONE_CHILD_CLEARTID;
+        let musl = glibc | CLONE_DETACHED;
+        assert_eq!(clone(glibc), SECCOMP_RET_ALLOW);
+        assert_eq!(clone(musl), SECCOMP_RET_ALLOW);
+        for other in [CLONE_PIDFD, CLONE_NEWUSER, CLONE_NEWNS, CLONE_PTRACE] {
+            assert_eq!(clone(musl | other), deny);
+            assert_eq!(clone(glibc | other), deny);
+        }
+    }
+
+    /// A thread starts and joins. The test below runs it again under the
+    /// policy; in the musl lane this test binary is static musl.
+    #[test]
+    fn a_thread_starts_and_joins() {
+        assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
+    }
+
+    /// The policy on real programs: bash starts (glibc's getpgrp on x86_64),
+    /// CPython opens its script (FIOCLEX), and this test binary starts a
+    /// thread (musl's CLONE_DETACHED). A missing program is skipped.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn real_programs_run_under_the_policy() {
+        use std::ffi::OsStr;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Output, Stdio};
+        let run = |program: &str, args: &[&OsStr]| -> Option<Output> {
+            let mut p = policy();
+            let mut cmd = Command::new(program);
+            cmd.args(args)
+                .env_clear()
+                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+                .stdin(Stdio::null());
+            // SAFETY: two prctl(2) calls between fork and exec; the program
+            // was built before the fork.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let prog = sock_fprog {
+                        len: p.len() as u16,
+                        filter: p.as_mut_ptr(),
+                    };
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                        || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            match cmd.output() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    eprintln!("skipped: no {program}");
+                    None
+                }
+                output => Some(output.unwrap()),
+            }
+        };
+        let said = |o: &Output| format!("{:?}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        // A pipe, a subshell and a command substitution.
+        let shell = r#"x=$(echo a | cat); (test "$x" = a)"#;
+        if let Some(o) = run("bash", &["-c".as_ref(), shell.as_ref()]) {
+            assert!(o.status.success(), "bash: {}", said(&o));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (script, out) = (dir.path().join("main.py"), dir.path().join("x"));
+        std::fs::write(&script, "import sys\nopen(sys.argv[1], 'w').write('1')\n").unwrap();
+        let args = [
+            "-I".as_ref(),
+            "-B".as_ref(),
+            script.as_os_str(),
+            out.as_os_str(),
+        ];
+        if let Some(o) = run("python3", &args) {
+            assert!(o.status.success(), "python3: {}", said(&o));
+            assert_eq!(std::fs::read_to_string(&out).unwrap(), "1");
+        }
+        let me = std::env::current_exe().unwrap();
+        let name = "jail::managed::security::tests::a_thread_starts_and_joins";
+        let args = [
+            name.as_ref(),
+            "--exact".as_ref(),
+            "--test-threads=1".as_ref(),
+        ];
+        let o = run(me.to_str().unwrap(), &args).expect("this test binary");
+        assert!(o.status.success(), "thread: {}", said(&o));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"));
+    }
+
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn filter_requires_native_abi_and_recognized_calls_and_arguments() {
@@ -363,35 +541,7 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         let arch = 0xc00000b7;
         let p = policy();
-        let interpret = |abi, nr, arg0, arg1, arg2| {
-            let (mut pc, mut acc) = (0usize, 0u32);
-            loop {
-                let ins = p[pc];
-                pc += 1;
-                match ins.code {
-                    0x20 => {
-                        acc = match ins.k {
-                            0 => nr,
-                            4 => abi,
-                            16 => arg0,
-                            24 => arg1,
-                            32 => arg2,
-                            _ => panic!("unexpected load"),
-                        }
-                    }
-                    0x15 | 0x45 => {
-                        let yes = if ins.code == 0x15 {
-                            acc == ins.k
-                        } else {
-                            acc & ins.k != 0
-                        };
-                        pc += usize::from(if yes { ins.jt } else { ins.jf });
-                    }
-                    0x06 => break ins.k,
-                    _ => panic!("unexpected instruction"),
-                }
-            }
-        };
+        let interpret = |abi, nr, arg0, arg1, arg2| run(&p, abi, nr, [arg0, arg1, arg2]);
         let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
         let decision = |abi, nr, a, b| interpret(abi, nr, a, b, 0);
         // Linux UAPI number 452 on both supported native ABIs.
