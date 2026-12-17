@@ -470,7 +470,7 @@ impl Witness {
         } else {
             // Another run's label: its admission error would name its path.
             vms.admit(&self.label).map_err(|_| {
-                refused("a recorded writable scope is no longer under the host roots")
+                refused("a recorded writable scope is not under this adapter's host roots")
             })? == self.label
         };
         if !admitted {

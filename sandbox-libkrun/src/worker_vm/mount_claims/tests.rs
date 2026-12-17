@@ -848,7 +848,7 @@ fn a_scope_outside_this_managers_roots_is_refused_without_its_path() {
         .unwrap();
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m)
-            if m == "a recorded writable scope is no longer under the host roots"),
+            if m == "a recorded writable scope is not under this adapter's host roots"),
         "{refused}"
     );
     assert!(!refused.to_string().contains(root.to_str().unwrap()));
