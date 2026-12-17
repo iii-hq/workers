@@ -1232,3 +1232,39 @@ fn compose_state_under_iii_is_no_overlap() {
         .unwrap();
     drop(run(&p, "a", &[], &[&notes]).unwrap());
 }
+
+/// Rev 3.6: next to a live exact-file seal a build takes the proof, and the
+/// containment check runs there too: a build into a live writable folder,
+/// or with a writable mount of it, is refused. With only the folder run
+/// live, a writable file mount in the folder is refused by its directory.
+#[test]
+fn a_build_into_a_live_folder_is_refused_next_to_a_seal() {
+    let p = placed();
+    let notes = p.roots.join("notes");
+    let claim = |key: &str, out: &Path, mounts: &[WorkerMount]| {
+        p.vms
+            .claim_build_output("project", key, out, out.to_str().unwrap(), mounts)
+            .map(|(_, writer)| writer)
+    };
+    let mount = |path: &Path| WorkerMount {
+        host_path: path.to_str().unwrap().into(),
+        guest_path: "/m".into(),
+        read_only: false,
+    };
+    let a = run(&p, "a", &[], &[&notes]).unwrap();
+    let file = p.roots.join("f");
+    owner_only(&file);
+    let seal = run(&p, "s", &[(&file, false)], &[]).unwrap();
+    live_overlap(claim("b", &notes.join("out"), &[]), &p.host);
+    live_overlap(claim("b", &p.roots.join("out"), &[mount(&notes)]), &p.host);
+    drop(claim("b", &p.roots.join("out"), &[]).unwrap());
+    drop(seal);
+    let inside = notes.join("g");
+    owner_only(&inside);
+    live_overlap(
+        claim("b", &p.roots.join("out2"), &[mount(&inside)]),
+        &p.host,
+    );
+    drop(a);
+    drop(claim("b", &p.roots.join("out2"), &[mount(&inside)]).unwrap());
+}
