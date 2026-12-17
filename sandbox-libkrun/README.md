@@ -241,7 +241,9 @@ network policy and its events are the VM's. Its root is an overlay on the
 image's rootfs cache; `/tmp`, `/run` and `/dev/shm` are fresh tmpfs of
 `memory_mb` each. One uid is mapped (root in the jail, the adapter's user on
 the host), and PID 1 drops every capability and sets `no_new_privs` before the
-first command. `worker::*` runs in VMs only.
+first command. `worker::*` runs in VMs, except a sealed start in a jail (see
+"Contract 1.8 and sealed workers") and `worker::build` on a Linux host with no
+KVM (see "Builds in a jail").
 
 On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
 jail, and a sealed worker in either boundary, need the launcher installed once
@@ -275,11 +277,13 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
 
 - **No memory or CPU limit.** There is no cgroup: `memory_mb` caps the size
   of `/tmp`, `/run` and `/dev/shm` only, not the memory of the processes, and
-  `cpus` is not enforced.
+  `cpus` is not enforced. A jail build has these limits (see "Builds in a
+  jail").
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
 - **Nested user namespaces.** A command in a jail can make a new user
   namespace (there is no seccomp filter), which opens more of the kernel to it.
+  A jail build's seccomp filter refuses new namespaces.
 - **Any local user can run the installed copies.** The profiles grant user
   namespaces to the two files, not to the adapter's user: `iii-jail run`, and
   `iii-sealed-vmm` for the program that its caller gives it, work for every
@@ -540,6 +544,41 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   - A file the host deletes while the VM runs stays in the guest until the
     next boot when it is a root `build`, `out`, `obj`, `coverage` or `deps`
     file.
+
+#### Builds in a jail
+
+On a Linux host where the adapter cannot boot a build VM (no usable
+`/dev/kvm`, or no embedded iii-init) and the jail works, `worker::build` runs
+the build in a jail. It also needs a delegated cgroup v2 parent with
+`cgroup.kill` that the adapter can write, and an adapter that does not run as
+root; otherwise the build takes the VM path, as before. A host with KVM always
+builds in a VM.
+
+- The adapter copies the worker's code to a private folder in the build
+  scratch, with the same names left out as the VM copy (`.iii` in any case,
+  Compose's state by identity, the dependency folders). The copy follows no
+  link and drops set-ID bits and special files. Each read-only mount gets the
+  same copy.
+- `iii-jail build` mounts an overlay root on the cached base image, binds the
+  copy at `/workspace` and each mount copy read-only at its guest path, and
+  runs `scripts.setup` and `scripts.install` with the request's `env`. The
+  script has no capabilities, `no_new_privs`, its own session, and a seccomp
+  filter: `setns`, `bpf`, `perf_event_open`, `userfaultfd`, the keyring calls
+  and new namespaces are EPERM; `clone3` and `io_uring` are ENOSYS. The
+  network is the build VM's (the adapter's smoltcp stack on the jail's TAP
+  device).
+- When the script exits 0, the jail writes the merged root, and the host
+  makes the same `image.erofs` and `image.id` as a VM build. A sealed jail
+  start runs that image: it accepts image files owned by root or by the
+  adapter's own user.
+- The build runs in the cgroup `iii-build-<uuid>` under the adapter's
+  delegated cgroup: `memory.max` is the VM's `memory_mb` with no swap,
+  `cpu.max` is its `cpus`, and `pids.max` is 4096. The build stops when the
+  scratch disk has less free space than 2 GiB or 5 % (whichever is larger, at
+  most 25 % of the filesystem), or less than 5 % free inodes.
+- A writable mount in a jail build is S305 (`BoundaryUnavailable`). The build
+  log names the boundary: `iii: build jail on <ref>` or `iii: build VM on
+  <ref>`.
 
 ## Known limits
 
