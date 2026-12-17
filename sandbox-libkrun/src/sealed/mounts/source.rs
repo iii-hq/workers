@@ -226,6 +226,7 @@ impl PinnedSource {
     }
 
     /// The identities of [`Self::package_state`], as pinned.
+    #[cfg(target_os = "linux")]
     pub(crate) fn package_ids(&self) -> Result<Vec<ObjectIdentity>> {
         self.package_state()?.iter().map(identity).collect()
     }
