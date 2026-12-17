@@ -8,9 +8,18 @@
   works or the person asks where to host it; installs the `iii-cloud` worker on the person's own engine (never in
   the project's compose file, and always with `--engine`, since `iii call` in the project's folder reaches the
   project's engine); checks iii cloud's plan on the copy the page prepares and fixes the agent's problems there;
-  lists the keys by name with where to get each, for the person to type on the page; follows the deployment and
-  calls the health path before it says the app works. It never sees a secret and never calls the page's own
-  functions.
+  lists the keys by name with where to get each, for the person to type on the page; follows the deployment (and,
+  when a newer one replaces it, the one that replaced it) and calls the health path before it says the app works. It
+  never sees a secret and never calls the page's own functions.
+  - **A project already in iii cloud** gets its copy before the check, which refuses to run without one
+    (`NO_PROJECT`): the person picks the environment on the page ("<project> is already on iii cloud") and presses
+    **Open <environment>**; with no console, the agent asks which environment and prepares a separate copy of it
+    (`iii-cloud::project::use`, `mode: worktree`), never the person's own folder.
+  - **The engine for the worker** is never chosen for being the compose project of the folder the agent works in:
+    when several engines answer, the agent asks which is the iii app's. The engine discovery of every skill now
+    starts with a `HERE=` line; `iii-storage`, `iii-database` and `iii-native-ui` keep preferring the folder's own
+    engine, as before.
+  - A missing lock is written with `iii compose build`: iii has no `iii compose lock`.
 - **`iii-backend`**: a new section 10, "Ready for iii cloud", so a backend it builds deploys with no change: the
   `cloud:` block from the start (`rbac-proxy` at `/`, the `http` routes under `/api` with `strip: false`, a health
   route), the locks committed, the project's keys from the environment (`.env.example`, `.env`, `env_file`) instead of

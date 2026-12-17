@@ -90,6 +90,7 @@ project, type the keys and deploy.
 ```bash
 # Find the engine that runs the iii-cloud worker.
 NEED=iii-cloud::status
+HERE=''  # no engine is the one for holding this folder: the iii-cloud worker never runs on a project's engine
 probe() {  # prints ok, absent (the engine answers but runs no such function) or why it did not answer
   r=$(iii --no-update-check trigger "$NEED" --engine "$1" --timeout-ms "$2" </dev/null 2>&1 >/dev/null) && { echo ok; return; }
   case "$r" in (*function_not_found*) echo absent; return ;; esac
@@ -105,7 +106,6 @@ elif ! ps=$(iii --no-update-check ps --json </dev/null 2>&1) || ! rows=$(printf 
       | ((.ports // []) | if length == 0 then ["-"] else . end)[] | "\($p)\t\(.)\t\($c)"' 2>/dev/null); then
   echo "error: could not list the engines on this machine (iii ps --json): $(printf '%s\n' "$ps" | head -1 | cut -c1-160)"
 else
-  here=$(pwd -P)
   seen=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r pid port compose; do
       [ -n "$pid" ] || continue
       if [ "$port" = - ]; then r='its port is unknown'
@@ -117,8 +117,8 @@ else
   found=$(printf '%s\n' "$seen" | awk -F'\t' '$4 == "ok"')
   unsure=$(printf '%s\n' "$seen" | awk -F'\t' 'NF && $4 != "ok"')
   mine=$(printf '%s\n' "$found" | while IFS=$'\t' read -r pid port compose r; do
-    [ -n "$pid" ] && [ "$compose" != - ] || continue
-    case "$here/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
+    [ -n "$HERE" ] && [ -n "$pid" ] && [ "$compose" != - ] || continue
+    case "$HERE/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
   done)
   if [ -z "$found$unsure" ]; then
     echo "none: no engine on this machine answers $NEED"
@@ -215,6 +215,7 @@ iii --no-update-check call --engine "$ENGINE" --timeout-ms 120000 iii-cloud::pro
     "github access: \(.github_access)",
     "project: \(.cloud_project.name // "not in iii cloud yet")",
     "environment: \(.environment.name // "none")",
+    "environments: \([.environments[]?.name] | if length == 0 then "none" else join(", ") end)",
     (.importable.manifests[]? | "compose file: \(.path) (\(.workers) workers)\(if .issue then ": \(.issue)" else "" end)")'
 ```
 
@@ -237,8 +238,8 @@ iii --no-update-check call --engine "$ENGINE" --timeout-ms 20000 ade::workspace:
 
   Then **Create**. The page links the folder and prepares your copy. With no console on that engine (`no console`),
   the user does the same at https://cloud.iii.dev: **Add a project**, the repository, the compose file, then
-  **Deploy** after step 5.
-- **Found:** go on.
+  **Deploy** after step 5. Run the block above again once they have: the project is then found.
+- **Found:** the project is in iii cloud. Go on to the block below; it says whether you have a copy to work in.
 
 Read where you work from now on:
 
@@ -246,10 +247,38 @@ Read where you work from now on:
 # Show the environment and your copy.
 ENGINE='<the engine address from step 2>'
 iii --no-update-check call --engine "$ENGINE" --timeout-ms 60000 iii-cloud::status refresh=true </dev/null 2>/dev/null |
-  jq -r '.project | "environment: \(.environment.name) (production: \(.environment.production))",
-    "address: \(.environment.url)", "compose file: \(.environment.manifest)",
+  jq -r '.project | "environment: \(.environment.name // "none") (production: \(.environment.production))",
+    "address: \(.environment.url // "-")", "compose file: \(.environment.manifest // "-")",
     "your copy: \(.workspace.path // "none yet") on \(.workspace.branch // "-")"'
 ```
+
+`your copy: none yet` (a project found already in iii cloud, which the worker has not opened on this machine): the
+check refuses to run without a copy (`NO_PROJECT`), and the user, not you, picks the environment. Open the page (the
+block above): it reads "<project> is already on iii cloud". Tell the user to pick the environment (`test` when there
+is one, for the reasons above), keep **Your agent** on a separate copy, and press **Open <environment>**. Then read
+this block again. With no console on that engine, ask the user which environment of the `environments:` line to
+work on, and prepare the copy yourself, always a separate copy (`worktree`), never the user's own folder:
+
+```bash
+# Prepare your copy of an environment.
+ENGINE='<the engine address from step 2>'
+FOLDER='<the repository folder, absolute>'
+ENVIRONMENT='<the environment the user chose>'
+env_id=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 120000 iii-cloud::project::resolve \
+    --json "$(jq -n --arg folder "$FOLDER" '{path: $folder}')" </dev/null 2>/dev/null |
+  jq -r --arg env "$ENVIRONMENT" '[.environments[]? | select(.name == $env) | .id][0] // empty' 2>/dev/null)
+if [ -z "$env_id" ]; then
+  echo "no environment named $ENVIRONMENT: read the environments line of the find block again"
+else
+  out=$(iii --no-update-check call --engine "$ENGINE" --timeout-ms 600000 iii-cloud::project::use \
+    --json "$(jq -n --arg folder "$FOLDER" --arg env "$env_id" '{path: $folder, environment_id: $env, mode: "worktree"}')" \
+    </dev/null 2>&1)
+  printf '%s\n' "$out" | jq -er 'select(.workspace.path) | "your copy: \(.workspace.path) on \(.workspace.branch // "-")"' 2>/dev/null ||
+    { echo "iii-cloud did not prepare the copy:"; printf '%s\n' "$out" | tail -5; }
+fi
+```
+
+Go on to step 5 only when `your copy:` names a folder.
 
 ## 5. The check, and the fixes
 
@@ -273,7 +302,7 @@ says.
 - Warnings that a managed resource replaces a local one (`STORAGE_LOCAL_REPLACED`, `QUEUE_SEMANTICS_CHANGED`,
   `STORAGE_DEFAULT_REPLACED`) are expected: tell the user in one line what changes on iii cloud.
 - `LOCAL_ENGINE_VERSION` concerns only the run on this machine (step 6): the deploy needs iii cloud's plan only.
-- `LOCK_MISSING`: lock the versions (`iii compose lock` in the project's folder, or the lock iii cloud reports) and
+- `LOCK_MISSING`: lock the versions (`iii compose build` in the project's folder writes it, or the lock iii cloud reports) and
   commit `worker-compose.lock`.
 
 When the plan is `clean`, list the values:
@@ -332,7 +361,11 @@ while [ -n "$id" ] && [ "$i" -lt 180 ]; do
   line=$(printf '%s\n' "$d" | jq -r '"#\(.number) \(.status) | " + ([.stages[]? | "\(.name):\(.status)"] | join(" "))' 2>/dev/null)
   [ "$line" = "$last" ] || { echo "$(date +%H:%M:%S) $line"; last=$line; }
   case "$line" in
-    (*" ready |"*|*" failed |"*|*" canceled |"*|*" replaced |"*|*" needs_action |"*) break ;;
+    (*" ready |"*|*" failed |"*|*" canceled |"*|*" needs_action |"*) break ;;
+    (*" replaced |"*)
+      next=$(printf '%s\n' "$d" | jq -r '.replaced_by // empty' 2>/dev/null)
+      [ -n "$next" ] && [ "$next" != "$id" ] || break
+      echo "replaced by a newer deployment: following it"; id=$next; last='' ;;
   esac
   i=$((i + 1)); sleep 10
 done

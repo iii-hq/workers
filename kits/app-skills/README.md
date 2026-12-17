@@ -92,9 +92,10 @@ in this order:
   iii cloud see the repository), the sign-in code at cloud.iii.dev/device, **Create** on the iii cloud page, the
   keys typed on the page, and **Deploy**.
 - **The worker:** `iii-cloud`, found with the kit's engine discovery or installed with `compose::add` on the
-  person's own engine (the one that runs the harness); every call passes `--engine`, since inside the project's
-  folder `iii call` reaches the project's engine.
-- **The work:** `iii-cloud::check` on the copy the page prepares, the agent's problems fixed there (the worker's own
+  person's own engine (the one that runs the harness), never chosen for being the engine of the project's folder;
+  every call passes `--engine`, since inside the project's folder `iii call` reaches the project's engine.
+- **The work:** `iii-cloud::check` on the copy the page prepares (for a project already in iii cloud, once the person
+  picks its environment and presses **Open**), the agent's problems fixed there (the worker's own
   `iii-cloud/plan-codes` has each fix), the person's ones asked once, the values listed by name with where to get
   each, an optional run like the cloud's, and the deployment followed to Ready and called at its health path.
 - **Never:** a secret in the chat, a file or a command; the page's own functions (`iii-cloud::deploy`,
@@ -195,7 +196,8 @@ the skill files (frontmatter, Markdown only, nothing specific to one machine or 
 blocks, `iii-cloud-deploy` calling none of the page's own functions) and run the other skills' own command blocks, under bash and zsh, against a
 stand-in `iii` that answers like the engine (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names
 and collisions, refused secrets, the size check and the `iii://` links (checked against the app's link table in
-`tests/storage-links-format.tsv`); the database blocks (connections, schema, reads and repeated column names,
+`tests/storage-links-format.tsv`); the iii cloud blocks (the worker's engine never picked for holding the folder, the
+copy of a found project on the environment the person named, and a replaced deployment followed to its successor); the database blocks (connections, schema, reads and repeated column names,
 writes, the confirmation gate on a set of destructive statements, failures with and without a statement, a write
 that timed out, saved query files and a dangling link); the native UI blocks (the pinned SDK copy with a stand-in
 `git`, the namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
