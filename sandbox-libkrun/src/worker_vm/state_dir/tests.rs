@@ -134,6 +134,62 @@ fn a_linked_home_iii_takes_the_rule_on_both_chains() {
     assert!(home_folders(&iii).is_err());
 }
 
+/// Review round 4: a link in a sticky folder that others can write is
+/// followed only when this user, root or the folder's owner owns it (the
+/// kernel's `protected_symlinks` rule). Links in other folders are not
+/// held to their owner.
+#[test]
+fn link_owner_fault_mirrors_protected_symlinks() {
+    let (me, owner, other) = (1000, 1001, 1002);
+    for link in [me, 0, owner] {
+        assert_eq!(link_owner_fault(link, owner, 0o41777, me), None, "{link}");
+    }
+    assert_eq!(
+        link_owner_fault(other, owner, 0o41777, me).as_deref(),
+        Some(
+            "is reached through a link in a shared sticky folder that another user (uid \
+             1002) owns; use a path without that link"
+        )
+    );
+    for mode in [0o40755, 0o40777, 0o41775] {
+        assert_eq!(link_owner_fault(other, owner, mode, me), None, "{mode:o}");
+    }
+}
+
+/// Review round 4: the walk holds each link in a shared sticky folder to
+/// `link_owner_fault`: an own link passes, another user's is refused, and a
+/// refusal names no path.
+#[test]
+fn a_link_in_a_shared_sticky_folder_takes_its_owner_rule() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (shared, real) = (top.join("shared"), top.join("real"));
+    private_dirs(&real).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    chmod(&shared, 0o1777);
+    let link = shared.join("iii");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let walk = || host_walk(&link, "`~/.iii`", "a folder above `~/.iii`", true);
+    assert_eq!(walk().unwrap().1, real);
+    assert!(host_walk(&link, "n", "a", false).is_ok());
+    let me = unsafe { libc::geteuid() };
+    LINK_UID.set(Some(me + 1));
+    let refused = home_folders(&link).map(drop).map_err(|e| e.to_string());
+    let unruled = host_walk(&link, "n", "a", false).map(drop);
+    chmod(&shared, 0o755);
+    let private = walk().map(drop);
+    LINK_UID.set(None);
+    assert_eq!(
+        refused,
+        Err(format!(
+            "`~/.iii` is reached through a link in a shared sticky folder that another \
+             user (uid {}) owns; use a path without that link",
+            me + 1
+        ))
+    );
+    assert!(unruled.is_ok() && private.is_ok());
+}
+
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
 /// 0775 or 0770 end 0700, and a missing one is made 0700.
 #[cfg(target_os = "linux")]
