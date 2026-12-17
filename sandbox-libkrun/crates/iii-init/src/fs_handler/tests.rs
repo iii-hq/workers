@@ -1953,3 +1953,20 @@ fn grep_keeps_a_line_of_exactly_the_limit_with_either_ending() {
     let got: Vec<_> = matches.iter().map(|m| (m.line, m.content.len())).collect();
     assert_eq!(got, [(1, max), (2, max), (5, 6)]);
 }
+
+/// A refused chown, EPERM or EINVAL (an id with no mapping, as in the
+/// jail), keeps the copy and drops its set-ID bits; another error fails it.
+#[test]
+fn a_refused_chown_keeps_the_file_without_set_id_bits() {
+    let err = std::io::Error::from_raw_os_error;
+    assert_eq!(ops::mode_after_chown(Ok(()), 0o6755).unwrap(), 0o6755);
+    assert_eq!(
+        ops::mode_after_chown(Err(err(libc::EPERM)), 0o6755).unwrap(),
+        0o755
+    );
+    assert_eq!(
+        ops::mode_after_chown(Err(err(libc::EINVAL)), 0o6755).unwrap(),
+        0o755
+    );
+    assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755).is_err());
+}

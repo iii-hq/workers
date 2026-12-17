@@ -121,23 +121,40 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     done
 }
 
-/// Gives a new file the owner and mode of the one it replaces. Only root
-/// may give a file away (EPERM): the file then stays PID 1's, and loses its
-/// set-ID bits, which would run as PID 1's uid.
+/// Gives a new file the owner and mode of the one it replaces. A chown that
+/// is refused keeps PID 1 the owner ([`mode_after_chown`]).
 pub(super) fn take_owner_and_mode(
     f: &std::fs::File,
     uid: u32,
     gid: u32,
     mode: u32,
 ) -> std::io::Result<()> {
-    let mut mode = mode & 0o7777;
+    let now = f.metadata()?;
+    let (uid, gid) = (
+        (uid != now.uid()).then_some(uid),
+        (gid != now.gid()).then_some(gid),
+    );
     // Before the mode: chown clears the set-ID bits.
-    match std::os::unix::fs::fchown(f, Some(uid), Some(gid)) {
-        Err(e) if e.raw_os_error() == Some(libc::EPERM) => mode &= !0o6000,
-        Err(e) => return Err(e),
-        Ok(()) => {}
-    }
+    let chown = match (uid, gid) {
+        (None, None) => Ok(()),
+        _ => std::os::unix::fs::fchown(f, uid, gid),
+    };
+    let mode = mode_after_chown(chown, mode & 0o7777)?;
     f.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// The mode a new file gets after its chown. Only root may give a file away
+/// (EPERM), and an id with no mapping here cannot be given (EINVAL: the jail
+/// maps one uid and one gid, and shows any other as 65534). The file then
+/// stays PID 1's, and loses its set-ID bits, which would run as PID 1's ids.
+pub(super) fn mode_after_chown(chown: std::io::Result<()>, mode: u32) -> std::io::Result<u32> {
+    match chown {
+        Ok(()) => Ok(mode),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EINVAL)) => {
+            Ok(mode & !0o6000)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Build a sibling path `<path>.iii-tmp-<uuid>` for atomic write
