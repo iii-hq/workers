@@ -15,13 +15,15 @@
 //!   drain: exit 0 or 3 within 5 s else SIGKILL the group: "not drained"
 //! ```
 //!
-//! Rev 3.5 exit codes. 0: the view closed the stream, or a revoke drained.
-//! 3: the proxy ended the stream itself (a bad frame, a reply write failure,
-//! or the view's ABORT) and drained. Only 0 is the end proof: the view holds
-//! the stream for the whole run (the VMM, or the jail's view helper), so a
-//! run that ends by itself ends its proxy with 0, and that is no provider
-//! loss. Exit 3, or any other end while the run lives, is one. A drain
-//! accepts 0 and 3: in both, every operation is done and every handle closed.
+//! Rev 3.5 exit codes. 0: the view closed the stream (since rev 3.6b, also a
+//! reply write that fails with EPIPE or ECONNRESET), or a revoke drained.
+//! 3: the proxy ended the stream itself (a bad frame, any other reply write
+//! error, or the view's ABORT) and drained. Only 0 is the end proof: the
+//! view holds the stream for the whole run (the VMM, or the jail's view
+//! helper), so a run that ends by itself ends its proxy with 0, and that is
+//! no provider loss. Exit 3, or any other end while the run lives, is one. A
+//! drain accepts 0 and 3: in both, every operation is done and every handle
+//! closed.
 
 use super::folder::{AdmittedFolder, Health};
 use super::*;
