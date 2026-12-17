@@ -231,6 +231,17 @@ fn select() -> Result<SealBoundary, SandboxError> {
     })
 }
 
+/// The jail launcher refuses supplementary groups: name them before any spawn.
+fn jail_groups(selected: SealBoundary) -> Result<SealBoundary, SandboxError> {
+    #[cfg(target_os = "linux")]
+    if selected == SealBoundary::Jail
+        && let Some(why) = crate::cli::sealed_jail::groups::refusal()
+    {
+        return Err(boot_error(why));
+    }
+    Ok(selected)
+}
+
 /// `adapter::info` advertises `worker.seal` exactly where this selects a backend.
 pub(super) fn supported() -> bool {
     select().is_ok()
@@ -445,7 +456,8 @@ impl WorkerVms {
         &self,
         req: WorkerStartSealedRequest,
     ) -> Result<WorkerStartSealedResponse, SandboxError> {
-        self.start_sealed_with(req, select, boot_command).await
+        let selected = || select().and_then(jail_groups);
+        self.start_sealed_with(req, selected, boot_command).await
     }
 
     async fn start_sealed_with(
@@ -884,13 +896,15 @@ impl WorkerVms {
                 boot_error("sealed readiness timed out")
             }).and_then(|r| r),
         };
-        if result.is_err() {
-            process.stop();
-            process.wait().await?;
-        } else if leased {
-            self.lease_sealed(vm, &run.vm_id);
+        match result {
+            Err(e) => Err(process.fail_start(e).await),
+            Ok(receipt) => {
+                if leased {
+                    self.lease_sealed(vm, &run.vm_id);
+                }
+                Ok(receipt)
+            }
         }
-        result
     }
 
     /// Rev 3.4, the managed route (no provisioned placement): each exact

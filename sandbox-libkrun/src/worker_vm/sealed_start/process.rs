@@ -366,12 +366,25 @@ impl Process {
         *self.ended_at.get_or_init(now_ms)
     }
     pub(crate) async fn wait(&self) -> Result<(), SandboxError> {
+        self.completion().await.map_err(boot_error)
+    }
+    async fn completion(&self) -> Result<(), &'static str> {
         let mut finished = self.finished.clone();
         let result = finished
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| boot_error("sealed-stop/waiter-lost"))?;
-        result.expect("waited for completion").map_err(boot_error)
+            .map_err(|_| "sealed-stop/waiter-lost")?;
+        result.expect("waited for completion")
+    }
+
+    /// Stop a start that failed and wait for its reap. The start's own error
+    /// stays first, with its code: an unconfirmed stop must not hide it.
+    pub(super) async fn fail_start(&self, first: SandboxError) -> SandboxError {
+        self.stop();
+        match self.completion().await {
+            Ok(()) => first,
+            Err(stage) => then_stopped(first, stage),
+        }
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -555,6 +568,18 @@ pub(super) fn supervise_child(
         reap,
     );
     (stdin, teardown)
+}
+
+/// `first`, then the stop's stage. A failed start is refused already, and an
+/// unconfirmed stop keeps the run's slot reserved for reconciliation, so the
+/// first cause keeps its code.
+fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
+    use SandboxError::{BootFailed, BoundaryUnavailable};
+    match first {
+        BootFailed(s) => BootFailed(format!("{s}; then: {stage}")),
+        BoundaryUnavailable(s) => BoundaryUnavailable(format!("{s}; then: {stage}")),
+        other => BootFailed(format!("{other}; then: {stage}")),
+    }
 }
 
 /// In order: the manager's stop that the boot owner obeyed within the grace, or its
@@ -952,6 +977,47 @@ mod tests {
             let o = reaped(boot(&mode, None).await, BOOT_STOP_GRACE, ordered, || ()).await;
             assert!(!o.forced && o.status.success(), "{o:?}");
         }
+    }
+
+    /// C4 (try-9): a boot that fails, then a drain that is unconfirmed. The
+    /// boot error stays first, with its code; the stop's stage follows it.
+    #[tokio::test]
+    async fn a_failed_start_keeps_its_cause_before_an_unconfirmed_stop() {
+        let refusal =
+            || SandboxError::BoundaryUnavailable(crate::sealed::control::GUEST_COMMAND_LINE.into());
+        for (first, stop, code) in [
+            (
+                boot_error("sealed control channel lost"),
+                Some("sealed-stop/filtered-witness"),
+                "S300",
+            ),
+            (refusal(), Some("sealed-stop/cgroup-witness"), "S305"),
+            (refusal(), None, "S305"),
+        ] {
+            let (p, waiter) = Process::new();
+            let cause = first.to_string();
+            let (done, mut stopped) = (waiter.finished.clone(), waiter.stop.clone());
+            tokio::spawn(async move {
+                let _ = stopped.wait_for(|s| *s).await;
+                done.send_replace(Some(stop.map_or(Ok(()), Err)));
+            });
+            let e = p.fail_start(first).await;
+            let expected = match stop {
+                Some(stage) => format!("{cause}; then: {stage}"),
+                None => cause,
+            };
+            assert_eq!(e.to_string(), expected);
+            assert_eq!(e.code().as_str(), code);
+            assert!(*waiter.stop.borrow(), "the failed start is stopped");
+        }
+        // A lost waiter is an unconfirmed stop too.
+        let (p, waiter) = Process::new();
+        drop(waiter);
+        let e = p.fail_start(boot_error("sealed readiness timed out")).await;
+        assert_eq!(
+            e.to_string(),
+            "VM boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
+        );
     }
 
     /// Only an obeyed stop or an exit 0 without provider loss keeps a final page.
