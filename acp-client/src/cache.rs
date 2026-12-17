@@ -3,9 +3,10 @@
 //! come, and answers the agent's model, effort and mode options from them.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::describe::EFFORTS;
+use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
@@ -201,16 +202,50 @@ fn shell_word(word: &str) -> String {
     }
 }
 
+/// The option kinds whose pick makes a chat ask, by category or id.
+const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+
+/// The choice `value` of `item`, with its name and description.
+fn choice(item: &Value, value: &str) -> Choice {
+    let words = |key| item.get(key).and_then(Value::as_str).map(str::to_string);
+    Choice {
+        value: value.to_string(),
+        name: words("name").unwrap_or_else(|| value.to_string()),
+        description: words("description"),
+    }
+}
+
 /// Option values, with grouped options (`{group, name, options}`) flattened.
-fn flatten(options: &[Value], out: &mut Vec<(String, String)>) {
+fn choices(options: &[Value], out: &mut Vec<Choice>) {
     for option in options {
         if let Some(group) = option.get("options").and_then(Value::as_array) {
-            flatten(group, out);
+            choices(group, out);
         } else if let Some(value) = option.get("value").and_then(Value::as_str) {
-            let name = option.get("name").and_then(Value::as_str).unwrap_or(value);
-            out.push((value.to_string(), name.to_string()));
+            out.push(choice(option, value));
         }
     }
+}
+
+/// The values of the raw option's `options`.
+fn option_choices(option: &Value) -> Vec<Choice> {
+    let mut out = Vec::new();
+    let options = option.get("options").and_then(Value::as_array);
+    choices(options.map_or(&[], Vec::as_slice), &mut out);
+    out
+}
+
+fn pairs(choices: Vec<Choice>) -> Vec<(String, String)> {
+    choices.into_iter().map(|c| (c.value, c.name)).collect()
+}
+
+/// The items of a legacy `models` or `modes` field; each key pair is (camel, snake).
+fn legacy_choices(raw: &Value, available: (&str, &str), item_id: (&str, &str)) -> Vec<Choice> {
+    field(raw, available.0, available.1)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some(choice(item, &text(item, item_id.0, item_id.1)?)))
+        .collect()
 }
 
 /// A legacy `models` or `modes` field read as a select; each key pair is (camel, snake).
@@ -221,25 +256,38 @@ fn legacy(
     current: (&str, &str),
     item_id: (&str, &str),
 ) -> SelectOption {
-    let values = field(raw, available.0, available.1)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let value = text(item, item_id.0, item_id.1)?;
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(&value)
-                .to_string();
-            Some((value, name))
-        })
-        .collect();
     SelectOption {
         id: id.to_string(),
         current: text(raw, current.0, current.1),
-        values,
+        values: pairs(legacy_choices(raw, available, item_id)),
     }
+}
+
+/// A config option a chat can pick: a select of two values or more, or a switch.
+fn chat_option(raw: &Value) -> Option<AgentOption> {
+    let id = raw.get("id")?.as_str()?;
+    let kind = match raw.get("type")?.as_str()? {
+        "boolean" => Kind::Boolean,
+        "select" => match option_choices(raw) {
+            values if values.len() >= 2 => Kind::Select(values),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let category = raw.get("category").and_then(Value::as_str);
+    let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
+    Some(AgentOption {
+        id: id.to_string(),
+        name: words("name").unwrap_or_else(|| id.to_string()),
+        description: words("description"),
+        kind,
+        permission: [category, Some(id)]
+            .into_iter()
+            .flatten()
+            .any(|tag| PERMISSION_OPTIONS.contains(&tag)),
+        current: field(raw, "currentValue", "current_value")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+    })
 }
 
 impl AgentCache {
@@ -457,6 +505,52 @@ impl AgentCache {
         }
     }
 
+    /// Every option but the model and the effort, the permission ones
+    /// first, `mode` before the others. An agent on v1 that lists only the
+    /// legacy `modes` has them as the option `mode`: v2 cannot set them.
+    pub fn chat_options(&self) -> Vec<AgentOption> {
+        let skip = [self.option_index("model"), self.effort_index()];
+        let mode = self.option_index("mode");
+        let mut options: Vec<(bool, AgentOption)> = (self.config_options.iter().enumerate())
+            .filter(|(i, _)| !skip.contains(&Some(*i)))
+            .filter_map(|(i, raw)| Some((Some(i) != mode, chat_option(raw)?)))
+            .collect();
+        let legacy = self.legacy_modes.as_ref().filter(|_| mode.is_none());
+        if let Some(raw) = legacy.filter(|_| self.protocol_version != Some(2)) {
+            let values = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
+            if values.len() >= 2 {
+                let current = text(raw, "currentModeId", "current_mode_id");
+                options.push((
+                    false,
+                    AgentOption {
+                        id: "mode".into(),
+                        name: "Mode".into(),
+                        description: None,
+                        kind: Kind::Select(values),
+                        permission: true,
+                        current: current.map(OptionValue::Text),
+                    },
+                ));
+            }
+        }
+        options.sort_by_key(|(not_mode, o)| (*not_mode, !o.permission));
+        options.into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// Records `value` as the current one of the chat option `id`.
+    pub fn set_option(&mut self, id: &str, value: &OptionValue) {
+        let raw = self.config_options.iter_mut().find(|o| o["id"] == id);
+        if let Some(option) = raw.and_then(Value::as_object_mut) {
+            option.remove("current_value");
+            option.insert("currentValue".into(), json!(value));
+        } else if let (Some(Value::Object(modes)), "mode", OptionValue::Text(value)) =
+            (&mut self.legacy_modes, id, value)
+        {
+            modes.remove("current_mode_id");
+            modes.insert("currentModeId".into(), Value::String(value.clone()));
+        }
+    }
+
     /// True when `id` names one of the agent's config options, which are set
     /// with `session/set_config_option`.
     pub fn is_config_option(&self, id: &str) -> bool {
@@ -523,14 +617,11 @@ impl AgentCache {
     fn effort_index(&self) -> Option<usize> {
         self.option_index("thought_level").or_else(|| {
             self.config_options.iter().position(|o| {
-                let mut values = Vec::new();
-                let options = o.get("options").and_then(Value::as_array);
-                flatten(options.map_or(&[], Vec::as_slice), &mut values);
                 o.get("category").and_then(Value::as_str) == Some("thinking")
                     && o.get("type").and_then(Value::as_str) == Some("select")
-                    && values
+                    && option_choices(o)
                         .iter()
-                        .any(|(v, _)| v != "off" && EFFORTS.contains(&v.as_str()))
+                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
             })
         })
     }
@@ -542,14 +633,6 @@ impl AgentCache {
     /// The option at `index`; `fallback` is its id when it has none.
     fn select_at(&self, index: usize, fallback: &str) -> Option<SelectOption> {
         let option = &self.config_options[index];
-        let mut values = Vec::new();
-        flatten(
-            option
-                .get("options")
-                .and_then(Value::as_array)
-                .map_or(&[], Vec::as_slice),
-            &mut values,
-        );
         Some(SelectOption {
             id: option
                 .get("id")
@@ -557,7 +640,7 @@ impl AgentCache {
                 .unwrap_or(fallback)
                 .to_string(),
             current: text(option, "currentValue", "current_value"),
-            values,
+            values: pairs(option_choices(option)),
         })
     }
 }
@@ -1009,6 +1092,120 @@ mod tests {
         // No mode at all: nothing to move.
         cache.set_current(OptionKind::Mode, "auto");
         assert_eq!(cache.mode(), None);
+    }
+
+    fn ids(cache: &AgentCache) -> Vec<String> {
+        cache.chat_options().into_iter().map(|o| o.id).collect()
+    }
+
+    fn two(a: &str, b: &str) -> Value {
+        json!([{"value": a, "name": a}, {"value": b, "name": b}])
+    }
+
+    #[test]
+    fn chat_options_leave_out_model_and_effort() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "a", two("a", "b")),
+            select("effort", "thought_level", "low", two("low", "high")),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+            select("mode", "mode", "default", two("default", "auto")),
+        ]}));
+        assert_eq!(ids(&cache), ["mode", "style", "fast"]);
+        let options = cache.chat_options();
+        assert_eq!(
+            options[0].current,
+            Some(OptionValue::Text("default".into()))
+        );
+        assert!(options[0].permission && !options[1].permission);
+        assert_eq!(options[2].current, Some(OptionValue::Bool(false)));
+    }
+
+    #[test]
+    fn codex_lists_two_permission_options() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "gpt-5", two("gpt-5", "gpt-5-mini")),
+            {"id": "fast-mode", "name": "Fast mode", "type": "boolean", "currentValue": false},
+            {"id": "collaboration_mode", "name": "Collaboration", "type": "select", "currentValue": "default", "options": two("default", "plan")},
+            select("mode", "mode", "agent", two("read-only", "agent")),
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode", "collaboration_mode", "fast-mode"]);
+        assert!(options[0].permission && options[1].permission);
+        assert!(!options[2].permission);
+        assert_eq!(options[2].kind, Kind::Boolean);
+    }
+
+    #[test]
+    fn a_select_with_one_value_is_left_out() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            {"id": "lonely", "name": "Lonely", "type": "select", "currentValue": "x", "options": [{"value": "x"}]},
+            {"id": "text", "name": "Text", "type": "text", "currentValue": "x"},
+            {"id": "style", "name": "Style", "description": "How it writes", "type": "select", "currentValue": "b", "options": [
+                {"group": "g1", "name": "G1", "options": [{"value": "a", "name": "A", "description": "First"}]},
+                {"group": "g2", "name": "G2", "options": [{"value": "b"}]},
+            ]},
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["style"]);
+        assert_eq!(options[0].name, "Style");
+        assert_eq!(options[0].description.as_deref(), Some("How it writes"));
+        let choice = |value: &str, name: &str, description: Option<&str>| Choice {
+            value: value.into(),
+            name: name.into(),
+            description: description.map(str::to_string),
+        };
+        assert_eq!(
+            options[0].kind,
+            Kind::Select(vec![
+                choice("a", "A", Some("First")),
+                choice("b", "b", None)
+            ])
+        );
+    }
+
+    #[test]
+    fn legacy_modes_are_the_mode_option_on_v1_only() {
+        let modes = json!({"availableModes": [
+            {"id": "default", "name": "Default", "description": "Asks first"},
+            {"id": "plan", "name": "Plan"},
+        ], "currentModeId": "default"});
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({"modes": modes}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode"]);
+        assert!(options[0].permission);
+        assert_eq!(
+            options[0].current,
+            Some(OptionValue::Text("default".into()))
+        );
+        let Kind::Select(values) = &options[0].kind else {
+            panic!("a select")
+        };
+        assert_eq!(values[0].description.as_deref(), Some("Asks first"));
+
+        cache.protocol_version = Some(2);
+        assert!(cache.chat_options().is_empty());
+    }
+
+    #[test]
+    fn set_option_moves_the_config_option_or_the_legacy_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({
+            "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "current_value": false}],
+            "modes": {"availableModes": [{"id": "default"}, {"id": "plan"}], "current_mode_id": "default"},
+        }));
+        cache.set_option("fast", &OptionValue::Bool(true));
+        cache.set_option("mode", &OptionValue::Text("plan".into()));
+        let options = cache.chat_options();
+        assert_eq!(options[0].current, Some(OptionValue::Text("plan".into())));
+        assert_eq!(options[1].current, Some(OptionValue::Bool(true)));
+        assert_eq!(cache.mode().and_then(|m| m.current), Some("plan".into()));
     }
 
     #[test]

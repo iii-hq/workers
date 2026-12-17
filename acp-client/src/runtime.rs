@@ -656,6 +656,8 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
+        // A chat that comes back to this agent starts from the settings.
+        self.forget_options(&req.session_id).await?;
         Ok(ReleaseResponse::Released)
     }
 

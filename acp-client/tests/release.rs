@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acp_client::config::check_agent;
+use acp_client::options::SCOPE as OPTIONS_SCOPE;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::{Started, ask_open_echo, boot, eventually, fast_run};
@@ -442,4 +443,26 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
         .unwrap();
     assert_eq!(cancelling, json!({"cancelling": true}));
     assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn release_forgets_the_chats_options() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
+    assert!(s.host.state_value(OPTIONS_SCOPE, "s1").is_some());
+
+    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1"), None);
+    let get = json!({"session_id": "s1"});
+    let view = s
+        .host
+        .invoke("acp-fake::harness::options::get", get)
+        .await
+        .unwrap();
+    assert_eq!((&view["chosen"], &view["rev"]), (&json!(false), &json!(0)));
+    assert_eq!(view["options"][0]["value"], "default");
 }

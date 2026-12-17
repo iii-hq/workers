@@ -161,3 +161,10 @@ pub async fn state_set(
         .await
         .map(drop)
 }
+
+pub async fn state_delete(host: &dyn Host, scope: &str, key: &str) -> Result<(), String> {
+    let payload = json!({"scope": scope, "key": key});
+    host.call("state::delete", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+}

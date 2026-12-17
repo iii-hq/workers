@@ -1,0 +1,295 @@
+//! The options a person picks for one chat (the agent's mode and the rest),
+//! kept in state under `SCOPE` with the session id as the key, and in memory,
+//! since a permission request is answered without a wait.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::cache::AgentCache;
+use crate::config::AgentEntry;
+use crate::host::{state_delete, state_get, state_set};
+use crate::manager::Manager;
+use crate::runtime::lock;
+
+pub const SCOPE: &str = "acp_client_options";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OptionValue {
+    Bool(bool),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Choice {
+    pub value: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Select(Vec<Choice>),
+    Boolean,
+}
+
+/// One of the agent's options a chat can pick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub kind: Kind,
+    /// A mode or collaboration mode: picking it makes the chat ask.
+    pub permission: bool,
+    pub current: Option<OptionValue>,
+}
+
+/// One chat's options, under its session id.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ChatRecord {
+    pub session_id: String,
+    pub agent: String,
+    pub rev: u64,
+    pub values: BTreeMap<String, OptionValue>,
+    /// Picks the agent's session has not taken yet.
+    pub waiting: BTreeSet<String>,
+    pub asks: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OptionsGet {
+    /// The chat's session id; without it, the settings' defaults.
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OptionsSet {
+    pub session_id: String,
+    /// The id of an option the view lists.
+    pub id: String,
+    /// One of the option's values; true or false for a switch.
+    pub value: OptionValue,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OptionsReset {
+    pub session_id: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Records {
+    /// Every chat read since boot, by session id; an empty record for one with none.
+    chats: Mutex<HashMap<String, ChatRecord>>,
+    /// Held by each write and each read from state, so memory never goes back
+    /// to an older record.
+    writes: tokio::sync::Mutex<()>,
+}
+
+/// One option as the view lists it, with the chat's `value`.
+fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
+    let mut row = json!({"id": option.id, "name": option.name, "type": "boolean",
+        "permission": option.permission, "value": value});
+    if let Some(description) = option.description {
+        row["description"] = json!(description);
+    }
+    if let Kind::Select(choices) = option.kind {
+        row["type"] = json!("select");
+        row["values"] = json!(choices);
+    }
+    row
+}
+
+/// What the options functions answer and `on-changed` carries: the
+/// options with the chat's values, else the defaults.
+fn view(
+    entry: &AgentEntry,
+    cache: Option<&AgentCache>,
+    record: &ChatRecord,
+    auto_allow: bool,
+) -> Value {
+    let options = cache.map(AgentCache::chat_options).unwrap_or_default();
+    let options: Vec<Value> = (options.into_iter())
+        .map(|option| {
+            let default = entry.mode.clone().filter(|_| option.id == "mode");
+            let value = (record.values.get(&option.id).cloned())
+                .or(default.map(OptionValue::Text))
+                .or_else(|| option.current.clone());
+            option_view(option, value)
+        })
+        .collect();
+    json!({
+        "rev": record.rev,
+        "options": options,
+        "chosen": !record.values.is_empty() || record.asks,
+        "asks": record.asks,
+        "auto_allow": auto_allow,
+    })
+}
+
+/// Refuses a value `option` does not offer.
+fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
+    match (&option.kind, value) {
+        (Kind::Boolean, OptionValue::Bool(_)) => Ok(()),
+        (Kind::Boolean, _) => Err(format!(
+            "{agent}'s {} is on or off: send true or false.",
+            option.name
+        )),
+        (Kind::Select(choices), OptionValue::Text(text))
+            if choices.iter().any(|c| c.value == *text) =>
+        {
+            Ok(())
+        }
+        (Kind::Select(choices), _) => {
+            let offers: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
+            Err(format!(
+                "{agent}'s {} has no value {}. It offers: {}.",
+                option.name,
+                json!(value),
+                offers.join(", ")
+            ))
+        }
+    }
+}
+
+impl Manager {
+    pub async fn options_get(&self, key: &str, req: OptionsGet) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        let record = match req.session_id.filter(|id| !id.is_empty()) {
+            Some(session_id) => {
+                self.load_options(&session_id).await?;
+                self.chat_record(&session_id, key)
+            }
+            None => ChatRecord::default(),
+        };
+        Ok(view(&entry, cache.as_ref(), &record, self.auto_allow()))
+    }
+
+    /// Answers once the pick is stored. Needs neither the agent nor the session.
+    pub async fn options_set(&self, key: &str, req: OptionsSet) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        let options = cache.as_ref().map(AgentCache::chat_options);
+        let option = options
+            .iter()
+            .flatten()
+            .find(|o| o.id == req.id)
+            .ok_or_else(|| format!("{} has no option \"{}\".", entry.name, req.id))?;
+        check(&entry.name, option, &req.value)?;
+        let record = self
+            .write_options(key, &req.session_id, |record| {
+                record.values.insert(req.id.clone(), req.value.clone());
+                record.waiting.insert(req.id.clone());
+                record.asks |= option.permission;
+            })
+            .await?;
+        Ok(self.changed(&entry, cache.as_ref(), &record))
+    }
+
+    /// Back to the settings' defaults: `auto_allow` decides again. The row
+    /// stays, so `rev` goes on.
+    pub async fn options_reset(&self, key: &str, req: OptionsReset) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        let record = self
+            .write_options(key, &req.session_id, |record| {
+                record.values.clear();
+                record.waiting.clear();
+                record.asks = false;
+            })
+            .await?;
+        Ok(self.changed(&entry, cache.as_ref(), &record))
+    }
+
+    /// Reads the stored record into memory, once per session.
+    pub(crate) async fn load_options(&self, session_id: &str) -> Result<(), String> {
+        if lock(&self.records.chats).contains_key(session_id) {
+            return Ok(());
+        }
+        let _write = self.records.writes.lock().await;
+        self.load_held(session_id).await
+    }
+
+    /// From memory; empty for a chat with none or with another agent's.
+    pub(crate) fn chat_record(&self, session_id: &str, key: &str) -> ChatRecord {
+        let chats = lock(&self.records.chats);
+        let record = chats.get(session_id).filter(|r| r.agent == key).cloned();
+        record.unwrap_or_else(|| ChatRecord {
+            session_id: session_id.to_string(),
+            agent: key.to_string(),
+            ..ChatRecord::default()
+        })
+    }
+
+    pub(crate) async fn forget_options(&self, session_id: &str) -> Result<(), String> {
+        let _write = self.records.writes.lock().await;
+        state_delete(self.host().as_ref(), SCOPE, session_id).await?;
+        lock(&self.records.chats).remove(session_id);
+        Ok(())
+    }
+
+    /// The caller holds `records.writes`.
+    async fn load_held(&self, session_id: &str) -> Result<(), String> {
+        if lock(&self.records.chats).contains_key(session_id) {
+            return Ok(());
+        }
+        let stored = state_get(self.host().as_ref(), SCOPE, session_id).await?;
+        let record = stored.and_then(|value| {
+            serde_json::from_value(value)
+                .inspect_err(|error| {
+                    tracing::warn!(%session_id, %error, "ignoring an unreadable options record");
+                })
+                .ok()
+        });
+        lock(&self.records.chats).insert(session_id.to_string(), record.unwrap_or_default());
+        Ok(())
+    }
+
+    /// Applies `f` to the chat's record, a new one when it has none or
+    /// another agent's, and stores it: state first, then memory.
+    async fn write_options(
+        &self,
+        key: &str,
+        session_id: &str,
+        f: impl FnOnce(&mut ChatRecord),
+    ) -> Result<ChatRecord, String> {
+        if session_id.is_empty() {
+            return Err("The session_id is empty.".into());
+        }
+        let _write = self.records.writes.lock().await;
+        self.load_held(session_id).await?;
+        let stored = lock(&self.records.chats)
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut record = self.chat_record(session_id, key);
+        // Grows across agents too, so a window never takes the new record for an old one.
+        record.rev = stored.rev + 1;
+        f(&mut record);
+        let value = serde_json::to_value(&record).map_err(|e| e.to_string())?;
+        state_set(self.host().as_ref(), SCOPE, session_id, value)
+            .await
+            .map_err(|e| format!("Could not save the chat's options: {e}"))?;
+        lock(&self.records.chats).insert(session_id.to_string(), record.clone());
+        Ok(record)
+    }
+
+    /// The view of `record`, also told to `on-changed` for the windows that observe it.
+    fn changed(
+        &self,
+        entry: &AgentEntry,
+        cache: Option<&AgentCache>,
+        record: &ChatRecord,
+    ) -> Value {
+        let view = view(entry, cache, record, self.auto_allow());
+        let mut payload = view.clone();
+        payload["session_id"] = json!(record.session_id);
+        let id = format!("{}::harness::options::on-changed", entry.harness_id());
+        let host = self.host().clone();
+        tokio::spawn(async move { host.emit(&id, payload).await });
+        view
+    }
+}
