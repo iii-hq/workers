@@ -409,6 +409,17 @@ fn record_with(vms: &WorkerVms, key: &str, dir: &Path, token: &str) {
     crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, token).unwrap();
 }
 
+/// `path`, absolute, named from the test process's working directory: a
+/// relative name that resolves.
+#[cfg(target_os = "linux")]
+fn from_cwd(path: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let mut name: PathBuf = std::iter::repeat_n("..", cwd.components().count() - 1).collect();
+    name.push(path.strip_prefix("/").unwrap());
+    assert_eq!(name.canonicalize().ok(), path.canonicalize().ok());
+    name
+}
+
 #[cfg(target_os = "linux")]
 fn private_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -445,7 +456,8 @@ fn an_unproven_record_refuses_only_a_containment_by_identity() {
     record("others can write", &shared);
     let elsewhere = tempfile::tempdir_in("/tmp").unwrap();
     record("another file system", elsewhere.path());
-    record("relative", Path::new("relative/out"));
+    // A relative name of the folder that holds the file.
+    record("relative", &from_cwd(&data));
     drop(reserve(&vms, &root, "file", &data.join("f")).unwrap());
 
     let links = fixture::area();
@@ -463,6 +475,8 @@ fn an_unproven_record_refuses_only_a_containment_by_identity() {
 /// Review C14 round 2: a gone record whose path passes one of the run's
 /// writable exact files, now a part of that path, is refused: a build that
 /// makes the folder again replaces the file. Also the run's own record.
+/// Round 3: also a record that names the file itself, proven or not; never
+/// an unproven one that names a link to it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_gone_record_over_a_writable_file_is_refused() {
@@ -470,13 +484,27 @@ fn a_gone_record_over_a_writable_file_is_refused() {
     let vms = manager(&root);
     let build = root.join("build");
     private_file(&build);
-    for (key, token) in [("old", "an-earlier-session"), ("file", "project")] {
-        record_with(&vms, key, &build.join("out"), token);
+    std::os::unix::fs::symlink(&build, root.join("link")).unwrap();
+    record_with(
+        &vms,
+        "unproven link",
+        &root.join("link"),
+        "an-earlier-session",
+    );
+    drop(reserve(&vms, &root, "file", &build).unwrap());
+    let cases = [
+        ("old", "an-earlier-session", "build/out"),
+        ("file", "project", "build/out"),
+        ("unproven", "an-earlier-session", "build"),
+        ("proven", "project", "build"),
+    ];
+    for (key, token, name) in cases {
+        record_with(&vms, key, &root.join(name), token);
         let over = reserve(&vms, &root, "file", &build).err().unwrap();
         assert_eq!(over.code().as_str(), "S505", "{over}");
         let text = over.to_string();
         assert!(
-            text.contains("`<host root>/build/out`")
+            text.contains(&format!("`<host root>/{name}`"))
                 && text.contains("over a writable file")
                 && text.contains(&vm_id(key)),
             "{text}"
@@ -484,6 +512,25 @@ fn a_gone_record_over_a_writable_file_is_refused() {
         std::fs::remove_dir_all(vms.base.join(vm_id(key))).unwrap();
     }
     drop(reserve(&vms, &root, "file", &build).unwrap());
+}
+
+/// Round 3: a refusal for a proven record names its VM too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_proven_records_refusal_names_its_vm() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let out = root.join("out");
+    fixture::directory(&out);
+    private_file(&out.join("f"));
+    record_with(&vms, "proven", &out, "project");
+    let held = reserve(&vms, &root, "file", &out.join("f")).err().unwrap();
+    assert_eq!(held.code().as_str(), "S505", "{held}");
+    let text = held.to_string();
+    assert!(
+        text.contains("overlapping") && text.contains(&format!("VM {}", vm_id("proven"))),
+        "{text}"
+    );
 }
 
 /// Review C14 round 2: a proven folder removed while the start walks it is
@@ -506,7 +553,8 @@ fn a_proven_folder_removed_while_walked_is_gone() {
 
 /// Review C14 round 2: a start with writable folders only reads the records
 /// it can and skips the others: no S216, and a name that is not absolute
-/// names no folder.
+/// names no folder, also one that resolves to a gone folder in the run's
+/// writable folder. Round 3: S216 names the VM of the record.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_only_start_skips_records_it_cannot_use() {
@@ -517,12 +565,8 @@ fn a_folder_only_start_skips_records_it_cannot_use() {
     let vm = vms.base.join(vm_id("legacy"));
     crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
     std::fs::write(vm.join(BUILD_DIR_RECORD), b"incomplete").unwrap();
-    record_with(
-        &vms,
-        "relative",
-        Path::new("relative/out"),
-        "an-earlier-session",
-    );
+    let relative = from_cwd(&tree).join("build/out");
+    record_with(&vms, "relative", &relative, "an-earlier-session");
     let none = admit(&root, &[]);
     let roots = [writable_root(&File::open(&tree).unwrap()).unwrap()];
     drop(
@@ -539,6 +583,12 @@ fn a_folder_only_start_skips_records_it_cannot_use() {
     private_file(&root.join("f"));
     let unread = reserve(&vms, &root, "file", &root.join("f")).err().unwrap();
     assert_eq!(unread.code().as_str(), "S216", "{unread}");
+    let named = format!(
+        "VM {} (`~/.iii/sandbox/workers/{}/{BUILD_DIR_RECORD}`)",
+        vm_id("legacy"),
+        vm_id("legacy")
+    );
+    assert!(unread.to_string().contains(&named), "{unread}");
 }
 
 #[cfg(target_os = "linux")]
