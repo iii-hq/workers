@@ -1262,6 +1262,8 @@ impl S3RelayUpload {
             }
         };
         let number = self.parts.len() as i32 + 1;
+        // The part leaves with the buffer's allocation; the next write
+        // reserves a new one.
         let body = std::mem::take(&mut self.buffer);
         let sent = self
             .client
@@ -1293,7 +1295,9 @@ impl RelayUpload for S3RelayUpload {
     }
 
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
-        // One allocation of the most the buffer holds, never a doubling.
+        // Reserved at its most (`buffer_bytes`) once per part, never grown
+        // by doubling; a sent part takes the allocation with it (handed to
+        // the SDK without a copy), so one part is held at a time.
         if self.buffer.capacity() < self.buffer.len() + bytes.len() {
             self.buffer
                 .reserve_exact(self.buffer_bytes() as usize - self.buffer.len());

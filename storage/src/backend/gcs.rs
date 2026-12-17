@@ -719,7 +719,10 @@ impl GcsRelayUpload {
                 session
             }
         };
-        let chunk: Vec<u8> = self.buffer.drain(..len).collect();
+        // The piece leaves with the buffer's allocation, without a copy;
+        // what stays (under 256 KiB plus a chunk) moves to a new buffer.
+        let rest = self.buffer.split_off(len);
+        let chunk = std::mem::replace(&mut self.buffer, rest);
         let first = self.sent;
         let range = if len == 0 {
             ChunkSize::new(first, first, Some(self.size))
@@ -751,7 +754,8 @@ impl RelayUpload for GcsRelayUpload {
             .min((RELAY_CHUNK as u64) + RELAY_WRITE_MAX + 256 * 1024)
     }
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
-        // One allocation of the most the buffer holds, never a doubling.
+        // Reserved at its most (`buffer_bytes`) once per piece, never grown
+        // by doubling; a sent piece takes the allocation with it.
         if self.buffer.capacity() < self.buffer.len() + bytes.len() {
             self.buffer
                 .reserve_exact(self.buffer_bytes() as usize - self.buffer.len());
