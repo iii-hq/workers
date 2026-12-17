@@ -112,7 +112,11 @@ function Probe(props: Parameters<typeof useAgentOptions>[0]) {
 
 async function mount(
   client: AgentOptionsClient,
-  props: { sessionId?: string | null; harness?: string | null } = {},
+  props: {
+    sessionId?: string | null
+    harness?: string | null
+    running?: boolean
+  } = {},
 ) {
   const render = (next: typeof props = {}) =>
     act(() => {
@@ -120,6 +124,7 @@ async function mount(
         <Probe
           sessionId="s1"
           harness="acp-codex"
+          running={false}
           client={client}
           {...props}
           {...next}
@@ -264,6 +269,99 @@ describe('useAgentOptions', () => {
     expect(handle?.pending).toBeNull()
     expect(handle?.view.rev).toBe(4)
     expect(modeOf()).toBe('auto')
+  })
+
+  it('a_view_while_a_change_is_out_waits_for_the_last_one', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    answers[0].resolve(wire(3, 'plan'))
+    await settle()
+    act(() => fake.notice({ session_id: 's1', ...wire(4, 'plan') }))
+    act(() => handle?.refresh())
+    await settle()
+    // The first answer, its notice and a read are the worker's; the pick shows.
+    expect(modeOf()).toBe('auto')
+    answers[1].resolve(wire(5, 'auto'))
+    await settle()
+    expect(handle?.view.rev).toBe(5)
+    expect(modeOf()).toBe('auto')
+  })
+
+  it('a_refused_last_change_shows_the_last_view_the_worker_sent', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    answers[0].resolve(wire(3, 'plan'))
+    await settle()
+    act(() => fake.notice({ session_id: 's1', ...wire(4, 'plan') }))
+    expect(modeOf()).toBe('auto')
+    answers[1].reject({ code: 'invocation_failed', message: 'no auto here' })
+    await settle()
+    expect(handle?.error).toBe('no auto here')
+    expect(handle?.view.rev).toBe(4)
+    expect(modeOf()).toBe('plan')
+  })
+
+  it('a_send_fails_when_any_change_out_is_refused', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    const pending = handle?.pending
+    pending?.catch(() => {})
+    answers[0].reject({ code: 'invocation_failed', message: 'plan refused' })
+    await settle()
+    // Read with the second still out, after the first was refused: also fails.
+    const later = handle?.pending
+    later?.catch(() => {})
+    answers[1].resolve(wire(3, 'auto'))
+    await settle()
+    await expect(pending).rejects.toMatchObject({ message: 'plan refused' })
+    await expect(later).rejects.toMatchObject({ message: 'plan refused' })
+    expect(handle?.pending).toBeNull()
+    // It stays until the next pick.
+    expect(handle?.error).toBe('plan refused')
+    act(() => handle?.reset())
+    expect(handle?.error).toBeNull()
+    await settle()
+  })
+
+  it('reads_again_when_a_turn_ends_and_it_has_no_options', async () => {
+    let view: object = { ...wire(0), options: [] }
+    const fake = fakeClient({ [GET]: () => view })
+    const render = await mount(fake.client)
+    expect(handle).toBeNull()
+    await render({ running: true })
+    expect(fake.called(GET)).toHaveLength(1)
+    // The agent was installed while the turn ran.
+    view = wire(1)
+    await render({ running: false })
+    await settle()
+    expect(fake.called(GET)).toHaveLength(2)
+    expect(modeOf()).toBe('default')
+    // With options known, a turn's end reads nothing.
+    await render({ running: true })
+    await render({ running: false })
+    await settle()
+    expect(fake.called(GET)).toHaveLength(2)
   })
 
   it('an_older_view_is_dropped', async () => {

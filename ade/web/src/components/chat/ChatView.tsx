@@ -1091,18 +1091,6 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
-  // The ACP agent's mode and other options in this chat, kept by acp-client.
-  // `harnessUi` is never true in a side chat, which runs on its parent's.
-  const agentOptions = useAgentOptions({
-    sessionId: conversation.id,
-    harness:
-      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
-        ? harnessId
-        : null,
-  })
-  const agentOptionsRef = useRef(agentOptions)
-  agentOptionsRef.current = agentOptions
-
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -1121,6 +1109,19 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+
+  // The ACP agent's mode and other options in this chat, kept by acp-client.
+  // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentOptions = useAgentOptions({
+    sessionId: conversation.id,
+    harness:
+      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
+        ? harnessId
+        : null,
+    running: streamingIndicator,
+  })
+  const agentOptionsRef = useRef(agentOptions)
+  agentOptionsRef.current = agentOptions
 
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:

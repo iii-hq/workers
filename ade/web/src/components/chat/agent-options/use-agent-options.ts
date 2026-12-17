@@ -17,7 +17,7 @@ export type AgentOptionsClient = Pick<
 
 export interface AgentOptionsHandle {
   view: AgentOptionsView
-  /** The change still out; rejects when the worker refused it. */
+  /** The changes still out; rejects when the worker refused any of them. */
   pending: Promise<void> | null
   error: string | null
   refresh(): void
@@ -33,10 +33,14 @@ interface Link {
   alive: boolean
   /** The rev of the last view taken; null takes any (just opened, or back from a drop). */
   floor: number | null
-  /** The worker's last view, shown again when a change is refused. */
+  /** The worker's last view, shown once no change is out. */
   confirmed: AgentOptionsView | null
   /** The last change out: the next one waits for it. */
   tail: Promise<unknown>
+  /** Changes not yet answered; while any is, the person's picks stay shown. */
+  out: number
+  /** Every change since none was out: a send waits for all of them. */
+  batch: Promise<void>
 }
 
 function withValue(
@@ -60,10 +64,13 @@ function withValue(
 export function useAgentOptions({
   sessionId,
   harness,
+  running,
   client,
 }: {
   sessionId: string | null
   harness: string | null
+  /** A turn of the chat runs. */
+  running: boolean
   client?: AgentOptionsClient
 }): AgentOptionsHandle | null {
   const [view, setView] = useState<AgentOptionsView | null>(null)
@@ -77,7 +84,7 @@ export function useAgentOptions({
     if (link.floor !== null && next.rev < link.floor) return
     link.floor = next.rev
     link.confirmed = next
-    setView(next)
+    if (link.out === 0) setView(next)
   }, [])
 
   const read = useCallback(
@@ -120,6 +127,8 @@ export function useAgentOptions({
         floor: null,
         confirmed: null,
         tail: Promise.resolve(),
+        out: 0,
+        batch: Promise.resolve(),
       }
       link = current
       linkRef.current = current
@@ -185,15 +194,18 @@ export function useAgentOptions({
           )
         })
       link.tail = run
-      setPending(run)
+      link.batch =
+        link.out++ > 0 ? Promise.all([link.batch, run]).then(() => {}) : run
+      link.batch.catch(() => {})
+      setPending(link.batch)
       run
         .catch((err: unknown) => {
-          if (!link.alive) return
-          setError(errText(err))
-          if (link.confirmed) setView(link.confirmed)
+          if (link.alive) setError(errText(err))
         })
         .finally(() => {
-          if (link.alive) setPending((out) => (out === run ? null : out))
+          if (--link.out > 0 || !link.alive) return
+          setPending(null)
+          if (link.confirmed) setView(link.confirmed)
         })
     },
     [take],
@@ -214,6 +226,14 @@ export function useAgentOptions({
   const refresh = useCallback(() => {
     if (linkRef.current) read(linkRef.current)
   }, [read])
+
+  // An agent installed, or a first read that failed, while the chat was open.
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    const ended = wasRunning.current && !running
+    wasRunning.current = running
+    if (ended && !view?.options.length) refresh()
+  }, [running, view, refresh])
 
   return useMemo(
     () =>

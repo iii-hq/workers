@@ -14,14 +14,15 @@ import type { ComposerSubmitPayload } from './Composer'
 
 // The hook has its own tests; here only what a send does with its `pending`.
 const hook = vi.hoisted(() => ({
-  args: [] as Array<{ sessionId: string | null; harness: string | null }>,
+  args: [] as Array<{
+    sessionId: string | null
+    harness: string | null
+    running: boolean
+  }>,
   handle: null as AgentOptionsHandle | null,
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
-  useAgentOptions: (args: {
-    sessionId: string | null
-    harness: string | null
-  }) => {
+  useAgentOptions: (args: (typeof hook.args)[number]) => {
     hook.args.push(args)
     return hook.handle
   },
@@ -188,6 +189,14 @@ describe("a send and the agent's options", () => {
     expect(stream).toHaveBeenCalledTimes(1)
   })
 
+  it("tells the hook when the chat's turn runs", () => {
+    withPending(null)
+    render({ ...chat, status: 'working' })
+    expect(hook.args.at(-1)?.running).toBe(true)
+    render()
+    expect(hook.args.at(-1)?.running).toBe(false)
+  })
+
   it("reads the options of a harness with the four functions, never a side chat's", () => {
     setChatCapabilitiesForTests({
       harnesses: true,
@@ -212,7 +221,11 @@ describe("a send and the agent's options", () => {
       render(conversation, { backendId: 'real', side })
       return hook.args.at(-1)
     }
-    expect(harnessOf(chat)).toEqual({ sessionId: 's_1', harness: 'acp-codex' })
+    expect(harnessOf(chat)).toEqual({
+      sessionId: 's_1',
+      harness: 'acp-codex',
+      running: false,
+    })
     expect(harnessOf({ ...chat, harness: 'acp-opencode' })?.harness).toBeNull()
     expect(
       harnessOf(chat, { since: 0, empty: null, quote: null })?.harness,
