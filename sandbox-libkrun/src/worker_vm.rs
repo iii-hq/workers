@@ -3497,7 +3497,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let t = t.path();
         let dir = t.join("workers").join(vm_id("k"));
-        std::fs::create_dir_all(&dir).unwrap();
+        state_dir::private_dirs(&dir).unwrap();
         std::fs::write(t.join("target"), "keep").unwrap();
         std::os::unix::fs::symlink(t.join("target"), dir.join("console.log")).unwrap();
 
@@ -5426,6 +5426,8 @@ mod tests {
     /// disks kept beside it, and its runtime state.
     fn vm_with_data(t: &Path, vms: &WorkerVms, key: &str) -> PathBuf {
         let vm = t.join("workers").join(vm_id(key));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         std::fs::create_dir_all(vm.join("root/opt/iii")).unwrap();
         std::fs::create_dir_all(vm.join("root.pre-build/bin")).unwrap();
         std::fs::create_dir_all(vm.join("build-1-2/root")).unwrap();
