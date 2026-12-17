@@ -89,7 +89,7 @@
             "type": "string"
           },
           "log_tail": {
-            "description": "The last ~40 lines of the failing stage's log, oldest first, redacted.",
+            "description": "Up to 40 diagnostic lines from the failing stage, oldest first and redacted.",
             "items": {
               "type": "string"
             },

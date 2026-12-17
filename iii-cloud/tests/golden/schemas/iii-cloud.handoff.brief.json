@@ -329,7 +329,7 @@
             "type": "string"
           },
           "log_tail": {
-            "description": "The run's last lines, oldest first, redacted.",
+            "description": "Up to 40 diagnostic lines, oldest first and redacted.",
             "items": {
               "type": "string"
             },
