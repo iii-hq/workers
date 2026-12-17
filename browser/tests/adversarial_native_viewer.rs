@@ -233,6 +233,15 @@ const STATIC_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
     <div style='background:#be185d'></div><div style='background:#334155'></div>\
     </body></html>";
 
+/// Busy for 1.5 s right after it loads, then moves on to `/two` with
+/// `pushState`, when it was loaded the way its query names (`?navigate`,
+/// `?reload`).
+const BUSY_THEN_PUSH_PAGE: &str = "<!doctype html><title>busy</title><script>\
+    addEventListener('load',()=>setTimeout(()=>{\
+    if(location.search!='?'+performance.getEntriesByType('navigation')[0].type)return;\
+    const end=Date.now()+1500;while(Date.now()<end){}history.pushState({},'','/two')}))\
+    </script>";
+
 /// Text, a gradient and a running counter: what a phone shows most, and
 /// what a denser frame makes legible.
 const TEXT_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
@@ -1074,6 +1083,58 @@ async fn back_over_a_pushstate_before_a_busy_page_stays_in_order() {
             (Some(moved), Some(url)),
             "{out}"
         );
+    }
+    client.shutdown_async().await;
+}
+
+/// A page that goes busy right after `browser::navigate` or a reload loads
+/// it, then moves on with `pushState`, answers the handler's title read only
+/// after it moved: the tab's own stack keeps the page it moved to, not the
+/// one it left, so Back walks to the page, then to A, then nowhere.
+#[tokio::test]
+async fn a_page_that_moves_on_while_busy_after_its_load_is_not_pushed_again() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let b = serve_html(BUSY_THEN_PUSH_PAGE);
+    for how in ["navigate", "reload"] {
+        let page = format!("{b}?{how}");
+        let id = open(&client, &a).await;
+        call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": id, "url": page }),
+        )
+        .await;
+        if how == "reload" {
+            call(
+                &client,
+                "browser::history",
+                json!({ "session_id": id, "action": "reload" }),
+            )
+            .await;
+        }
+        sleep(Duration::from_millis(2_000)).await; // the page has moved on
+        for (moved, url) in [
+            (true, page.as_str()),
+            (true, a.as_str()),
+            (false, a.as_str()),
+        ] {
+            let out = call(
+                &client,
+                "browser::history",
+                json!({ "session_id": id, "action": "back" }),
+            )
+            .await;
+            assert_eq!(
+                (out["moved"].as_bool(), out["url"].as_str()),
+                (Some(moved), Some(url)),
+                "{how}: {out}"
+            );
+        }
     }
     client.shutdown_async().await;
 }
