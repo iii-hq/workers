@@ -80,6 +80,20 @@ fn redirected_request(status: u16, method: &str, send_body: bool) -> (String, bo
     }
 }
 
+/// Asked before a redirect target is requested; `false` stops the fetch there
+/// with `REDIRECT_REFUSED` + the target. `browser::crawl` uses it for robots.txt.
+#[derive(Clone)]
+pub struct RedirectCheck(pub std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for RedirectCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedirectCheck")
+    }
+}
+
+/// Error prefix of a fetch that stopped because `RedirectCheck` refused a target.
+pub(crate) const REDIRECT_REFUSED: &str = "redirect not followed: ";
+
 #[derive(Clone, Debug)]
 pub struct HttpOptions {
     pub mode: HttpMode,
@@ -109,6 +123,7 @@ pub struct HttpOptions {
     /// pinned client, so the jar is what carries cookies across requests (and
     /// across redirects) on a persistent HTTP session.
     pub jar: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    pub redirect_check: Option<RedirectCheck>,
     #[cfg(feature = "scrapling-compat")]
     pub(crate) compat_session: Option<CompatSession>,
 }
@@ -469,6 +484,7 @@ impl HttpOptions {
             params,
             body,
             jar: None,
+            redirect_check: None,
             #[cfg(feature = "scrapling-compat")]
             compat_session: None,
         })
@@ -839,6 +855,11 @@ async fn attempt(
                 .join(loc)
                 .map_err(|e| format!("bad redirect target {loc}: {e}"))?
                 .to_string();
+            if let Some(check) = &opts.redirect_check
+                && !(check.0)(&current)
+            {
+                return Err(format!("{REDIRECT_REFUSED}{current}"));
+            }
             continue;
         }
 
@@ -937,6 +958,7 @@ pub async fn fetch_page(
                     || e.starts_with("scheme not allowed")
                     || e.starts_with("url is not a valid")
                     || e.starts_with("unsupported method")
+                    || e.starts_with(REDIRECT_REFUSED)
                 {
                     return Err(e);
                 }
@@ -1590,6 +1612,48 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("link-local"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_redirect_target_is_never_requested_nor_retried() {
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = origin.local_addr().unwrap();
+        let (seen, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in origin.incoming() {
+                let mut stream = stream.unwrap();
+                let request = read_request(&mut stream);
+                let _ = seen.send(request.lines().next().unwrap_or_default().to_string());
+                stream
+                    .write_all(b"HTTP/1.1 302 Found\r\nLocation: /private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let mut options =
+            HttpOptions::from_payload(&json!({"retries": 3, "retry_delay": 0})).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        options.redirect_check = Some(RedirectCheck(std::sync::Arc::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            !url.ends_with("/private")
+        })));
+        let error = fetch_page(
+            &format!("http://{address}/r"),
+            &options,
+            &SsrfPolicy {
+                allow_loopback: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, format!("{REDIRECT_REFUSED}http://{address}/private"));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [format!("http://{address}/private")]
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let lines: Vec<String> = requests.try_iter().collect();
+        assert_eq!(lines, ["GET /r HTTP/1.1"], "one request, no retry, no hop");
     }
 
     #[tokio::test]
