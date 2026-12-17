@@ -605,8 +605,10 @@ impl WorkerVms {
     /// Where `output_dir` is, or will be once created: its nearest existing
     /// ancestor, canonical and under the host roots, joined with the components
     /// below it, which do not exist yet. Creates nothing. S501 for a relative
-    /// path, `.` or `..`, an ancestor outside the roots, or an existing
-    /// ancestor that is not a directory.
+    /// path, `.` or `..`, an ancestor outside the roots, an existing
+    /// ancestor that is not a directory, or a path in this adapter's own state
+    /// ([`refuse_adapter_state`](Self::refuse_adapter_state); checked again
+    /// once the claim creates it).
     fn plan_output(&self, output_dir: &str) -> Result<PathBuf, SandboxError> {
         use std::path::Component;
         let path = Path::new(output_dir);
@@ -765,6 +767,11 @@ impl WorkerVms {
             Some(output_dir) => {
                 let out = self.create_output(dir, output_dir)?;
                 seals.check(self, &out, false)?;
+                // Again once it exists: a state folder missing at the plan
+                // (`~/.iii/lib` with an embedded firmware) is matched only by
+                // its place there, and another spelling of it (a bind mount,
+                // another case) only by identity now.
+                self.refuse_adapter_state(&out, &format!("output_dir {output_dir}"))?;
                 Ok(out)
             }
             None => Ok(dir.to_path_buf()),
@@ -1312,6 +1319,8 @@ impl WorkerVms {
     /// token, unless it is a package directory Compose writes
     /// ([`is_package_dir`](Self::is_package_dir)): the source share hides `.iii`
     /// by name below its root only, and a build copies that root into the image.
+    /// S501 too in this adapter's own state
+    /// ([`refuse_adapter_state`](Self::refuse_adapter_state)).
     fn admit_source(&self, host_path: &str) -> Result<PathBuf, SandboxError> {
         let dir = self.admit(host_path)?;
         self.refuse_adapter_state(&dir, &format!("host_path {host_path}"))?;
@@ -5477,6 +5486,7 @@ mod tests {
             "home/.iii/lib",
             "project/store/slug/rootfs",
             "project/out",
+            "project/initdir",
             "fresh",
         ] {
             std::fs::create_dir_all(t.join(dir)).unwrap();
@@ -5491,8 +5501,11 @@ mod tests {
             t.join("fresh"),
         ];
         let base = home.join(".iii/sandbox/workers");
-        let vms =
+        let mut vms =
             WorkerVms::new(base.clone(), Some("t".into()), roots.clone()).with_home(home.clone());
+        // A folder the adapter loads from, and the place of a file not made yet.
+        vms.own_files = vec![t.join("project/initdir"), t.join("project/later/fw.so")];
+        let vms = vms;
         let fresh = WorkerVms::new(
             t.join("fresh/.iii/sandbox/workers"),
             Some("t".into()),
@@ -5517,6 +5530,7 @@ mod tests {
             home.join(".iii/cache/slug"),
             t.join("project/store/slug"),
             home.join(".iii/lib"),
+            t.join("project/initdir"),
         ] {
             check(vms.admit_source(&source.display().to_string()).unwrap_err());
         }
@@ -5525,6 +5539,8 @@ mod tests {
             (&vms, t.join("project/store/slug/new")),
             (&vms, home.join(".iii/lib/new")),
             (&vms, base.join("vm")),
+            (&vms, t.join("project/initdir/out")),
+            (&vms, t.join("project/later/fw.so")),
             (&fresh, t.join("fresh/.iii/cache/slug")),
         ] {
             check(vms.plan_output(&out.display().to_string()).unwrap_err());
@@ -5547,6 +5563,42 @@ mod tests {
         }
     }
 
+    /// An `output_dir` is checked again once the claim creates it: a state
+    /// folder missing at the plan (`~/.iii/lib` with an embedded firmware)
+    /// that is the new folder under another name by then is S501, before a
+    /// build writes there. Here `~/.iii/lib` appears as a link to it; a bind
+    /// mount or another case on APFS is the same, matched by identity.
+    #[test]
+    fn an_output_dir_is_checked_again_once_made() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path().canonicalize().unwrap();
+        let home = t.join("home");
+        std::fs::create_dir_all(home.join(".iii")).unwrap();
+        std::fs::create_dir_all(t.join("project")).unwrap();
+        let vms = WorkerVms::new(
+            home.join(".iii/sandbox/workers"),
+            Some("t".into()),
+            vec![t.join("project")],
+        )
+        .with_home(home.clone());
+        let out = t.join("project/out/w").display().to_string();
+        let planned = vms.plan_output(&out).unwrap();
+        std::os::unix::fs::symlink(t.join("project/out"), home.join(".iii/lib")).unwrap();
+        let err = vms
+            .claim_build_dir("t", "k", &planned, "output_dir", Some(&out))
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S501", "{err}");
+        assert!(
+            err.to_string().contains("is in this adapter's state"),
+            "{err}"
+        );
+        // A folder outside the state is claimed.
+        let other = t.join("project/other/w").display().to_string();
+        let planned = vms.plan_output(&other).unwrap();
+        let claimed = vms.claim_build_dir("t", "k", &planned, "output_dir", Some(&other));
+        assert_eq!(claimed.unwrap(), planned);
+    }
+
     /// A `~/.iii` the adapter cannot list refuses every mount, source and
     /// output folder: no error counts as a missing state. Root lists it
     /// anyway, so it skips there.
@@ -5562,8 +5614,15 @@ mod tests {
         let t = t.path().canonicalize().unwrap();
         std::fs::create_dir_all(t.join("home/.iii")).unwrap();
         std::fs::create_dir_all(t.join("work")).unwrap();
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
         let state = t.join("home/.iii");
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let restore = Restore(state);
         let vms = vms(&t, Some("t"), vec![t.clone()]).with_home(t.join("home"));
         let err = vms
             .admit_mounts_in("t", &[mount(&t.join("work"), "/data")], true)
@@ -5571,7 +5630,7 @@ mod tests {
         let work = t.join("work").display().to_string();
         let source = vms.admit_source(&work).unwrap_err();
         let output = vms.plan_output(&format!("{work}/out")).unwrap_err();
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        drop(restore);
         assert_eq!(err.code().as_str(), "S001", "{err}");
         for err in [err, source, output] {
             assert!(

@@ -607,6 +607,14 @@ bind mount of another folder (`~/.iii/cache` bind-mounted from
 The mount checks run when a build or a start is requested: a change to
 `~/.iii` after that does not affect a VM that is running.
 
+A source, a build folder and the image writer are named by path, and the
+checks run before they are used: a worker with write access to a folder
+above another worker's source can change what that worker builds and what
+its build reads. A source that holds the adapter's state under another name
+(a link of your own from `~/.iii` into a project) is not refused, and a
+`worker::start` `build_dir` is not checked against that state: it is only
+read, and no build can write an image there.
+
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 
 ## Errors
