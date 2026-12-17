@@ -1041,6 +1041,43 @@ async fn history_walks_pushstate_entries_in_order_and_never_blank() {
     client.shutdown_async().await;
 }
 
+/// A `pushState` entry is in the tab's own stack before the next Back, even
+/// when the page goes busy right after it and answers the worker's title
+/// read seconds late: Back lands on the page before it, and a second Back
+/// has nowhere to go.
+#[tokio::test]
+async fn back_over_a_pushstate_before_a_busy_page_stays_in_order() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let id = open(&client, &a).await;
+    evaluate(
+        &client,
+        &id,
+        "history.pushState({}, '', '/one');
+         setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end) {} });
+         true",
+    )
+    .await;
+    for (moved, url) in [(true, a.as_str()), (false, a.as_str())] {
+        let out = call(
+            &client,
+            "browser::history",
+            json!({ "session_id": id, "action": "back" }),
+        )
+        .await;
+        assert_eq!(
+            (out["moved"].as_bool(), out["url"].as_str()),
+            (Some(moved), Some(url)),
+            "{out}"
+        );
+    }
+    client.shutdown_async().await;
+}
+
 /// A page that sends itself to `about:blank` is one entry Back and Forward
 /// step over: from B, Back lands on A and Forward on B, never on the blank.
 #[tokio::test]

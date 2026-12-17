@@ -4392,8 +4392,10 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
 }
 
 /// A top-document navigation committed: the tab remembers where it is, the
-/// history panel and the back/forward stack learn about it, observers of
-/// `browser::on-navigated` hear it, and regular tabs are saved.
+/// history panel learns about it, observers of `browser::on-navigated` hear
+/// it, and regular tabs are saved. The back/forward stack already has it
+/// (see `spawn_event_pumps`): committing it here, after the awaits, could
+/// land behind a later move.
 async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
@@ -4403,7 +4405,8 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
         .and_then(|r| r.ok())
         .flatten()
         .unwrap_or_default();
-    session.tab.commit_location(url, Some(&title));
+    session.tab.set_location(url, Some(&title));
+    session.tab.record_visit(url, &title);
     if session.tab.persists() {
         sessions.persist();
     }
@@ -4951,20 +4954,28 @@ async fn spawn_event_pumps(
         }));
     }
 
-    // committed navigations: emit + drop stale element refs
+    // Committed navigations enter the back/forward stack as they arrive: the
+    // screencast nudge and title read below are slow, and a stack fed after
+    // them lets a later `browser::history` move land first. The slow part
+    // runs on its own task, in arrival order.
+    let (noted, mut to_note) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+
+    // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         let s = session.clone();
-        let sx = sessions.clone();
+        let noted = noted.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if event.frame.parent_id.is_some() {
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
-                // A cross-process navigation kills a running screencast with
-                // the old renderer; restart it so the stream never blanks.
-                sx.nudge_screencast(&s).await;
-                note_navigation(&sx, &s, &event.frame.url).await;
+                s.tab
+                    .nav
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .commit(&event.frame.url);
+                let _ = noted.send((event.frame.url.clone(), true));
             }
         }));
     }
@@ -4976,14 +4987,33 @@ async fn spawn_event_pumps(
         .await
     {
         let s = session.clone();
-        let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 let main_frame = s.page.mainframe().await.ok().flatten();
                 if main_frame.is_some_and(|id| id != event.frame_id) {
                     continue;
                 }
-                note_navigation(&sx, &s, &event.url).await;
+                s.tab
+                    .nav
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .commit(&event.url);
+                let _ = noted.send((event.url.clone(), false));
+            }
+        }));
+    }
+
+    {
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some((url, new_document)) = to_note.recv().await {
+                // A cross-process navigation kills a running screencast with
+                // the old renderer; restart it so the stream never blanks.
+                if new_document {
+                    sx.nudge_screencast(&s).await;
+                }
+                note_navigation(&sx, &s, &url).await;
             }
         }));
     }
