@@ -804,8 +804,8 @@ impl Turn {
         self.apply_options(live).await
     }
 
-    /// The chat's values, else the entry's `mode` for the mode, in the
-    /// session's order. An option the session does not list is taken from
+    /// The chat's values, else the entry's `mode` for the mode, else for a
+    /// reset one what a new session starts with, in the session's order. An option the session does not list is taken from
     /// the agent's shared list; a permission one a person picked that the
     /// agent no longer offers, or does not take, fails the turn, any other
     /// is skipped.
@@ -832,7 +832,11 @@ impl Turn {
             let picked = record.values.get(&id).cloned();
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
-            let Some(mut value) = picked.clone().or(by_entry.clone()) else {
+            // As the view shows it, so a reset reaches the agent.
+            let reset = (shared.chat_options().into_iter())
+                .find(|o| o.id == id && record.waiting.contains(&id))
+                .and_then(|o| o.current);
+            let Some(mut value) = picked.clone().or(by_entry.clone()).or(reset) else {
                 continue;
             };
             let person = record.picks.contains(&id);

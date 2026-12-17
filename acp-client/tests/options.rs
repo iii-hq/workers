@@ -792,3 +792,33 @@ async fn a_pick_while_the_turn_sets_options_still_waits() {
         (&json!({"mode": "default"}), &json!(["mode"]))
     );
 }
+
+#[tokio::test]
+async fn a_reset_reaches_the_agent_with_the_next_message() {
+    let mut script = with_switch();
+    script["prompts"] = json!([{"updates": [msg("ok")]}]);
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    set(&s, "s1", "fast", json!(true)).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    // The settings name no mode: back to what a new session starts with.
+    let sent =
+        |id: &str, value: Value| json!({"sessionId": "fake-1", "configId": id, "value": value});
+    let switch = |on: bool| json!({"sessionId": "fake-1", "configId": "fast", "type": "boolean", "value": on});
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [
+            sent("mode", json!("auto")),
+            switch(true),
+            sent("mode", json!("default")),
+            switch(false),
+        ]
+    );
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["waiting"], json!([]), "{record}");
+}
