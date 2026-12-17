@@ -120,8 +120,11 @@ process starts.
 - **Between live runs and builds.** The first one wins. A run is refused when
   a writable exact file of it is in a live run's writable folder, or a
   writable folder of it holds a live run's writable exact file, or is in, at
-  or above a live build's writable directory or a recorded build directory. A build is refused when it
-  writes in, at or above a live run's writable folder. The error is S501
+  or above a live build's writable directory or another VM's recorded build
+  directory. A build is refused when it writes in, at or above a live run's
+  writable folder, and so is a `worker::start` whose `build_dir` is in, at
+  or above one. A run's own build may write in its own writable folders.
+  The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
   no path of the other run. The host log has the VM id of the live run or
   build. Only a containment proved by identity chains

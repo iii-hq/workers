@@ -1039,7 +1039,8 @@ fn a_folder_run_is_refused_around_a_recorded_build_dir() {
 
 /// Rev 3.6: a run's own build directory may be in its own writable folder,
 /// at the start's build admission (`launch_owned`) and at a later start,
-/// when the directory is recorded for its VM. Another VM's is refused.
+/// when the directory is recorded for its VM. Another VM's is refused, at
+/// its `worker::start` too.
 #[test]
 fn a_run_builds_in_its_own_writable_folder() {
     use crate::worker_vm::mount_claims::fixture;
@@ -1051,6 +1052,15 @@ fn a_run_builds_in_its_own_writable_folder() {
     p.vms
         .claim_build_dir_for("project", "a", &built, "build_dir", None, Some(a.marker()))
         .unwrap();
+    // Another VM's `worker::start` build_dir in, at or above it.
+    let other = crate::wire::scoped_auth_token("project", "c");
+    for dir in [&built, &notes, &p.roots] {
+        live_overlap(
+            p.vms
+                .claim_build_dir_for(&other, "c", dir, "build_dir", None, None),
+            &p.host,
+        );
+    }
     drop(a);
     let scoped = crate::wire::scoped_auth_token("project", "a");
     p.vms
