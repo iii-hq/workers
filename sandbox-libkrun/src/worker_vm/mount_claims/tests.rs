@@ -584,6 +584,41 @@ fn deep_and_big_grants_reserve_without_caps() {
     assert!(took < HANG, "{took:?}");
 }
 
+/// Review L4/L7: a marker holds its own open of the state folder, never a
+/// copy of the lock's, and a release locks an open of its own: with a
+/// `try_clone` in `Marker::create` or in `release`, the flock would stay
+/// held for as long as the marker lives.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_marker_never_keeps_the_state_folder_lock() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let free = || {
+        let proven = crate::worker_vm::state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+        crate::worker_vm::state_dir::reopen(&proven)
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    };
+    let lock = vms.lock_build_dirs().unwrap().unwrap();
+    let marker = Marker::create(
+        &vms.base,
+        Some(&lock),
+        Record::new(vm_id("k"), Some(0), Some(vec![])),
+        vec![],
+        false,
+    )
+    .unwrap();
+    assert!(!free());
+    drop(lock);
+    // `retain` before a failed check: a marker that keeps the lock would
+    // wait for it in its own `Drop`, and the test would hang.
+    marker.retain();
+    assert!(free(), "the marker keeps the lock it was made under");
+    marker.release().unwrap();
+    assert!(free(), "the release left its lock held");
+}
+
 /// The adapter-state limits stay, with a typed error that names them.
 #[cfg(target_os = "linux")]
 #[test]
@@ -797,6 +832,9 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
     assert_eq!(refused.to_string(), expected);
     // Review L7: a release and a destroy never fail on the host folder rule.
+    // The release locks the descriptor its marker holds (review L4) and walks
+    // no path, so this line passed before L7 too: it pins that. The destroys
+    // below are what L7 changed.
     held.marker().release().unwrap();
     drop(held);
     let destroy = |key: &str| {

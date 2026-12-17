@@ -410,12 +410,12 @@ pub(super) fn has_room(records: &[Record]) -> bool {
     records.len() < RECORD_LIMIT
 }
 
-/// `RECORD_LIMIT` reached, for `what`.
 /// A damaged or foreign ledger file: the adapter's state, not a grant (S216).
 fn damaged(reason: &str) -> SandboxError {
     SandboxError::FsIo(reason.to_owned())
 }
 
+/// `RECORD_LIMIT` reached, for `what`.
 pub(super) fn full(what: &str) -> SandboxError {
     state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }

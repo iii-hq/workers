@@ -434,7 +434,11 @@ impl Witness {
         if !fd.metadata().map_err(state_io)?.is_dir()
             || w.chain.last() != Some(&identity(proven.as_fd())?)
         {
-            return Err(unknown());
+            // Review L4: the state folder, not an unknown topology.
+            tracing::warn!(path = %path.display(), "the state folder path names another folder");
+            return Err(SandboxError::StateFolderRefused(
+                "adapter state folder `~/.iii/sandbox/workers` is not the folder its path names; check for a link on its path".into(),
+            ));
         }
         Ok(w)
     }
@@ -753,7 +757,10 @@ mod trust_tests {
         let a = a.canonicalize().unwrap();
         let proven = std::fs::File::open(&a).unwrap();
         assert!(Witness::state(&a, &proven).is_ok());
-        assert!(Witness::state(&b.canonicalize().unwrap(), &proven).is_err());
+        assert!(matches!(
+            Witness::state(&b.canonicalize().unwrap(), &proven),
+            Err(crate::sandbox_daemon::SandboxError::StateFolderRefused(_))
+        ));
     }
 }
 

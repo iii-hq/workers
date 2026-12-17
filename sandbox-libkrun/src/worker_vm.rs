@@ -1192,7 +1192,12 @@ impl WorkerVms {
                 }
                 // `destroy` removed the dir of an exited VM: nothing left to read.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(SandboxError::FsIo(format!("{}: {e}", path.display()))),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "cannot read the console log: {e}");
+                    return Err(SandboxError::FsIo(format!(
+                        "cannot read `~/.iii/sandbox/workers/<vm_id>/{CONSOLE_LOG}` ({e})"
+                    )));
+                }
             }
             if exited || !req.follow {
                 return Ok(());
@@ -1279,9 +1284,9 @@ impl WorkerVms {
                 if let Some(prev) = prev {
                     slots.insert(id, prev);
                 }
+                tracing::warn!(path = %dir.display(), "cannot remove the VM state: {e}");
                 return Err(SandboxError::FsIo(format!(
-                    "cannot remove {}: {e}",
-                    dir.display()
+                    "cannot remove `~/.iii/sandbox/workers/<vm_id>` ({e})"
                 )));
             }
         };
@@ -1364,8 +1369,14 @@ impl WorkerVms {
     /// `vm_id`'s entry, whatever its instance: S504 when there is none.
     fn slot(&self, vm_id: &str) -> Result<Slot, SandboxError> {
         match self.slots().get(vm_id) {
-            // Being destroyed reads as already destroyed.
-            None | Some(Slot::Destroying(_)) => Err(SandboxError::VmNotFound(vm_id.to_string())),
+            None => Err(SandboxError::VmNotFound(vm_id.to_string())),
+            // Review L6/L(6): a destroy marks the key before its flock wait and
+            // puts it back when it fails, so the VM is busy, not gone, until
+            // the destroy ends.
+            Some(Slot::Destroying(instance)) => Err(SandboxError::StateBusy {
+                vm_id: vm_id.to_string(),
+                instance: *instance,
+            }),
             Some(slot) => Ok(slot.clone()),
         }
     }
@@ -3570,7 +3581,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_vm_being_destroyed_is_busy_to_start_and_gone_to_status() {
+    async fn a_vm_being_destroyed_is_busy_to_every_call() {
         let t = state_dir::private_tempdir();
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
@@ -3583,8 +3594,8 @@ mod tests {
         );
         assert_eq!(code(vms.start(start_req("t", "k", local(t))).await), "S502");
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S502");
-        assert_eq!(code(vms.status(status_req("t", &id, 1))), "S504");
-        assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S504");
+        assert_eq!(code(vms.status(status_req("t", &id, 1))), "S502");
+        assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S502");
     }
 
     /// Review H1: a destroy never follows a `<vm_id>` link: the link goes,
