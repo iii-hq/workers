@@ -26,12 +26,25 @@ struct Cli {
     /// Print the registry publish manifest as JSON and exit. No engine connection.
     #[arg(long)]
     manifest: bool,
-    /// The most relay upload sessions (`storage::uploadStart`) open at once.
-    #[arg(long, env = "STORAGE_RELAY_MAX_SESSIONS", default_value_t = 32)]
-    relay_max_sessions: usize,
+    /// The most relay upload sessions (`storage::uploadStart`) open at once
+    /// (1 to 10000).
+    #[arg(
+        long,
+        env = "STORAGE_RELAY_MAX_SESSIONS",
+        default_value_t = 32,
+        value_parser = clap::value_parser!(u64).range(1..=10_000)
+    )]
+    relay_max_sessions: u64,
     /// The most memory, in MiB, the relay upload sessions' buffers may hold
-    /// together (S3/R2 parts, GCS chunks; local uploads hold none).
-    #[arg(long, env = "STORAGE_RELAY_MEMORY_MIB", default_value_t = 512)]
+    /// together (S3/R2 parts, GCS chunks; local uploads hold none). At least
+    /// 80, so one S3/R2 session with the largest part (64 MiB plus a chunk)
+    /// fits.
+    #[arg(
+        long,
+        env = "STORAGE_RELAY_MEMORY_MIB",
+        default_value_t = 512,
+        value_parser = clap::value_parser!(u64).range(80..=1_048_576)
+    )]
     relay_memory_mib: u64,
 }
 
@@ -115,8 +128,8 @@ async fn main() -> Result<()> {
     ));
     let state = AppState::with_secrets(HashMap::new(), secrets).with_relay_limits(
         storage::handlers::upload::RelayLimits {
-            max_sessions: cli.relay_max_sessions.max(1),
-            memory_bytes: cli.relay_memory_mib.saturating_mul(1024 * 1024),
+            max_sessions: cli.relay_max_sessions as usize,
+            memory_bytes: cli.relay_memory_mib * 1024 * 1024,
             ..Default::default()
         },
     );

@@ -49,6 +49,36 @@ fn manifest_subcommand_emits_valid_json() {
     );
 }
 
+/// Relay limits that would refuse every session are refused at startup.
+#[test]
+fn relay_limits_are_checked_at_startup() {
+    let bin = env!("CARGO_BIN_EXE_storage");
+    for (flag, value) in [
+        ("--relay-max-sessions", "0"),
+        ("--relay-memory-mib", "0"),
+        ("--relay-memory-mib", "64"),
+    ] {
+        let output = Command::new(bin)
+            .args(["--manifest", flag, value])
+            .output()
+            .expect("spawn storage");
+        assert!(!output.status.success(), "{flag} {value} accepted");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(flag), "{flag} {value}: {stderr}");
+    }
+    let output = Command::new(bin)
+        .args([
+            "--manifest",
+            "--relay-max-sessions",
+            "1",
+            "--relay-memory-mib",
+            "80",
+        ])
+        .output()
+        .expect("spawn storage");
+    assert!(output.status.success(), "the smallest limits start");
+}
+
 /// The functions that put, replace, move or remove objects, hand out a URL
 /// that does, or change which providers the worker uses: an agent's call
 /// must never be allowed without approval.

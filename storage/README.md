@@ -894,10 +894,11 @@ const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', pay
   secret that did not resolve: `BUCKET_UNAVAILABLE`) is answered as such and
   the session stays: retry the chunk or the finish.
 - At most 32 sessions are open at once (`--relay-max-sessions`,
-  `STORAGE_RELAY_MAX_SESSIONS`): past it `uploadStart` is `TOO_MANY_UPLOADS`
+  `STORAGE_RELAY_MAX_SESSIONS`, 1 to 10 000): past it `uploadStart` is `TOO_MANY_UPLOADS`
   with `retry_after_seconds`, when the first idle session can expire. The
   sessions' buffers share 512 MiB (`--relay-memory-mib`,
-  `STORAGE_RELAY_MEMORY_MIB`): each reserves what its backend buffers at once
+  `STORAGE_RELAY_MEMORY_MIB`, at least 80 so one S3/R2 session with the
+  largest part fits; the worker does not start otherwise): each reserves what its backend buffers at once
   (below), and a start past the budget is `UPLOAD_BUSY` with
   `budget_bytes`, `needed_bytes` and `retry_after_seconds`.
 
