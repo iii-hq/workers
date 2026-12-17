@@ -859,7 +859,7 @@ rules:
 
   # iii-cloud: the agent may call everything except what the person does on the
   # page, and what is private. Denied: deploy, promote and every write to iii cloud
-  # (api::write, values, secrets, settings, overrides, config import); making a
+  # (api::write, starter upload, values, secrets, settings, overrides, config import); making a
   # project or an environment; signing out (disconnect), handing work to the
   # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
   # page's live streams and alerts; and the internal on-* functions. The agent
@@ -869,6 +869,8 @@ rules:
   # Opens the pull request from dev into production with the person's gh: the page's.
   - '!iii-cloud::promote'
   - '!iii-cloud::api::write'
+  # Creates and uploads the example only after the person presses its page button.
+  - '!iii-cloud::starter::prepare'
   # secret::provide takes a secret value: the person types it on the page
   # (a console call bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'

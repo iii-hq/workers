@@ -825,6 +825,203 @@ pub struct LocalInput<'a> {
     pub plan_workers: Option<&'a [(String, Option<String>)]>,
 }
 
+/// Startup requirements the configured Python entrypoint states plainly. This reads only that
+/// file, never follows a link, and never puts a value in a problem.
+pub fn startup_configuration_checks(
+    workspace: &Path,
+    manifest: &Manifest,
+    plan: Option<&Value>,
+    from_files: &[(String, String, String)],
+) -> Vec<Problem> {
+    let mut values = worktree_env(workspace, manifest);
+    values.extend(
+        from_files
+            .iter()
+            .map(|(name, value, _)| (name.clone(), value.clone())),
+    );
+    let mut out = vec![];
+    for (container_name, container) in manifest.containers() {
+        let Some(command) = container.pointer("/scripts/run").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(source) = python_entrypoint(workspace, manifest, container, command) else {
+            continue;
+        };
+        let Some((name, minimum)) = python_length_requirement(&source) else {
+            continue;
+        };
+        let missing_file = plan
+            .and_then(|p| p["issues"].as_array())
+            .into_iter()
+            .flatten()
+            .any(|i| {
+                i["code"] == "ENV_FILE_MISSING" && i["context"]["container"] == container_name
+            });
+        let mapping = ["environment", "env"]
+            .into_iter()
+            .filter_map(|key| container.get(key))
+            .find_map(|env| env.get(&name));
+        let bound = mapping.is_some() || startup_bound(container, &name, missing_file);
+        if !bound {
+            let mut problem = here(
+                "STARTUP_VARIABLE_NOT_BOUND",
+                format!("{name} never reaches {container_name}"),
+                Some(format!(
+                    "{container_name}'s Python entrypoint requires {name} to contain at least {minimum} characters, but the container does not read that name from the environment."
+                )),
+                Owner::Agent,
+                Some(rel(workspace, &manifest.file)),
+            );
+            problem.variable = Some(name.clone());
+            problem.fix = Some(format!(
+                "Add `{name}: ${{{name}}}` to `{container_name}`'s environment in the compose file. Never put the value in the file or ask the person to send it in chat."
+            ));
+            out.push(problem);
+        }
+        // A literal, composed string or an env_file has its own effective value at runtime.
+        let source_name = match mapping {
+            None if !bound => &name,
+            Some(v) => {
+                let Some(key) = v
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("${"))
+                    .and_then(|s| s.strip_suffix('}'))
+                else {
+                    continue;
+                };
+                key
+            }
+            None => continue,
+        };
+        if let Some((_, value)) = values.iter().rev().find(|(n, _)| n == source_name)
+            && value.chars().count() < minimum
+        {
+            let mut problem = here(
+                "LOCAL_VARIABLE_TOO_SHORT",
+                format!("{source_name} is too short here"),
+                Some(format!(
+                    "{container_name}'s Python entrypoint requires at least {minimum} characters; the local value has fewer. Its value was not kept or shown."
+                )),
+                Owner::Person,
+                None,
+            );
+            problem.variable = Some(source_name.to_owned());
+            problem.fix = Some(format!(
+                "Replace {source_name} in your local env file with at least {minimum} characters, then run Check again. This says nothing about the write-only value in iii cloud. Never commit it or send it in chat."
+            ));
+            out.push(problem);
+        }
+    }
+    out
+}
+
+/// An env file is left to the real run: reading it here would create a second loader.
+fn startup_bound(container: &Value, name: &str, missing_file: bool) -> bool {
+    for field in ["environment", "env"] {
+        if let Some(environment) = container.get(field)
+            && environment.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.as_str()
+                        .and_then(|item| item.split_once('='))
+                        .is_some_and(|(key, _)| key == name)
+                })
+            })
+        {
+            return true;
+        }
+    }
+    container.get("env_file").is_some() && !missing_file
+}
+
+fn python_entrypoint(
+    workspace: &Path,
+    manifest: &Manifest,
+    container: &Value,
+    command: &str,
+) -> Option<String> {
+    let token = command
+        .split_whitespace()
+        .map(|part| part.trim_matches(|c| matches!(c, '\'' | '"')))
+        .find(|part| {
+            part.ends_with(".py")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        })?;
+    confined(token)?;
+    let base = match container.get("working_dir").and_then(Value::as_str) {
+        Some(dir) => {
+            confined(dir)?;
+            manifest.dir.join(dir)
+        }
+        None => manifest.path_worker_dir(container)?,
+    };
+    let file = base.join(token);
+    let metadata = std::fs::symlink_metadata(&file).ok()?;
+    if !metadata.file_type().is_file() || metadata.len() > 1 << 20 {
+        return None;
+    }
+    let file = file.canonicalize().ok()?;
+    file.starts_with(workspace.canonicalize().ok()?)
+        .then(|| std::fs::read_to_string(file).ok())?
+}
+
+fn python_length_requirement(source: &str) -> Option<(String, usize)> {
+    for line in source.lines() {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((before, after)) = line.split_once(" must contain at least ") else {
+            continue;
+        };
+        let name = before
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .rfind(|word| {
+                word.contains('_')
+                    && word.starts_with(|c: char| c.is_ascii_uppercase())
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            });
+        let minimum = after
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<usize>()
+            .ok()?;
+        let name = name?;
+        let variable = source.lines().find_map(|line| {
+            let line = line.split('#').next()?.trim();
+            let reads = [
+                format!("os.getenv(\"{name}\""),
+                format!("os.getenv('{name}'"),
+            ];
+            if !reads.iter().any(|read| line.contains(read)) {
+                return None;
+            }
+            let left = line.split_once('=')?.0.trim();
+            (!left.is_empty() && left.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()))
+                .then_some(left)
+        });
+        let Some(variable) = variable else { continue };
+        let guard = format!("len({variable})<{minimum}");
+        if source.lines().any(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<String>()
+                .contains(&guard)
+        }) {
+            return Some((name.to_string(), minimum));
+        }
+    }
+    None
+}
+
 pub fn here(
     code: &str,
     title: String,
@@ -1345,6 +1542,84 @@ mod tests {
             text: text.to_string(),
             yaml: serde_yaml_ng::from_str(text).unwrap(),
         }
+    }
+
+    #[test]
+    fn a_python_entrypoint_names_an_unbound_or_short_startup_secret_without_its_value() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path();
+        std::fs::create_dir_all(dir.join("worker")).unwrap();
+        let source = "import os\nsecret = os.getenv('SESSION_SECRET', '')\nif len(secret) < 32:\n raise RuntimeError('SESSION_SECRET must contain at least 32 characters')\n";
+        std::fs::write(dir.join("worker/main.py"), source).unwrap();
+        let compose = |environment: &str| {
+            format!(
+                "containers:\n  api:\n    worker: path://./worker\n    scripts:\n      run: python main.py\n{environment}"
+            )
+        };
+        let check = |environment: &str, values: &[(String, String, String)]| {
+            std::fs::write(dir.join("worker-compose.yaml"), compose(environment)).unwrap();
+            startup_configuration_checks(dir, &Manifest::load(dir, None).unwrap(), None, values)
+        };
+        let local = vec![(
+            "SESSION_SECRET".into(),
+            "value-that-is-short".into(),
+            ".env.test".into(),
+        )];
+        let problems = check("", &local);
+        assert_eq!(
+            problems.iter().map(|p| p.code.as_str()).collect::<Vec<_>>(),
+            vec!["STARTUP_VARIABLE_NOT_BOUND", "LOCAL_VARIABLE_TOO_SHORT"]
+        );
+        assert!(
+            problems
+                .iter()
+                .all(|p| !format!("{p:?}").contains("value-that-is-short")),
+            "a secret value never reaches a problem"
+        );
+        let valid = vec![(
+            "SESSION_SECRET".into(),
+            "12345678901234567890123456789012".into(),
+            ".env.test".into(),
+        )];
+        assert!(
+            check(
+                "    environment:\n      SESSION_SECRET: ${SESSION_SECRET}\n",
+                &valid
+            )
+            .is_empty()
+        );
+        assert!(
+            check(
+                "    environment:\n      SESSION_SECRET: ${OTHER_SECRET}\n",
+                &[]
+            )
+            .is_empty()
+        );
+        assert!(
+            check(
+                "    environment:\n      SESSION_SECRET: ${OTHER_SECRET}\n",
+                &local
+            )
+            .is_empty()
+        );
+        assert!(check("    env_file: [settings.env]\n", &valid).is_empty());
+        let missing = serde_json::json!({"issues":[{"code":"ENV_FILE_MISSING","context":{"container":"api"}}]});
+        let findings = startup_configuration_checks(
+            dir,
+            &Manifest::load(dir, None).unwrap(),
+            Some(&missing),
+            &valid,
+        );
+        assert_eq!(findings[0].code, "STARTUP_VARIABLE_NOT_BOUND");
+        std::fs::write(
+            dir.join("worker/main.py"),
+            source.replace("if len(secret) < 32:", "# no guard"),
+        )
+        .unwrap();
+        assert!(
+            check("", &valid).is_empty(),
+            "a message without its guard is no proof"
+        );
     }
 
     #[test]

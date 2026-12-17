@@ -822,5 +822,49 @@
   {
     "code": "FOLDER_MISSING",
     "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  },
+  {
+    "code": "NODE_MISSING",
+    "message": "Node.js is required to verify hello-api: No such file or directory."
+  },
+  {
+    "code": "STARTER_ARCHIVE_FAILED",
+    "message": "Could not package hello-api: No space left on device."
+  },
+  {
+    "code": "STARTER_FILES_FAILED",
+    "message": "Could not prepare hello-api: Permission denied."
+  },
+  {
+    "code": "STARTER_REQUIRES_EMPTY_PROJECT",
+    "message": "Start with hello-api is only for a new project without a repository."
+  },
+  {
+    "code": "STARTER_REQUIRES_STAGING",
+    "message": "Choose an active non-production environment without a repository."
+  },
+  {
+    "code": "STARTER_TARGET_CHANGED",
+    "message": "That environment does not belong to this project."
+  },
+  {
+    "code": "STARTER_TEAM_CHANGED",
+    "message": "The selected iii Cloud team changed. Return to the project and try again."
+  },
+  {
+    "code": "STARTER_UPLOAD_LIMITED",
+    "message": "Cloud is limiting uploads. Wait a few seconds and run the check again."
+  },
+  {
+    "code": "STARTER_USER_CHANGED",
+    "message": "The signed-in iii Cloud user changed. Return to the project and try again."
+  },
+  {
+    "code": "STARTER_VERIFY_FAILED",
+    "message": "GET /hello returned a different message."
+  },
+  {
+    "code": "TAR_MISSING",
+    "message": "tar is required to upload hello-api: No such file or directory."
   }
 ]

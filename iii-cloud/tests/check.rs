@@ -189,6 +189,60 @@ async fn an_unreadable_base_is_a_problem_not_a_pass() {
     assert!(!c.ready && c.base.is_empty());
 }
 
+#[tokio::test]
+async fn managed_postgres_needs_a_passing_startup_on_this_commit() {
+    let server = MockServer::start().await;
+    let (h, _repo, ws) = ready(&server, 200).await;
+    with_fast_runs(&h).await;
+    std::fs::write(
+        ws.join("worker-compose.yaml"),
+        "containers: {}\ncloud:\n  healthcheck:\n    path: /health\n",
+    )
+    .unwrap();
+    git(&ws, &["commit", "-am", "healthcheck"]);
+    plan_mock(
+        200,
+        json!({"can_deploy":true,"fingerprint":"fp","plan":{
+            "settings":{}, "resources":[], "deploy_issues":[],
+            "issues":[{"code":"SQLITE_DEFAULT_REPLACED","severity":"warn"}]
+        }}),
+    )
+    .mount(&server)
+    .await;
+    let before = check(
+        &h.ctx,
+        CheckRequest {
+            push: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!before.deployable && codes(&before).contains(&"STARTUP_CHECK_REQUIRED"));
+    let failed = check(&h.ctx, run_req()).await.unwrap();
+    assert!(!failed.deployable);
+    pass_stored_runs(&h);
+    let verified = check(&h.ctx, run_req()).await.unwrap();
+    assert!(
+        verified.deployable && verified.ready,
+        "{:?}",
+        codes(&verified)
+    );
+    assert!(!codes(&verified).contains(&"STARTUP_CHECK_REQUIRED"));
+    git(&ws, &["commit", "--allow-empty", "-m", "next"]);
+    let next = check(
+        &h.ctx,
+        CheckRequest {
+            push: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(verified.commit, next.commit);
+    assert!(!next.deployable && codes(&next).contains(&"STARTUP_CHECK_REQUIRED"));
+}
+
 fn plan_mock(status: u16, body: serde_json::Value) -> Mock {
     Mock::given(method("GET"))
         .and(path_regex(r"/plan$"))

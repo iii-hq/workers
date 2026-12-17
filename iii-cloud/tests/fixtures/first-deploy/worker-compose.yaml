@@ -1,0 +1,32 @@
+namespace: first-deploy
+startup_timeout: 15s
+containers:
+  http:
+    worker: package://http
+    version: latest
+  database:
+    worker: package://database
+    version: latest
+  api:
+    worker: path://./workers/api
+    scripts:
+      run: node index.mjs
+    environment:
+      DATABASE_URL: ${DATABASE_PRIMARY_URL}
+  ui:
+    worker: path://./workers/ui
+    working_dir: .
+    scripts:
+      run: .venv/bin/python workers/ui/main.py
+    environment:
+      EXAMPLE_SESSION_SECRET: ${EXAMPLE_SESSION_SECRET}
+cloud:
+  runtimes:
+    ui: python@3.12
+    api: node@24
+  release:
+    worker: api
+    command: node migrate.mjs
+  healthcheck:
+    path: /health
+    timeout: 20s

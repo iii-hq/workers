@@ -32,6 +32,7 @@ pub mod run;
 pub mod secret;
 pub mod snapshot;
 pub mod sse;
+pub mod starter;
 pub mod status;
 pub mod store;
 pub mod tool;

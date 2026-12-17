@@ -275,6 +275,30 @@ pub struct ApiResponse {
     pub body: Value,
 }
 
+/// The page's explicit request to prepare the first real hello-api deployment.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StarterPrepareRequest {
+    /// The signed-in user the page showed when it offered the action.
+    pub user_id: String,
+    pub team_id: String,
+    pub project_id: String,
+    pub environment_id: String,
+    /// The public response returned by GET /hello.
+    pub message: String,
+}
+
+/// A locally verified example, uploaded for review but not deployed.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StarterPrepared {
+    pub upload_id: String,
+    /// Absolute path of the isolated example on this machine.
+    pub path: String,
+    pub route: String,
+    pub status: u16,
+    pub message: String,
+}
+
 /// `iii-cloud::check` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

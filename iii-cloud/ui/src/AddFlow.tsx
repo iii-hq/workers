@@ -113,7 +113,7 @@ export function AddFlow({
     const reset = () => {
       setPath(dir)
       setManifest(null)
-      setCpPick(pinned?.id ?? (route.newProject ? NEW : null))
+      setCpPick(pinned?.id ?? route.cp ?? (route.newProject ? NEW : null))
       setEnvPick(null)
       setLocalCps(null)
     }

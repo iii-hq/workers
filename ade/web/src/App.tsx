@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { CloudSetupDialog } from '@/components/CloudSetupDialog'
 import { ConnectionNotice } from '@/components/ConnectionNotice'
 import { ChatPanel } from '@/components/chat/ChatPanel'
 import { DecisionSideChat } from '@/components/chat/decision/DecisionSideChat'
@@ -236,6 +237,10 @@ export function App({
   // edit; the resolved theme is what surfaces that only know two render in.
   const [themePreference, setThemePreference] = useThemePreference()
   const [theme] = useTheme()
+  const [cloudSetupSession, setCloudSetupSession] = useState(
+    () => window.location.hash === '#/cloud-setup',
+  )
+  const [cloudSetupOpen, setCloudSetupOpen] = useState(cloudSetupSession)
   useEffect(() => armCompletionBell(), [])
   // A stack without the voice worker gets it once, in the background, so
   // the composer's mic works for a new person (see lib/voice-setup).
@@ -561,6 +566,12 @@ export function App({
   useEffect(() => {
     if (layoutSource === 'pending') return
     const consume = () => {
+      if (window.location.hash === '#/cloud-setup') {
+        setCloudSetupSession(true)
+        setCloudSetupOpen(true)
+        replaceHash('#/')
+        return
+      }
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
       replaceHash('#/')
@@ -632,6 +643,11 @@ export function App({
     },
   })
 
+  const openCloudWorker = useCallback(() => {
+    setCloudSetupOpen(false)
+    openWorkspaceScreen('ext:iii-cloud')
+  }, [openWorkspaceScreen])
+
   return (
     <ConversationsProvider
       injectableUiRuntime={injectableUiRuntime}
@@ -691,8 +707,15 @@ export function App({
           />
         ) : null}
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        {cloudSetupSession ? (
+          <CloudSetupDialog
+            open={cloudSetupOpen}
+            onOpenChange={setCloudSetupOpen}
+            onReady={openCloudWorker}
+          />
+        ) : null}
         <EmailPrompt />
-        <OnboardingWizardHost />
+        <OnboardingWizardHost suppressAutoOpen={cloudSetupSession} />
         <PaletteHost
           open={paletteOpen}
           onOpenChange={setPaletteOpen}

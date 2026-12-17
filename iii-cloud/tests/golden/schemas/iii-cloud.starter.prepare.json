@@ -1,0 +1,70 @@
+{
+  "description": "The page's own: after the person chooses Start with hello-api, verify the named non-production project without a repository, create an isolated public example, run its GET /hello locally, and upload those files for the deployment review. Nothing is deployed. Agents never call it.",
+  "function_id": "iii-cloud::starter::prepare",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The page's explicit request to prepare the first real hello-api deployment.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "message": {
+        "description": "The public response returned by GET /hello.",
+        "type": "string"
+      },
+      "project_id": {
+        "type": "string"
+      },
+      "team_id": {
+        "type": "string"
+      },
+      "user_id": {
+        "description": "The signed-in user the page showed when it offered the action.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "environment_id",
+      "message",
+      "project_id",
+      "team_id",
+      "user_id"
+    ],
+    "title": "StarterPrepareRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A locally verified example, uploaded for review but not deployed.",
+    "properties": {
+      "message": {
+        "type": "string"
+      },
+      "path": {
+        "description": "Absolute path of the isolated example on this machine.",
+        "type": "string"
+      },
+      "route": {
+        "type": "string"
+      },
+      "status": {
+        "format": "uint16",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "message",
+      "path",
+      "route",
+      "status",
+      "upload_id"
+    ],
+    "title": "StarterPrepared",
+    "type": "object"
+  }
+}
