@@ -336,7 +336,7 @@ fn group_writable_entries_are_made_private() {
     vm_dir_proven(&state, &base, "v").unwrap();
     // A start decides on `root` (`root_proven`, review H1).
     assert_eq!(mode(&vm.join("root")), 0o775);
-    assert_eq!(mode(&vm.join("upper.ext4")), 0o644);
+    assert_eq!(mode(&vm.join("upper.ext4")), 0o600);
     assert_eq!(
         std::fs::metadata(vm.join("upper.ext4")).unwrap().ino(),
         disk
@@ -476,4 +476,49 @@ fn a_root_entry_of_another_user_is_refused() {
         refused,
         "VM v: `root/theirs` is not yours; check and remove it"
     );
+}
+
+/// Review M4: exact modes. Adapter folders an older adapter left 0755 under
+/// umask 022 become 0700; a 0644 data disk becomes 0600, the same file; a
+/// 0644 small file is made again, so a read descriptor opened before no
+/// longer sees what is written at the name.
+#[cfg(target_os = "linux")]
+#[test]
+fn readable_entries_get_exact_modes() {
+    use std::io::Read;
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root")).unwrap();
+    // Explicit modes: an in-process passthrough may have cleared the umask.
+    for dir in [&home.join(".iii"), &root, &base, &vm] {
+        chmod(dir, 0o755);
+    }
+    std::fs::write(vm.join("upper.ext4"), b"disk").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), b"old disk").unwrap();
+    std::fs::write(vm.join("state_key"), b"key").unwrap();
+    for file in ["upper.ext4", "root/upper.ext4", "state_key"] {
+        chmod(&vm.join(file), 0o644);
+    }
+    chmod(&vm.join("root"), 0o755);
+    let disks =
+        ["upper.ext4", "root/upper.ext4"].map(|f| std::fs::metadata(vm.join(f)).unwrap().ino());
+    let mut held = std::fs::File::open(vm.join("state_key")).unwrap();
+
+    let state = ensure(&root, &base).unwrap();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    overlay_upper_proven(&dir, &base, "v").unwrap();
+    for dir in [&root, &base, &vm] {
+        assert_eq!(mode(dir), 0o700, "{}", dir.display());
+    }
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    for (file, ino) in ["upper.ext4", "root/upper.ext4"].iter().zip(disks) {
+        assert_eq!(mode(&vm.join(file)), 0o600, "{file}");
+        assert_eq!(std::fs::metadata(vm.join(file)).unwrap().ino(), ino);
+    }
+    assert_eq!(mode(&vm.join("state_key")), 0o600);
+    std::fs::write(vm.join("state_key"), b"new").unwrap();
+    let mut seen = String::new();
+    held.read_to_string(&mut seen).unwrap();
+    assert_eq!(seen, "key");
 }

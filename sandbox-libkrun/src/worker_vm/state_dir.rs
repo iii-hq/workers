@@ -17,8 +17,8 @@ use crate::sandbox_daemon::SandboxError;
 /// Through one descriptor walk from `/`, proves each folder above `root`
 /// held by this user or root and not writable by others without the sticky
 /// bit, and each folder from `root` down to `base` a directory (not a link)
-/// of this user with no group or other write. An owned one with group write
-/// only is set to 0700; one that others can write is refused, as content
+/// of this user with no group or other write. An owned one with any group
+/// bit, or other read, is set to 0700; one that others can write is refused, as content
 /// they planted (a `<vm_id>` link, a folder of theirs) would stay. A missing
 /// adapter folder is made 0700 inside its proven parent. Returns `base`
 /// opened read-only, to lock and to name the folder by identity.
@@ -127,8 +127,8 @@ pub(super) fn vm_dir_proven(base: &File, shown: &Path, id: &str) -> Result<File,
 }
 
 /// The first step of `vm_dir_proven`: `<vm_id>` is a real folder of this
-/// user, set 0700 on its descriptor when group or others can write it
-/// (older adapters made it 0775 under umask 002). A destroy stops here: it
+/// user, set 0700 on its descriptor when group or others have any bit
+/// (older adapters made it 0775 under umask 002, 0755 under 022). A destroy stops here: it
 /// only removes names and moves data, by descriptor, and opens no entry to
 /// write.
 pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
@@ -148,9 +148,12 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
             ),
         ));
     }
-    if m.mode() & 0o022 != 0 {
+    // Review M4: exactly 0700; only a lost group or other write is told.
+    if m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
             .map_err(|e| refused(VM_FOLDER, &path, format!("cannot be set to 0700 ({e})")))?;
+    }
+    if m.mode() & 0o022 != 0 {
         tracing::warn!(
             vm_id = id,
             "set a VM folder that others could write to 0700"
@@ -301,19 +304,20 @@ fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxErro
 /// FIFO, a socket or a device; this user's; a file with one name.
 #[derive(Clone, Copy)]
 enum Entry {
-    /// A folder. Group and other write go: all of the mode, but for 0700,
-    /// with `private`.
-    Folder { private: bool },
+    /// A folder of the adapter: exactly 0700 (review M4).
+    Folder,
     /// The guest's `root/`: its mode stays as it is here. A start decides
     /// on it (`root_proven`), and a `root` that others could write is not
     /// used again (review H1).
     Guest,
-    /// A large file, the data disk: group and other write go by `fchmod`.
-    /// A descriptor opened before stays open (a known limit).
+    /// A large file, the data disk: exactly 0600 by `fchmod` (review M4),
+    /// and it stays in use. A descriptor opened before stays open (a known
+    /// limit).
     Disk,
-    /// A file of at most this many bytes. One that group or others could
-    /// write is made again (read, written to a new 0600 file, renamed over
-    /// it), so no descriptor opened before the lock-down writes it.
+    /// A file of at most this many bytes. One with any group or other bit
+    /// is made again (read, written to a new 0600 file, renamed over it), so
+    /// no descriptor opened before the lock-down reads or writes the file at
+    /// the name (review M4).
     Small(u64),
 }
 
@@ -341,17 +345,14 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
 /// variable names: made with O_EXCL, and read only when a regular 0600 file
 /// of this user with one name.
 const STATE_ENTRIES: &[(&str, Entry)] = &[
-    (
-        super::mount_claims::SEALED_INSTANCES,
-        Entry::Folder { private: true },
-    ),
-    (super::mount_claims::SEALS, Entry::Folder { private: true }),
+    (super::mount_claims::SEALED_INSTANCES, Entry::Folder),
+    (super::mount_claims::SEALS, Entry::Folder),
     (super::mount_claims::OLD_SEAL, Entry::Small(SMALL)),
 ];
 
 /// Checks `list` in `dir` (at `path`): each entry there must be what its
-/// `Entry` says; with `fix`, group or other write is set off. Any other is
-/// S300, named by `who` and its name only.
+/// `Entry` says; with `fix`, its mode is made what the `Entry` says. Any
+/// other is S300, named by `who` and its name only.
 fn check_entries(
     dir: &File,
     path: &Path,
@@ -376,7 +377,7 @@ fn check_entries(
             Ok(st) => st,
         };
         let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
-        let folder = matches!(entry, Entry::Folder { .. } | Entry::Guest);
+        let folder = matches!(entry, Entry::Folder | Entry::Guest);
         match (folder, kind) {
             (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
             (true, _) => return Err(bad("is not a folder".into())),
@@ -391,21 +392,27 @@ fn check_entries(
         // `st_mode` is a u16 on macOS.
         #[allow(clippy::useless_conversion)]
         let mode = u32::from(st.st_mode) & 0o7777;
-        if !fix || mode & 0o022 == 0 {
+        // Review M4: exact modes. Only a lost group or other write is told.
+        let lax = match entry {
+            Entry::Folder | Entry::Small(_) => mode & 0o077 != 0,
+            Entry::Disk => mode != 0o600,
+            Entry::Guest => false,
+        };
+        if !fix || !lax {
             continue;
         }
         let fixed = match entry {
-            Entry::Folder { private } => super::at::folder(dir, name.as_ref()).and_then(|f| {
-                let to = if private { 0o700 } else { mode & !0o022 };
-                f.set_permissions(Permissions::from_mode(to))
-            }),
-            Entry::Guest => continue,
+            Entry::Folder => super::at::folder(dir, name.as_ref())
+                .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
             Entry::Disk => super::at::regular_file(dir, name.as_ref())
-                .and_then(|f| f.set_permissions(Permissions::from_mode(mode & !0o022))),
+                .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
             Entry::Small(bound) => remade(dir, name, bound),
+            Entry::Guest => continue,
         };
         fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
-        tracing::warn!(entry = shown, "{who} set off group and other write");
+        if mode & 0o022 != 0 {
+            tracing::warn!(entry = shown, "{who} set off group and other write");
+        }
     }
     Ok(())
 }
@@ -425,8 +432,8 @@ fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<()> {
     super::at::replace_file(dir, name, &data)
 }
 
-/// An adapter folder: this user's, not writable by others. With `fix`, group
-/// write is set off (to 0700) with a warning that names no path.
+/// An adapter folder: this user's, not writable by others. With `fix`, it is
+/// set to 0700, with a warning that names no path for a lost group write.
 fn own_rules(
     dir: &File,
     name: &str,
@@ -457,10 +464,14 @@ fn own_rules(
             ),
         ));
     }
-    if fix && m.mode() & 0o020 != 0 {
+    // Review M4: exactly 0700 (an older adapter under umask 022 left
+    // 0755); only a lost group write is told.
+    if fix && m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
             .map_err(|e| refused(name, path, format!("cannot be set to 0700 ({e})")))?;
-        tracing::warn!(folder = name, "set a group-writable folder to 0700");
+        if m.mode() & 0o020 != 0 {
+            tracing::warn!(folder = name, "set a group-writable folder to 0700");
+        }
     }
     Ok(())
 }

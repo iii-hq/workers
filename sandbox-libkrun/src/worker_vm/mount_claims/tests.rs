@@ -823,11 +823,15 @@ fn adapter_state_faults_are_not_grant_refusals() {
         .create(&seals)
         .unwrap();
     std::fs::set_permissions(&seals, std::fs::Permissions::from_mode(0o750)).unwrap();
-    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    let e = ledger::seals(&vms.base).err().unwrap();
     assert!(
         matches!(&e, SandboxError::FsIo(m) if m == "untrusted mount ledger directory"),
         "{e}"
     );
+    // Review M4: the state folder proof sets it to 0700 first.
+    drop(reserve(&vms, &root, "a", &file).unwrap());
+    let mode = std::fs::metadata(&seals).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700);
     std::fs::remove_dir(&seals).unwrap();
     let legacy = vms.base.join(".sealed-write-reservation");
     std::fs::write(&legacy, b"").unwrap();
