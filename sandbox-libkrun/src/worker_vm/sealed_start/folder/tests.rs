@@ -296,8 +296,8 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
             .unwrap_err();
         assert!(
             matches!(&error, SandboxError::BoundaryUnavailable(m)
-                if m.starts_with("folder grant 2 ")
-                    && m.contains("must not contain another grant (the exact files)")),
+                if *m == format!("folder /in/{p}: a writable folder must not contain \
+                    another grant (the exact files)")),
             "{error}"
         );
         assert!(!error.to_string().contains(h.root.to_str().unwrap()));
@@ -1345,4 +1345,15 @@ fn a_live_overlap_logs_the_live_vm_on_the_host() {
         "{log}"
     );
     assert!(!log.contains(p.host.to_str().unwrap()), "{log}");
+}
+
+/// A label with `//` or `/./` parts is the same label: the reservation
+/// proves its plain form.
+#[test]
+fn a_label_with_empty_parts_reserves_by_its_plain_form() {
+    let p = placed();
+    let file = p.roots.join("notes").join("h");
+    owner_only(&file);
+    let spelled = PathBuf::from(format!("{}//notes/./h", p.roots.display()));
+    drop(run(&p, "a", &[(&spelled, false)], &[]).unwrap());
 }

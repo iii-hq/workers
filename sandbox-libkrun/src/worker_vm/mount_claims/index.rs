@@ -184,6 +184,7 @@ impl FolderRoot {
         (1..=LEVELS).contains(&self.chain.len())
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn chain(&self) -> &[Id] {
         &self.chain
     }
@@ -333,7 +334,10 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
         || (m.mode() & 0o022 != 0 && !(ancestor && m.is_dir() && m.mode() & 0o1000 != 0))
         || (!m.is_dir() && !(m.is_file() && m.nlink() == 1))
     {
-        return Err(unknown());
+        return Err(refused(
+            "a writable scope or a folder above it is owned by another user, \
+             is writable by group or others, or is a link or special file",
+        ));
     }
     Ok(())
 }
@@ -432,7 +436,10 @@ impl Witness {
         let admitted = if self.placement {
             in_placement(&self.label)
         } else {
-            vms.admit(&self.label)? == self.label
+            // Another run's label: its admission error would name its path.
+            vms.admit(&self.label).map_err(|_| {
+                refused("a recorded writable scope is no longer under the host roots")
+            })? == self.label
         };
         if !admitted {
             return Err(unknown());

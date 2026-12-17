@@ -67,8 +67,10 @@ async fn mixed_admission_matrix() {
     }
     let vms = f.manager();
     let placement = |_| {
-        SandboxError::BuildDirRefused(
-            "cannot prove a controlled, alias-free directory topology".into(),
+        SandboxError::SourceRejected(
+            "a writable scope or a folder above it is owned by another user, \
+             is writable by group or others, or is a link or special file"
+                .into(),
         )
         .to_string()
     };
@@ -113,6 +115,23 @@ async fn a_folder_is_admitted_before_selection() {
         let (error, selected) = refused(&vms, &f, mounts, SealBoundary::Vm).await;
         assert!(matches!(error, SandboxError::SourceRejected(_)), "{error}");
         assert_eq!(selected, 0);
+    }
+}
+
+/// Rev 3.4: on the managed route (no placement) the host folder rules admit
+/// the exact files before backend selection, as the folders.
+#[tokio::test]
+async fn managed_exact_files_are_admitted_before_selection() {
+    let f = Fixture::new();
+    let mut missing = file(&f, 0, true);
+    missing.host_path = f.root.join("missing").to_str().unwrap().into();
+    for mounts in [vec![missing.clone()], vec![file(&f, 1, true), missing]] {
+        let (error, selected) = refused(&f.manager(), &f, mounts, SealBoundary::Vm).await;
+        assert!(
+            !matches!(error, SandboxError::BoundaryUnavailable(_)),
+            "{error}"
+        );
+        assert_eq!(selected, 0, "{error}");
     }
 }
 
