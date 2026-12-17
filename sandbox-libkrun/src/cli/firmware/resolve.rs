@@ -36,8 +36,8 @@ pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
 /// Rev 3.6f: why `dir`, the firmware folder, is not used, or `None` when it
 /// may be (or is missing). It must be a folder of this user with no group or
 /// other write, and so must every entry in it (a link: this user's). The
-/// `__vm-boot` child loads libkrunfw from it, with it first in its library
-/// search path: who can write an entry chooses code that child runs. Round
+/// `__vm-boot` child loads libkrunfw from it by its full path: who can write
+/// an entry chooses code that child runs. Round
 /// 4: `~/.iii` and the folders above it take the 3.6d rule
 /// (`home_folders`), or one who can write there could swap the folder.
 pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {

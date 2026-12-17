@@ -287,6 +287,17 @@ pub fn resolve_krunfw_file_path() -> Option<std::path::PathBuf> {
     crate::cli::firmware::resolve::resolve_libkrunfw_file()
 }
 
+/// Round 4: the libkrunfw that `__vm-boot` loads, by its full path only.
+/// Without one, the boot fails here: no load by name through the dynamic
+/// linker's search path, which could find another copy.
+pub(crate) fn krunfw_file() -> Result<std::path::PathBuf, String> {
+    resolve_krunfw_file_path().ok_or_else(|| {
+        "libkrunfw is not available: no copy in `~/.iii/lib` that only this user can \
+         write, and none in III_LIBKRUNFW_PATH or a system library folder"
+            .to_string()
+    })
+}
+
 /// Pre-flight check for KVM availability on Linux.
 #[cfg(target_os = "linux")]
 fn check_kvm_available() -> Result<(), String> {
@@ -1127,6 +1138,7 @@ fn boot_vm(
         ));
     }
 
+    let krunfw = krunfw_file()?;
     let passthrough_fs = root_share(args)?;
 
     let worker_cmd = build_worker_cmd(&args.exec, &args.arg);
@@ -1145,13 +1157,7 @@ fn boot_vm(
                 // default overlay worker with net already uses; no effect on other arches.
                 .split_irqchip(true)
         })
-        .kernel(|k| {
-            let k = match resolve_krunfw_file_path() {
-                Some(path) => k.krunfw_path(&path),
-                None => k,
-            };
-            k.init_path("/init.krun")
-        })
+        .kernel(|k| k.krunfw_path(&krunfw).init_path("/init.krun"))
         .fs(move |fs| fs.tag("/dev/root").custom(Box::new(passthrough_fs)));
 
     let mount_plan =
@@ -1636,6 +1642,41 @@ fn shut_down_vm(trigger: impl FnOnce(), why: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round 4: libkrunfw only by the full path of a copy that only this
+    /// user can write; with none, an error that names no path, never a load
+    /// by name.
+    #[test]
+    fn krunfw_loads_only_a_checked_copy_by_its_full_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::cli::test_support::TempHome::new();
+        let prior = std::env::var_os("III_LIBKRUNFW_PATH");
+        // SAFETY: `TempHome` holds TEST_HOME_LOCK, which serializes env changes.
+        unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") };
+        let lib = dirs::home_dir().unwrap().join(".iii/lib");
+        crate::cli::rootfs_cache::private_folder(&lib, "lib").unwrap();
+        let file = lib.join(crate::cli::firmware::constants::libkrunfw_filename());
+        std::fs::write(&file, b"fixture").unwrap();
+        let chmod = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        chmod(0o755).unwrap();
+        let strict = krunfw_file();
+        chmod(0o775).unwrap();
+        let lax = krunfw_file();
+        if let Some(v) = prior {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) };
+        }
+        assert_eq!(strict, Ok(file.clone()));
+        match lax {
+            // A system copy: by its full path too.
+            Ok(other) => assert!(other != file && other.is_absolute(), "{other:?}"),
+            Err(text) => assert_eq!(
+                text,
+                "libkrunfw is not available: no copy in `~/.iii/lib` that only this user can \
+                 write, and none in III_LIBKRUNFW_PATH or a system library folder"
+            ),
+        }
+    }
 
     #[test]
     fn nested_virt_is_dropped_when_the_host_cannot_provide_it() {
