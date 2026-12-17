@@ -84,6 +84,12 @@ the overlay rootfs mode`). The feature comes with two routes:
   the 120 s, the answer is S300; after the next start, S503. Refusals
   not yet sent at the stop, in the guest or in the boot owner, are not in
   the page.
+- **Exit code.** For a run that ends by itself, `worker::status` and
+  `worker::stop` give the exit code that its VMM or jail launcher passes to
+  the boot owner: the workload's (128 + a signal that ended it), or the
+  init's own (1 in the VM, 111 in the jail). Any other end (a stop, a kill
+  by the boot owner, a cleanup failure) gives 1, or the boot owner's
+  signal. The workload's output is discarded.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 

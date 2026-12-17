@@ -13,6 +13,8 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 struct State {
     cancelled: bool,
+    /// A cancel reached the attached process (or its leaf): its end is ours.
+    killed: bool,
     pid: Option<OwnedFd>,
     leaf: Option<File>,
 }
@@ -34,7 +36,9 @@ impl Stop {
         state.leaf = Some(leaf);
         Ok(())
     }
-    fn signal(&self, pid: &OwnedFd, leaf: Option<&File>) -> io::Result<()> {
+    /// `true` when the kill reached the process or its leaf, not only a
+    /// process that was gone (ESRCH).
+    fn signal(&self, pid: &OwnedFd, leaf: Option<&File>) -> io::Result<bool> {
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
@@ -44,14 +48,17 @@ impl Stop {
                 0,
             )
         };
-        self.record_signal(
-            if rc < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            },
-            leaf,
-        )
+        let result = if rc < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        let sent = result
+            .as_ref()
+            .err()
+            .is_none_or(|e| e.raw_os_error() != Some(libc::ESRCH));
+        self.record_signal(result, leaf)?;
+        Ok(sent)
     }
     fn record_signal(&self, result: io::Result<()>, leaf: Option<&File>) -> io::Result<()> {
         if let Err(err) = result
@@ -86,7 +93,7 @@ impl Stop {
     pub fn attach_pid(&self, pid: OwnedFd) -> io::Result<()> {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if s.cancelled {
-            self.signal(&pid, s.leaf.as_ref())?;
+            s.killed |= self.signal(&pid, s.leaf.as_ref())?;
             return Err(io::Error::other("jail start cancelled"));
         }
         s.pid = Some(pid);
@@ -96,9 +103,15 @@ impl Stop {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.cancelled = true;
         if let Some(pid) = &s.pid {
-            self.signal(pid, s.leaf.as_ref())?;
+            let sent = self.signal(pid, s.leaf.as_ref())?;
+            s.killed |= sent;
         }
         Ok(())
+    }
+    /// Whether this owner killed the run: an exit code after that (137 from
+    /// PID 1) is not the workload's.
+    pub(super) fn killed(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).killed
     }
 }
 pub(super) struct Guard(pub Stop);
@@ -177,6 +190,31 @@ mod tests {
             .is_err()
         );
         assert!(stop.1.borrow().is_some());
+    }
+
+    /// Only a kill that reached the process counts as this owner's; a cancel
+    /// after the process was reaped (ESRCH), or before any attach, does not.
+    #[test]
+    fn only_a_delivered_cancel_is_a_kill() {
+        use std::os::unix::process::ExitStatusExt;
+        let stop = Stop::default();
+        stop.cancel().unwrap();
+        assert!(!stop.killed(), "nothing attached");
+        let stop = Stop::default();
+        let mut done = std::process::Command::new("true").spawn().unwrap();
+        stop.attach(&done).unwrap();
+        assert!(done.wait().unwrap().success());
+        stop.cancel().unwrap();
+        assert!(!stop.killed(), "reaped before the cancel");
+        let stop = Stop::default();
+        let mut live = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        stop.attach(&live).unwrap();
+        stop.cancel().unwrap();
+        assert!(stop.killed());
+        assert_eq!(live.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 
     #[tokio::test]

@@ -24,7 +24,7 @@ struct Inert {
     gate_ack: bool,
     opened: Arc<AtomicBool>,
     _stop_on_drop: oneshot::Sender<()>,
-    done: oneshot::Receiver<bool>,
+    done: oneshot::Receiver<ExitStatus>,
 }
 
 #[async_trait::async_trait]
@@ -42,8 +42,9 @@ impl InstalledBackend for Inert {
     }
     async fn wait(&mut self) -> io::Result<()> {
         match (&mut self.done).await {
-            Ok(true) => Ok(()),
-            _ => Err(io::Error::other("child failed")),
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(runtime::exited(status, "child failed")),
+            Err(_) => Err(io::Error::other("child lost")),
         }
     }
 }
@@ -77,7 +78,7 @@ fn fixture_of(mut worker: Command, gate_ack: bool, selected: SealBoundary) -> Fi
             _ = stopped => { child.start_kill().unwrap(); child.wait().await.unwrap() },
             status = child.wait() => status.unwrap(),
         };
-        let _ = done.send(status.success());
+        let _ = done.send(status);
         status
     });
     let opened = Arc::new(AtomicBool::new(false));
@@ -132,21 +133,33 @@ async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event(
 }
 
 /// A worker that fails after the release is the run's end, not an
-/// installation failure.
+/// installation failure. Its exit code is the boot owner's exit code; a
+/// kill keeps none (exit 1).
 #[tokio::test]
 async fn a_worker_failure_after_the_release_is_the_runs_end() {
-    let mut worker = Command::new("sh");
-    worker.args(["-c", "cat >/dev/null; exit 3"]);
-    let f = fixture_of(worker, true, SealBoundary::Jail);
-    let pending = control::await_install(f.control, run()).await.unwrap();
-    let _parent = pending.release().await.unwrap();
-    drop(f.input);
-    assert_eq!(f.boot.await.unwrap(), Err(control::Error::Ended));
-    assert_eq!(status(f.reaped).await.code(), Some(3));
-    assert_eq!(
-        control::Error::Ended.to_string(),
-        "sealed run ended after its release"
-    );
+    for (script, code) in [
+        ("exit 3", Some(3)),
+        ("exit 137", Some(137)),
+        ("kill -KILL $$", None),
+    ] {
+        let mut worker = Command::new("sh");
+        worker.args(["-c", &format!("cat >/dev/null; {script}")]);
+        let f = fixture_of(worker, true, SealBoundary::Jail);
+        let pending = control::await_install(f.control, run()).await.unwrap();
+        let _parent = pending.release().await.unwrap();
+        drop(f.input);
+        let ended = f.boot.await.unwrap().unwrap_err();
+        let kept = std::num::NonZeroU8::new(code.unwrap_or(0));
+        assert_eq!(ended, control::Error::Ended(kept), "{script}");
+        assert_eq!(ended.to_string(), "sealed run ended after its release");
+        let exit = super::super::exit_code(&io::Error::other(ended));
+        assert_eq!(exit, code.map(i32::from), "{script}");
+        assert_eq!(
+            status(f.reaped).await.code(),
+            code.map(i32::from),
+            "{script}"
+        );
+    }
 }
 
 #[tokio::test]

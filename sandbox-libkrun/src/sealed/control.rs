@@ -145,9 +145,10 @@ pub(crate) enum Error {
     Protocol,
     #[error("sealed restrictions not installed")]
     Installation,
-    /// The boot owner's own exit after the release; never sent.
+    /// The boot owner's own exit after the release; never sent. With the
+    /// workload's exit code when its backend kept one (`runtime::exited`).
     #[error("sealed run ended after its release")]
-    Ended,
+    Ended(Option<std::num::NonZeroU8>),
     #[error(transparent)]
     Startup(#[from] StartupFailure),
     #[error("sealed event journal incomplete")]

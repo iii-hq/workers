@@ -78,6 +78,16 @@ fn main() -> anyhow::Result<()> {
     // SAFETY: fresh exec, before starting any threads or opening app sockets.
     // The only adopted descriptor so far is the independently typed lifeline pipe.
     if let Some(result) = unsafe { sandbox_libkrun::cli::try_sealed_boot_early() } {
+        // A run that ended by itself exits with its workload's code, not 1.
+        if let Err(error) = &result
+            && let Some(code) = sandbox_libkrun::cli::sealed_boot_exit_code(error)
+        {
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!("Error: {error}\n").as_bytes(),
+            );
+            std::process::exit(code);
+        }
         return Ok(result?);
     }
 

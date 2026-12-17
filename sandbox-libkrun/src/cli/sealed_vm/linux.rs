@@ -39,7 +39,7 @@ mod grants;
 use super::{VmStage, attempting, unsupported};
 mod startup;
 use crate::cli::sealed_jail::drain::Pending;
-use crate::sealed::{cgroup, root_step};
+use crate::sealed::{cgroup, root_step, runtime};
 use grants::GrantPlan;
 const DEADLINE: Duration = Duration::from_secs(45);
 
@@ -373,10 +373,25 @@ async fn vmm_end(
     };
     kill();
     let reaped = flat(reaped.await);
-    if relay_ended && reaped.is_ok() {
+    // Exit 0, or an exit code (the workload's) that the kill cannot have made.
+    let own_end = reaped
+        .as_ref()
+        .err()
+        .is_none_or(|e| runtime::exit_code(e).is_some());
+    if relay_ended && own_end {
         return reaped;
     }
     result
+}
+
+/// The VMM's reaped status: exit 0, or a failure that keeps its non-zero
+/// code, which is the workload's (the guest's PID 1 passes it on).
+fn vmm_exit(status: std::process::ExitStatus) -> io::Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(runtime::exited(status, "sealed VMM failed"))
+    }
 }
 
 async fn boot(
@@ -622,13 +637,7 @@ async fn boot(
     let reaped = tokio::task::spawn_blocking(move || {
         let status = child.wait();
         end_exact(end, &status);
-        let result = status.and_then(|s| {
-            if s.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other("sealed VMM failed"))
-            }
-        });
+        let result = status.and_then(vmm_exit);
         group.retire()?;
         result
     });
@@ -891,36 +900,49 @@ mod tests {
         );
     }
 
-    /// The relay ends with the VMM: its own exit decides. A stop never is an
-    /// orderly end, and a relay that ends while the VMM runs is killed.
+    /// The relay ends with the VMM: its own exit decides, and a non-zero
+    /// code (the workload's) stays. A stop never is an orderly end, and a
+    /// relay that ends while the VMM runs is killed: a signal keeps no code.
     #[tokio::test]
     async fn a_relay_that_ends_with_the_vmm_leaves_its_exit() {
-        for (by, vmm_exit_0, ok) in [
-            ("relay", true, true),
-            ("relay", false, false),
-            ("stop", true, false),
+        use std::os::unix::process::ExitStatusExt;
+        for (by, vmm, ok, code) in [
+            ("relay", 0, true, None),
+            ("relay", 3 << 8, false, Some(3)),
+            ("relay", 137 << 8, false, Some(137)),
+            ("relay", libc::SIGKILL, false, None),
+            ("stop", 0, false, None),
+            ("stop", 3 << 8, false, None),
+            ("reap", 0, true, None),
+            ("reap", 3 << 8, false, Some(3)),
         ] {
             let (stop, stopped) = oneshot::channel();
             let (kill, killed) = std::sync::mpsc::channel();
             let reaped = tokio::task::spawn_blocking(move || {
-                // The reap comes after the relay's EOF, and after a kill.
-                killed.recv().unwrap();
-                if vmm_exit_0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("sealed VMM failed"))
+                // The reap comes after the relay's EOF, and after a kill;
+                // or first, with the relay still open.
+                if by != "reap" {
+                    killed.recv().unwrap();
                 }
+                vmm_exit(std::process::ExitStatus::from_raw(vmm))
             });
             let relay = async move {
-                if by == "relay" {
-                    Err(io::ErrorKind::UnexpectedEof.into())
-                } else {
-                    drop(stop);
-                    std::future::pending().await
+                match by {
+                    "relay" => Err(io::ErrorKind::UnexpectedEof.into()),
+                    "stop" => {
+                        drop(stop);
+                        std::future::pending().await
+                    }
+                    _ => {
+                        let _open = stop;
+                        std::future::pending().await
+                    }
                 }
             };
             let end = vmm_end(stopped, reaped, relay, move || kill.send(()).unwrap()).await;
-            assert_eq!(end.is_ok(), ok, "{by} {vmm_exit_0}");
+            assert_eq!(end.is_ok(), ok, "{by} {vmm}");
+            let kept = end.err().and_then(|e| runtime::exit_code(&e));
+            assert_eq!(kept.map(std::num::NonZeroU8::get), code, "{by} {vmm}");
         }
     }
 

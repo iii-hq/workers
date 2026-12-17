@@ -39,6 +39,18 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
     )))
 }
 
+/// The exit code of a boot that failed with `error`, when its run ended after
+/// the release with the workload's own non-zero code; `None`: exit 1. Only
+/// exit 0 is an orderly end to the manager, so this is never 0.
+#[doc(hidden)]
+pub fn exit_code(error: &io::Error) -> Option<i32> {
+    use crate::sealed::control::Error;
+    match error.get_ref()?.downcast_ref::<Error>()? {
+        Error::Ended(Some(code)) => Some(code.get().into()),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
     use std::future::pending;
