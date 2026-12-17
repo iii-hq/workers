@@ -141,8 +141,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   write, that is a link or not a folder, or that is another user's is refused. A folder above
   them is refused only when another user than the adapter's or root owns it,
   or when others can write it without the sticky bit, and a link in a sticky
-  folder that others can write is followed only when the adapter's user,
-  root or that folder's owner owns it. Both refusals are S300
+  folder that the group or others can write is followed only when the
+  adapter's user, root or that folder's owner owns it. Both refusals are S300
   `adapter state folder refused: ...`. A writable exact file of a sealed start
   and the folders above it can be group-writable: S501 only for another owner
   or write by others (a sticky folder above excepted). While a sealed write
@@ -225,7 +225,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   another user, or that others can write, is refused, and the text names the
   folder, never the host path. `$HOME`, `~/.iii` and the folders above them,
   on the path as written and on each link target, take the rule of the
-  folders above the state folder. A cached rootfs or `.digest` that another
+  folders above the state folder. `$HOME`, `~/.iii`, the folder that holds
+  the resolved `~/.iii` and each folder that holds a link on its way must not
+  be writable by a group that other users share (a private group, or a
+  sticky folder of root or the adapter's user, passes); else they are
+  refused with the remedy `chmod g-w` on that folder, and a `~/.iii` that
+  resolves to `/` is refused. A cached rootfs or `.digest` that another
   user owns, or that the group or others can write, is a miss, and the image
   is pulled again with strict modes; a cached rootfs of another user is
   refused, never pulled over. Every entry in `~/.iii/lib` must be the

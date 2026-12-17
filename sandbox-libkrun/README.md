@@ -798,9 +798,10 @@ refused`); the text names the folder as `~/...`, never the expanded path, and
 the host log has the path. A folder above
 them is refused (S300) only when a user other than the adapter's user or root
 owns it, or when others can write it without the sticky bit. A link on that
-path in a sticky folder that others can write (such as `/tmp`) is followed
-only when the adapter's user, root or that folder's owner owns it, as the
-kernel's `protected_symlinks`. Group write on those
+path in a sticky folder that the group or others can write (such as `/tmp`)
+is followed only when the adapter's user, root or that folder's owner owns
+it, as the kernel's `protected_symlinks` (which covers only folders that
+others can write). Group write on those
 folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
@@ -828,9 +829,18 @@ rule of `~/.iii/sandbox`: 0700 under any umask, a group-writable one of the
 adapter's user set to 0700 with a warning, and one of another user or
 writable by others refused. `$HOME`, `~/.iii` and the folders above them, on
 the path as written and on each link target, take the rule of the folders
-above the state folder. A cached rootfs or `.digest` that another user owns,
-or that the group or others can write, is a miss, and the image is pulled
-again; a cached rootfs of another user is refused, never pulled over. Every
+above the state folder. On these paths, `$HOME`, `~/.iii`, the folder that
+holds the resolved `~/.iii` and each folder that holds a link on its way
+must not be writable by a group that other users share: the group must be
+the adapter user's private group (its gid and name are the user's uid and
+name, it is the user's primary group, and no other account has it, as a
+member or as its primary group; on macOS no group is private), or the folder
+must be sticky and root's or the adapter user's (such as `/tmp` as the home of a user with no passwd home). Else the
+cache or the firmware is refused with the remedy `chmod g-w` on that folder
+(the host log names it). A `~/.iii` that resolves to `/` is refused. A
+cached rootfs or `.digest` that another user owns, or that the group or
+others can write, is a miss, and the image is pulled again; a cached rootfs
+of another user is refused, never pulled over. Every
 entry in `~/.iii/lib` must be the adapter's user's with no group or other
 write. A link there may point to a file of root or of the adapter's user that
 the group and others cannot write, and every folder on the way to it takes
