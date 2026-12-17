@@ -74,11 +74,14 @@ fn verify_capabilities(status: &str) -> io::Result<()> {
         .map_err(|_| unsupported("inheritable or ambient capabilities present"))
 }
 /// PID 1, inside the jail: every capability set empty, no_new_privs, and
-/// no group but the jail's one gid (`0`, after a drop) or none at all
-/// (`--clear-groups`). Any other group shows as itself or as 65534.
+/// no group but the jail's one gid, shown as `0` (as often as the host list
+/// held it), or none (`--clear-groups`). Any other group shows as itself or
+/// as 65534.
 pub fn verify_drop(status: &str) -> io::Result<()> {
-    let groups: Vec<&str> = field(status, "Groups:")?.split_whitespace().collect();
-    if !matches!(groups[..], [] | ["0"]) {
+    if !field(status, "Groups:")?
+        .split_whitespace()
+        .all(|g| g == "0")
+    {
         return Err(unsupported("PID 1 holds a group other than the jail's"));
     }
     verify(
@@ -554,13 +557,19 @@ mod tests {
         assert!(verify_drop(&good.replace("CapBnd: 0", "CapBnd: 200")).is_err());
         assert!(verify_drop(&good.replace("NoNewPrivs: 1", "")).is_err());
     }
-    /// PID 1 keeps no group but the jail's: none (`--clear-groups`) or `0`
-    /// (the dropped path's gid, mapped to 0). The kernel may end the list
-    /// with a space.
+    /// PID 1 keeps no group but the jail's: none (`--clear-groups`) or `0`,
+    /// the gid mapped to 0, once or more (the entry rule takes `20 20` too).
+    /// The kernel may end the list with a space.
     #[test]
     fn pid_1_holds_no_group_but_the_jails() {
         let caps = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\n";
-        for groups in ["Groups:\t\n", "Groups:\n", "Groups:\t0\n", "Groups:\t0 \n"] {
+        for groups in [
+            "Groups:\t\n",
+            "Groups:\n",
+            "Groups:\t0\n",
+            "Groups:\t0 \n",
+            "Groups:\t0 0\n",
+        ] {
             assert!(
                 verify_drop(&format!("{groups}{caps}")).is_ok(),
                 "{groups:?}"
@@ -570,7 +579,8 @@ mod tests {
             "Groups:\t65534\n",
             "Groups:\t0 65534\n",
             "Groups:\t65534 0\n",
-            "Groups:\t0 0\n",
+            "Groups:\t0 0 65534\n",
+            "Groups:\t00\n",
             "Groups:\t20\n",
             "Groups:\t1\n",
             "Groups:\tx\n",
