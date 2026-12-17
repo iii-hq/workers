@@ -1600,7 +1600,8 @@ pub(crate) struct GuestTools {
 /// script that passes one fails on every host.
 #[cfg(test)]
 pub(crate) fn guest_tools(root: &Path) -> Vec<GuestTools> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
     let find = |at: [&'static str; 2]| at.into_iter().map(Path::new).find(|p| p.is_file());
     let tar = find(["/usr/bin/tar", "/bin/tar"]).expect("a tar on the host");
     let bash = find(["/usr/bin/bash", "/bin/bash"]).expect("bash on the host");
@@ -1625,14 +1626,39 @@ pub(crate) fn guest_tools(root: &Path) -> Vec<GuestTools> {
                 }
             }
             let shim = bin.join("tar");
-            std::fs::write(
-                &shim,
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .open(&shim)
+                .unwrap();
+            file.write_all(
                 format!(
                     "#!/bin/sh\nfor arg do\n  case $arg in --exclude*) echo \"tar: unrecognized option '$arg'\" >&2; exit 1 ;; esac\ndone\nexec {real}\n"
-                ),
+                )
+                .as_bytes(),
             )
             .unwrap();
-            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            // Exec it once, again on ETXTBSY for up to 2 s: a test thread that
+            // forked while the write was open keeps a copy of it until its
+            // child execs. After one exec no writer is left, so the scripts'
+            // execs of the shim cannot fail that way.
+            let start = std::time::Instant::now();
+            let probe = loop {
+                match std::process::Command::new(&shim).arg("--exclude=x").output() {
+                    Err(e)
+                        if e.raw_os_error() == Some(libc::ETXTBSY)
+                            && start.elapsed() < std::time::Duration::from_secs(2) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    out => break out.unwrap(),
+                }
+            };
+            let said = String::from_utf8_lossy(&probe.stderr);
+            assert!(!probe.status.success() && said.contains("unrecognized option"), "{said}");
             match busybox {
                 // Busybox's applets only: the script's PATH line is the test's to drop.
                 Some(_) => GuestTools {
