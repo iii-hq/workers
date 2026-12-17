@@ -587,6 +587,10 @@ pub enum BackendError {
     #[error("the key already holds an object")]
     AlreadyExists,
 
+    /// A write to a bucket configured `read_only`.
+    #[error("the bucket is read-only")]
+    ReadOnly,
+
     /// Wraps any other provider-side error. `inner_code` is the SDK's stable
     /// code (e.g. AWS error code, GCS HTTP status, CF API error number).
     #[error("provider error: {message}")]
@@ -820,6 +824,7 @@ pub mod mock {
                     size: *size,
                 },
                 BackendError::AlreadyExists => BackendError::AlreadyExists,
+                BackendError::ReadOnly => BackendError::ReadOnly,
                 BackendError::Provider {
                     inner_code,
                     message,

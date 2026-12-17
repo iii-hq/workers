@@ -46,6 +46,27 @@ const TMP_SUFFIX: &str = ".upload";
 /// idle): one left by a crash or a kill is removed when its bucket opens.
 const STALE_UPLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
 
+/// What every local bucket on one directory shares, across aliases (two
+/// bucket names on one `bucket:`) and configuration generations: the lock
+/// commits are serialized under, and whether writes are refused. A
+/// create-only write or a `read_only` flag cannot be bypassed through an
+/// alias or a write that started before a reconfiguration.
+#[derive(Default)]
+struct RootState {
+    commit_lock: Mutex<()>,
+    read_only: std::sync::atomic::AtomicBool,
+}
+
+impl RootState {
+    fn read_only(&self) -> bool {
+        self.read_only.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The [`RootState`] of every bucket directory this process has opened,
+/// by canonical path.
+type Roots = Arc<std::sync::Mutex<HashMap<PathBuf, Arc<RootState>>>>;
+
 #[derive(Clone)]
 pub struct LocalBackendCtx {
     service: Arc<LocalService>,
@@ -94,6 +115,7 @@ struct LocalHttpRuntimeState {
 pub struct LocalRuntime {
     dispatcher: Arc<dyn EventDispatcher>,
     signing_secret: [u8; 32],
+    roots: Roots,
     active: ActiveLocalService,
     http: Mutex<LocalHttpRuntimeState>,
     reconfigure_gate: Arc<RwLock<()>>,
@@ -123,6 +145,7 @@ impl LocalRuntime {
         Self {
             dispatcher,
             signing_secret,
+            roots: Roots::default(),
             active: Arc::new(RwLock::new(None)),
             http: Mutex::new(LocalHttpRuntimeState {
                 bind_address: None,
@@ -219,6 +242,7 @@ impl LocalRuntime {
             public_url,
             signing_secret: self.signing_secret,
             stores: StdRwLock::new(HashMap::new()),
+            roots: self.roots.clone(),
             dispatcher: self.dispatcher.clone(),
         });
 
@@ -329,6 +353,7 @@ pub async fn prepare(
         public_url,
         signing_secret,
         stores: StdRwLock::new(HashMap::new()),
+        roots: Roots::default(),
         dispatcher,
     });
     Ok(PreparedLocalService {
@@ -426,7 +451,21 @@ pub fn build(
     worker_bucket: String,
     underlying_bucket: String,
 ) -> Result<Arc<dyn Backend>, BackendError> {
-    ctx.service.backend(worker_bucket, underlying_bucket)
+    build_bucket(ctx, worker_bucket, underlying_bucket, Some(false))
+}
+
+/// As [`build`], setting whether the bucket's directory is read-only
+/// (`None` leaves it as it is): the local listener and every commit refuse
+/// writes to a read-only directory, whichever bucket name or signed URL
+/// they came through.
+pub fn build_bucket(
+    ctx: &LocalBackendCtx,
+    worker_bucket: String,
+    underlying_bucket: String,
+    read_only: Option<bool>,
+) -> Result<Arc<dyn Backend>, BackendError> {
+    ctx.service
+        .backend(worker_bucket, underlying_bucket, read_only)
 }
 
 pub struct LocalService {
@@ -434,6 +473,7 @@ pub struct LocalService {
     public_url: Option<String>,
     signing_secret: [u8; 32],
     stores: StdRwLock<HashMap<String, Arc<LocalBackend>>>,
+    roots: Roots,
     dispatcher: Arc<dyn EventDispatcher>,
 }
 
@@ -442,6 +482,7 @@ impl LocalService {
         self: &Arc<Self>,
         worker_bucket: String,
         underlying_bucket: String,
+        read_only: Option<bool>,
     ) -> Result<Arc<dyn Backend>, BackendError> {
         if let Some(existing) = self
             .stores
@@ -456,6 +497,13 @@ impl LocalService {
                     existing.store.underlying_bucket
                 )));
             }
+            if let Some(read_only) = read_only {
+                existing
+                    .store
+                    .root
+                    .read_only
+                    .store(read_only, std::sync::atomic::Ordering::SeqCst);
+            }
             return Ok(existing);
         }
         let bucket_root = self.root.join("buckets").join(&underlying_bucket);
@@ -466,13 +514,25 @@ impl LocalService {
             ))
         })?;
         sweep_stale_uploads(bucket_root.join(OBJECTS_DIR));
+        let canonical = std::fs::canonicalize(&bucket_root).unwrap_or_else(|_| bucket_root.clone());
+        let root = self
+            .roots
+            .lock()
+            .expect("local root registry poisoned")
+            .entry(canonical)
+            .or_default()
+            .clone();
+        if let Some(read_only) = read_only {
+            root.read_only
+                .store(read_only, std::sync::atomic::Ordering::SeqCst);
+        }
         let backend = Arc::new(LocalBackend {
             service: self.clone(),
             store: Arc::new(LocalStore {
                 worker_bucket: worker_bucket.clone(),
                 underlying_bucket,
                 bucket_root,
-                commit_lock: Mutex::new(()),
+                root,
             }),
         });
         self.stores
@@ -558,7 +618,9 @@ struct LocalStore {
     worker_bucket: String,
     underlying_bucket: String,
     bucket_root: PathBuf,
-    commit_lock: Mutex<()>,
+    /// Shared with every other bucket name and generation on this
+    /// directory.
+    root: Arc<RootState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -621,7 +683,7 @@ impl LocalBackend {
     /// the commit lock so an overwrite cannot retire the data file between
     /// the two. Once open, the descriptor keeps this version readable.
     async fn open_object(&self, key: &str) -> Result<(StoredMetadata, File), BackendError> {
-        let _guard = self.store.commit_lock.lock().await;
+        let _guard = self.store.root.commit_lock.lock().await;
         let metadata = self.metadata(key).await?;
         let data_path = self.store.data_path(&metadata.data_file);
         let file = File::open(&data_path).await.map_err(|error| {
@@ -678,6 +740,13 @@ impl LocalBackend {
                 temp_path.display()
             ))
         })?;
+        // Held while the file is open: a sweep of stale staging files (this
+        // process or another one on the same directory) skips it.
+        let file = file.into_std().await;
+        if let Err(error) = file.try_lock() {
+            tracing::debug!(error = %error, "could not lock a local staging file");
+        }
+        let file = File::from_std(file);
         Ok(PendingUpload {
             file,
             temp: TempFile::new(temp_path),
@@ -732,7 +801,6 @@ impl LocalBackend {
             .sync_data()
             .await
             .map_err(|error| provider_error(format!("sync local upload: {error}")))?;
-        drop(pending.file);
         let stored = StoredMetadata {
             key: key.clone(),
             data_file: pending
@@ -764,7 +832,10 @@ impl LocalBackend {
                 ))
             })?;
 
-        let _guard = self.store.commit_lock.lock().await;
+        let _guard = self.store.root.commit_lock.lock().await;
+        if self.store.root.read_only() {
+            return Err(BackendError::ReadOnly);
+        }
         if if_none_match && self.exists(&pending.metadata_path).await? {
             return Err(BackendError::AlreadyExists);
         }
@@ -996,7 +1067,7 @@ impl Backend for LocalBackend {
         // Keep an overwrite from retiring the referenced data file between
         // reading its metadata and opening its bytes.
         let (metadata, file) = {
-            let _guard = self.store.commit_lock.lock().await;
+            let _guard = self.store.root.commit_lock.lock().await;
             let metadata = self.metadata(&req.key).await?;
             let (start, end) = match req.range {
                 Some(range) => range.span(metadata.size)?,
@@ -1058,7 +1129,10 @@ impl Backend for LocalBackend {
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {
         reject_version(req.version_id.as_deref())?;
         let metadata_path = self.store.metadata_path(&req.key);
-        let _guard = self.store.commit_lock.lock().await;
+        let _guard = self.store.root.commit_lock.lock().await;
+        if self.store.root.read_only() {
+            return Err(BackendError::ReadOnly);
+        }
         let existed = tokio::fs::try_exists(&metadata_path)
             .await
             .map_err(|error| provider_error(format!("stat local object: {error}")))?;
@@ -1281,7 +1355,10 @@ impl Backend for LocalBackend {
         tokio::fs::create_dir_all(&parent).await.map_err(|error| {
             provider_error(format!("create object shard {}: {error}", parent.display()))
         })?;
-        let guard = self.store.commit_lock.lock().await;
+        let guard = self.store.root.commit_lock.lock().await;
+        if self.store.root.read_only() {
+            return Err(BackendError::ReadOnly);
+        }
         let source = self.metadata(&req.source_key).await?;
         if req.if_none_match && self.exists(&target_path).await? {
             return Err(BackendError::AlreadyExists);
@@ -1429,7 +1506,7 @@ async fn download_handler(
     // excluded. Once open, the stream owns the file descriptor even if a
     // later overwrite retires the old directory entry.
     let (metadata, file) = {
-        let _guard = backend.store.commit_lock.lock().await;
+        let _guard = backend.store.root.commit_lock.lock().await;
         let metadata = match backend.metadata(&operation.key).await {
             Ok(value) => value,
             Err(error) => return backend_error_response(error),
@@ -1607,6 +1684,11 @@ async fn put_upload_handler(
         Some(value) => value,
         None => return StatusCode::NOT_FOUND.into_response(),
     };
+    // A URL signed before the bucket became read-only is refused too (the
+    // commit checks again, under the lock, for an upload already running).
+    if backend.store.root.read_only() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let content_type = operation
         .content_type
         .unwrap_or_else(|| "application/octet-stream".to_string());
@@ -1648,6 +1730,9 @@ async fn post_upload_handler(
         Some(value) => value,
         None => return StatusCode::NOT_FOUND.into_response(),
     };
+    if backend.store.root.read_only() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let expected_content_type = operation
         .content_type
         .clone()
@@ -1732,6 +1817,7 @@ fn backend_error_response(error: BackendError) -> Response {
     match error {
         BackendError::NotFound => StatusCode::NOT_FOUND.into_response(),
         BackendError::AlreadyExists => StatusCode::PRECONDITION_FAILED.into_response(),
+        BackendError::ReadOnly => StatusCode::FORBIDDEN.into_response(),
         BackendError::ObjectTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         BackendError::AuthFailed(_) => StatusCode::UNAUTHORIZED.into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1818,7 +1904,12 @@ fn remove_stale_uploads(objects: &Path, age: std::time::Duration) -> usize {
                     .ok()
                     .and_then(|modified| modified.elapsed().ok())
                     .is_some_and(|elapsed| elapsed > age);
-            if stale && std::fs::remove_file(file.path()).is_ok() {
+            // A staging file an upload still has open is locked: whatever
+            // its age, it is in use (a stalled client, another process).
+            if stale
+                && std::fs::File::open(file.path()).is_ok_and(|open| open.try_lock().is_ok())
+                && std::fs::remove_file(file.path()).is_ok()
+            {
                 removed += 1;
             }
         }
@@ -2909,6 +3000,138 @@ mod tests {
         }
         assert_eq!(remove_stale_uploads(temp.path(), STALE_UPLOAD_AGE), 1);
         assert!(!stale.exists() && fresh.exists() && data.exists());
+    }
+
+    #[test]
+    fn a_staging_file_an_upload_holds_open_is_never_swept() {
+        let temp = tempfile::tempdir().unwrap();
+        let shard = temp.path().join("ab");
+        std::fs::create_dir_all(&shard).unwrap();
+        let held = shard.join(format!("abc-1.data-{TMP_SUFFIX}"));
+        let left = shard.join(format!("abc-2.data-{TMP_SUFFIX}"));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+        for path in [&held, &left] {
+            std::fs::write(path, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // A stalled upload (or another process) still has it open, locked.
+        let open = std::fs::File::options().write(true).open(&held).unwrap();
+        open.try_lock().unwrap();
+        assert_eq!(remove_stale_uploads(temp.path(), STALE_UPLOAD_AGE), 1);
+        assert!(held.exists() && !left.exists());
+        drop(open);
+        assert_eq!(remove_stale_uploads(temp.path(), STALE_UPLOAD_AGE), 1);
+        assert!(!held.exists());
+    }
+
+    #[tokio::test]
+    async fn a_url_signed_before_the_bucket_became_read_only_is_refused() {
+        let (_temp, backend, mut prepared) = backend(true).await;
+        let handle = start_http(&mut prepared).unwrap();
+        let signed = backend
+            .presign(PresignReq {
+                key: "late.txt".into(),
+                method: PresignMethod::Put,
+                content_type: Some("text/plain".into()),
+                expires_in_seconds: 60,
+                response_content_disposition: None,
+                response_content_type: None,
+                if_none_match: false,
+            })
+            .await
+            .unwrap();
+        // The configuration marks the bucket read-only after the URL went out.
+        build_bucket(
+            &prepared.context,
+            "scratch".into(),
+            "scratch".into(),
+            Some(true),
+        )
+        .unwrap();
+        let sent = reqwest::Client::new()
+            .put(&signed.url)
+            .header("Content-Type", "text/plain")
+            .body("late")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), StatusCode::FORBIDDEN);
+        assert!(matches!(
+            body_of(&backend, "late.txt").await,
+            Err(BackendError::NotFound)
+        ));
+        // RPC writes, moves and deletes are refused under the lock too.
+        assert!(matches!(
+            backend.put(put_req("rpc.txt", b"x", false)).await,
+            Err(BackendError::ReadOnly)
+        ));
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_upload_running_when_the_bucket_becomes_read_only_is_not_committed() {
+        let (_temp, backend, prepared) = backend(false).await;
+        let mut upload = backend
+            .begin_relay_upload(RelayUploadReq {
+                key: "running.bin".into(),
+                content_type: "application/octet-stream".into(),
+                size: 4,
+                if_none_match: false,
+            })
+            .await
+            .unwrap();
+        upload.write(b"data").await.unwrap();
+        build_bucket(
+            &prepared.context,
+            "scratch".into(),
+            "scratch".into(),
+            Some(true),
+        )
+        .unwrap();
+        assert!(matches!(upload.finish().await, Err(BackendError::ReadOnly)));
+        upload.abort().await;
+        assert!(files_ending(_temp.path(), TMP_SUFFIX).is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_names_on_one_directory_share_the_commit_lock() {
+        let (_temp, first, prepared) = backend(false).await;
+        let second = build(&prepared.context, "alias".into(), "scratch".into()).unwrap();
+        for round in 0..20 {
+            let key = format!("race-{round}.txt");
+            let (a, b) = tokio::join!(
+                first.put(put_req(&key, b"first", true)),
+                second.put(put_req(&key, b"second", true)),
+            );
+            assert!(
+                a.is_ok() != b.is_ok(),
+                "round {round}: exactly one create-only write wins"
+            );
+            let lost = if a.is_ok() { b } else { a };
+            assert!(matches!(lost, Err(BackendError::AlreadyExists)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_never_changes_a_directory_s_read_only_flag() {
+        let (_temp, backend, prepared) = backend(false).await;
+        build_bucket(
+            &prepared.context,
+            "scratch".into(),
+            "scratch".into(),
+            Some(true),
+        )
+        .unwrap();
+        build_bucket(&prepared.context, "probe".into(), "scratch".into(), None).unwrap();
+        assert!(matches!(
+            backend.put(put_req("x", b"x", false)).await,
+            Err(BackendError::ReadOnly)
+        ));
     }
 
     #[tokio::test]

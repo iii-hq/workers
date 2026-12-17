@@ -626,6 +626,39 @@ impl WorkerConfig {
         Ok(())
     }
 
+    /// Local buckets that cannot be served: a writable bucket on the same
+    /// directory as a `read_only` one (two names, one `bucket:`) would write
+    /// where the read-only one promises nothing changes. By bucket, why.
+    pub fn local_read_only_conflicts(&self) -> HashMap<String, String> {
+        let mut by_dir: BTreeMap<String, Vec<(&String, bool)>> = BTreeMap::new();
+        for (name, bucket) in &self.buckets {
+            if let BucketConfig::Local(_) = bucket {
+                by_dir
+                    .entry(bucket.underlying(name))
+                    .or_default()
+                    .push((name, bucket.read_only()));
+            }
+        }
+        let mut conflicts = HashMap::new();
+        for (dir, buckets) in by_dir {
+            let Some((read_only, _)) = buckets.iter().find(|(_, read_only)| *read_only) else {
+                continue;
+            };
+            for (name, flag) in &buckets {
+                if !flag {
+                    conflicts.insert(
+                        (*name).clone(),
+                        format!(
+                            "bucket `{name}`: local bucket `{dir}` is also bucket `{read_only}`, \
+                             which is read_only; set read_only on both or use another bucket"
+                        ),
+                    );
+                }
+            }
+        }
+        conflicts
+    }
+
     /// Parse a config from a JSON value already env-expanded by the
     /// configuration worker. Unlike [`from_yaml`], zero buckets is allowed.
     pub fn from_json(value: &Value) -> Result<Self, String> {
@@ -1090,6 +1123,19 @@ buckets:
             "got: {err}"
         );
         assert!(err.contains("not set"), "got: {err}");
+    }
+
+    #[test]
+    fn a_writable_alias_of_a_read_only_local_bucket_is_a_conflict() {
+        let cfg = WorkerConfig::from_yaml(
+            "buckets:\n  archive:\n    provider: local\n    bucket: shared\n    read_only: true\n  \
+             inbox:\n    provider: local\n    bucket: shared\n  both:\n    provider: local\n    \
+             bucket: other\n  other:\n    provider: local\n",
+        )
+        .unwrap();
+        let conflicts = cfg.local_read_only_conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts["inbox"].contains("archive"), "{conflicts:?}");
     }
 
     #[test]

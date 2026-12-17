@@ -186,6 +186,9 @@ pub fn backend_error_to_storage(
             bucket: bucket.to_string(),
             key: key.to_string(),
         },
+        BackendError::ReadOnly => StorageError::BucketReadOnly {
+            bucket: bucket.to_string(),
+        },
         BackendError::Provider {
             inner_code,
             message,
