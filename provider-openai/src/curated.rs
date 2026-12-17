@@ -42,6 +42,9 @@ type FamilyMeta = (&'static str, u64, u64, Option<bool>, Option<Pricing>);
 fn family_meta(base: &str) -> Option<FamilyMeta> {
     match base {
         // GPT-6 family: tiered pricing above 272K input, so no flat rates.
+        "gpt-6.3-astra" => Some(("GPT-6.3 Astra", 1_050_000, 128_000, Some(true), None)),
+        "gpt-6.2-astra" => Some(("GPT-6.2 Astra", 1_050_000, 128_000, None, None)),
+        "gpt-6.1-terra" => Some(("GPT-6.1 Terra", 1_050_000, 128_000, Some(true), None)),
         "gpt-6-astra" => Some(("GPT-6 Astra", 1_050_000, 128_000, Some(true), None)),
         "gpt-6.2-sol" => Some(("GPT-6.2 Sol", 1_050_000, 128_000, None, None)),
         "gpt-6.1-sol" => Some(("GPT-6.1 Sol", 1_050_000, 128_000, Some(true), None)),
@@ -90,9 +93,11 @@ fn family_meta(base: &str) -> Option<FamilyMeta> {
 /// every listed model accepts (`"fast"` is the newer alias, GPT-6 only).
 fn fast_card(base: &str) -> Option<Option<Pricing>> {
     match base {
-        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra"
-        | "gpt-6-luna" | "gpt-6-sol" | "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra"
-        | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5" => Some(None),
+        "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol"
+        | "gpt-6.1-terra" | "gpt-6-luna" | "gpt-6-sol" | "gpt-5.6" | "gpt-5.6-sol"
+        | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5" => {
+            Some(None)
+        }
         // The -pro configurations of GPT-6 and GPT-5.6 serve priority too
         // (OpenAI's own `openai/fast` endpoint on OpenRouter); no flat card.
         "gpt-6.2-astra-pro" | "gpt-6.2-sol-pro" | "gpt-6-astra-pro" | "gpt-6.1-sol-pro"
@@ -156,11 +161,7 @@ pub fn enrich(id: &str) -> Model {
             speech: None,
         },
         None => {
-            let (context_window, max_output_tokens) = match base {
-                "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.4" | "gpt-5.4-pro" => (1_050_000, 128_000),
-                "gpt-5.3-codex" | "gpt-5.4-mini" | "gpt-5.4-nano" => (400_000, 128_000),
-                _ => (128_000, 16_384),
-            };
+            let (context_window, max_output_tokens) = documented_limits(base);
             Model {
                 id: id.into(),
                 provider: PROVIDER_ID.into(),
@@ -182,6 +183,22 @@ pub fn enrich(id: &str) -> Model {
                 speech: None,
             }
         }
+    }
+}
+
+/// Context window and output ceiling from the model pages for an id without
+/// full family metadata; conservative defaults for unknown ids. Healthcare
+/// configurations have no page of their own and share their base model's
+/// limits.
+fn documented_limits(base: &str) -> (u64, u64) {
+    let model = base.strip_suffix("-healthcare").unwrap_or(base);
+    if let Some((_, context_window, max_output_tokens, _, _)) = family_meta(model) {
+        return (context_window, max_output_tokens);
+    }
+    match model {
+        "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.4" | "gpt-5.4-pro" => (1_050_000, 128_000),
+        "gpt-5.2-pro" | "gpt-5.3-codex" | "gpt-5.4-mini" | "gpt-5.4-nano" => (400_000, 128_000),
+        _ => (128_000, 16_384),
     }
 }
 
@@ -240,6 +257,7 @@ mod tests {
     #[test]
     fn fast_mode_follows_the_fast_pricing_table() {
         for id in [
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6-luna",
             "gpt-5.6-sol",
@@ -349,6 +367,48 @@ mod tests {
         assert_eq!(m.supports_xhigh, None);
         assert_eq!(m.supports_vision, Some(true));
         assert!(m.pricing.is_none(), "tiered pricing is not flat");
+    }
+
+    #[test]
+    fn enrich_applies_gpt_6_astra_and_terra_limits_from_their_model_pages() {
+        // developers.openai.com/api/docs/models/<id>: 1,050,000 context window,
+        // 128,000 max output tokens.
+        for (id, display) in [
+            ("gpt-6.3-astra", "GPT-6.3 Astra"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ] {
+            let m = enrich(id);
+            assert_eq!(m.display_name.as_deref(), Some(display), "{id}");
+            assert_eq!(m.context_window, 1_050_000, "{id}");
+            assert_eq!(m.max_output_tokens, 128_000, "{id}");
+            assert_eq!(m.supports_thinking, Some(true), "{id}");
+            assert!(m.pricing.is_none(), "{id}: tiered pricing is not flat");
+        }
+    }
+
+    #[test]
+    fn enrich_gives_healthcare_configurations_their_base_model_limits() {
+        for id in [
+            "gpt-6-astra-healthcare",
+            "gpt-6-luna-healthcare",
+            "gpt-6.1-sol-healthcare",
+            "gpt-6.1-terra-healthcare",
+            "gpt-6.2-astra-healthcare",
+            "gpt-6.2-sol-healthcare",
+            "gpt-6.3-astra-healthcare",
+        ] {
+            let m = enrich(id);
+            assert_eq!(m.context_window, 1_050_000, "{id}");
+            assert_eq!(m.max_output_tokens, 128_000, "{id}");
+        }
+    }
+
+    #[test]
+    fn enrich_applies_gpt_5_2_pro_limits_from_its_model_page() {
+        let m = enrich("gpt-5.2-pro");
+        assert_eq!(m.context_window, 400_000);
+        assert_eq!(m.max_output_tokens, 128_000);
     }
 
     #[test]
