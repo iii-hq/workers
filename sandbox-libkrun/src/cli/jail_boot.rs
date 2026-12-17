@@ -28,7 +28,7 @@ const SHELL_FD: RawFd = 4;
 /// The launcher's PID while it is not reaped. The lifeline watchers signal
 /// it under this lock, and the main thread clears it under the lock before
 /// it reaps, so no signal reaches a PID the kernel gave to another process.
-static LAUNCHER: std::sync::Mutex<Option<libc::pid_t>> = std::sync::Mutex::new(None);
+pub(super) static LAUNCHER: std::sync::Mutex<Option<libc::pid_t>> = std::sync::Mutex::new(None);
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct JailBootArgs {
@@ -104,7 +104,7 @@ pub fn jail_env(pairs: Vec<(String, String)>, gateway: Option<&str>) -> Vec<(Str
     env
 }
 
-fn mac_string(mac: [u8; 6]) -> String {
+pub(super) fn mac_string(mac: [u8; 6]) -> String {
     mac.iter()
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
@@ -223,7 +223,7 @@ fn boot(args: &JailBootArgs, env: Vec<(String, String)>) -> Result<i32, String> 
 }
 
 /// Wait until `pid` has exited, and leave it to be reaped.
-fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
+pub(super) fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
     loop {
         // SAFETY: `info` is a valid out pointer.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -246,7 +246,7 @@ fn wait_exited(pid: libc::pid_t) -> std::io::Result<()> {
 }
 
 /// When the adapter dies, so does this process, and the jail with it.
-fn watch_lifeline() {
+pub(super) fn watch_lifeline() {
     let kill_jail = || {
         // The PID 1 dies with the launcher; the launcher dies with this
         // process anyway. Signal it first so the order does not matter.
@@ -294,7 +294,7 @@ pub(super) fn seqpacket_pair() -> Result<(OwnedFd, OwnedFd), String> {
 }
 
 /// A close-on-exec copy of `fd` at 10 or above.
-fn dup_high(fd: RawFd) -> Result<OwnedFd, String> {
+pub(super) fn dup_high(fd: RawFd) -> Result<OwnedFd, String> {
     // SAFETY: fcntl on an open fd.
     let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
     if new < 0 {
