@@ -65,6 +65,18 @@ fn tmpfs(fd: &File) -> bool {
     }
 }
 
+/// Rev 3.6e: a pin in the placement may have group rw (a umask 002 user's
+/// file); the 0700 placement keeps the group out. It is a regular file of
+/// this euid with owner rw and one link, without set-ID, sticky or o+w bits.
+fn placement_pin(m: &std::fs::Metadata, uid: u32) -> bool {
+    let mode = m.mode() & 0o7777;
+    m.file_type().is_file()
+        && m.uid() == uid
+        && m.nlink() == 1
+        && mode & 0o600 == 0o600
+        && mode & 0o7002 == 0
+}
+
 fn view(fd: &File) -> Result<u64> {
     let mut buf = std::mem::MaybeUninit::uninit();
     // SAFETY: empty path selects the live fd; read initialized output only on success.
@@ -153,7 +165,7 @@ impl EligibleFiles {
         let pins = grants.pin_private(root, &states)?;
         for pin in pins.mounts() {
             let m = pin.file.metadata().map_err(|_| bad)?;
-            if m.uid() != uid || m.mode() & 0o7777 != 0o600 || view(&pin.file)? != view(receipt)? {
+            if !placement_pin(&m, uid) || view(&pin.file)? != view(receipt)? {
                 return Err(bad);
             }
         }
@@ -334,6 +346,16 @@ pub(crate) mod tests {
     /// A placement with one writable file, the state on another device, and
     /// an open description of the placement that holds its lock.
     fn held_placement() -> (tempfile::TempDir, tempfile::TempDir, Vec<SealMount>, File) {
+        let (project, state, mounts) = placement(0o600);
+        let held = File::open(project.path()).unwrap();
+        // SAFETY: flock on a live descriptor.
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        (project, state, mounts, held)
+    }
+
+    /// A 0700 placement with one writable file `b` of `mode`, and the state on
+    /// another device.
+    fn placement(mode: u32) -> (tempfile::TempDir, tempfile::TempDir, Vec<SealMount>) {
         let project = tempfile::tempdir_in("/dev/shm").unwrap();
         std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = project.path().join("b");
@@ -343,16 +365,47 @@ pub(crate) mod tests {
             .mode(0o600)
             .open(&path)
             .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         let mounts = vec![SealMount {
             host_path: path.to_str().unwrap().into(),
             guest_path: "/b".into(),
             kind: SealMountKind::File,
             read_only: false,
         }];
-        let held = File::open(project.path()).unwrap();
-        // SAFETY: flock on a live descriptor.
-        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
-        (project, tempfile::tempdir_in("/tmp").unwrap(), mounts, held)
+        (project, tempfile::tempdir_in("/tmp").unwrap(), mounts)
+    }
+
+    /// Rev 3.6e: a pin may have group rw, as a umask 002 user makes it (the
+    /// R7 `mixed` lane's 0660 B). o+w, set-ID or sticky bits and a second
+    /// link are refused.
+    #[test]
+    fn a_placement_pin_may_have_group_rw_but_not_o_w() {
+        for (mode, admitted) in [
+            (0o600, true),
+            (0o660, true),
+            (0o664, true),
+            (0o606, false),
+            (0o602, false),
+            (0o662, false),
+            (0o4660, false),
+            (0o2660, false),
+            (0o1660, false),
+        ] {
+            let (project, state, mounts) = placement(mode);
+            let got = block(admit_held(&project, &state, &mounts));
+            if admitted {
+                assert!(got.is_ok(), "{mode:o}: {:?}", got.err());
+            } else {
+                assert!(
+                    matches!(got.as_ref().err(), Some(MountError::IneligiblePlacement)),
+                    "{mode:o}: {:?}",
+                    got.as_ref().err()
+                );
+            }
+        }
+        let (project, state, mounts) = placement(0o660);
+        std::fs::hard_link(project.path().join("b"), project.path().join("b2")).unwrap();
+        assert!(block(admit_held(&project, &state, &mounts)).is_err());
     }
 
     async fn admit_held(
