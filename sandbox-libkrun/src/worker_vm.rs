@@ -1147,9 +1147,10 @@ impl WorkerVms {
         };
         // A seal owned by another manager also protects its private run state.
         // The marker keeps this process's starts out, so the flock wait does
-        // not hold `slots` (review L6).
+        // not hold `slots` (review L6). Like a release, the lock does not
+        // apply the host folder rules (review L7).
         let generation_lock = match blocking(|| {
-            let lock = self.lock_build_dirs()?;
+            let lock = lock_dir(state_dir::reach(&self.state_root, &self.base)?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
             Ok(lock)
         }) {

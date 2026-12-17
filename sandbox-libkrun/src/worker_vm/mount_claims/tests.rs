@@ -783,8 +783,9 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     private(&file);
     let open = root.join("open");
     fixture::directory(&open);
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let vms = WorkerVms::in_home(&open, Some("project".into()), vec![root.clone()]);
+    let held = reserve(&vms, &root, "held", &file).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let expected = "adapter state folder refused: a folder above `~/.iii` is writable by others \
                     without the sticky bit; check its contents, then chmod o-w";
     let refused = build(&vms, "project", "b", &root.join("out"))
@@ -795,6 +796,18 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     let refused = reserve(&vms, &root, "seal", &file).err().unwrap();
     assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
     assert_eq!(refused.to_string(), expected);
+    // Review L7: a release and a destroy never fail on the host folder rule.
+    held.marker().release().unwrap();
+    drop(held);
+    let destroy = |key: &str| {
+        vms.destroy(crate::worker_vm::WorkerDestroyRequest {
+            auth: "project".into(),
+            state_key: key.into(),
+            prune: true,
+        })
+    };
+    destroy("held").unwrap();
+    destroy("other").unwrap();
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 

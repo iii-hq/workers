@@ -26,6 +26,13 @@ pub(super) fn ensure(root: &Path, base: &Path) -> Result<File, SandboxError> {
     walk(root, base, true)
 }
 
+/// The same walk without the rules (review L7): a destroy, like a marker
+/// release, never fails on a later change to the host's folders. A link in
+/// the adapter's own folders is still refused.
+pub(super) fn reach(root: &Path, base: &Path) -> Result<File, SandboxError> {
+    walk(root, base, false)
+}
+
 fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     let names = Names::of(root, base);
     let host = root.parent().unwrap_or(Path::new("/"));
