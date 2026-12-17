@@ -15,8 +15,10 @@ const FIXED: usize = 128 * 1024;
 /// bytes per JSON escape, and `LEVELS` identities of three 20-digit numbers.
 pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::LEVELS * 96;
 
-/// The largest record: `scope_limit()` witnesses plus the fixed part. It
-/// scales with the hard `RLIMIT_NOFILE`; no fixed count.
+/// The largest record this manager writes: `scope_limit()` witnesses plus
+/// the fixed part. It scales with the hard `RLIMIT_NOFILE`; no fixed count.
+/// A record is read by its own count (`fits`): a manager with a lower limit
+/// reads one from a manager with a higher one.
 fn ceiling() -> usize {
     ceiling_for(scope_limit())
 }
@@ -88,9 +90,13 @@ impl Record {
     pub(super) fn proved(&self) -> &[Witness] {
         self.scopes.as_deref().unwrap_or(&[])
     }
+    /// The stored size is within the ceiling of the stored count.
+    fn fits(&self, size: usize) -> bool {
+        let count = self.scopes.as_ref().map_or(0, Vec::len) + self.roots.len();
+        size <= ceiling_for(count)
+    }
     pub(super) fn roots(&self) -> Result<&[index::FolderRoot], SandboxError> {
         if (self.roots.is_empty() || self.is_seal())
-            && self.roots.len() <= scope_limit()
             && self.roots.iter().all(index::FolderRoot::valid)
         {
             Ok(&self.roots)
@@ -107,7 +113,7 @@ impl Record {
     }
     pub(super) fn scopes(self) -> Result<Vec<Witness>, SandboxError> {
         self.scopes
-            .filter(|s| (self.start.is_some() || !s.is_empty()) && s.len() <= scope_limit())
+            .filter(|s| self.start.is_some() || !s.is_empty())
             .ok_or_else(|| refused("unproved or oversized writer footprint"))
     }
 }
@@ -131,7 +137,6 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         || m.nlink() != 1
         || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
-        || m.len() > ceiling() as u64
     {
         return Err(refused("untrusted mount claim record"));
     }
@@ -150,6 +155,9 @@ fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     let (_, b) = bytes(path)?;
     let r: Record = serde_json::from_slice(&b)
         .map_err(|_| refused("unrecognized or incomplete mount claim"))?;
+    if !r.fits(b.len()) {
+        return Err(refused("mount claim record larger than its count"));
+    }
     if r.version != 1
         || r.vm.len() != 32
         || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())

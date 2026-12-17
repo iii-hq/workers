@@ -647,6 +647,68 @@ fn build_output_folders_are_trusted_under_any_umask() {
     drop((writer, seal));
 }
 
+/// A record at `base` for `vm` with `scopes` synthetic witnesses, padded
+/// with `pad` spaces, as a manager would store it.
+#[cfg(target_os = "linux")]
+fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = base.join(".sealed-write-claims-v1");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)
+        .unwrap();
+    let witness = r#"{"label":"/x","chain":[{"dev":1,"ino":2,"mount":3}]}"#;
+    let text = format!(
+        r#"{{"version":1,"vm":"{vm}","generation":"{}","start":1,"scopes":[{}]}}{}"#,
+        uuid::Uuid::new_v4(),
+        vec![witness; scopes].join(","),
+        " ".repeat(pad)
+    );
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(vm))
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+/// A record is read by its own count and size, not by this manager's
+/// descriptor limit: 100 scopes read under a hard `RLIMIT_NOFILE` of 64. A
+/// record larger than its count allows is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
+    if !forked("a_record_is_bounded_by_its_count_not_this_managers_limit") {
+        return;
+    }
+    let (_t, root) = root();
+    let base = root.join("control");
+    stored_record(&base, &"a".repeat(32), 100, 0);
+    let low = libc::rlimit {
+        rlim_cur: 64,
+        rlim_max: 64,
+    };
+    // SAFETY: lowers this forked test process's own limit.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+    assert!(scope_limit() < 100);
+    let records = ledger::seals(&base).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records.into_iter().next().unwrap().scopes().unwrap().len(),
+        100
+    );
+    stored_record(&base, &"b".repeat(32), 0, 200 * 1024);
+    let refused = ledger::seals(&base).err().unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BuildDirRefused(m)
+            if m == "mount claim record larger than its count"),
+        "{refused}"
+    );
+}
+
 /// Another manager's recorded scope that this manager's roots do not admit:
 /// the refusal names no path of the other run.
 #[cfg(target_os = "linux")]
