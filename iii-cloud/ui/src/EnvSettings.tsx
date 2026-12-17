@@ -1011,6 +1011,8 @@ export function localSkipped(why: SecretRequest['local_skipped']): string {
       return "A value of several lines can't go in a .env: it stays in iii cloud only."
     case 'copied':
       return 'Copied inside iii cloud from another environment: no value passed through this machine.'
+    case 'vault':
+      return "Read through the secrets worker: iii cloud gives it to that worker's vault, and the run here takes it from your secrets worker, not a .env."
     case 'write_failed':
       return "The .env couldn't be written; the value is in iii cloud."
     default:

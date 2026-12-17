@@ -968,6 +968,85 @@ async fn an_uncommitted_env_files_example_names_are_values_the_container_needs()
     assert!(w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
 }
 
+/// A name the compose file reads through the `secrets` worker (`secret://NAME`, `env://NAME` in a container's
+/// `config_override` or `environment:`): iii cloud gives it to the environment's `secrets` worker, with the containers
+/// that name it as readers, so the values card asks for it and the agent may ask for one; the run here takes it from
+/// the person's own `secrets` worker, so it is never needed here nor written to the run's `.env`. A resource worker's
+/// reference is its local connection, which iii cloud replaces: never asked.
+#[tokio::test]
+async fn a_name_read_through_the_secrets_worker_is_a_value_for_its_vault_never_the_runs_env() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  database:\n",
+        "    worker: package://database\n",
+        "    config_override:\n",
+        "      databases:\n",
+        "        primary: { password: secret://PG_PASSWORD }\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      GH_TOKEN: ${GH_TOKEN}\n",
+        "    config_override:\n",
+        "      deepkey:\n",
+        "        chave_secreta: secret://DEEPKEY_SECRET_KEY\n",
+        "      keys: [env://SIGNING_KEY]\n",
+        "  web:\n",
+        "    worker: path://./workers/web\n",
+        "    environment:\n",
+        "      KEY: secret://DEEPKEY_SECRET_KEY\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["GH_TOKEN", "DEEPKEY_SECRET_KEY", "SIGNING_KEY"]);
+    let key = item(&v, "DEEPKEY_SECRET_KEY");
+    assert_eq!(key.need, Need::Required);
+    assert_eq!(key.containers, ["api", "web"]);
+    assert_eq!(key.vault.as_deref(), Some("secret://DEEPKEY_SECRET_KEY"));
+    assert_eq!(key.line, Some(13));
+    assert_eq!(
+        key.here,
+        Here::NotNeeded,
+        "the run takes it from the secrets worker"
+    );
+    assert_eq!(
+        item(&v, "SIGNING_KEY").vault.as_deref(),
+        Some("env://SIGNING_KEY")
+    );
+    assert_eq!(item(&v, "GH_TOKEN").vault, None);
+    // The agent may ask the person for one; a typed value goes to iii cloud only.
+    iii_cloud::secret::ask(&w.h.ctx, ask_of("DEEPKEY_SECRET_KEY", None))
+        .await
+        .unwrap();
+    put_ok(&w.server).await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([
+            {"name": "DEEPKEY_SECRET_KEY", "from": "typed", "type": "secret", "value": "typed-vault-key-0007"}
+        ])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    let env = std::fs::read_to_string(w.ws.join("api/.env")).unwrap_or_default();
+    assert!(!env.contains("typed-vault-key-0007"), "{env}");
+    let asked =
+        w.h.ctx
+            .store
+            .read(|s| {
+                s.secrets
+                    .iter()
+                    .find(|r| r.name == "DEEPKEY_SECRET_KEY")
+                    .cloned()
+            })
+            .unwrap();
+    assert_eq!(asked.local, Some(LocalOutcome::Skipped));
+    assert_eq!(asked.local_skipped, Some(LocalSkip::Vault));
+}
+
 fn ask_of(name: &str, mode: Option<SecretMode>) -> SecretAsk {
     SecretAsk {
         handoff_id: None,
@@ -1000,7 +1079,7 @@ async fn a_secret_request_is_for_a_secret_the_compose_file_reads() {
     assert_eq!(
         e.message,
         format!(
-            "`NOT_IN_THE_FILE` is not read by {MANIFEST}. Add `${{NOT_IN_THE_FILE}}` where it is used first, or ask the person with `harness::ask`."
+            "`NOT_IN_THE_FILE` is not read by {MANIFEST}. Add `${{NOT_IN_THE_FILE}}` where it is used first (or `secret://NOT_IN_THE_FILE` where the project's `secrets` worker resolves it), or ask the person with `harness::ask`."
         )
     );
     assert_eq!(stored(), 0);

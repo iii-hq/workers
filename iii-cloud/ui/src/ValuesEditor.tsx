@@ -796,6 +796,8 @@ function ValueRow({
   }
   const notes = [
     i.asked ? `Your agent: “${i.asked.description}”` : null,
+    // Read through the secrets worker: iii cloud puts the value in that worker's vault for the containers that name it.
+    i.vault ? `read through the secrets worker (${i.vault})` : null,
     // A copy stays in iii cloud: the local run's .env gets only what is typed or read from a file.
     p.source.startsWith('copy:') && i.need === 'required' ? 'iii cloud only; the local run needs it typed.' : null,
     // What the local run has for it (saving a typed or file value writes the run's .env).

@@ -332,6 +332,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             if !item.containers.contains(&u.container) {
                 item.containers.push(u.container);
             }
+            if item.vault.is_none() {
+                item.vault = u.vault;
+            }
             let rank = |n: Need| match n {
                 Need::Required => 0,
                 Need::Optional => 1,
@@ -361,6 +364,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             here_file: None,
             skipped: false,
             filled_by_agent: None,
+            vault: u.vault,
         });
     }
     // An agent's open ask for a name the file does not read is a row too.
@@ -391,6 +395,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 here_file: None,
                 skipped: false,
                 filled_by_agent: None,
+                vault: None,
             });
         }
     }
@@ -508,7 +513,10 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .map(|(name, _, file)| (name, file))
         .collect();
     for item in &mut items {
+        // A name read only through the `secrets` worker reaches the run from that worker's vault,
+        // never from the run's `.env`: the run needs nothing here for it.
         let applies = !item.containers.is_empty()
+            && !m.only_in_vault(&item.name)
             && (item.need == Need::Required
                 || (item.need == Need::Optional && in_cloud.contains(&item.name)));
         (item.here, item.here_file) = if !applies {

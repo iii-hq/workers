@@ -1732,6 +1732,10 @@ pub enum LocalSkip {
     WriteFailed,
     /// Copied from another environment inside iii cloud: no value passed through here.
     Copied,
+    /// The compose file reads it only through the `secrets` worker (`secret://NAME`,
+    /// `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from
+    /// the `secrets` worker, never from its `.env`.
+    Vault,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2292,6 +2296,10 @@ pub struct ValueItem {
     /// not a real value.
     #[serde(default)]
     pub filled_by_agent: Option<AutoHow>,
+    /// `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker:
+    /// iii cloud gives the value to that worker's vault, with the containers as its readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 /// Whether the run here has a value for a name.

@@ -74,8 +74,8 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
             return Err(CloudError::new(
                 "NOT_READ_BY_FILE",
                 format!(
-                    "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first, or ask the person with `harness::ask`.",
-                    request.name, request.name
+                    "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first (or `secret://{}` where the project's `secrets` worker resolves it), or ask the person with `harness::ask`.",
+                    request.name, request.name, request.name
                 ),
             ));
         }
@@ -398,12 +398,15 @@ pub async fn write_value(
     // A `${NAME}` the run needs, and a `${NAME:-}` too once iii cloud has a value for it
     // (the run takes that one from the folder then): the value typed on the page reaches
     // the run's `.env` as well. (`wanted` below counts a cloud write that succeeded.)
-    let run_needs = crate::local::Manifest::load(&sel.workspace, manifest).is_some_and(|m| {
-        crate::local::required_variables(&m)
+    let loaded = crate::local::Manifest::load(&sel.workspace, manifest);
+    // A name read only through the `secrets` worker goes to its vault, never to a `.env`.
+    let vault_only = loaded.as_ref().is_some_and(|m| m.only_in_vault(name));
+    let run_needs = loaded.as_ref().is_some_and(|m| {
+        crate::local::required_variables(m)
             .iter()
             .chain(
                 // An empty value is what the run takes anyway.
-                crate::local::empty_default_variables(&m)
+                crate::local::empty_default_variables(m)
                     .iter()
                     .filter(|_| !value.is_empty()),
             )
@@ -442,6 +445,8 @@ pub async fn write_value(
     let skip = if !wanted {
         Some(if cloud_error.is_some() {
             LocalSkip::CloudFailed
+        } else if vault_only {
+            LocalSkip::Vault
         } else {
             LocalSkip::NotRead
         })

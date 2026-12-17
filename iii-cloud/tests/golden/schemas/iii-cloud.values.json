@@ -400,6 +400,13 @@
               "string",
               "null"
             ]
+          },
+          "vault": {
+            "description": "`secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker: iii cloud gives the value to that worker's vault, with the containers as its readers.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

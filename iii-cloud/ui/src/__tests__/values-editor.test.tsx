@@ -720,6 +720,27 @@ describe('what the dialog does with a name', () => {
     expect(rowOf('GH_ORG')?.textContent).not.toContain('needed for the local run')
   })
 
+  it('a name read through the secrets worker says so and is never needed for the local run', async () => {
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('DEEPKEY_SECRET_KEY', {
+          need: 'required',
+          default: null,
+          in_cloud: 'unset',
+          here: 'not_needed',
+          vault: 'secret://DEEPKEY_SECRET_KEY',
+        }),
+      ],
+    }
+    await editor(v)
+    expect(names()).toEqual(['DEEPKEY_SECRET_KEY'])
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).toContain(
+      'read through the secrets worker (secret://DEEPKEY_SECRET_KEY)',
+    )
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).not.toContain('needed for the local run')
+  })
+
   it('a name iii cloud could not read says so, is not preselected from a file, and writes nothing', async () => {
     const v = {
       ...rcValues,
