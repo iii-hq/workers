@@ -1701,3 +1701,36 @@ fn reading_a_tty_does_not_make_it_the_controlling_tty() {
     assert!(libc::WIFEXITED(status), "{status:#x}");
     assert_eq!(libc::WEXITSTATUS(status), 0, "failed step");
 }
+
+/// A file that stays PID 1's loses its set-ID bits; one given to its owner
+/// keeps them (only root may give a file away).
+#[test]
+fn a_file_that_stays_ours_loses_its_set_id_bits() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmpdir();
+    let path = dir.path().join("f");
+    let f = std::fs::File::create(&path).unwrap();
+    ops::take_owner_and_mode(&f, 0, 0, 0o106_755).unwrap();
+    let mode = f.metadata().unwrap().mode() & 0o7777;
+    // SAFETY: no failure mode.
+    if unsafe { libc::geteuid() } == 0 {
+        assert_eq!(mode, 0o6755);
+    } else {
+        assert_eq!(mode, 0o755);
+    }
+}
+
+/// A failed copy leaves no temp file; an existing destination is kept.
+#[test]
+fn a_failed_copy_leaves_no_file() {
+    let dir = tmpdir();
+    let to = dir.path().join("to");
+    // A regular file whose read fails (EIO at address 0).
+    assert!(ops::copy_file(std::path::Path::new("/proc/self/mem"), &to).is_err());
+    assert!(!to.exists());
+
+    write_file(dir.path(), "from", "new");
+    write_file(dir.path(), "to", "old");
+    assert!(ops::copy_file(&dir.path().join("from"), &to).is_err());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+}

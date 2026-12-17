@@ -49,8 +49,11 @@ pub(super) fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// `std::fs::copy`, with the source opened by [`open_read`].
-fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copies the regular file `from` to `to`, a new file, for a mv across
+/// filesystems. Like an upload's temp file, `to` is private until its bytes
+/// are in; then it takes the source's owner and mode ([`take_owner_and_mode`]).
+/// `to` is removed on an error.
+pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = open_read(from)?;
     let md = src.metadata()?;
     if !md.is_file() {
@@ -59,15 +62,36 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
             "the source path is neither a regular file nor a symlink to a regular file",
         ));
     }
-    let perm = md.permissions();
     let mut dst = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(perm.mode())
+        .create_new(true)
+        .mode(0o600)
         .open(to)?;
-    std::io::copy(&mut src, &mut dst)?;
-    dst.set_permissions(perm)
+    let done = std::io::copy(&mut src, &mut dst)
+        .and_then(|_| take_owner_and_mode(&dst, md.uid(), md.gid(), md.mode()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    done
+}
+
+/// Gives a new file the owner and mode of the one it replaces. Only root
+/// may give a file away (EPERM): the file then stays PID 1's, and loses its
+/// set-ID bits, which would run as PID 1's uid.
+pub(super) fn take_owner_and_mode(
+    f: &std::fs::File,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+) -> std::io::Result<()> {
+    let mut mode = mode & 0o7777;
+    // Before the mode: chown clears the set-ID bits.
+    match std::os::unix::fs::fchown(f, Some(uid), Some(gid)) {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => mode &= !0o6000,
+        Err(e) => return Err(e),
+        Ok(()) => {}
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 /// Build a sibling path `<path>.iii-tmp-<uuid>` for atomic write
@@ -989,15 +1013,7 @@ pub fn sed(
                 .mode(0o600)
                 .open(&tmp)?;
             f.write_all(output.as_bytes())?;
-            // Keep the owner (before the mode: chown clears setuid bits).
-            // EPERM: only root may give a file away; it then stays ours.
-            match std::os::unix::fs::fchown(&f, Some(original_md.uid()), Some(original_md.gid())) {
-                Err(e) if e.raw_os_error() != Some(libc::EPERM) => return Err(e),
-                _ => {}
-            }
-            f.set_permissions(std::fs::Permissions::from_mode(
-                original_md.permissions().mode(),
-            ))?;
+            take_owner_and_mode(&f, original_md.uid(), original_md.gid(), original_md.mode())?;
             drop(f);
             std::fs::rename(&tmp, p)?;
             Ok(())
