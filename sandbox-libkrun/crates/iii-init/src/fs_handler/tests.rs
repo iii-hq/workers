@@ -1658,3 +1658,46 @@ fn sed_path_form_recursive_false_on_single_file_is_ok() {
     assert_eq!(total_replacements, 1);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "NEW\n");
 }
+
+/// A tty the host names does not become PID 1's controlling tty: a forked
+/// session leader without one reads a pty slave through `open_read`, and
+/// `/dev/tty` then still has nothing to open.
+#[test]
+fn reading_a_tty_does_not_make_it_the_controlling_tty() {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: plain syscalls on a new fd and locals.
+    let master = unsafe { libc::open(c"/dev/ptmx".as_ptr(), flags) };
+    assert!(master >= 0, "{}", std::io::Error::last_os_error());
+    let (unlock, mut n): (libc::c_int, libc::c_uint) = (0, 0);
+    unsafe {
+        assert_eq!(libc::ioctl(master, libc::TIOCSPTLCK, &unlock), 0);
+        assert_eq!(libc::ioctl(master, libc::TIOCGPTN, &mut n), 0);
+    }
+    let slave = std::path::PathBuf::from(format!("/dev/pts/{n}"));
+    // SAFETY: the child makes syscalls only (a short path is not
+    // allocated), then `_exit`.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let step = unsafe {
+            if libc::setsid() < 0 {
+                1
+            } else if ops::open_read(&slave).is_err() {
+                2
+            } else if libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR) >= 0 {
+                3
+            } else {
+                0
+            }
+        };
+        unsafe { libc::_exit(step) }
+    }
+    let mut status = 0;
+    // SAFETY: valid out pointer; the master is ours.
+    unsafe {
+        assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        libc::close(master);
+    }
+    assert!(libc::WIFEXITED(status), "{status:#x}");
+    assert_eq!(libc::WEXITSTATUS(status), 0, "failed step");
+}

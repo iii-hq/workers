@@ -5,14 +5,18 @@
 //! ```text
 //! __jail-boot ── exec ─> iii-jail run (A): unshare, one mapped id, TAP eth0
 //!                         │  ctl socket: "tap" + fd, then "ready"
-//!                         └─ fork ─> B, PID 1: overlay root, pivot_root,
-//!                                    drop capabilities, shell dispatcher
-//!                                    on the shell socket, reap children
+//!                         └─ fork ─> B, PID 1: new session, overlay root,
+//!                                    pivot_root, drop capabilities, syscall
+//!                                    filter, shell dispatcher on the shell
+//!                                    socket, reap children
 //! ```
 //!
 //! The jail has its own user, mount, network, PID, IPC and UTS namespaces.
 //! One id is mapped: the host user is uid 0 inside, a label only. There is no
-//! cgroup limit (`memory_mb` caps only the tmpfs mounts).
+//! cgroup limit (`memory_mb` caps only the tmpfs mounts). PID 1 leads a new
+//! session without a controlling tty and opens no tty as one; each TTY
+//! session gets its own pty. The syscall filter refuses only terminal input
+//! injection and console control ([`tty_filter`]).
 
 pub mod build;
 pub mod install;
@@ -20,6 +24,7 @@ mod managed;
 pub mod net;
 pub mod root;
 pub mod sys;
+mod tty_filter;
 pub mod vmm_ns;
 
 use std::os::fd::{FromRawFd, RawFd};
@@ -230,6 +235,13 @@ fn run(args: &RunArgs) -> i32 {
 /// Process B: PID 1 of the jail. It never returns.
 fn init(args: &RunArgs) -> ! {
     set_pdeathsig();
+    // A new session: the adapter's terminal is no controlling tty here, and
+    // no command joins the adapter's session. Every exec mode makes its own
+    // (a process group, or a session on the jail's own pty).
+    // SAFETY: plain syscall; B is not a group leader.
+    if let Err(e) = check(unsafe { libc::setsid() }, "setsid") {
+        die(e)
+    }
     let name = "jail";
     // SAFETY: valid buffer.
     if let Err(e) = check(
@@ -247,21 +259,6 @@ fn init(args: &RunArgs) -> ! {
         die(e)
     }
     raise_nofile();
-    // A child that never exits, so the reap loop below always has one to
-    // wait for (the VM's has the `sleep infinity` worker). Forked before any
-    // thread.
-    // SAFETY: single-threaded here; the child only calls pause().
-    match unsafe { libc::fork() } {
-        0 => loop {
-            // SAFETY: async-signal-safe.
-            unsafe { libc::pause() };
-        },
-        pid if pid < 0 => die(sys::fail(
-            "fork (the holder)",
-            std::io::Error::last_os_error(),
-        )),
-        _ => {}
-    }
     if let Err(e) = drop_capabilities() {
         die(e)
     }
@@ -272,6 +269,15 @@ fn init(args: &RunArgs) -> ! {
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) },
         "prctl(PR_SET_DUMPABLE)",
     ) {
+        die(e)
+    }
+    // After `no_new_privs`, before the dispatcher's thread: every command
+    // inherits it.
+    if let Err(e) = tty_filter::install() {
+        die(sys::fail("install the jail's syscall filter", e))
+    }
+    // After the filter, so the holder has it too; before any thread.
+    if let Err(e) = fork_holder() {
         die(e)
     }
     let _ = send_msg(args.ctl_fd, b"ready");
@@ -292,6 +298,41 @@ fn init(args: &RunArgs) -> ! {
         })
         .unwrap_or_else(|e| die(sys::fail("spawn the dispatcher", e)));
     reap()
+}
+
+/// A child that never exits, so the reap loop always has one to wait for
+/// (the VM's has the `sleep infinity` worker). It closes every descriptor,
+/// and it inherits the caller's capability drop, `no_new_privs`, dumpable
+/// flag and filter.
+fn fork_holder() -> Res<libc::pid_t> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid out pointer.
+    check(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
+        "getrlimit(RLIMIT_NOFILE)",
+    )?;
+    let below = lim.rlim_cur.min(1 << 20) as libc::c_int;
+    // SAFETY: the child makes raw syscalls only.
+    let pid = check(unsafe { libc::fork() }, "fork (the holder)")?;
+    if pid == 0 {
+        // SAFETY: closes fds only; then waits for a signal.
+        unsafe {
+            if libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0 {
+                // Before Linux 5.9. No fd is above the soft limit: it was
+                // only raised.
+                for fd in 0..below {
+                    libc::close(fd);
+                }
+            }
+            loop {
+                libc::pause();
+            }
+        }
+    }
+    Ok(pid)
 }
 
 /// PID 1's loop, as iii-init's: hand each exit to its exec session.
@@ -569,5 +610,28 @@ mod tests {
     fn main_without_a_command_is_a_usage_error() {
         assert_eq!(main(args(&["iii-jail"])), 2);
         assert_eq!(main(args(&["iii-jail", "probe"])), 2);
+    }
+
+    /// The holder keeps none of its parent's descriptors.
+    #[test]
+    fn the_holder_holds_no_descriptor() {
+        let pid = fork_holder().expect("fork the holder");
+        let dir = format!("/proc/{pid}/fd");
+        let open = || {
+            std::fs::read_dir(&dir)
+                .map(|d| d.count())
+                .unwrap_or(usize::MAX)
+        };
+        let start = std::time::Instant::now();
+        while open() != 0 && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let left = open();
+        // SAFETY: our own child.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(left, 0, "fds left in the holder");
     }
 }
