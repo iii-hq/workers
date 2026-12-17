@@ -497,7 +497,6 @@ mod tests {
             skip_permissions: skip,
             skip_seen: None,
             mode_reset: false,
-            forgotten: false,
         }
     }
 
@@ -1251,9 +1250,15 @@ esac
         .await;
         assert_eq!(lines(&starts).len(), 1, "{:?}", lines(&starts));
         assert!(!file(&typed).contains("second"));
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().map(|l| l.forgotten())),
+            Some(Some(true))
+        );
 
         // On again, as its first start recorded: every flag, not a resume
-        // with none.
+        // with none. The record says so on its own: the daemon's next
+        // listing names the session in a row the lookup cannot read.
+        std::fs::write(out.join("bad_row"), "").unwrap();
         w.on_turn(turn("t3", &cwd, "third", Some(true))).await;
         eventually("the third message", || file(&typed).contains("third")).await;
         assert_eq!(
@@ -1269,7 +1274,7 @@ esac
             w.with("c1", |s| s
                 .launch
                 .as_ref()
-                .map(|l| (l.skip_permissions, l.forgotten))),
+                .map(|l| (l.skip_permissions, l.forgotten()))),
             Some(Some((Some(true), false)))
         );
         w.stop();
@@ -1332,6 +1337,67 @@ esac
                 .collect();
             assert_eq!(asked, ["agents --json --all"], "{listed}: {made:?}");
             eventually("the message", || file(&typed).contains(turn_id)).await;
+            w.end_turn("c1", "completed", json!({}), false).await;
+        }
+        w.stop();
+    }
+
+    // Prevents: a turn of an older harness (no setting in it) dropping the
+    // flag its conversation's Claude Code ran with, and recording it off,
+    // when Claude Code starts again with every flag (its daemon no longer
+    // lists the session): the setting is kept, as the model and effort are.
+    // A turn that turns it off still does (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_does_not_say_keeps_the_flag_its_session_ran_with() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let skip_recorded = || w.with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions));
+        // Each time Claude Code ended, and its daemon no longer lists it.
+        for (turn_id, skip, started, recorded) in [
+            (
+                "t2",
+                None,
+                format!(
+                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
+                ),
+                Some(true),
+            ),
+            (
+                "t3",
+                Some(false),
+                format!("--bg --resume {UUID} --settings {settings}"),
+                Some(false),
+            ),
+            (
+                "t4",
+                None,
+                format!("--bg --resume {UUID} --settings {settings}"),
+                Some(false),
+            ),
+        ] {
+            w.set_pane("c1", None);
+            std::fs::write(out.join("stopped"), "").unwrap();
+            std::fs::write(out.join("removed"), "").unwrap();
+            let n = lines(&starts).len();
+            w.on_turn(turn(turn_id, &cwd, turn_id, skip)).await;
+            eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
+            assert_eq!(lines(&starts).last(), Some(&started), "{turn_id}");
+            eventually("the message", || file(&typed).contains(turn_id)).await;
+            assert_eq!(skip_recorded(), Some(recorded), "{turn_id}");
             w.end_turn("c1", "completed", json!({}), false).await;
         }
         w.stop();

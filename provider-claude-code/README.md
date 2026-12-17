@@ -399,7 +399,8 @@ without asking (claude-code-skip-permissions). The harness worker resolves
 the setting for each turn (the conversation's project when it is set to Skip
 or Ask, else the global switch on the Claude Code screen) and names it in the
 turn, `skip_permissions {on, source}`; a turn without that key (an older
-harness) changes nothing.
+harness) changes nothing: Claude Code keeps what it ran with, also when it
+starts again with every flag (as a turn with no model keeps the model).
 
 - **The flag.** A conversation whose turn says `on: true` starts Claude Code
   with `--dangerously-skip-permissions` after `--settings <file>` and
@@ -416,8 +417,10 @@ harness) changes nothing.
   start a copy under another id). A turn that only follows what already
   runs (a card's answer, a prompt typed in the terminal) starts nothing.
   Once a daemon forgot the session (for such a restart, or a move to
-  another account's folder), the conversation's record says so
-  (`launch.forgotten`) until Claude Code starts again: when that start does
+  another account's folder), the conversation's record says so (its
+  `launch.version` is 0, which every provider since the Chat harness reads
+  as a start that no longer fits, a provider rolled back to included)
+  until Claude Code starts again: when that start does
   not happen (a Stop, a restart on its sign-in that held), the next one
   passes every flag, even for a turn that asks what the old start
   recorded, since no daemon keeps those options any more (resumed with no

@@ -20,7 +20,9 @@
   whose payload says `skip_permissions: {on: true}` runs the conversation's
   Claude Code with `--dangerously-skip-permissions`, after `--settings` and
   `harness.claude_args` (never twice; a flag in `claude_args` applies
-  whatever the turn says; no key, from an older harness, changes nothing).
+  whatever the turn says; no key, from an older harness, keeps what the
+  conversation's Claude Code ran with, as a turn with no model keeps its
+  model, even when Claude Code starts again with every flag).
   An agent's sub-agent never gets it. The session saves what it started with
   (`launch.skip_permissions` in `sessions.json`, absent in older files); a
   turn that types into Claude Code and wants the other value restarts it at
@@ -171,8 +173,11 @@
   them, and a later turn asking for those options resumed Claude Code with
   no flag at all: without the worker's settings, and without the recorded
   permission flags. The record is now marked when a daemon forgets the
-  session (`launch.forgotten` in `sessions.json`, absent in older files),
-  and the next start passes every flag. A session its daemon no longer
+  session, and the next start passes every flag. The mark is the launch's
+  version (`launch.version` 0 in `sessions.json`), the field every
+  provider since the Chat harness checks before a start with no flag: one
+  rolled back to, which ignores a field it does not know, starts the
+  session with every flag too. A session its daemon no longer
   lists at all (the person ran `claude rm`, or the daemon lost it) does
   too, as the launch's one lookup of the session reads it (`claude agents
   --json --all`, the call that already said whether it runs: no other
@@ -333,7 +338,7 @@
   launch's lock, within the wait (the ordinary 15-second question before
   it held a restart that long past it), and a daemon's answer read after
   the wait, while the restart waits for Claude Code to be idle, decides
-  nothing (the last one in time stands). A restart with no session to stop that
+  nothing, nor what the hold says (the last one in time stands). A restart with no session to stop that
   gets to Claude Code's start only after its wait (another launch of the
   conversation, or tmux, held it) starts nothing ("…it could not start
   again within the wait that follows the error…: retry this
@@ -379,8 +384,9 @@
   replaced it while tmux was asked; the account question, after a turn's
   message or while a launch waits for the turn's prompt, is settled for
   that turn (one replaced before its folder is asked, or while it is,
-  records, types and stops nothing: the turn checked again in the same
-  update that claims the copy). A launch is the turn's it was started for (the turn's own,
+  records, types and stops nothing, and one stopped meanwhile types
+  nothing: the turn checked again in the same update that claims the
+  copy). A launch is the turn's it was started for (the turn's own,
   or the trust card's answer, carried through the launch's checks): a turn
   replaced before its launch began, or while the folder was trusted, no
   longer starts Claude Code with its model, effort or permission mode for

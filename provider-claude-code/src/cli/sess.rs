@@ -15,6 +15,11 @@ use crate::cli::util::{BoundedMap, BoundedSet};
 /// restarts at its next Chat turn.
 pub const LAUNCH_VERSION: u32 = 1;
 
+/// The version of a launch whose daemon forgot the background session
+/// ([`Launch::forget`]): no [`LAUNCH_VERSION`], past or to come, is 0, so
+/// such a launch fits no start with no flag, in any provider.
+const FORGOTTEN: u32 = 0;
+
 /// How the background session was started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Launch {
@@ -48,14 +53,27 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
+}
+
+impl Launch {
     /// A daemon forgot the background session (`claude rm`: before a
     /// start with other permission flags, or a move) and nothing started
     /// since (that start stopped, or held): what this records is no longer
     /// saved anywhere, so the next start passes every flag again, whatever
     /// the turn asks. Resumed with none, Claude Code would run it without
-    /// the worker's settings or the recorded permission flags.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub forgotten: bool,
+    /// the worker's settings or the recorded permission flags. Said in
+    /// `version` ([`FORGOTTEN`]), the field every provider that reads the
+    /// record checks before a start with no flag: one rolled back to,
+    /// which ignores a field it does not know, starts it with every flag
+    /// too. The rest stays, for that start.
+    pub fn forget(&mut self) {
+        self.version = FORGOTTEN;
+    }
+
+    /// Whether [`Self::forget`] marked it.
+    pub fn forgotten(&self) -> bool {
+        self.version == FORGOTTEN
+    }
 }
 
 /// What a Chat turn wants `claude` to run with.
@@ -520,4 +538,85 @@ pub struct SavedChild {
     pub done: bool,
     #[serde(default)]
     pub last_ts: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`Launch`] as the providers before [`Launch::forget`] read it
+    /// (1c3e03b06, released as 0.9.1): a field they do not know is
+    /// ignored.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct LaunchBefore {
+        version: u32,
+        hooks: bool,
+        stream: bool,
+        model: Option<String>,
+        effort: Option<String>,
+        #[serde(default)]
+        config_dir: Option<PathBuf>,
+        #[serde(default)]
+        skip_permissions: Option<bool>,
+        #[serde(default)]
+        skip_seen: Option<bool>,
+        #[serde(default)]
+        mode_reset: bool,
+    }
+
+    /// Whether such a provider resumes the session with no flag, for a turn
+    /// that asks nothing new (no model, effort or skip setting of its own)
+    /// in the folder the launch recorded: its `resume_as_it_was`
+    /// (`turns.rs`), whose other parts hold for such a turn.
+    fn resumes_with_no_flag_before(launch: &LaunchBefore) -> bool {
+        // Its `LAUNCH_VERSION`.
+        let fits_flags = launch.version == 1;
+        let fits_mode = !launch.mode_reset;
+        fits_flags && fits_mode
+    }
+
+    // Prevents: a provider rolled back to one from before the mark (0.9.1)
+    // resuming with no flag a session whose daemon forgot it, as it ignores
+    // a field it does not know: Claude Code would run without the worker's
+    // settings or the recorded permission flags (PR #2313 review).
+    #[test]
+    fn a_forgotten_launch_starts_with_every_flag_in_a_provider_from_before_the_mark() {
+        let mut launch = Launch {
+            version: LAUNCH_VERSION,
+            hooks: true,
+            stream: true,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            config_dir: Some(PathBuf::from("/home/dev/.claude-accounts/work")),
+            skip_permissions: Some(true),
+            skip_seen: None,
+            mode_reset: false,
+        };
+        let read_before = |launch: &Launch| -> LaunchBefore {
+            serde_json::from_value(serde_json::to_value(launch).unwrap()).unwrap()
+        };
+        // One a daemon holds: resumed with no flag.
+        assert_eq!(
+            resumes_with_no_flag_before(&read_before(&launch)),
+            LAUNCH_VERSION == 1
+        );
+        launch.forget();
+        assert!(launch.forgotten());
+        let before = read_before(&launch);
+        assert!(!resumes_with_no_flag_before(&before));
+        // The rest as it was, for the start with every flag.
+        assert_eq!(
+            (
+                before.model.as_deref(),
+                before.effort.as_deref(),
+                before.skip_permissions
+            ),
+            (Some("opus"), Some("high"), Some(true))
+        );
+        // This provider reads the mark back.
+        let again: Launch = serde_json::from_value(serde_json::to_value(&launch).unwrap()).unwrap();
+        assert!(again.forgotten());
+        assert_ne!(again.version, LAUNCH_VERSION);
+    }
 }

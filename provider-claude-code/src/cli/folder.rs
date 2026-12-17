@@ -706,7 +706,7 @@ impl Worker {
     /// the folder its row named while it ran), nor one anything about is
     /// unknown. Answers whether the daemon no longer knows it (forgotten,
     /// or never listed there): then the conversation's launch record is
-    /// marked forgotten in the same look ([`crate::cli::sess::Launch::forgotten`]),
+    /// marked forgotten in the same look ([`crate::cli::sess::Launch::forget`]),
     /// so whatever stops its next start, the one after passes every flag.
     pub async fn forget_bg(
         self: &Arc<Self>,
@@ -750,7 +750,7 @@ impl Worker {
                 if s.bg.as_deref() == Some(bg)
                     && let Some(launch) = s.launch.as_mut()
                 {
-                    launch.forgotten = true;
+                    launch.forget();
                 }
             });
             if marked.is_some() {
@@ -1433,7 +1433,6 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
-                forgotten: false,
             })
         });
         // Another model, while Claude Code works: typed into as it is.

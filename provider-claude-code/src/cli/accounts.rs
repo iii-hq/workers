@@ -1530,7 +1530,6 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
-                    forgotten: false,
                 });
             });
             record_calls(&w);
@@ -4537,7 +4536,7 @@ esac
         assert_eq!(live.starts(), 1, "nothing restarted");
         assert_eq!(
             live.w
-                .with("c1", |s| s.launch.as_ref().map(|l| l.forgotten)),
+                .with("c1", |s| s.launch.as_ref().map(|l| l.forgotten())),
             Some(Some(true)),
             "the daemon forgot it"
         );

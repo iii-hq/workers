@@ -69,12 +69,16 @@ impl Worker {
             return Ok(false);
         }
         // The turn checked again after the lookup, and the copy claimed for
-        // it, in one state update: one replaced meanwhile leaves the dialog
-        // and the copy's state as they are. From the Continue on, the copy
-        // runs under an id not known yet.
+        // it, in one state update: one replaced or stopped meanwhile leaves
+        // the dialog and the copy's state as they are. From the Continue on,
+        // the copy runs under an id not known yet.
         let claimed = self
             .with(id, |s| {
-                if turn.is_some_and(|t| s.turn.as_ref().is_none_or(|current| current.id != t)) {
+                if turn.is_some_and(|t| {
+                    s.turn
+                        .as_ref()
+                        .is_none_or(|current| current.id != t || current.stopping)
+                }) {
                     return None;
                 }
                 s.copy_pending = true;
@@ -555,6 +559,11 @@ pub(crate) mod tests {
     /// prompt; `agents` lists the session under `u1` until the copy ran,
     /// then under `u2`.
     fn fake_worker(root: &Path) -> Arc<Worker> {
+        fake_worker_with(root, &account_question_script(root))
+    }
+
+    /// The `claude` of [`fake_worker`].
+    fn account_question_script(root: &Path) -> String {
         let copied = root.join("copied");
         let script = format!(
             r#"#!/bin/bash
@@ -610,12 +619,22 @@ esac
             copied = copied.display(),
             root = root.display(),
         );
-        fake_worker_with(root, &script)
+        script
     }
 
     /// A worker whose `claude` is `script`, following conversation `c1`
     /// (background session `ab12cd34`, Claude session `u1`).
     pub(crate) fn fake_worker_with(root: &Path, script: &str) -> Arc<Worker> {
+        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
+        fake_worker_on(root, script, engine)
+    }
+
+    /// [`fake_worker_with`], its tmux answered by `engine`.
+    fn fake_worker_on(
+        root: &Path,
+        script: &str,
+        engine: crate::accounts::testing::FakeEngine,
+    ) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let bin = root.join("claude");
         std::fs::write(&bin, script).unwrap();
@@ -633,7 +652,6 @@ esac
             others_content: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
-        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
         let w = Worker::with_accounts(
             iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
             config,
@@ -725,7 +743,6 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
-                forgotten: false,
             });
         });
         let want = crate::cli::sess::Want {
@@ -787,7 +804,6 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
-                forgotten: false,
             })
         });
         let want = crate::cli::sess::Want {
@@ -1020,6 +1036,58 @@ esac
             Some("u1")
         );
         assert!(crate::cli::worker::tests_support::notices(&w).is_empty());
+        w.stop();
+    }
+
+    // Prevents: a turn the Chat stopped while its account's folder was
+    // asked still claiming the copy, and typing its keys into Claude Code's
+    // account question (PR #2313 review).
+    #[tokio::test]
+    async fn a_turn_stopped_while_its_account_folder_is_asked_copies_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let work = root.join("accounts/work");
+        type During = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+        let during: Arc<During> = Arc::default();
+        let (hook, dir) = (during.clone(), work.clone());
+        let engine = crate::accounts::testing::FakeEngine::new(move |function_id, _| {
+            assert_eq!(function_id, crate::accounts::ACCOUNTS_LIST_FN);
+            if let Some(hook) = hook.lock().unwrap().take() {
+                hook();
+            }
+            Ok(serde_json::json!({ "global": "personal", "accounts": [
+                { "id": "work", "name": "Work", "dir": dir, "signed_in": true },
+            ] }))
+        });
+        let w = fake_worker_on(root, &account_question_script(root), engine);
+        // Its turn runs on the account `work`, in that account's folder.
+        w.with("c1", |s| {
+            s.account = Some(crate::cli::accounts::SessAccount {
+                id: "work".into(),
+                source: "session".into(),
+            });
+            s.config_dir = Some(work.clone());
+            s.turn = Some(crate::cli::sess::Turn::new(
+                "t1",
+                crate::cli::util::now_ms(),
+            ));
+        });
+        assert!(w.held_by_account_question("c1", "ab12cd34").await);
+        let pane = w.pane("c1").expect("attached");
+        // The Chat stops it while tmux says where the account runs.
+        let weak = Arc::downgrade(&w);
+        *during.lock().unwrap() = Some(Box::new(move || {
+            if let Some(w) = weak.upgrade() {
+                w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
+            }
+        }));
+        let settled = w.settle_account_question("c1", &pane, Some("t1")).await;
+        assert!(settled.is_err(), "{settled:?}");
+        // The question as it was: no key typed, no copy claimed.
+        assert!(!root.join("copied").exists(), "{:?}", calls(root));
+        assert!(!calls(root).iter().any(|c| c.starts_with("chose")));
+        assert!(pane::account_question(&pane.screen()).is_some());
+        assert_eq!(w.with("c1", |s| s.copy_pending), Some(false));
         w.stop();
     }
 }

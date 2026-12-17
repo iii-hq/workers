@@ -455,6 +455,8 @@ impl Worker {
         // move has the new folder's daemon forget the session, so it starts
         // there with every flag.
         let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
+        // A launch whose daemon forgot the session since fits none
+        // (`Launch::forget`): it starts with every flag.
         let fits_flags = launch.as_ref().is_some_and(|l| {
             l.version == LAUNCH_VERSION
                 && want
@@ -486,8 +488,14 @@ impl Worker {
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
         let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
-        // The person asked for it in the Chat (never for an agent's sub-agent).
-        let skipping = want.skip_permissions == Some(true) && !delegated;
+        // The person asked for it in the Chat (never for an agent's
+        // sub-agent). A turn that does not say (an older harness) keeps what
+        // the conversation's Claude Code ran with, as it keeps its model and
+        // effort: a start with every flag passes it again.
+        let skipping = !delegated
+            && want
+                .skip_permissions
+                .unwrap_or_else(|| crate::cli::skip::runs_skipping(launch.as_ref(), delegated));
         // What the turn wants of the flag, for what shows before the prompt.
         let expect = crate::cli::skip::Expect {
             asked: skipping,
@@ -521,6 +529,11 @@ impl Worker {
                 let look = self
                     .restart_look_within(&config, bg_id, restart.map(SignInRestart::left))
                     .await;
+                // An answer that came past the wait says nothing: the hold
+                // tells what the looks within it read.
+                if restart.is_some_and(|r| r.left().is_zero()) {
+                    break true;
+                }
                 ran_in = look.cwd.clone().or(ran_in.take());
                 let subagents = self.running_subagents(id);
                 if subagents > 0 {
@@ -858,11 +871,11 @@ impl Worker {
         }
         // With no flag only while a daemon holds what its start recorded:
         // one forgot it since, and the start that was to follow did not
-        // happen (stopped, or held), every flag again; so too when the
-        // lookup above found it listed nowhere in its daemon (the person ran
-        // `claude rm`, or the daemon lost it). A row about it the lookup
-        // could not read says nothing: as before.
-        let held_by_daemon = launch.as_ref().is_some_and(|l| !l.forgotten) && listed != Some(false);
+        // happen (stopped, or held), every flag again (`fits_flags`); so too
+        // when the lookup above found it listed nowhere in its daemon (the
+        // person ran `claude rm`, or the daemon lost it). A row about it the
+        // lookup could not read says nothing: as before.
+        let held_by_daemon = listed != Some(false);
         if listed == Some(false) {
             tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
@@ -976,7 +989,6 @@ impl Worker {
                 skip_permissions: skip_recorded,
                 skip_seen,
                 mode_reset: false,
-                forgotten: false,
             });
             s.restart_held_told = false;
             if copy {

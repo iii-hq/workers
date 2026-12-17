@@ -1569,7 +1569,6 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
-                forgotten: false,
             });
         });
         w.save_state();
