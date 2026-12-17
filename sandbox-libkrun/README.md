@@ -130,7 +130,10 @@ process starts.
   run's writable folder. Compose build state under `.iii` is never visible
   to a writable folder grant and does not count as an overlap: a path in a
   folder through a `.iii` name (any case, also with trailing dots or
-  spaces) is no overlap. The ledger holds each live writable folder by the
+  spaces) is no overlap. A writable exact file, or a build next to a live
+  exact-file seal, takes the proof: it is also refused on the device of a
+  live writable folder through another mount (a bind view), as the Rev 3.4
+  host rule does. The ledger holds each live writable folder by the
   identity chain from `/` to it: writable folder grants need Linux 5.8 or
   newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
   is refused with S501.
@@ -564,6 +567,9 @@ Sealed folder grants:
   that is also bind-mounted elsewhere, and granted at both paths (once inside
   a writable folder and once at the bind path), is not seen as an overlap.
   Both paths are granted, so nothing outside the grants is reachable.
+- Between live runs and builds, a folder run is compared by proved
+  containment only: a bind mount of part of a live writable folder, granted
+  as another folder, is not seen as an overlap.
 - When a host process moves an object out of a granted folder, each request
   already past its check still completes one action (at most 1 MiB) on it;
   the next operation on it is ESTALE. The worker itself cannot move an

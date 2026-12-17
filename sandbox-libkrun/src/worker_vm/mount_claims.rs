@@ -129,6 +129,17 @@ impl Exclusions {
         }
         Ok(())
     }
+    /// Rev 3.6 for a build that takes the proof (an exact-file seal is
+    /// live): also the host rule against each live writable folder root.
+    fn check_roots_proved(
+        &self,
+        chain: &[index::Id],
+        named: &Path,
+        rest: &Path,
+    ) -> Result<(), SandboxError> {
+        self.check_roots(chain, named, rest)?;
+        self.roots.iter().try_for_each(|r| r.host_rule(chain))
+    }
     /// Rev 3.6 when only folder runs are live: a proved containment is the
     /// one refusal. No proof runs; a path whose chain cannot be read is no
     /// overlap.
@@ -209,7 +220,7 @@ impl Exclusions {
         let (w, _) = Witness::locate(existing)?;
         self.compare(&w, existing != path)?;
         let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
-        self.check_roots(w.chain(), existing, rest)?;
+        self.check_roots_proved(w.chain(), existing, rest)?;
         if path == existing {
             self.audit(vms, &w)?;
         }
@@ -509,6 +520,11 @@ impl WorkerVms {
             let seal = record.is_seal();
             let theirs = RootSet::of(record.roots()?);
             let proved = record.proved();
+            // A writable exact file takes the proof: also the host rule
+            // against their roots.
+            for w in &batch.held {
+                theirs.host_rule(w.chain())?;
+            }
             if batch.held.iter().any(|w| theirs.holds(w.visible()))
                 || (seal && proved.iter().any(|w| mine.holds(w.visible())))
                 || (!seal

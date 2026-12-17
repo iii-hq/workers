@@ -199,6 +199,16 @@ impl FolderRoot {
         let leaf = chain.last();
         leaf.is_some_and(|l| self.chain.iter().any(|x| same(x, l)))
     }
+
+    /// The Rev 3.4 host rule for a candidate that takes the proof: the end of
+    /// `chain` on this root's device through another mount (a bind view)
+    /// cannot be proved apart. `unknown` then.
+    pub(super) fn host_rule(&self, chain: &[Id]) -> Result<(), SandboxError> {
+        match (self.chain.last(), chain.last()) {
+            (Some(r), Some(c)) if r.dev == c.dev && r.mount != c.mount => Err(unknown()),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Rev 3.6: how many entries of `chain`, from `/`, are above the deepest
@@ -224,18 +234,40 @@ pub(super) fn hidden_depth(chain: &[Id], named: &Path, rest: &Path) -> usize {
     }
 }
 
-/// The (device, inode) of each root of a set: `holds` in O(depth).
-pub(super) struct RootSet(std::collections::HashSet<(u64, u64)>);
+/// The (device, inode) and the (device, mount) of each root of a set:
+/// `holds` in O(depth), `host_rule` in O(1).
+pub(super) struct RootSet {
+    roots: std::collections::HashSet<(u64, u64)>,
+    mounts: std::collections::HashMap<u64, std::collections::HashSet<u64>>,
+}
 
 impl RootSet {
     pub(super) fn of<'a>(roots: impl IntoIterator<Item = &'a FolderRoot>) -> Self {
-        let roots = roots.into_iter().filter_map(|r| r.chain.last());
-        Self(roots.map(|r| (r.dev, r.ino)).collect())
+        let mut set = Self {
+            roots: Default::default(),
+            mounts: Default::default(),
+        };
+        for r in roots.into_iter().filter_map(|r| r.chain.last()) {
+            set.roots.insert((r.dev, r.ino));
+            set.mounts.entry(r.dev).or_default().insert(r.mount);
+        }
+        set
     }
 
     /// The object at the end of `chain` is one of the roots or below one.
     pub(super) fn holds(&self, chain: &[Id]) -> bool {
-        chain.iter().any(|x| self.0.contains(&(x.dev, x.ino)))
+        chain.iter().any(|x| self.roots.contains(&(x.dev, x.ino)))
+    }
+
+    /// `FolderRoot::host_rule` against every root.
+    pub(super) fn host_rule(&self, chain: &[Id]) -> Result<(), SandboxError> {
+        let Some(c) = chain.last() else {
+            return Ok(());
+        };
+        match self.mounts.get(&c.dev) {
+            Some(m) if m.iter().any(|&x| x != c.mount) => Err(unknown()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -737,6 +769,27 @@ mod host_tests {
         assert!(overlap(above.exclude(&b, false).unwrap_err()));
         let alias = witness(vec![at(1, 2, 1), at(3, 8, 7), at(3, 10, 7)], false);
         assert!(unknown_topology(b.exclude(&alias, false).unwrap_err()));
+    }
+
+    /// Rev 3.6: a candidate that takes the proof is compared with each live
+    /// writable folder root by the host rule: on the root's device through
+    /// another mount (a bind view of a part of it) is unknown; the same
+    /// mount or another device is decided by containment alone.
+    #[test]
+    fn a_proved_candidate_takes_the_host_rule_against_live_roots() {
+        let root = FolderRoot {
+            chain: vec![at(1, 2, 1), at(1, 10, 1), at(1, 20, 1)],
+        };
+        let set = RootSet::of([&root]);
+        let bind = [at(1, 2, 1), at(1, 30, 5), at(1, 21, 5)];
+        let apart = [at(1, 2, 1), at(1, 10, 1), at(1, 22, 1)];
+        let other = [at(1, 2, 1), at(4, 2, 4), at(4, 9, 4)];
+        assert!(unknown_topology(root.host_rule(&bind).unwrap_err()));
+        assert!(unknown_topology(set.host_rule(&bind).unwrap_err()));
+        for ok in [&apart[..], &other[..], &[]] {
+            root.host_rule(ok).unwrap();
+            set.host_rule(ok).unwrap();
+        }
     }
 
     #[test]
