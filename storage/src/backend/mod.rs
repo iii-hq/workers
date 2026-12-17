@@ -439,10 +439,7 @@ pub struct DeleteOutcome {
 /// A copy's source was replaced while it was being copied: nothing was
 /// written; the caller may retry.
 pub fn source_changed() -> BackendError {
-    BackendError::Provider {
-        inner_code: Some("PreconditionFailed".into()),
-        message: "the source object changed during the copy; retry".into(),
-    }
+    BackendError::SourceChanged
 }
 
 /// The largest write a relay upload takes at once (`storage::uploadChunk`'s
@@ -606,6 +603,11 @@ pub enum BackendError {
     /// A write to a bucket configured `read_only`.
     #[error("the bucket is read-only")]
     ReadOnly,
+
+    /// A copy's source was replaced while it was being copied; nothing was
+    /// written.
+    #[error("the source object changed during the copy; retry")]
+    SourceChanged,
 
     /// Wraps any other provider-side error. `inner_code` is the SDK's stable
     /// code (e.g. AWS error code, GCS HTTP status, CF API error number).
@@ -873,6 +875,7 @@ pub mod mock {
                 },
                 BackendError::AlreadyExists => BackendError::AlreadyExists,
                 BackendError::ReadOnly => BackendError::ReadOnly,
+                BackendError::SourceChanged => BackendError::SourceChanged,
                 BackendError::Provider {
                     inner_code,
                     message,

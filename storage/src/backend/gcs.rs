@@ -208,10 +208,7 @@ impl GcsBackend {
                 return Err(if if_none_match && self.object(key).await.is_ok() {
                     BackendError::AlreadyExists
                 } else {
-                    BackendError::Provider {
-                        inner_code: Some("412".into()),
-                        message: "the source object changed during the copy; retry".into(),
-                    }
+                    super::source_changed()
                 });
             }
             Some(400 | 413 | 500..) if !if_none_match => {}

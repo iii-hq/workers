@@ -799,7 +799,9 @@ Per backend:
 without its own move, up to 64 MiB, like `copyObject`): the worker reads the
 body and then the metadata and writes nothing if the source's ETag changed in
 between; the source's removal is then `head`. A missing source is
-`OBJECT_NOT_FOUND` naming it; moving a key onto itself is `CONFIG_ERROR`.
+`OBJECT_NOT_FOUND` and a source replaced during the copy `SOURCE_CHANGED`
+(nothing written), both naming it; moving a key onto itself is
+`CONFIG_ERROR`.
 
 ### `storage::deleteObjects`
 
@@ -923,6 +925,7 @@ fake-gcs-server) and as the providers document it (AWS S3, R2, GCS):
 | `UPLOAD_INCOMPLETE` | `upload_id`, `received`, `size` | A finish before `size` bytes arrived. |
 | `UPLOAD_ABORTED` | `upload_id`, `reason` | The session's bucket was removed or reconfigured. |
 | `CHECKSUM_MISMATCH` | `upload_id`, `expected`, `actual` | The body's SHA-256 is not the one stated. |
+| `SOURCE_CHANGED` | `bucket`, `key` (the source) | A `copyObject` or `moveObject` source was replaced while it was being copied: nothing was written; retry. In a move's `source_error`, the source was replaced after the copy and was left in place. |
 | `TOO_MANY_UPLOADS` | `limit`, `retry_after_seconds` | The worker's relay sessions are all open. |
 | `UPLOAD_BUSY` | `budget_bytes`, `needed_bytes`, `retry_after_seconds` | The relay sessions' memory budget is held. |
 
@@ -1022,14 +1025,15 @@ a new one. Any other pair is copied through the worker (`server_side:
 false`): the object is read whole into memory and written, up to 64 MiB
 (`OBJECT_TOO_LARGE` above that, before anything is written); when the
 source's ETag differs between the body and the metadata reads, nothing is
-written (`PROVIDER_ERROR`, `PreconditionFailed`: retry). `if_none_match: "*"` makes the copy
+written (`SOURCE_CHANGED`: retry). `if_none_match: "*"` makes the copy
 [create-only](#create-only-writes-if_none_match-).
 
 Setting any of `content_type`, `cache_control` and `metadata` replaces all
 three on the copy (S3's `REPLACE`): an unset content type or metadata is the
 source's, an unset cache control is dropped. A missing source is
-`OBJECT_NOT_FOUND` naming the source; copying an object onto itself is
-`CONFIG_ERROR`. Both keys follow the rule below.
+`OBJECT_NOT_FOUND` naming the source, a source replaced during the copy
+`SOURCE_CHANGED` naming it (nothing written; retry); copying an object onto
+itself is `CONFIG_ERROR`. Both keys follow the rule below.
 
 ### `storage::presignPost` — multipart upload
 

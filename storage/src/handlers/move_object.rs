@@ -87,11 +87,11 @@ pub async fn handle(state: &AppState, req: MoveReq) -> Result<MoveResp, String> 
         }));
     }
     let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
-    // A missing object is the source; any other failure is reported against
-    // the destination, where the write happens.
+    // A missing or replaced object is the source; any other failure is
+    // reported against the destination, where the write happens.
     let fail = |error: BackendError, provider: &str| {
         let key = match error {
-            BackendError::NotFound => &req.source_key,
+            BackendError::NotFound | BackendError::SourceChanged => &req.source_key,
             _ => &req.key,
         };
         err_to_str(backend_error_to_storage(error, provider, &req.bucket, key))
@@ -302,7 +302,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("changed during the copy"), "{error}");
+        let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(error["code"], "SOURCE_CHANGED", "{error}");
+        assert_eq!(error["bucket"], "files");
+        assert_eq!(error["key"], "a.txt", "the source");
         assert!(
             !mock
                 .calls

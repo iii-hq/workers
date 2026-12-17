@@ -69,11 +69,13 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
             .await
             .map_err(err_to_str)?;
     }
-    // A missing object is the source; any other failure is reported against
-    // the destination, where the write happens.
+    // A missing or replaced object is the source; any other failure is
+    // reported against the destination, where the write happens.
     let fail = |error: BackendError, provider: &str| {
         let (bucket, key) = match error {
-            BackendError::NotFound => (&req.source_bucket, &req.source_key),
+            BackendError::NotFound | BackendError::SourceChanged => {
+                (&req.source_bucket, &req.source_key)
+            }
             _ => (&req.bucket, &req.key),
         };
         err_to_str(backend_error_to_storage(error, provider, bucket, key))

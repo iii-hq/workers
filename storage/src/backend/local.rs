@@ -1822,6 +1822,7 @@ fn backend_error_response(error: BackendError) -> Response {
         BackendError::NotFound => StatusCode::NOT_FOUND.into_response(),
         BackendError::AlreadyExists => StatusCode::PRECONDITION_FAILED.into_response(),
         BackendError::ReadOnly => StatusCode::FORBIDDEN.into_response(),
+        BackendError::SourceChanged => StatusCode::PRECONDITION_FAILED.into_response(),
         BackendError::ObjectTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         BackendError::AuthFailed(_) => StatusCode::UNAUTHORIZED.into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

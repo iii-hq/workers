@@ -154,6 +154,12 @@ pub enum StorageError {
         retry_after_seconds: u64,
     },
 
+    /// A copy or move's source (`bucket`, `key`) was replaced while it was
+    /// being copied: nothing was written. Retry to copy the new object.
+    #[serde(rename = "SOURCE_CHANGED")]
+    #[error("the source {bucket}/{key} changed during the copy; retry")]
+    SourceChanged { bucket: String, key: String },
+
     /// A relay upload session ended by the worker: its bucket was removed or
     /// its configuration changed. Start a new one (W2).
     #[serde(rename = "UPLOAD_ABORTED")]
@@ -210,6 +216,10 @@ pub fn backend_error_to_storage(
         },
         BackendError::ReadOnly => StorageError::BucketReadOnly {
             bucket: bucket.to_string(),
+        },
+        BackendError::SourceChanged => StorageError::SourceChanged {
+            bucket: bucket.to_string(),
+            key: key.to_string(),
         },
         BackendError::Provider {
             inner_code,
@@ -363,6 +373,13 @@ mod tests {
                     retry_after_seconds: 60,
                 },
                 "UPLOAD_BUSY",
+            ),
+            (
+                StorageError::SourceChanged {
+                    bucket: "b".into(),
+                    key: "k".into(),
+                },
+                "SOURCE_CHANGED",
             ),
             (
                 StorageError::UploadAborted {
