@@ -353,6 +353,7 @@ fn forbidden_unprefixed_step(
         function_id,
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
+            | "iii-cloud::starter::prepare"
             | "iii-cloud::secret::provide"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
