@@ -168,3 +168,57 @@ pub async fn state_delete(host: &dyn Host, scope: &str, key: &str) -> Result<(),
         .await
         .map(drop)
 }
+
+/// Reserves the chats' options for this worker: the record decides a chat's
+/// mode and whether it asks, so nobody with the public `state::*` functions
+/// may write it. Claiming again is a no-op.
+pub async fn claim_private_scope(host: &dyn Host) -> Result<(), String> {
+    let payload = json!({"functions_prefix": "acp-client", "scopes": [crate::options::SCOPE]});
+    host.call("state::claim-namespace", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+        .map_err(|e| format!("state::claim-namespace: {e}"))
+}
+
+/// Calls the `accessor` the state worker registers for the claimed scope. It
+/// may have started after this worker, or lost the claim with a volatile
+/// store: then this claims and calls once more.
+async fn private(host: &dyn Host, accessor: &str, payload: Value) -> Result<Value, String> {
+    let id = format!("acp-client::state::{accessor}");
+    let answer = host.call(&id, payload.clone(), STATE_TIMEOUT_MS).await;
+    let unclaimed = |e: &String| {
+        ["not found", "function_not_found", "INVALID_SCOPE"]
+            .iter()
+            .any(|code| e.contains(code))
+    };
+    if !answer.as_ref().is_err_and(unclaimed) {
+        return answer;
+    }
+    claim_private_scope(host).await?;
+    host.call(&id, payload, STATE_TIMEOUT_MS).await
+}
+
+/// `state_get` in the claimed scope.
+pub async fn private_get(host: &dyn Host, scope: &str, key: &str) -> Result<Option<Value>, String> {
+    let value = private(host, "get", json!({"scope": scope, "key": key})).await?;
+    Ok(Some(value).filter(|v| !v.is_null()))
+}
+
+/// `state_set` in the claimed scope, which only has a compare-and-set. This
+/// worker is the only writer, so what is stored is always replaced.
+pub async fn private_set(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let mut payload = json!({"scope": scope, "key": key, "value": value});
+    for _ in 0..3 {
+        let answer = private(host, "compare-and-set", payload.clone()).await?;
+        if answer["swapped"] == true {
+            return Ok(());
+        }
+        payload["expected"] = answer["current"].clone();
+    }
+    Err(format!("{scope} {key} changed on every write"))
+}

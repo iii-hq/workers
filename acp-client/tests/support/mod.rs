@@ -43,6 +43,8 @@ struct State {
     calls: Vec<(String, Value)>,
     /// Each call's `timeout_ms`, beside `calls`.
     timeouts: Vec<(String, u64)>,
+    /// The scopes `state::claim-namespace` reserved.
+    claimed: Vec<String>,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
 }
@@ -218,6 +220,11 @@ impl FakeHost {
         });
     }
 
+    /// What a restart of the state worker with a volatile store does.
+    pub fn forget_claims(&self) {
+        self.state().claimed.clear();
+    }
+
     /// Every injected failure and delay ends.
     pub fn clear_faults(&self) {
         self.state().faults.clear();
@@ -303,8 +310,32 @@ impl Host for FakeHost {
         let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
+        // As the state worker: a claimed scope leaves the public functions,
+        // and the accessors exist once there is a claim.
+        if function_id.starts_with("acp-client::state::") && s.claimed.is_empty() {
+            return Err(format!("function_not_found: {function_id}"));
+        }
+        if function_id.starts_with("state::") && s.claimed.contains(&scope) {
+            return Err(format!("RESERVED_SCOPE: {scope}"));
+        }
         let at = (scope.clone(), key);
         Ok(match function_id {
+            "state::claim-namespace" => {
+                assert_eq!(payload["functions_prefix"], "acp-client");
+                s.claimed = serde_json::from_value(payload["scopes"].clone()).unwrap();
+                json!({"claimed": true})
+            }
+            "acp-client::state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
+            "acp-client::state::compare-and-set" => {
+                let current = s.store.get(&at).cloned();
+                // A null `expected` is none: only when the key is absent.
+                if current.as_ref() == payload.get("expected").filter(|v| !v.is_null()) {
+                    s.store.insert(at, payload["value"].clone());
+                    json!({"swapped": true})
+                } else {
+                    json!({"swapped": false, "current": current})
+                }
+            }
             "state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
             "state::set" => {
                 let new_value = payload["value"].clone();

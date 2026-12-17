@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, HARNESS_PREFIX};
-use crate::host::{state_get, state_set};
+use crate::host::{private_get, private_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
@@ -346,7 +346,7 @@ impl Manager {
         if lock(&self.records.chats).contains_key(session_id) {
             return Ok(());
         }
-        let stored = state_get(self.host().as_ref(), SCOPE, session_id).await?;
+        let stored = private_get(self.host().as_ref(), SCOPE, session_id).await?;
         let record = stored.and_then(|value| {
             serde_json::from_value(value)
                 .inspect_err(|error| {
@@ -402,7 +402,7 @@ impl Manager {
     /// State first, then memory. The caller holds `records.writes`.
     async fn store_held(&self, record: &ChatRecord) -> Result<(), String> {
         let value = serde_json::to_value(record).map_err(|e| e.to_string())?;
-        state_set(self.host().as_ref(), SCOPE, &record.session_id, value)
+        private_set(self.host().as_ref(), SCOPE, &record.session_id, value)
             .await
             .map_err(|e| format!("Could not save the chat's options: {e}"))?;
         lock(&self.records.chats).insert(record.session_id.clone(), record.clone());

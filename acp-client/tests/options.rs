@@ -7,6 +7,7 @@ mod support;
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
+use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ const GET: &str = "acp-fake::harness::options::get";
 const SET: &str = "acp-fake::harness::options::set";
 const RESET: &str = "acp-fake::harness::options::reset";
 const ON_CHANGED: &str = "acp-fake::harness::options::on-changed";
+const STATE_SET: &str = "acp-client::state::compare-and-set";
 
 fn select(id: &str, current: &str, values: &[&str]) -> Value {
     let options: Vec<Value> = values
@@ -203,12 +205,37 @@ async fn reset_goes_back_to_the_settings() {
 }
 
 #[tokio::test]
+async fn the_record_is_out_of_reach_of_the_public_state_functions() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    // One an earlier worker left stays, with a field this one does not know.
+    let old = json!({"session_id": "s1", "agent": "fake", "rev": 4, "values": {"fast": true},
+        "waiting": [], "picks": [], "later": 1});
+    s.host.set_state_value(SCOPE, "s1", old);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    let stored = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(stored["values"], json!({"fast": true, "mode": "auto"}));
+    assert_eq!(stored["rev"], 5);
+    let forged = json!({"scope": SCOPE, "key": "s1", "value": {}});
+    let refused = s.host.call("state::set", forged, 1_000).await;
+    assert_eq!(refused.unwrap_err(), format!("RESERVED_SCOPE: {SCOPE}"));
+
+    // The state worker came back without the claim.
+    s.host.forget_claims();
+    set(&s, "s1", "mode", json!("default")).await.unwrap();
+    assert_eq!(s.host.state_value(SCOPE, "s1").unwrap()["rev"], 6);
+    s.host.forget_claims();
+    set(&s, "s2", "mode", json!("auto")).await.unwrap();
+    let public = |(id, p): &(String, Value)| id.starts_with("state::") && p["scope"] == SCOPE;
+    assert_eq!(s.host.calls().iter().filter(|call| public(call)).count(), 1);
+}
+
+#[tokio::test]
 async fn a_failed_write_changes_nothing() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let before = set(&s, "s1", "mode", json!("auto")).await.unwrap();
-    s.host.fail_state("state::set", SCOPE, None, 1);
+    s.host.fail_state(STATE_SET, SCOPE, None, 1);
     let error = set(&s, "s1", "mode", json!("default")).await.unwrap_err();
-    assert!(error.contains("state::set failed"), "{error}");
+    assert!(error.contains("compare-and-set failed"), "{error}");
     assert_eq!(get(&s, "s1").await, before);
     assert_eq!(s.host.state_value(SCOPE, "s1").unwrap()["rev"], 1);
 }
@@ -217,7 +244,7 @@ async fn a_failed_write_changes_nothing() {
 async fn two_sets_at_once_keep_both() {
     let s = boot(with_switch(), json!({}), fast_run()).await;
     s.host
-        .delay_state("state::set", SCOPE, Duration::from_millis(300), 1);
+        .delay_state(STATE_SET, SCOPE, Duration::from_millis(300), 1);
     let (mode, fast) = tokio::join!(
         set(&s, "s1", "mode", json!("auto")),
         set(&s, "s1", "fast", json!(true))
@@ -299,7 +326,7 @@ async fn a_late_write_after_the_chat_left_is_refused() {
 async fn one_chats_slow_write_does_not_hold_anothers_read() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let slow = Duration::from_millis(600);
-    s.host.delay_state("state::set", SCOPE, slow, 1);
+    s.host.delay_state(STATE_SET, SCOPE, slow, 1);
     let write = set(&s, "s1", "mode", json!("auto"));
     let read = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
