@@ -12,7 +12,7 @@ use crate::wire::{SealMount, SealMountKind};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat, openat2};
 use nix::sys::stat::Mode;
 use nix::sys::statfs::FsType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
@@ -221,16 +221,18 @@ pub(super) trait ExactOverlap {
     fn check_exact_overlap(&self, exact: &[Vec<ObjectIdentity>]) -> Result<(), SandboxError>;
 }
 impl ExactOverlap for [AdmittedFolder] {
+    /// One set of every chain's identities: O(files x depth + folders).
     fn check_exact_overlap(&self, exact: &[Vec<ObjectIdentity>]) -> Result<(), SandboxError> {
-        let outer = self
+        let held: HashSet<_> = exact.iter().flatten().collect();
+        match self
             .iter()
-            .position(|f| !f.read_only && exact.iter().any(|chain| chain.contains(&f.identity)));
-        match outer {
+            .find(|f| !f.read_only && held.contains(&f.identity))
+        {
             None => Ok(()),
-            Some(i) => Err(SandboxError::BoundaryUnavailable(format!(
-                "folder grant {} (in grant order): a writable folder must not contain \
-                 another grant (the exact files)",
-                i + 1
+            // The guest path: the text names no host path.
+            Some(f) => Err(SandboxError::BoundaryUnavailable(format!(
+                "folder {}: a writable folder must not contain another grant (the exact files)",
+                f.guest_path
             ))),
         }
     }
@@ -261,6 +263,7 @@ pub(super) struct AdmittedFolder {
     pub(super) pin: File,
     pub(super) identity: ObjectIdentity,
     pub(super) read_only: bool,
+    pub(super) guest_path: String,
 }
 
 /// R10: `path` names an existing host directory at or under a host root,
@@ -559,6 +562,7 @@ impl WorkerVms {
                     pin,
                     identity,
                     read_only: m.read_only,
+                    guest_path: m.guest_path.clone(),
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

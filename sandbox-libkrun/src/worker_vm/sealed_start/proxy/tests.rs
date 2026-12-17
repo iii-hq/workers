@@ -43,6 +43,7 @@ fn folders(dir: &Path, count: usize) -> Vec<AdmittedFolder> {
                 pin,
                 identity: (meta.dev(), meta.ino()),
                 read_only: i % 2 == 0,
+                guest_path: format!("/data/{i}"),
             }
         })
         .collect()

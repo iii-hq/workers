@@ -296,8 +296,8 @@ fn a_writable_folder_must_not_contain_an_exact_file() {
             .unwrap_err();
         assert!(
             matches!(&error, SandboxError::BoundaryUnavailable(m)
-                if m.starts_with("folder grant 2 ")
-                    && m.contains("must not contain another grant (the exact files)")),
+                if *m == format!("folder /in/{p}: a writable folder must not contain \
+                    another grant (the exact files)")),
             "{error}"
         );
         assert!(!error.to_string().contains(h.root.to_str().unwrap()));
