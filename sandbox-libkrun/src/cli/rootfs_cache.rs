@@ -158,14 +158,24 @@ pub fn is_populated(path: &Path) -> bool {
 
 /// The populated cache path for `oci_ref`, or `None` on a miss. Rev 3.6f:
 /// a rootfs or `.digest` that is not `strict` is a miss, so `ensure_rootfs`
-/// pulls it again with strict modes.
-pub fn resolve_cached(oci_ref: &str) -> Option<PathBuf> {
+/// pulls it again with strict modes. Round 4: a cache folder that is
+/// refused (`private_cache_root`) is an error, not a miss: its text names
+/// the reason and no path.
+pub fn resolve_cached(oci_ref: &str) -> io::Result<Option<PathBuf>> {
     let root = cache_root();
-    if !root.is_dir() || private_cache_root(&root).is_err() {
-        return None;
+    if !root.is_dir() {
+        return Ok(None);
     }
+    private_cache_root(&root)?;
     let canonical = canonical_path(oci_ref);
-    (is_populated(&canonical) && kept(&canonical)).then_some(canonical)
+    Ok((is_populated(&canonical) && kept(&canonical)).then_some(canonical))
+}
+
+/// Round 4: `e`, a cache error whose text names no path, with `what` the
+/// adapter tried; `path` goes to the log only.
+fn cache_error(what: &str, path: &Path, e: impl std::fmt::Display) -> anyhow::Error {
+    tracing::warn!(path = %path.display(), error = %e, "{what}");
+    anyhow::anyhow!("{what}: {e}")
 }
 
 fn kept(rootfs: &Path) -> bool {
@@ -224,18 +234,13 @@ fn lock_path_for_image(oci_ref: &str) -> PathBuf {
 async fn lock_for_image(oci_ref: &str) -> Result<fslock::LockFile> {
     let lock_path = lock_path_for_image(oci_ref);
     if let Some(parent) = lock_path.parent() {
-        private_cache_root(parent).with_context(|| {
-            format!(
-                "could not create the rootfs cache directory {}",
-                parent.display()
-            )
-        })?;
+        private_cache_root(parent)
+            .map_err(|e| cache_error("could not prepare the image cache folder", parent, e))?;
     }
     tokio::task::spawn_blocking(move || -> Result<fslock::LockFile> {
-        let mut lock = fslock::LockFile::open(&lock_path)
-            .with_context(|| format!("could not open {}", lock_path.display()))?;
-        lock.lock_with_pid()
-            .with_context(|| format!("could not lock {}", lock_path.display()))?;
+        let failed = |e| cache_error("could not take the image pull lock", &lock_path, e);
+        let mut lock = fslock::LockFile::open(&lock_path).map_err(failed)?;
+        lock.lock_with_pid().map_err(failed)?;
         Ok(lock)
     })
     .await
@@ -247,7 +252,11 @@ async fn lock_for_image(oci_ref: &str) -> Result<fslock::LockFile> {
 /// before the network pull begins — use it to log "Pulling..." or
 /// surface a progress event to the user.
 pub async fn ensure_rootfs(oci_ref: &str, on_pull_start: impl FnOnce()) -> Result<PathBuf> {
-    if let Some(cached) = resolve_cached(oci_ref) {
+    let cached = |oci_ref| {
+        resolve_cached(oci_ref)
+            .map_err(|e| cache_error("the image cache is refused", &cache_root(), e))
+    };
+    if let Some(cached) = cached(oci_ref)? {
         return Ok(cached);
     }
     // Past this point we are going to delete and re-extract `dest`, so no
@@ -260,7 +269,7 @@ pub async fn ensure_rootfs(oci_ref: &str, on_pull_start: impl FnOnce()) -> Resul
     // Re-check under the lock: whoever held it before us has very likely
     // just finished this exact pull, and re-pulling would throw away a
     // rootfs that is already complete.
-    if let Some(cached) = resolve_cached(oci_ref) {
+    if let Some(cached) = cached(oci_ref)? {
         return Ok(cached);
     }
     on_pull_start();
@@ -282,7 +291,7 @@ pub async fn ensure_rootfs(oci_ref: &str, on_pull_start: impl FnOnce()) -> Resul
     let _ = std::fs::remove_file(&digest_file);
     let digests = pull_and_extract_rootfs(oci_ref, &dest).await?;
     finish_pull(&dest, &digests)
-        .with_context(|| format!("could not make {} private", dest.display()))?;
+        .map_err(|e| cache_error("could not set the modes of the pulled rootfs", &dest, e))?;
     Ok(dest)
 }
 
@@ -339,9 +348,9 @@ mod tests {
         let pinned_before_pull = canonical_path(&format!("{tag}@{index}"));
         warm(&shared);
         record(&shared, &format!("{index}\n{platform}"));
-        let hit_index = resolve_cached(&format!("{tag}@{index}"));
-        let hit_platform = resolve_cached(&format!("{tag}@{platform}"));
-        let hit_other = resolve_cached(&format!("{tag}@{other}"));
+        let hit_index = resolve_cached(&format!("{tag}@{index}")).unwrap();
+        let hit_platform = resolve_cached(&format!("{tag}@{platform}")).unwrap();
+        let hit_other = resolve_cached(&format!("{tag}@{other}")).unwrap();
         let other_path = canonical_path(&format!("{tag}@{other}"));
 
         assert_eq!(hit_index.as_ref(), Some(&shared));
@@ -373,9 +382,9 @@ mod tests {
         let pin_dir = canonical_path(&pinned);
         warm(&pin_dir);
         record(&pin_dir, &digest);
-        let pin_hit = resolve_cached(&pinned);
-        let latest_hit = resolve_cached("docker.io/iiidev/node:latest");
-        let bare_hit = resolve_cached("docker.io/iiidev/node");
+        let pin_hit = resolve_cached(&pinned).unwrap();
+        let latest_hit = resolve_cached("docker.io/iiidev/node:latest").unwrap();
+        let bare_hit = resolve_cached("docker.io/iiidev/node").unwrap();
 
         drop(home);
         assert_eq!(pin_hit, Some(pin_dir));
@@ -406,6 +415,23 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    /// Round 4: a refused cache folder is an error, not a miss.
+    #[test]
+    fn a_refused_cache_folder_is_no_miss() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let tag = "docker.io/iiidev/node:latest";
+        let rootfs = canonical_path(tag);
+        warm(&rootfs);
+        assert_eq!(resolve_cached(tag).unwrap(), Some(rootfs.clone()));
+        chmod(rootfs.parent().unwrap(), 0o777);
+        let text = resolve_cached(tag).unwrap_err().to_string();
+        assert_eq!(
+            text,
+            "the image cache folder `~/.iii/cache` is writable by others; check its contents, \
+             then chmod o-w"
+        );
     }
 
     /// Round 4: the cache holds `~/.iii` and every folder above it to the
@@ -481,7 +507,7 @@ mod tests {
         assert_eq!(mode(&image), 0o600);
         assert_ne!(std::fs::metadata(&image).unwrap().ino(), before);
         assert_ne!(std::fs::read(&image).unwrap(), b"group member's image");
-        assert_eq!(resolve_cached(tag), Some(dest));
+        assert_eq!(resolve_cached(tag).unwrap(), Some(dest));
     }
 
     /// Rev 3.6f: a rootfs or `.digest` with group or other write is a miss
@@ -495,14 +521,14 @@ mod tests {
         let dest = canonical_path(tag);
         warm(&dest);
         record(&dest, &format!("sha256:{}", "a".repeat(64)));
-        assert_eq!(resolve_cached(tag), Some(dest.clone()));
+        assert_eq!(resolve_cached(tag).unwrap(), Some(dest.clone()));
         assert!(cached_digest(tag).is_some());
         for (entry, lax, strict) in [
             (dest.clone(), 0o775, 0o755),
             (digest_path(&dest), 0o660, 0o600),
         ] {
             chmod(&entry, lax);
-            assert_eq!(resolve_cached(tag), None, "{lax:o}");
+            assert_eq!(resolve_cached(tag).unwrap(), None, "{lax:o}");
             assert_eq!(mode(&entry), lax, "a miss changes nothing");
             chmod(&entry, strict);
         }
@@ -512,10 +538,11 @@ mod tests {
         chmod(&digest_path(&dest), 0o600);
         let root = cache_root();
         chmod(&root, 0o770);
-        assert_eq!(resolve_cached(tag), Some(dest.clone()));
+        assert_eq!(resolve_cached(tag).unwrap(), Some(dest.clone()));
         assert_eq!(mode(&root), 0o700);
         chmod(&root, 0o777);
-        assert_eq!(resolve_cached(tag), None);
+        // Round 4: a refusal, not a miss.
+        assert!(resolve_cached(tag).is_err());
         let refused = private_cache_root(&root).unwrap_err().to_string();
         assert_eq!(
             refused,
@@ -561,7 +588,7 @@ mod tests {
             std::process::id(),
             std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         );
-        assert!(resolve_cached(&uniq).is_none());
+        assert!(resolve_cached(&uniq).unwrap().is_none());
     }
 
     /// The lock is what stops a prefetch and the spawn it was warming from

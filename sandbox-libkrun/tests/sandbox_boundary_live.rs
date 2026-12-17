@@ -352,7 +352,9 @@ async fn p_checks(live: &Live, image: &str) {
     assert_eq!(sb.read("/work/data/existing.txt").await, b"old\nchanged\n");
     let gone = sb.sh("test -e /work/data/remove-me.txt").await;
     assert_eq!(gone.exit_code, Some(1), "P5 {image}");
-    let cache = sandbox_libkrun::cli::rootfs_cache::resolve_cached(&oci_ref(live, image)).unwrap();
+    let cache = sandbox_libkrun::cli::rootfs_cache::resolve_cached(&oci_ref(live, image))
+        .unwrap()
+        .unwrap();
     for path in ["work", "etc/p5.txt", "usr/p5.txt"] {
         assert!(
             !cache.join(path).exists(),
@@ -733,8 +735,9 @@ async fn the_probes_find_no_way_around() {
     fds.sort_unstable();
     assert_eq!(fds, ["0", "1", "2", "3"], "fds");
     // Writes through the overlay leave the image as it was.
-    let cache =
-        sandbox_libkrun::cli::rootfs_cache::resolve_cached(&oci_ref(&live, "python")).unwrap();
+    let cache = sandbox_libkrun::cli::rootfs_cache::resolve_cached(&oci_ref(&live, "python"))
+        .unwrap()
+        .unwrap();
     for path in ["usr/probe.txt", "etc/probe.txt", "root/probe.txt"] {
         assert!(!cache.join(path).exists(), "the image cache got {path}");
     }

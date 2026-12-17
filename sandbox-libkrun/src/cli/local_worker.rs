@@ -237,6 +237,24 @@ static INSTALL_CLEANUP: LazyLock<String> = LazyLock::new(|| workspace_cleanup(BU
 // Shared helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
+/// libkrunfw for a VM start: provisioned, or why not. Round 4: when the
+/// provision fails and no copy is found, the user sees the reason (a refused
+/// `~/.iii/lib` names why, with no path), not only the hint.
+async fn require_libkrunfw() -> Result<(), String> {
+    let provisioned = super::firmware::provision::ensure_libkrunfw().await;
+    if super::worker_manager::libkrun::libkrun_available() {
+        if let Err(e) = provisioned {
+            tracing::warn!(error = %e, "failed to ensure libkrunfw");
+        }
+        return Ok(());
+    }
+    let hint = "Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/";
+    Err(match provisioned {
+        Err(e) => format!("No runtime available: {e:#}\n  {hint}"),
+        Ok(_) => format!("No runtime available.\n  {hint}"),
+    })
+}
+
 /// In legacy mode the marker is on the guest root, so the guest may have
 /// planted a symlink (to `/dev/zero`, say), a FIFO or a huge file there:
 /// never follow it, never block on it, and read only a marker's worth.
@@ -846,14 +864,7 @@ pub(crate) async fn image_build_command(
 
     let (project, kind, is_bundle) =
         build_project(worker_dir, package, run_override, executable, base_image)?;
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    require_libkrunfw().await?;
     let reference = oci::base_image_ref(&kind, project.base_image.as_deref());
     let base_rootfs = oci::prepare_rootfs(&kind, project.base_image.as_deref())
         .await
@@ -1315,14 +1326,7 @@ pub async fn binary_vm_command(
              worker::start it with `build`"
         ));
     }
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    require_libkrunfw().await?;
     image_run_command(worker_name, package_dir, &project, true, over)
 }
 
@@ -1350,15 +1354,7 @@ pub(crate) async fn start_worker_impl(
     let is_bundle = package.is_some();
 
     // 3. Ensure libkrunfw available
-    if let Err(e) = super::firmware::provision::ensure_libkrunfw().await {
-        tracing::warn!(error = %e, "failed to ensure libkrunfw");
-    }
-
-    if !super::worker_manager::libkrun::libkrun_available() {
-        return Err("No runtime available.\n  \
-             Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
-            .to_string());
-    }
+    require_libkrunfw().await?;
     if over.image.is_some() {
         return image_run_command(worker_name, project_path, &project, is_bundle, over);
     }
@@ -2762,6 +2758,38 @@ printf '%s\n' IMAGE_WRITE >&2
 
     /// In legacy mode the marker sits on the guest root: a planted symlink
     /// must not be followed and a FIFO must not block the daemon.
+    /// Round 4: with no copy found, a start names why the provision failed
+    /// (a refused `~/.iii`), with no path, before the hint.
+    #[tokio::test]
+    async fn a_refused_lib_folder_is_shown_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::cli::test_support::TempHome::new();
+        let prior = std::env::var_os("III_LIBKRUNFW_PATH");
+        // SAFETY: `TempHome` holds TEST_HOME_LOCK, which serializes env changes.
+        unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") };
+        let home = dirs::home_dir().unwrap();
+        crate::cli::rootfs_cache::private_folder(&home.join(".iii/lib"), "lib").unwrap();
+        let open = std::fs::Permissions::from_mode(0o777);
+        std::fs::set_permissions(home.join(".iii"), open).unwrap();
+        let system = super::super::worker_manager::libkrun::libkrun_available();
+        let result = require_libkrunfw().await;
+        if let Some(v) = prior {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("III_LIBKRUNFW_PATH", v) };
+        }
+        if system {
+            eprintln!("[skip] a system libkrunfw is found");
+            return;
+        }
+        let text = result.unwrap_err();
+        assert!(
+            text.starts_with("No runtime available: `~/.iii` is writable by others")
+                && text.ends_with("place libkrunfw in ~/.iii/lib/")
+                && !text.contains(home.to_str().unwrap()),
+            "{text}"
+        );
+    }
+
     #[test]
     fn prepared_marker_refuses_symlinks_and_fifos() {
         let temp = tempfile::tempdir().unwrap();

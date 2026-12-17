@@ -187,7 +187,10 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
     // launcher cannot boot an isolated root (no embedded iii-init).
     launcher.preflight(boundary)?;
 
-    let rootfs = match rootfs_cache::resolve_cached(&oci_ref) {
+    // Round 4: a refused cache folder is its own error, never S101.
+    let cached = rootfs_cache::resolve_cached(&oci_ref)
+        .map_err(|e| SandboxError::StateFolderRefused(e.to_string()))?;
+    let rootfs = match cached {
         Some(path) => path,
         None => {
             if !cfg.auto_install {
@@ -551,6 +554,51 @@ mod tests {
                 }),
             }
         }
+    }
+
+    /// Round 4: a refused image cache folder is not a missing rootfs (S101):
+    /// it is refused (S300) with its reason and no path.
+    #[test]
+    fn a_refused_cache_folder_is_not_a_missing_rootfs() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::cli::test_support::TempHome::new();
+        let oci_ref = "ghcr.io/acme/my-app:1";
+        let rootfs = rootfs_cache::canonical_path(oci_ref);
+        rootfs_cache::warm(&rootfs);
+        let cache = rootfs.parent().unwrap();
+        std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let mut cfg = cfg_with_python_allowed();
+        cfg.custom_images.insert("my-app".into(), oci_ref.into());
+        cfg.image_allowlist.push("my-app".into());
+        let req = CreateRequest {
+            image: "my-app".into(),
+            cpus: None,
+            memory_mb: None,
+            name: None,
+            network: None,
+            idle_timeout_secs: None,
+            env: crate::sandbox_daemon::exec::EnvShape::default(),
+            boundary: None,
+        };
+        let launcher = Scripted {
+            boot: Boot::Succeeds,
+            base: Default::default(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let reg = SandboxRegistry::new();
+        let err = rt
+            .block_on(handle_create(req, &cfg, &reg, &launcher, |_| {}))
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S300", "{err}");
+        let text = err.to_string();
+        assert!(
+            text.contains("the image cache folder `~/.iii/cache` is writable by others")
+                && !text.contains(dirs::home_dir().unwrap().to_str().unwrap()),
+            "{text}"
+        );
     }
 
     /// Only a finished create keeps its sandbox dir: a failed boot and a

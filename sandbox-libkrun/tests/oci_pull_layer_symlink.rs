@@ -342,8 +342,8 @@ async fn ensure_rootfs_shares_the_tag_dir_only_with_the_pulled_digests() {
     let digest = sha(&mock.manifest);
     let tag = format!("127.0.0.1:{}/evil/base:1", serve(mock).await);
     let shared = ensure_rootfs(&tag, || {}).await.unwrap();
-    let pin_hit = resolve_cached(&format!("{tag}@{digest}"));
-    let pin_miss = resolve_cached(&format!("{tag}@{other}"));
+    let pin_hit = resolve_cached(&format!("{tag}@{digest}")).unwrap();
+    let pin_miss = resolve_cached(&format!("{tag}@{other}")).unwrap();
 
     let mut mock = build_mock(layer(None), b"{}".to_vec());
     let platform = sha(&mock.manifest);
@@ -356,8 +356,8 @@ async fn ensure_rootfs_shares_the_tag_dir_only_with_the_pulled_digests() {
         .unwrap();
     let mut pulled_again = false;
     let by_tag = ensure_rootfs(&multi, || pulled_again = true).await.unwrap();
-    let platform_hit = resolve_cached(&format!("{multi}@{platform}"));
-    let multi_miss = resolve_cached(&format!("{multi}@{other}"));
+    let platform_hit = resolve_cached(&format!("{multi}@{platform}")).unwrap();
+    let multi_miss = resolve_cached(&format!("{multi}@{other}")).unwrap();
 
     match prior {
         Some(v) => unsafe { std::env::set_var("HOME", v) },
