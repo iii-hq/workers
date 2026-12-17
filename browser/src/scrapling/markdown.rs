@@ -1116,18 +1116,20 @@ impl<'a> MarkdownConverter<'a> {
                     .clamp(1, 1000)
             })
             .sum();
-        // Only a first row gets the header lines: at most one blank and one "---" per column.
-        if is_first_row && !self.take(" |  | ---".len() * full_colspan) {
-            return String::new();
-        }
         let mut overline = String::new();
         let mut underline = String::new();
         if is_headrow && is_first_row {
+            if !self.take(" | ---".len() * full_colspan) {
+                return String::new();
+            }
             underline = format!("| {} |\n", vec!["---"; full_colspan].join(" | "));
         } else {
             let tbody_at_table_start =
                 parent_name == "tbody" && self.tree.previous_element_sibling(parent).is_none();
             if head_missing || (is_first_row && (parent_name == "table" || tbody_at_table_start)) {
+                if !self.take(" |  | ---".len() * full_colspan) {
+                    return String::new();
+                }
                 overline.push_str(&format!("| {} |\n", vec![""; full_colspan].join(" | ")));
                 overline.push_str(&format!("| {} |\n", vec!["---"; full_colspan].join(" | ")));
             }
@@ -1149,9 +1151,11 @@ fn markdownify(content: &str, room: usize) -> Result<String, String> {
 /// Most bytes one call renders: the connection to the engine takes no larger message.
 const MAX_RENDERED: usize = 64 << 20;
 
+pub(crate) const NOT_RENDERED: &str = "HTML not rendered: ";
+
 fn too_large(format: &str) -> String {
     format!(
-        "HTML not rendered: the {format} needs more than {} MiB",
+        "{NOT_RENDERED}the {format} needs more than {} MiB",
         MAX_RENDERED >> 20
     )
 }
@@ -1286,6 +1290,7 @@ mod tests {
             "<ol start=1000000000000000000><li>".repeat(60) + &lines,
             "<table><tr>".to_string() + &"<td colspan=1000></td>".repeat(300),
             "<table><tr><td colspan=1000></td></tr></table>".repeat(100),
+            "<table><tr><th colspan=1000></th></tr></table>".repeat(100),
             "<table><tr></tr>".to_string() + &"<tr><td colspan=1000></td></tr>".repeat(300),
             "<video>".repeat(200) + "<source src=" + &"a".repeat(4_000) + ">",
         ] {
@@ -1295,6 +1300,21 @@ mod tests {
             assert!(text.len() > 400_000, "{name}: {}", text.len());
         }
         assert!(markdownify(&lines, 0).is_ok());
+
+        // Each row counts the lines it writes, no more.
+        let wide = "<th colspan=1000></th>";
+        for html in [
+            format!("<table><tr>{}</tr></table>", wide.repeat(100)),
+            format!(
+                "<table><tr>{}</tr></table>",
+                wide.repeat(100).replace("th", "td")
+            ),
+            "<table><thead><tr><th>a</th></tr></thead>".to_string()
+                + &"<tbody><tr><td colspan=1000></td></tr></tbody>".repeat(100),
+        ] {
+            let text = markdownify(&html, usize::MAX).unwrap();
+            assert!(markdownify(&html, text.len()).is_ok(), "{}", &html[..40]);
+        }
     }
 
     #[test]
