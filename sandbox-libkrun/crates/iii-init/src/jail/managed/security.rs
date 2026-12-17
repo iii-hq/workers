@@ -364,13 +364,20 @@ mod tests {
     // Interpret only our four classic-BPF instructions against synthetic input;
     // no kernel filter, namespace, process or socket is created by this.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn run(p: &[Ins], abi: u32, nr: u32, [arg0, arg1, arg2]: [u32; 3]) -> u32 {
-        let (mut pc, mut acc) = (0usize, 0u32);
+    fn run(p: &[Ins], abi: u32, nr: u32, args: [u32; 3]) -> u32 {
+        traced(p, abi, nr, args).0
+    }
+
+    /// The decision, and whether an argument was read on the way.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn traced(p: &[Ins], abi: u32, nr: u32, [arg0, arg1, arg2]: [u32; 3]) -> (u32, bool) {
+        let (mut pc, mut acc, mut read) = (0usize, 0u32, false);
         loop {
             let ins = p[pc];
             pc += 1;
             match ins.code {
                 0x20 => {
+                    read |= ins.k >= 16;
                     acc = match ins.k {
                         0 => nr,
                         4 => abi,
@@ -388,10 +395,281 @@ mod tests {
                     };
                     pc += usize::from(if yes { ins.jt } else { ins.jf });
                 }
-                0x06 => break ins.k,
+                0x06 => break (ins.k, read),
                 _ => panic!("unexpected instruction"),
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc00000b7;
+
+    /// Exactly these syscalls pass whatever their arguments, exactly these
+    /// read an argument (each has an exact sweep below), and only clone3 is
+    /// ENOSYS. A path that reads no argument cannot depend on one.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn exactly_the_listed_syscalls_pass() {
+        use libc::*;
+        use std::collections::BTreeSet;
+        let p = policy();
+        let mut always = vec![
+            SYS_read,
+            SYS_write,
+            SYS_readv,
+            SYS_writev,
+            SYS_pread64,
+            SYS_pwrite64,
+            SYS_close,
+            SYS_close_range,
+            SYS_lseek,
+            SYS_fcntl,
+            SYS_fstat,
+            SYS_newfstatat,
+            SYS_statx,
+            SYS_fstatfs,
+            SYS_statfs,
+            SYS_getdents64,
+            SYS_getcwd,
+            SYS_chdir,
+            SYS_fchdir,
+            SYS_openat,
+            SYS_readlinkat,
+            SYS_faccessat,
+            SYS_faccessat2,
+            SYS_mkdirat,
+            SYS_unlinkat,
+            SYS_renameat2,
+            SYS_symlinkat,
+            SYS_linkat,
+            SYS_utimensat,
+            SYS_fchownat,
+            SYS_fchown,
+            SYS_copy_file_range,
+            SYS_getxattr,
+            SYS_fgetxattr,
+            SYS_listxattr,
+            SYS_fsync,
+            SYS_fdatasync,
+            SYS_ftruncate,
+            SYS_truncate,
+            SYS_umask,
+            SYS_dup,
+            SYS_dup3,
+            SYS_pipe2,
+            SYS_ppoll,
+            SYS_pselect6,
+            SYS_epoll_create1,
+            SYS_epoll_ctl,
+            SYS_epoll_pwait,
+            SYS_eventfd2,
+            SYS_timerfd_create,
+            SYS_timerfd_settime,
+            SYS_timerfd_gettime,
+            SYS_getrandom,
+            SYS_mmap,
+            SYS_mprotect,
+            SYS_munmap,
+            SYS_mremap,
+            SYS_madvise,
+            SYS_brk,
+            SYS_rt_sigaction,
+            SYS_rt_sigprocmask,
+            SYS_rt_sigreturn,
+            SYS_sigaltstack,
+            SYS_rt_sigsuspend,
+            SYS_futex,
+            SYS_set_tid_address,
+            SYS_set_robust_list,
+            SYS_rseq,
+            SYS_restart_syscall,
+            SYS_getpid,
+            SYS_getppid,
+            SYS_gettid,
+            SYS_getuid,
+            SYS_geteuid,
+            SYS_getgid,
+            SYS_getegid,
+            SYS_getgroups,
+            SYS_getpgid,
+            SYS_setpgid,
+            SYS_getsid,
+            SYS_setsid,
+            SYS_sched_yield,
+            SYS_sched_getaffinity,
+            SYS_clock_gettime,
+            SYS_clock_nanosleep,
+            SYS_nanosleep,
+            SYS_gettimeofday,
+            SYS_times,
+            SYS_getrusage,
+            SYS_uname,
+            SYS_prlimit64,
+            SYS_execve,
+            SYS_exit,
+            SYS_exit_group,
+            SYS_wait4,
+            SYS_waitid,
+            SYS_kill,
+            SYS_tgkill,
+            SYS_connect,
+            SYS_bind,
+            SYS_listen,
+            SYS_accept4,
+            SYS_shutdown,
+            SYS_sendto,
+            SYS_recvfrom,
+            SYS_sendmsg,
+            SYS_recvmsg,
+            SYS_getsockname,
+            SYS_getpeername,
+            SYS_getsockopt,
+            SYS_setsockopt,
+            SYS_sendfile,
+        ];
+        #[cfg(target_arch = "x86_64")]
+        always.extend([
+            SYS_arch_prctl,
+            SYS_access,
+            SYS_open,
+            SYS_stat,
+            SYS_lstat,
+            SYS_readlink,
+            SYS_mkdir,
+            SYS_rmdir,
+            SYS_utimes,
+            SYS_chown,
+            SYS_lchown,
+            SYS_link,
+            SYS_symlink,
+            SYS_renameat,
+            SYS_unlink,
+            SYS_rename,
+            SYS_dup2,
+            SYS_pipe,
+            SYS_poll,
+            SYS_select,
+            SYS_epoll_wait,
+            SYS_fork,
+            SYS_vfork,
+            SYS_getrlimit,
+            SYS_time,
+            SYS_getpgrp,
+        ]);
+        #[cfg(target_arch = "aarch64")]
+        always.push(NR_RENAMEAT);
+        // 452 is fchmodat2 on both ABIs.
+        let checked = [
+            SYS_clone,
+            SYS_fchmod,
+            SYS_fchmodat,
+            452,
+            SYS_socketpair,
+            SYS_socket,
+            SYS_prctl,
+            SYS_ioctl,
+            #[cfg(target_arch = "x86_64")]
+            SYS_chmod,
+        ];
+        let set = |v: &[c_long]| v.iter().map(|&nr| nr as u32).collect::<BTreeSet<_>>();
+        let mut sweep: BTreeSet<u32> = (0..1024).collect();
+        // x32 numbers share the x86-64 audit arch.
+        #[cfg(target_arch = "x86_64")]
+        sweep.extend((0..1024).map(|nr| 0x4000_0000 | nr));
+        sweep.extend(p.iter().map(|i| i.k));
+        sweep.insert(u32::MAX);
+        let (mut allowed, mut read, mut enosys) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for nr in sweep {
+            match traced(&p, ARCH, nr, [0; 3]) {
+                (_, true) => read.insert(nr),
+                (SECCOMP_RET_ALLOW, false) => allowed.insert(nr),
+                (d, false) if d == SECCOMP_RET_ERRNO | ENOSYS as u32 => enosys.insert(nr),
+                (d, false) => {
+                    assert_eq!(d, SECCOMP_RET_ERRNO | EPERM as u32, "syscall {nr}");
+                    false
+                }
+            };
+        }
+        assert_eq!(allowed, set(&always));
+        assert_eq!(read, set(&checked));
+        assert_eq!(enosys, set(&[SYS_clone3]));
+    }
+
+    /// Each of the 32 single bits of the clone flags and of the chmod mode;
+    /// the masked (JSET) check makes this sweep complete.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn exactly_the_listed_clone_flags_and_mode_bits_pass() {
+        use libc::*;
+        let p = policy();
+        let passing = |nr: c_long| {
+            (0..32)
+                .map(|b| 1u32 << b)
+                .filter(|&bit| run(&p, ARCH, nr as u32, [bit; 3]) == SECCOMP_RET_ALLOW)
+                .fold(0u32, |all, bit| all | bit)
+        };
+        // The exit signal byte below CLONE_NEWTIME (0x80), and thread flags.
+        let clone = 0x7f
+            | CLONE_VM
+            | CLONE_FS
+            | CLONE_FILES
+            | CLONE_SIGHAND
+            | CLONE_THREAD
+            | CLONE_SYSVSEM
+            | CLONE_SETTLS
+            | CLONE_PARENT_SETTID
+            | CLONE_CHILD_SETTID
+            | CLONE_CHILD_CLEARTID
+            | CLONE_VFORK
+            | CLONE_DETACHED;
+        assert_eq!(passing(SYS_clone), clone as u32);
+        let chmod = [
+            SYS_fchmod,
+            SYS_fchmodat,
+            452,
+            #[cfg(target_arch = "x86_64")]
+            SYS_chmod,
+        ];
+        for nr in chmod {
+            assert_eq!(passing(nr), !0o6000, "syscall {nr}");
+        }
+    }
+
+    /// The matched argument values. A JEQ chain can pass only a value it
+    /// names, so every k in the program is a complete sweep; ioctl also
+    /// sweeps 0..=0xffff.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn exactly_the_listed_argument_values_pass() {
+        use libc::*;
+        use std::collections::BTreeSet;
+        let p = policy();
+        let named: BTreeSet<u32> = p.iter().map(|i| i.k).collect();
+        let passing = |nr: c_long, values: &BTreeSet<u32>| {
+            values
+                .iter()
+                .copied()
+                .filter(|&v| run(&p, ARCH, nr as u32, [v; 3]) == SECCOMP_RET_ALLOW)
+                .collect::<BTreeSet<_>>()
+        };
+        let set = |v: &[u32]| v.iter().copied().collect::<BTreeSet<_>>();
+        assert_eq!(passing(SYS_socketpair, &named), set(&[AF_UNIX as u32]));
+        assert_eq!(
+            passing(SYS_socket, &named),
+            set(&[AF_UNIX as u32, AF_INET as u32])
+        );
+        let prctl = [PR_SET_NAME, PR_GET_NAME, PR_GET_NO_NEW_PRIVS];
+        assert_eq!(passing(SYS_prctl, &named), prctl.map(|o| o as u32).into());
+        let mut requests = named.clone();
+        requests.extend(0..=0xffff);
+        let ioctl = [FIONBIO, FIONREAD, TIOCGWINSZ, TCGETS, FIOCLEX, FIONCLEX];
+        assert_eq!(
+            passing(SYS_ioctl, &requests),
+            ioctl.map(|r| r as u32).into()
+        );
     }
 
     /// Calls the same as allowed ones: glibc's getpgrp() (getpgid(0)) and
@@ -496,6 +774,7 @@ mod tests {
             }
             match cmd.output() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    assert!(std::env::var_os("CI").is_none(), "no {program} in CI");
                     eprintln!("skipped: no {program}");
                     None
                 }
