@@ -885,22 +885,25 @@ impl WorkerVms {
             }
         }
         // Serialize the key check with sealed admission across manager processes. A failed
-        // close leaves the key reserved, even after this adapter restarts.
-        let generation_lock = self.lock_build_dirs()?;
-        if writable.is_some() && generation_lock.is_none() {
-            return Err(SandboxError::BootFailed(
-                "sealed generation lock unavailable".into(),
-            ));
-        }
-        mount_claims::launch_key(&self.base, &id, writable)?;
-        let instance = match (writable, slots.get(&id)) {
-            (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
-            _ => self.next_instance(&id)?,
-        };
-        let (console, lifeline, mut child) =
-            spawn(&dir, state_key, instance, cmd).map_err(|e| {
+        // close leaves the key reserved, even after this adapter restarts. The flock wait
+        // leaves the runtime worker (review L6).
+        let (generation_lock, instance, (console, lifeline, mut child)) = blocking(|| {
+            let generation_lock = self.lock_build_dirs()?;
+            if writable.is_some() && generation_lock.is_none() {
+                return Err(SandboxError::BootFailed(
+                    "sealed generation lock unavailable".into(),
+                ));
+            }
+            mount_claims::launch_key(&self.base, &id, writable)?;
+            let instance = match (writable, slots.get(&id)) {
+                (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
+                _ => self.next_instance(&id)?,
+            };
+            let spawned = spawn(&dir, state_key, instance, cmd).map_err(|e| {
                 SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
             })?;
+            Ok((generation_lock, instance, spawned))
+        })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
             dir,
@@ -1130,7 +1133,7 @@ impl WorkerVms {
         let dir = self.base.join(&id);
         // The marker, not the lock, keeps a `start` out of a half-removed dir:
         // a legacy rootfs clone takes seconds to remove.
-        let (prev, last, generation_lock) = {
+        let (prev, last) = {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
             // The build writes in `<vm_id>/`, so it must end first.
@@ -1140,14 +1143,25 @@ impl WorkerVms {
             let instance = slots.get(&id).map_or(0, Slot::instance);
             // A daemon restarted since the last boot knows it only from disk.
             let last = instance.max(stored_instance(&dir).unwrap_or(0));
-            // A seal owned by another manager also protects its private run state.
+            (slots.insert(id.clone(), Slot::Destroying(instance)), last)
+        };
+        // A seal owned by another manager also protects its private run state.
+        // The marker keeps this process's starts out, so the flock wait does
+        // not hold `slots` (review L6).
+        let generation_lock = match blocking(|| {
             let lock = self.lock_build_dirs()?;
             mount_claims::launch_key(&self.base, &id, None)?;
-            (
-                slots.insert(id.clone(), Slot::Destroying(instance)),
-                last,
-                lock,
-            )
+            Ok(lock)
+        }) {
+            Ok(lock) => lock,
+            Err(e) => {
+                let mut slots = self.slots();
+                match prev {
+                    Some(prev) => slots.insert(id, prev),
+                    None => slots.remove(&id),
+                };
+                return Err(e);
+            }
         };
         let removed = if req.prune {
             std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
@@ -3372,6 +3386,40 @@ mod tests {
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert_eq!(status.exit_code, Some(7), "{status:?}");
+    }
+
+    /// Review L6: a destroy waits for the state folder lock without `slots`,
+    /// so the runtime's other users of `slots` do not wait with it.
+    #[test]
+    fn a_destroy_waits_for_the_lock_without_holding_slots() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        std::thread::scope(|s| {
+            // Inside the scope: a failed assert drops it, so the destroy ends.
+            let held = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+            held.lock().unwrap();
+            let run = s.spawn(|| vms.destroy(destroy_req("t", "k")));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(slots) = vms.slots.try_lock()
+                    && matches!(slots.get(&id), Some(Slot::Destroying(_)))
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "destroy held `slots` while it waited for the lock"
+                );
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(vms.slots.try_lock().is_ok());
+            assert!(!run.is_finished());
+            drop(held);
+            assert!(!run.join().unwrap().unwrap().destroyed);
+        });
+        assert!(!vms.slots().contains_key(&id));
     }
 
     /// `remove_dir_all` stops at the first entry it cannot remove, possibly

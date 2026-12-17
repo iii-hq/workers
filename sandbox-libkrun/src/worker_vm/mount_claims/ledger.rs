@@ -312,10 +312,12 @@ impl Marker {
         self.unlink.store(false, Ordering::Release);
     }
     pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
-        let lock = match &self.dir {
-            Some(dir) => lock_dir(crate::worker_vm::state_dir::reopen(dir).map_err(state_io)?)?,
-            None => None,
-        };
+        // Review L6: the flock wait leaves the runtime worker (`blocking`), in
+        // async callers and in `Drop` alike.
+        let lock = crate::worker_vm::blocking(|| match &self.dir {
+            Some(dir) => lock_dir(crate::worker_vm::state_dir::reopen(dir).map_err(state_io)?),
+            None => Ok(None),
+        })?;
         if self.path.parent() != Some(self.base.as_path()) && lock.is_none() {
             return Err(refused("cannot lock sealed generation for release"));
         }
