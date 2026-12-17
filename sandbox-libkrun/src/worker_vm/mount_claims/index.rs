@@ -369,6 +369,12 @@ impl Witness {
     }
 
     pub(super) fn locate(path: &Path) -> Result<(Self, File), SandboxError> {
+        Self::walk(path, true)
+    }
+
+    /// `trust`: each folder above the leaf by `trusted`. The adapter state
+    /// folder has its own rule (`state_dir::ensure`).
+    fn walk(path: &Path, trust: bool) -> Result<(Self, File), SandboxError> {
         if !path.is_absolute() || path.as_os_str().len() >= libc::PATH_MAX as usize {
             return Err(unknown());
         }
@@ -382,7 +388,9 @@ impl Witness {
             if chain.len() >= LEVELS {
                 return Err(unknown());
             }
-            trusted(&file, true)?;
+            if trust {
+                trusted(&file, true)?;
+            }
             file = index_child(&file, name)?;
             label.push(name);
             chain.push(identity(file.as_fd())?);
@@ -404,6 +412,16 @@ impl Witness {
     pub(super) fn directory(path: &Path) -> Result<Self, SandboxError> {
         let (w, fd) = Self::locate(path)?;
         trusted(&fd, false)?;
+        if !fd.metadata().map_err(state_io)?.is_dir() {
+            return Err(unknown());
+        }
+        Ok(w)
+    }
+
+    /// Rev 3.6d: the adapter state folder, which `lock_build_dirs` proved
+    /// private (`state_dir`) before this walk.
+    pub(super) fn state(path: &Path) -> Result<Self, SandboxError> {
+        let (w, fd) = Self::walk(path, false)?;
         if !fd.metadata().map_err(state_io)?.is_dir() {
             return Err(unknown());
         }

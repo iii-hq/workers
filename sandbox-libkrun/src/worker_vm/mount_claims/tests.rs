@@ -62,7 +62,7 @@ fn reserve<'a>(
 
 #[test]
 fn ordinary_project_and_scoped_build_rules_do_not_depend_on_overlap_support() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = super::super::state_dir::private_tempdir();
     let root = tmp.path().canonicalize().unwrap();
     let vms = manager(&root);
     let a = root.join("one");
@@ -645,6 +645,82 @@ fn build_output_folders_are_trusted_under_any_umask() {
         assert_eq!(mode, 0o755, "{}", dir.display());
     }
     drop((writer, seal));
+}
+
+/// Rev 3.6d, under umask 002 with a fresh home: a writable sealed
+/// reservation passes, and the adapter's folders, `~/.iii` too since the
+/// adapter made it, end 0700. A pre-existing 0775 `~/.iii/sandbox` and state
+/// folder are set to 0700; a 0775 `~/.iii` stays and passes. In its own
+/// process: the umask is process-wide.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fresh_home_under_umask_002_gets_private_adapter_folders() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !forked("a_fresh_home_under_umask_002_gets_private_adapter_folders") {
+        return;
+    }
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let fresh = root.join("fresh");
+    fixture::directory(&fresh);
+    let vms = WorkerVms::in_home(&fresh, Some("project".into()), vec![root.clone()]);
+    let seal = reserve(&vms, &root, "seal", &file).unwrap();
+    let base = fresh.join(".iii/sandbox/workers");
+    for dir in [
+        fresh.join(".iii"),
+        fresh.join(".iii/sandbox"),
+        base.clone(),
+        base.join(".sealed-instances-v1"),
+        base.join(vm_id("seal")),
+    ] {
+        assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+    }
+    drop(seal);
+    let lax = root.join("lax");
+    std::fs::create_dir_all(lax.join(".iii/sandbox/workers")).unwrap();
+    for dir in [".iii", ".iii/sandbox", ".iii/sandbox/workers"] {
+        let dir = lax.join(dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    let vms = WorkerVms::in_home(&lax, Some("project".into()), vec![root.clone()]);
+    let seal = reserve(&vms, &root, "seal", &file).unwrap();
+    assert_eq!(mode(&lax.join(".iii")), 0o775);
+    assert_eq!(mode(&lax.join(".iii/sandbox")), 0o700);
+    assert_eq!(mode(&lax.join(".iii/sandbox/workers")), 0o700);
+    drop(seal);
+}
+
+/// Rev 3.6d: builds take the same state folder. One under a folder others
+/// can write without the sticky bit is refused with the state folder's own
+/// error, not S501, for a build as for a sealed write.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_folder_above_the_state_refuses_builds_and_seals() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let open = root.join("open");
+    fixture::directory(&open);
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let vms = WorkerVms::in_home(&open, Some("project".into()), vec![root.clone()]);
+    let expected = format!(
+        "adapter state folder refused: {} (above the adapter state folder) is writable by \
+         others without the sticky bit; run chmod o-w on it",
+        open.display()
+    );
+    let refused = build(&vms, "project", "b", &root.join("out"))
+        .err()
+        .unwrap();
+    assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
+    assert_eq!(refused.to_string(), expected);
+    let refused = reserve(&vms, &root, "seal", &file).err().unwrap();
+    assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
+    assert_eq!(refused.to_string(), expected);
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// A record at `base` for `vm` with `scopes` synthetic witnesses, padded

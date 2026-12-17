@@ -884,7 +884,7 @@ impl WorkerVms {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
         let roots =
             ProjectMountRoot::for_source(&self.roots, source, has_mounts).map_err(denied)?;
-        std::fs::create_dir_all(&self.base).map_err(boot_error)?;
+        super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
         let source = roots.pin_source(source, &state).map_err(denied)?;

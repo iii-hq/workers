@@ -506,7 +506,7 @@ impl WorkerVms {
                 .filter(|m| m.is_dir())
                 .map(|m| (m.dev(), m.ino()))
         };
-        std::fs::create_dir_all(&self.base).map_err(boot_error)?;
+        super::super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let mut reserved = vec![(
             dir(&base).ok_or_else(|| boot_error("no adapter state"))?,

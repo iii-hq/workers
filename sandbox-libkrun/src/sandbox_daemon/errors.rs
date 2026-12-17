@@ -157,6 +157,12 @@ pub enum SandboxError {
     #[error("VM boot failed: {0}")]
     BootFailed(String),
 
+    /// S300 too (Rev 3.6d): the adapter's own state folder, or a folder
+    /// above it, does not keep other users out. The host must fix the
+    /// folder the message names; never a fault of the run's grants.
+    #[error("adapter state folder refused: {0}")]
+    StateFolderRefused(String),
+
     /// S305: the `boundary` of a `sandbox::create` is not one this host
     /// makes now; the message names the ones it makes.
     #[error("boundary unavailable: {0}")]
@@ -307,7 +313,7 @@ impl SandboxError {
             Self::FsRegex(_) => SandboxErrorCode::S217,
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
-            Self::BootFailed(_) => SandboxErrorCode::S300,
+            Self::BootFailed(_) | Self::StateFolderRefused(_) => SandboxErrorCode::S300,
             Self::BoundaryUnavailable(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
@@ -428,6 +434,13 @@ impl SandboxError {
             Self::BootFailed(_) | Self::ResourceLimit(_) => {
                 (None, Some("platform-level failure; not auto-recoverable"))
             }
+            Self::StateFolderRefused(_) => (
+                None,
+                Some(
+                    "operator action required: fix the folder the message names as it says, \
+                     then start again",
+                ),
+            ),
             Self::BoundaryUnavailable(_) => (
                 None,
                 Some(
@@ -858,6 +871,7 @@ mod tests {
             (SandboxError::auto_install_failed("x", "y"), "S102"),
             (SandboxError::exec_timed_out(1), "S200"),
             (SandboxError::BootFailed("x".into()), "S300"),
+            (SandboxError::StateFolderRefused("x".into()), "S300"),
             (SandboxError::ResourceLimit("x".into()), "S400"),
         ];
         for (err, expected) in cases {

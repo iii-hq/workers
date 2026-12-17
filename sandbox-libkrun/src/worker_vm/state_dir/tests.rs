@@ -1,0 +1,141 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+use super::*;
+
+#[cfg(target_os = "linux")]
+fn mode(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+#[cfg(target_os = "linux")]
+fn chmod(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+}
+
+/// A private temporary home, under no lax folder of the runner.
+#[cfg(target_os = "linux")]
+fn home() -> (tempfile::TempDir, PathBuf) {
+    let t = crate::worker_vm::mount_claims::fixture::area();
+    let home = t.path().canonicalize().unwrap();
+    (t, home)
+}
+
+#[cfg(target_os = "linux")]
+fn layout(home: &Path) -> (PathBuf, PathBuf) {
+    let root = home.join(".iii/sandbox");
+    (root.clone(), root.join("workers"))
+}
+
+#[cfg(target_os = "linux")]
+fn message(e: SandboxError) -> String {
+    match e {
+        SandboxError::StateFolderRefused(m) => m,
+        e => panic!("not a state folder refusal: {e}"),
+    }
+}
+
+/// Folders above the adapter's own, by owner and mode alone.
+#[test]
+fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
+    let me = 1000;
+    for (uid, mode) in [
+        (me, 0o755),
+        (me, 0o775),
+        (0, 0o775),
+        (0, 0o1777),
+        (me, 0o1777),
+    ] {
+        assert_eq!(host_fault(uid, mode, me), None, "{uid} {mode:o}");
+    }
+    let foreign = host_fault(1001, 0o755, me).unwrap();
+    assert_eq!(
+        foreign,
+        "(above the adapter state folder) is owned by another user; make uid 1000 or root its owner"
+    );
+    for (uid, mode) in [(me, 0o777), (0, 0o757)] {
+        assert_eq!(
+            host_fault(uid, mode, me).unwrap(),
+            "(above the adapter state folder) is writable by others without the sticky bit; \
+             run chmod o-w on it"
+        );
+    }
+}
+
+/// A group-writable `~/.iii` passes; the adapter's own folders that were
+/// 0775 end 0700, and a missing one is made 0700.
+#[cfg(target_os = "linux")]
+#[test]
+fn lax_own_folders_are_set_private_and_a_group_writable_home_iii_passes() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    private_dirs(&root).unwrap();
+    for dir in [home.join(".iii"), root.clone()] {
+        chmod(&dir, 0o775);
+    }
+    ensure(&root, &base).unwrap();
+    assert_eq!(mode(&home.join(".iii")), 0o775);
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&base), 0o700);
+    chmod(&base, 0o777);
+    ensure(&root, &base).unwrap();
+    assert_eq!(mode(&base), 0o700);
+}
+
+/// A folder above the adapter's own that others can write without the
+/// sticky bit refuses the state, with what to run; sticky, it passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_host_folder_refuses_the_state_folder() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    chmod(&home, 0o777);
+    let refused = message(ensure(&root, &base).unwrap_err());
+    assert_eq!(
+        refused,
+        format!(
+            "{} (above the adapter state folder) is writable by others without the sticky bit; \
+             run chmod o-w on it",
+            home.display()
+        )
+    );
+    chmod(&home, 0o1777);
+    ensure(&root, &base).unwrap();
+    chmod(&home, 0o700);
+}
+
+/// An own folder held by another user (here root) or a link is refused,
+/// and never changed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreign_or_linked_own_folder_is_refused() {
+    let shm = Path::new("/dev/shm");
+    let before = mode(shm);
+    let refused = message(ensure(shm, shm).unwrap_err());
+    assert!(
+        refused.starts_with("/dev/shm is owned by another user; remove it, or make uid "),
+        "{refused}"
+    );
+    assert_eq!(mode(shm), before);
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    private_dirs(&home.join("real")).unwrap();
+    private_dirs(&home.join(".iii")).unwrap();
+    std::os::unix::fs::symlink(home.join("real"), &root).unwrap();
+    let refused = message(ensure(&root, &base).unwrap_err());
+    assert!(
+        refused.starts_with(&format!(
+            "{} is not a directory, is a link, or cannot be opened",
+            root.display()
+        )),
+        "{refused}"
+    );
+}
+
+/// The S-code: a host fault (S300), never S501 against the grants.
+#[test]
+fn a_state_folder_refusal_is_s300() {
+    let e = SandboxError::StateFolderRefused("x".into());
+    assert_eq!(e.code().as_str(), "S300");
+    assert_eq!(e.to_string(), "adapter state folder refused: x");
+}
