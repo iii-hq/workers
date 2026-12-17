@@ -968,17 +968,36 @@ impl WorkerVms {
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
             // Review C14: a record of an earlier session reserves its folder
-            // too; a folder that is gone holds no pinned file. O_PATH: no
-            // FIFO blocks, and a link at the folder's name is refused.
-            for (_, dir, _) in reserved_build_dirs(&state, token)? {
-                use nix::fcntl::OFlag;
+            // too. Round 2: a name that is gone, or is no folder (a link, a
+            // FIFO, a file: ENOTDIR, ELOOP), holds no pinned file. O_PATH:
+            // no FIFO blocks. An unproven record is a hint: it refuses only
+            // a containment with the placement by identity, never by its
+            // device. Each refusal names the VM.
+            for (id, dir, proven) in reserved_build_dirs(&state, token)? {
+                use nix::{errno::Errno, fcntl::OFlag};
+                use std::os::unix::fs::MetadataExt;
                 let flags =
                     OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-                match nix::fcntl::open(&dir, flags, nix::sys::stat::Mode::empty()) {
-                    Ok(fd) => other.push(File::from(fd)),
-                    Err(_) if mount_claims::gone(&dir) => (),
-                    Err(e) => return Err(boot_error(e)),
+                let named = |e: SandboxError| mount_claims::of_record(&id, e);
+                let fd = match nix::fcntl::open(&dir, flags, nix::sys::stat::Mode::empty()) {
+                    Ok(fd) => File::from(fd),
+                    Err(Errno::ENOTDIR | Errno::ELOOP) => continue,
+                    Err(_) if !proven || mount_claims::gone(&dir) => continue,
+                    Err(e) => return Err(named(boot_error(e))),
+                };
+                match crate::sealed::mounts::require_disjoint(placement, &fd) {
+                    Err(MountError::Reserved) => return Err(named(denied(MountError::Reserved))),
+                    Err(e) if proven => return Err(named(denied(e))),
+                    _ if !proven => continue,
+                    _ => (),
                 }
+                // A proven folder by the placement's rule for reserved state:
+                // on another device.
+                let device = |f: &File| f.metadata().map(|m| m.dev()).map_err(boot_error);
+                if device(&fd)? == device(placement)? {
+                    return Err(named(denied(MountError::IneligiblePlacement)));
+                }
+                other.push(fd);
             }
             other.extend(package);
             // R2: the host is the limit. A pin and an owner copy per file.

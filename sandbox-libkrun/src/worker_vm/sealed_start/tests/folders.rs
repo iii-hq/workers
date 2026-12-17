@@ -366,9 +366,11 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
 /// Review C14: the build directory records of earlier sessions (Compose
 /// mints a token per session) still reserve their folders, and never fail
 /// the start: with such records (a folder gone, or under a file) a file
-/// outside them is admitted; a recorded folder that holds the file refuses
-/// it, and one that is a FIFO is refused without a wait. A record that
-/// cannot be read names no folder: S216.
+/// outside them is admitted. Round 2: an unproven record that holds the
+/// placement, or is it, refuses by identity; one on the placement's device
+/// apart from it does not, and a proven one there does. Each refusal names
+/// the VM. A name that is a FIFO or a link holds no file: no wait, no
+/// refusal. A record that cannot be read names no folder: S216.
 #[tokio::test]
 async fn records_of_earlier_sessions_reserve_their_folders() {
     if !alone("records_of_earlier_sessions_reserve_their_folders") {
@@ -383,12 +385,12 @@ async fn records_of_earlier_sessions_reserve_their_folders() {
         .unwrap();
     let base = state.path().join("manager");
     mount_claims::fixture::directory(&base);
-    let record = |key: &str, dir: &Path| {
+    let record_with = |key: &str, dir: &Path, token: &str| {
         let vm = base.join(vm_id(key));
         crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
-        let token = format!("{key}-session");
-        crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, &token).unwrap();
+        crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, token).unwrap();
     };
+    let record = |key: &str, dir: &Path| record_with(key, dir, &format!("{key}-session"));
     // Build folders on the state's device, as a project's are: apart from
     // the placement.
     let builds = state.path().join("builds");
@@ -420,19 +422,40 @@ async fn records_of_earlier_sessions_reserve_their_folders() {
             .map(drop)
     };
     admit().await.unwrap();
-    // An earlier session's folder that holds the file: refused.
-    record("old-4", &f.root);
-    let inside = admit().await.unwrap_err();
-    assert_ne!(inside.code().as_str(), "S216", "{inside}");
-    std::fs::remove_dir_all(base.join(vm_id("old-4"))).unwrap();
+    // An earlier session's folder that is the placement, or holds it:
+    // refused by identity, with the VM named.
+    let shm = Path::new("/dev/shm");
+    for (key, dir) in [("old-4", f.root.as_path()), ("old-7", shm)] {
+        record(key, dir);
+        let inside = admit().await.unwrap_err();
+        assert_eq!(inside.code().as_str(), "S501", "{inside}");
+        assert!(inside.to_string().contains(&vm_id(key)), "{inside}");
+        std::fs::remove_dir_all(base.join(vm_id(key))).unwrap();
+    }
+    // On the placement's device, apart from it: no proof of a containment
+    // for an unproven record; the device rule for a proven one.
+    let side = mount_claims::fixture::area();
+    record("old-8", side.path());
     admit().await.unwrap();
-    // A FIFO at a recorded name never blocks the start: it is refused.
+    record_with("old-8", side.path(), TOKEN);
+    let device = admit().await.unwrap_err();
+    assert!(device.to_string().contains(&vm_id("old-8")), "{device}");
+    std::fs::remove_dir_all(base.join(vm_id("old-8"))).unwrap();
+    admit().await.unwrap();
+    // A FIFO or a link at a recorded name never blocks or fails the start,
+    // proven or not.
     let fifo = builds.join("fifo");
     nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
-    record("old-6", &fifo);
-    let blocked = tokio::time::timeout(std::time::Duration::from_secs(10), admit()).await;
-    assert!(blocked.expect("a FIFO blocked the start").is_err());
+    let link = builds.join("link");
+    std::os::unix::fs::symlink(&f.root, &link).unwrap();
+    for token in ["old-session", TOKEN] {
+        record_with("old-6", &fifo, token);
+        record_with("old-9", &link, token);
+        let started = tokio::time::timeout(std::time::Duration::from_secs(10), admit()).await;
+        started.expect("a FIFO blocked the start").unwrap();
+    }
     std::fs::remove_dir_all(base.join(vm_id("old-6"))).unwrap();
+    std::fs::remove_dir_all(base.join(vm_id("old-9"))).unwrap();
     let unread = base
         .join(vm_id("old-2"))
         .join(crate::worker_vm::BUILD_DIR_RECORD);

@@ -4,6 +4,12 @@
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::sealed::mounts::{MountAuthority, ProjectMountRoot};
+
+thread_local! {
+    /// Runs once before a proven record's folder is walked.
+    pub(super) static BEFORE_WITNESS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 use crate::wire::scoped_auth_token;
 #[cfg(target_os = "linux")]
 use crate::wire::{SealMount, SealMountKind};
@@ -393,6 +399,146 @@ fn an_earlier_sessions_build_folder_refuses_only_near_its_grants() {
     );
     std::fs::remove_dir_all(vms.base.join(vm_id("under-a-file"))).unwrap();
     drop(folders("folders", &[folder(&tree)]).unwrap());
+}
+
+/// A `build-dir` record of VM `key`, proven when `token` is the manager's.
+#[cfg(target_os = "linux")]
+fn record_with(vms: &WorkerVms, key: &str, dir: &Path, token: &str) {
+    let vm = vms.base.join(vm_id(key));
+    crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+    crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, token).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn private_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, b"fixture").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Review C14 round 2: an unproven record is a hint. A link at its name or
+/// above it, a FIFO, a folder others can write, one on another file system,
+/// a name that is not absolute: none refuses a writes start whose file is
+/// elsewhere. Its folder that holds the file refuses by identity, also
+/// through a link above the name, and names the VM.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unproven_record_refuses_only_a_containment_by_identity() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let record = |key: &str, dir: &Path| record_with(&vms, key, dir, "an-earlier-session");
+    let data = root.join("data");
+    fixture::directory(&data);
+    private_file(&data.join("f"));
+    let apart = root.join("apart");
+    fixture::directory(apart.join("out"));
+    symlink(&data, root.join("named")).unwrap();
+    record("a link at the name", &root.join("named"));
+    symlink(&apart, root.join("above")).unwrap();
+    record("a link above the name", &root.join("above/out"));
+    nix::unistd::mkfifo(&root.join("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+    record("a FIFO", &root.join("fifo"));
+    let shared = root.join("shared");
+    fixture::directory(&shared);
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    record("others can write", &shared);
+    let elsewhere = tempfile::tempdir_in("/tmp").unwrap();
+    record("another file system", elsewhere.path());
+    record("relative", Path::new("relative/out"));
+    drop(reserve(&vms, &root, "file", &data.join("f")).unwrap());
+
+    let links = fixture::area();
+    symlink(&root, links.path().join("root")).unwrap();
+    record("holder", &links.path().join("root/data"));
+    let held = reserve(&vms, &root, "file", &data.join("f")).err().unwrap();
+    assert_eq!(held.code().as_str(), "S505", "{held}");
+    let text = held.to_string();
+    assert!(
+        text.contains("overlapping") && text.contains(&format!("VM {}", vm_id("holder"))),
+        "{text}"
+    );
+}
+
+/// Review C14 round 2: a gone record whose path passes one of the run's
+/// writable exact files, now a part of that path, is refused: a build that
+/// makes the folder again replaces the file. Also the run's own record.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gone_record_over_a_writable_file_is_refused() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let build = root.join("build");
+    private_file(&build);
+    for (key, token) in [("old", "an-earlier-session"), ("file", "project")] {
+        record_with(&vms, key, &build.join("out"), token);
+        let over = reserve(&vms, &root, "file", &build).err().unwrap();
+        assert_eq!(over.code().as_str(), "S505", "{over}");
+        let text = over.to_string();
+        assert!(
+            text.contains("`<host root>/build/out`")
+                && text.contains("over a writable file")
+                && text.contains(&vm_id(key)),
+            "{text}"
+        );
+        std::fs::remove_dir_all(vms.base.join(vm_id(key))).unwrap();
+    }
+    drop(reserve(&vms, &root, "file", &build).unwrap());
+}
+
+/// Review C14 round 2: a proven folder removed while the start walks it is
+/// gone, not refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_proven_folder_removed_while_walked_is_gone() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let out = root.join("out");
+    fixture::directory(&out);
+    record_with(&vms, "proven", &out, "project");
+    private_file(&root.join("f"));
+    BEFORE_WITNESS.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || std::fs::remove_dir(&out).unwrap()));
+    });
+    drop(reserve(&vms, &root, "file", &root.join("f")).unwrap());
+    assert!(BEFORE_WITNESS.with(|h| h.borrow().is_none()));
+}
+
+/// Review C14 round 2: a start with writable folders only reads the records
+/// it can and skips the others: no S216, and a name that is not absolute
+/// names no folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_only_start_skips_records_it_cannot_use() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let tree = root.join("tree");
+    fixture::directory(&tree);
+    let vm = vms.base.join(vm_id("legacy"));
+    crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+    std::fs::write(vm.join(BUILD_DIR_RECORD), b"incomplete").unwrap();
+    record_with(
+        &vms,
+        "relative",
+        Path::new("relative/out"),
+        "an-earlier-session",
+    );
+    let none = admit(&root, &[]);
+    let roots = [writable_root(&File::open(&tree).unwrap()).unwrap()];
+    drop(
+        vms.reserve_sealed_generation(
+            "project",
+            "folders",
+            ReservationPins::Direct(&none),
+            &[],
+            &roots,
+            None,
+        )
+        .unwrap(),
+    );
+    private_file(&root.join("f"));
+    let unread = reserve(&vms, &root, "file", &root.join("f")).err().unwrap();
+    assert_eq!(unread.code().as_str(), "S216", "{unread}");
 }
 
 #[cfg(target_os = "linux")]
