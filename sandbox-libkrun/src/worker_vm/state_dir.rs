@@ -254,23 +254,58 @@ fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
 /// Round 4: the 3.6d rule for `~/.iii` (`iii`, which exists) and every
 /// folder above it, `$HOME` among them, for the image cache, the sealed
 /// image cache and `~/.iii/lib`. The error text names no path.
+///
+/// Decision 3: on these paths `$HOME` (the folder that holds `.iii`) and
+/// `~/.iii` also take `group_rule`. The state folder's walk does not come
+/// here: it calls `host_walk` itself.
 pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
-    host_folders(iii, "`~/.iii`", "a folder above `~/.iii`")
+    let above = "a folder above `~/.iii`";
+    let home = iii.parent().unwrap_or(Path::new("/"));
+    let walked = || {
+        let (home_dir, home_path) = host_walk(home, above, above, true)?;
+        let (iii_dir, iii_path) = host_walk(iii, "`~/.iii`", above, true)?;
+        group_rule(&home_dir, &home_path, "`$HOME`", "$HOME")?;
+        group_rule(&iii_dir, &iii_path, "`~/.iii`", "~/.iii")?;
+        Ok(iii_dir)
+    };
+    walked().map_err(|e| match e {
+        SandboxError::StateFolderRefused(m) => {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)
+        }
+        SandboxError::FsIo(m) => std::io::Error::other(m),
+        e => std::io::Error::other(e.to_string()),
+    })
 }
 
-/// Round 4: the 3.6d rule for `dir` (which exists) and every folder above
-/// it; `nearest` and `above` name them in the error text, which names no
-/// path.
-fn host_folders(dir: &Path, nearest: &str, above: &str) -> std::io::Result<File> {
-    host_walk(dir, nearest, above, true)
-        .map(|(dir, _)| dir)
-        .map_err(|e| match e {
-            SandboxError::StateFolderRefused(m) => {
-                std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)
-            }
-            SandboxError::FsIo(m) => std::io::Error::other(m),
-            e => std::io::Error::other(e.to_string()),
-        })
+/// Decision 3: `dir` (`$HOME` or `~/.iii`, at `path`), when its group can
+/// write it, must have this user's private group (`private_group`, the one
+/// rule of M1), or another user of that group could swap what is in it.
+/// Any failed lookup is not private; on macOS no group is. `name` names
+/// the folder, `shown` it in the remedy; the text names no path.
+fn group_rule(dir: &File, path: &Path, name: &str, shown: &str) -> Result<(), SandboxError> {
+    #[allow(unused_mut)]
+    let mut st =
+        nix::sys::stat::fstat(dir).map_err(|e| io(name, path, "cannot be read", e.into()))?;
+    #[cfg(test)]
+    {
+        st.st_gid = HOME_GID.get().unwrap_or(st.st_gid);
+    }
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode);
+    match group_fault(mode, st.st_gid, private_group) {
+        Some(why) => Err(refused(
+            name,
+            path,
+            format!("{why}; run `chmod g-w {shown}`"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Why a folder of `mode` and group `gid` is refused by `group_rule`.
+fn group_fault(mode: u32, gid: u32, private: impl FnOnce(u32) -> bool) -> Option<String> {
+    (mode & 0o020 != 0 && !private(gid))
+        .then(|| "is writable by a group that other users share".into())
 }
 
 /// The euid the host rule holds folders to; a test may name another.
@@ -294,6 +329,14 @@ thread_local! {
     /// Tests only: the owner set on the record of the folder that holds
     /// each such link.
     pub(crate) static LINK_FOLDER_UID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests only: the group set on the records of `$HOME` and `~/.iii`
+    /// that `group_rule` reads on this thread.
+    pub(crate) static HOME_GID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests only: the one group `private_group` takes as private on this
+    /// thread.
+    pub(crate) static PRIVATE_GID: std::cell::Cell<Option<u32>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -462,9 +505,14 @@ struct Account {
 /// Whether `gid` is this user's private group: the effective group, with
 /// the user's number and name, no member but the user, and the primary
 /// group of no other account (review M1: `gr_mem` never lists those). Any
-/// failed lookup is not private. It runs only for a lax `root/`.
-fn private_group(gid: u32) -> bool {
+/// failed lookup is not private. It runs only for a lax `root/`, and
+/// (decision 3) for a `$HOME` or `~/.iii` its group can write.
+pub(crate) fn private_group(gid: u32) -> bool {
     use nix::unistd::{Gid, Group, Uid, User};
+    #[cfg(test)]
+    if let Some(only) = PRIVATE_GID.get() {
+        return gid == only;
+    }
     let euid = unsafe { libc::geteuid() };
     let account = Account {
         euid,

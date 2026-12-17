@@ -68,14 +68,21 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
 }
 
 /// Round 4: `home_folders`, the one walk of the 3.6d rule, by real folders:
-/// group write and a sticky `~/.iii` pass; write by others without the
-/// sticky bit, or another owner above, refuse with no path.
+/// group write (a sticky 1777 `~/.iii` has it too) passes with a private
+/// group (decision 3); write by others without the sticky bit, or another
+/// owner above, refuse with no path.
 #[test]
 fn home_folders_hold_home_iii_to_the_host_rule() {
     let t = private_tempdir();
     let iii = t.path().join(".iii");
     private_dirs(&iii).unwrap();
-    for (mode, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+    let group = private_group(std::fs::metadata(&iii).unwrap().gid());
+    for (mode, ok) in [
+        (0o775, group),
+        (0o777, false),
+        (0o1777, group),
+        (0o700, true),
+    ] {
         std::fs::set_permissions(&iii, Permissions::from_mode(mode)).unwrap();
         assert_eq!(home_folders(&iii).is_ok(), ok, "{mode:o}");
     }
@@ -90,6 +97,45 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
             "{text}"
         );
         assert!(!text.contains(t.path().to_str().unwrap()), "{text}");
+    }
+}
+
+/// Decision 3: on the lib and cache paths (`home_folders`), a `$HOME` or
+/// `~/.iii` that its group can write passes only when `private_group` (the
+/// M1 rule) says that group is private. Any other group, and a group the
+/// real lookup does not hold private, is refused with the remedy and no
+/// path; a folder without group write passes. The group set on the record
+/// is not this user's number, so a uid passed for the gid fails.
+#[test]
+fn home_folders_hold_a_group_writable_home_to_a_private_group() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    let iii = home.join(".iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = |private: Option<u32>| {
+        PRIVATE_GID.set(private);
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    for (dir, name, shown) in [(&home, "`$HOME`", "$HOME"), (&iii, "`~/.iii`", "~/.iii")] {
+        let shared = Err(format!(
+            "{name} is writable by a group that other users share; run `chmod g-w {shown}`"
+        ));
+        for lax in [0o770, 0o775, 0o2775] {
+            chmod(dir, lax);
+            assert_eq!(check(Some(group)), Ok(()), "{name} {lax:o}");
+            assert_eq!(check(Some(group + 1)), shared, "{name} {lax:o}");
+            // The real lookup: not this user's group, so not private.
+            assert_eq!(check(None), shared, "{name} {lax:o}");
+        }
+        for plain in [0o755, 0o750, 0o700] {
+            chmod(dir, plain);
+            assert_eq!(check(Some(group + 1)), Ok(()), "{name} {plain:o}");
+        }
     }
 }
 

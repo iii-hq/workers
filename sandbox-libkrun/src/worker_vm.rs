@@ -14,6 +14,8 @@ mod state_dir;
 use mount_claims::Marker;
 #[cfg(test)]
 pub(crate) use state_dir::WALK_EUID;
+#[cfg(test)]
+pub(crate) use state_dir::private_group;
 pub(crate) use state_dir::{home_folders, host_file};
 
 use std::collections::{HashMap, HashSet, VecDeque};

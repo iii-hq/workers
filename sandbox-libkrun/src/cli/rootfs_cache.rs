@@ -457,8 +457,9 @@ mod tests {
     }
 
     /// Round 4: the cache holds `~/.iii` and every folder above it to the
-    /// 3.6d rule: group write and a sticky folder pass; write by others
-    /// without the sticky bit, or another owner, refuse with no path.
+    /// 3.6d rule: group write (a sticky 1777 folder has it too) passes with
+    /// a private group (decision 3); write by others without the sticky
+    /// bit, or another owner, refuse with no path.
     #[test]
     fn the_cache_holds_home_iii_to_the_host_rule() {
         let _home = crate::cli::test_support::TempHome::new();
@@ -466,18 +467,31 @@ mod tests {
         let iii = root.parent().unwrap().to_path_buf();
         let home = dirs::home_dir().unwrap();
         private_cache_root(&root).unwrap();
-        for (lax, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+        let gid = std::fs::metadata(&iii).unwrap().gid();
+        let group = crate::worker_vm::private_group(gid);
+        for (lax, ok) in [
+            (0o775, group),
+            (0o777, false),
+            (0o1777, group),
+            (0o700, true),
+        ] {
             chmod(&iii, lax);
             match private_cache_root(&root) {
                 Ok(()) => assert!(ok, "{lax:o}"),
                 Err(e) => {
                     let text = e.to_string();
                     assert!(!ok, "{lax:o}: {text}");
-                    assert_eq!(
-                        text,
-                        "`~/.iii` is writable by others without the sticky bit; check its \
-                         contents, then chmod o-w"
-                    );
+                    let want = match lax {
+                        0o775 | 0o1777 => {
+                            "`~/.iii` is writable by a group that other users share; run \
+                             `chmod g-w ~/.iii`"
+                        }
+                        _ => {
+                            "`~/.iii` is writable by others without the sticky bit; check \
+                             its contents, then chmod o-w"
+                        }
+                    };
+                    assert_eq!(text, want);
                 }
             }
         }

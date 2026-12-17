@@ -996,8 +996,9 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
 }
 
 /// Rev 3.6d, round 4: the sealed cache holds `~/.iii` and every folder above
-/// it to the host rule (`home_folders`): group write and a sticky folder
-/// pass; write by others without the sticky bit, or another owner, refuse.
+/// it to the host rule (`home_folders`): group write (a sticky 1777 folder
+/// has it too) passes with a private group (decision 3); write by others
+/// without the sticky bit, or another owner, refuse.
 #[test]
 fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
     let tmp = private_tmp();
@@ -1007,7 +1008,14 @@ fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
     warm_cache(&home, reference);
     let cached = || super::artifact::cached(&home, "node", Some(reference)).is_ok();
     let iii = home.join(".iii");
-    for (mode, found) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+    let gid = std::os::unix::fs::MetadataExt::gid(&fs::metadata(&iii).unwrap());
+    let group = crate::worker_vm::private_group(gid);
+    for (mode, found) in [
+        (0o775, group),
+        (0o777, false),
+        (0o1777, group),
+        (0o700, true),
+    ] {
         fs::set_permissions(&iii, fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(cached(), found, "{mode:o}");
     }

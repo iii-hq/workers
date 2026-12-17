@@ -406,8 +406,9 @@ mod tests {
     }
 
     /// Round 4: `~/.iii` and every folder above it take the 3.6d rule on the
-    /// lib path too. Group write and a sticky `~/.iii` pass; one that others
-    /// can write, or another owner above, and no copy there is loaded or made.
+    /// lib path too. Group write (a sticky 1777 `~/.iii` has it too) passes
+    /// with a private group (decision 3); one that others can write, or
+    /// another owner above, and no copy there is loaded or made.
     #[cfg(unix)]
     #[test]
     fn the_lib_path_holds_home_iii_to_the_host_rule() {
@@ -423,7 +424,14 @@ mod tests {
                 let made = block_on(ensure_libkrunfw_from(b"new firmware"));
                 assert_eq!(made.is_ok(), ok, "{why}: {made:?}");
             };
-            for (lax, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+            let gid = std::os::unix::fs::MetadataExt::gid(&std::fs::metadata(&iii).unwrap());
+            let group = crate::worker_vm::private_group(gid);
+            for (lax, ok) in [
+                (0o775, group),
+                (0o777, false),
+                (0o1777, group),
+                (0o700, true),
+            ] {
                 chmod(&iii, lax);
                 check(ok, &format!("{lax:o}"));
             }
