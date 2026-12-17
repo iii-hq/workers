@@ -99,39 +99,37 @@ thread_local! {
 }
 
 /// Round 4: why the target of `link`, an entry of the firmware folder, is
-/// not used, or `None` when it may be (or the link was removed). The target
-/// takes `target_strict`, and its folder and every folder above it the 3.6d
-/// rule, or one who can write there could swap it. A link whose target is
-/// missing is refused: who can make that path chooses the target.
+/// not used, or `None` when it may be (or the link was removed). Review
+/// round 3: the link is resolved by the walk of the state folder
+/// (`host_file`), never by `canonicalize`: each link on the way, the entry
+/// itself first, is read from the proven folder that holds it, so every
+/// folder on every chain takes the 3.6d rule, or one who can write there
+/// could swap a link or a folder. The file it ends on takes
+/// `target_strict`. A link whose target is missing is refused: who can
+/// make that path chooses the target.
 fn link_fault(link: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let target = match link.canonicalize() {
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && std::fs::symlink_metadata(link).is_err() =>
-        {
-            return None;
+    use crate::sandbox_daemon::SandboxError;
+    let st = match crate::worker_vm::host_file(
+        link,
+        "a link target in `~/.iii/lib`",
+        "a folder on the path of a link target in `~/.iii/lib`",
+    ) {
+        Err(SandboxError::StateFolderRefused(why)) => {
+            return Some(format!("is in a folder that cannot be used: {why}"));
         }
+        Err(_) if std::fs::symlink_metadata(link).is_err() => return None,
         Err(_) => return Some("cannot be resolved".into()),
-        Ok(target) => target,
+        Ok(st) => st,
     };
-    let Ok(m) = std::fs::symlink_metadata(&target) else {
-        return Some("cannot be resolved".into());
-    };
-    if !target_strict(m.uid(), m.mode()) {
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode);
+    if !target_strict(st.st_uid, mode) {
         return Some(
             "is owned by a user other than this one or root, or the group or others can write"
                 .into(),
         );
     }
-    let folder = target.parent()?;
-    crate::worker_vm::host_folders(
-        folder,
-        "the folder of a link target in `~/.iii/lib`",
-        "a folder above it",
-    )
-    .err()
-    .map(|e| format!("is in a folder that cannot be used: {e}"))
+    None
 }
 
 /// The target of a link in the firmware folder: this user's or root's (a
@@ -202,7 +200,8 @@ fn resolve_file_with_paths(
     filename: &str,
 ) -> Result<PathBuf, String> {
     // 1. III_LIBKRUNFW_PATH env var: a bare name would make the loader search.
-    if let Some(env_val) = env_path {
+    // An empty one is unset (Compose expands an unset `${VAR}` to it).
+    if let Some(env_val) = env_path.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(env_val);
         if !p.is_absolute() {
             return Err(
@@ -404,9 +403,9 @@ mod tests {
         assert_eq!(
             lib_dir_fault(&lib).as_deref(),
             Some(
-                "holds `ext.so`, a link whose target is in a folder that cannot be used: the \
-                 folder of a link target in `~/.iii/lib` is writable by others without the \
-                 sticky bit; check its contents, then chmod o-w; remove it"
+                "holds `ext.so`, a link whose target is in a folder that cannot be used: a \
+                 folder on the path of a link target in `~/.iii/lib` is writable by others \
+                 without the sticky bit; check its contents, then chmod o-w; remove it"
             )
         );
         chmod(&out, 0o700).unwrap();
@@ -433,6 +432,69 @@ mod tests {
                  root, or the group or others can write; remove it"
             )
         );
+    }
+
+    /// Review round 3: every chain of a link's target takes the 3.6d rule,
+    /// not only the folder of the file it ends on. A link through another
+    /// link, or through a folder link, in a folder that others can write is
+    /// refused, though the file it ends on is in a private folder.
+    #[test]
+    fn every_chain_of_a_link_target_takes_the_rule() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let chmod = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        let (lib, open, safe) = (top.join("lib"), top.join("open"), top.join("safe"));
+        for dir in [&lib, &open, &safe] {
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let real = safe.join("real.so");
+        std::fs::write(&real, b"fake").unwrap();
+        chmod(&real, 0o755).unwrap();
+        // An intermediate link in `open`, and a folder link in `open`.
+        std::os::unix::fs::symlink(&real, open.join("mid.so")).unwrap();
+        std::os::unix::fs::symlink(&safe, open.join("dirlink")).unwrap();
+        let entry = lib.join("ext.so");
+        for target in [open.join("mid.so"), open.join("dirlink/real.so")] {
+            let _ = std::fs::remove_file(&entry);
+            std::os::unix::fs::symlink(&target, &entry).unwrap();
+            assert_eq!(lib_dir_fault(&lib), None, "{target:?}");
+            chmod(&open, 0o777).unwrap();
+            let fault = lib_dir_fault(&lib);
+            chmod(&open, 0o700).unwrap();
+            assert_eq!(
+                fault.as_deref(),
+                Some(
+                    "holds `ext.so`, a link whose target is in a folder that cannot be used: \
+                     a folder on the path of a link target in `~/.iii/lib` is writable by \
+                     others without the sticky bit; check its contents, then chmod o-w; \
+                     remove it"
+                ),
+                "{target:?}"
+            );
+        }
+    }
+
+    /// An empty III_LIBKRUNFW_PATH (Compose expands an unset `${VAR}` to
+    /// it) is no override: the lookup goes on, as before push 2.
+    #[test]
+    fn an_empty_override_is_unset() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let filename = libkrunfw_filename();
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::DirBuilder::new().mode(0o700).create(&lib).unwrap();
+        std::fs::write(lib.join(&filename), b"fake").unwrap();
+        std::fs::set_permissions(lib.join(&filename), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let found = resolve_file_with_paths(Some(""), Some(&lib), &[], &filename);
+        assert_eq!(found, Ok(lib.join(&filename)));
     }
 
     /// Round 4: an entry removed during the scan is skipped, not refused.
