@@ -97,11 +97,14 @@ impl DynFileSystem for ExportSet {
     fn setattr(
         &self,
         _: Context,
-        _: u64,
+        ino: u64,
         attr: stat64,
         _: Option<u64>,
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
+        if self.entry(ino).is_some_and(Slot::read_only) {
+            return Err(errno(libc::EROFS));
+        }
         if valid.contains(SetattrValid::MODE) && attr.st_mode & (libc::S_ISUID | libc::S_ISGID) != 0
         {
             return Err(errno(libc::EPERM));
@@ -313,6 +316,34 @@ mod tests {
                 }
             }
         }
+        owner.revoke()?;
+        owner.drain()
+    }
+
+    /// A read-only exact slot refuses every SETATTR with EROFS before any
+    /// other rule, as a read-only folder does. The host file never changes.
+    #[test]
+    fn a_read_only_slot_refuses_every_setattr_with_erofs() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let file = tempfile::tempfile()?;
+        file.write_all_at(b"kept", 0)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        let g = [6; 32];
+        let (owner, ends) = Owner::new(g, vec![(file.try_clone()?, GrantMode::ReadOnly)])?;
+        let fs = Client::new(g, ends, vec![GrantMode::ReadOnly])?.export_set()?;
+        for valid in [
+            SetattrValid::MODE,
+            SetattrValid::SIZE,
+            SetattrValid::MODE | SetattrValid::SIZE,
+        ] {
+            for mode in [0o4755, 0o755] {
+                let got = setattr(&*fs, LEAF, mode, valid);
+                assert_eq!(got, Some(libc::EROFS), "{mode:o}, {valid:?}");
+            }
+        }
+        let meta = file.metadata()?;
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        assert_eq!(meta.len(), 4);
         owner.revoke()?;
         owner.drain()
     }
