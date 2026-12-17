@@ -748,8 +748,9 @@ folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
 there, while it was group-writable stays after the adapter makes the folder
-0700, and a start of that VM can follow it. A destroy never follows such a link.
-Remove such links.
+0700. A start and a destroy never follow it: the start of that VM is refused
+(S300, or an error that names the VM file), and a destroy removes the link, not
+its target.
 
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
