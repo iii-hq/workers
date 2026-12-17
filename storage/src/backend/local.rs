@@ -975,6 +975,10 @@ struct LocalRelayUpload {
 
 #[async_trait]
 impl RelayUpload for LocalRelayUpload {
+    /// Every write goes straight to the staging file.
+    fn buffer_bytes(&self) -> u64 {
+        0
+    }
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
         let pending = self
             .pending

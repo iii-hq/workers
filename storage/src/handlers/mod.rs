@@ -91,6 +91,12 @@ impl AppState {
         }
     }
 
+    /// With these limits on relay upload sessions.
+    pub fn with_relay_limits(mut self, limits: upload::RelayLimits) -> Self {
+        self.uploads = Arc::new(upload::Sessions::new(limits));
+        self
+    }
+
     /// The live backend of `bucket`: `BUCKET_UNAVAILABLE` when it is
     /// configured but could not be built, `UNKNOWN_BUCKET` when it is not
     /// configured.
@@ -133,6 +139,24 @@ impl AppState {
             .buckets
             .get(bucket)
             .is_some_and(|config| config.read_only())
+    }
+
+    /// A fingerprint of `bucket`'s configuration (and, for a local bucket,
+    /// of the local provider's): it changes when the bucket is reconfigured.
+    /// `None` when the bucket is not configured.
+    pub async fn bucket_generation(&self, bucket: &str) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let _gate = self.reconfigure_gate.read().await;
+        let catalog = self.catalog.read().await;
+        let config = catalog.config.buckets.get(bucket)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(config).ok()?.hash(&mut hasher);
+        if let crate::config::BucketConfig::Local(_) = config {
+            serde_json::to_string(&catalog.config.providers.local)
+                .ok()?
+                .hash(&mut hasher);
+        }
+        Some(hasher.finish())
     }
 
     pub async fn catalog_snapshot(&self) -> Catalog {

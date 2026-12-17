@@ -95,7 +95,7 @@ pub enum StorageError {
     BucketReadOnly { bucket: String },
 
     /// No relay upload session has this id: it never existed, was aborted,
-    /// failed, or expired after an hour without a call (W2).
+    /// failed, or expired with no byte received for its idle limit (W2).
     #[serde(rename = "UPLOAD_NOT_FOUND")]
     #[error("no upload session {upload_id}")]
     UploadNotFound { upload_id: String },
@@ -133,10 +133,32 @@ pub enum StorageError {
     },
 
     /// The worker already holds its maximum of open relay upload sessions
-    /// (W2): finish or abort one, or retry later.
+    /// (W2): finish or abort one, or retry after `retry_after_seconds`, when
+    /// the first idle one can expire.
     #[serde(rename = "TOO_MANY_UPLOADS")]
-    #[error("too many open upload sessions (at most {limit})")]
-    TooManyUploads { limit: usize },
+    #[error("too many open upload sessions (at most {limit}); retry in {retry_after_seconds} s")]
+    TooManyUploads {
+        limit: usize,
+        retry_after_seconds: u64,
+    },
+
+    /// The relay sessions' buffers would exceed the worker's memory budget
+    /// (W2): retry after `retry_after_seconds`.
+    #[serde(rename = "UPLOAD_BUSY")]
+    #[error(
+        "relay uploads hold their memory budget ({budget_bytes} bytes, {needed_bytes} more needed); retry in {retry_after_seconds} s"
+    )]
+    UploadBusy {
+        budget_bytes: u64,
+        needed_bytes: u64,
+        retry_after_seconds: u64,
+    },
+
+    /// A relay upload session ended by the worker: its bucket was removed or
+    /// its configuration changed. Start a new one (W2).
+    #[serde(rename = "UPLOAD_ABORTED")]
+    #[error("upload {upload_id} was aborted: {reason}")]
+    UploadAborted { upload_id: String, reason: String },
 }
 
 impl StorageError {
@@ -328,8 +350,26 @@ mod tests {
                 "CHECKSUM_MISMATCH",
             ),
             (
-                StorageError::TooManyUploads { limit: 32 },
+                StorageError::TooManyUploads {
+                    limit: 32,
+                    retry_after_seconds: 60,
+                },
                 "TOO_MANY_UPLOADS",
+            ),
+            (
+                StorageError::UploadBusy {
+                    budget_bytes: 1,
+                    needed_bytes: 2,
+                    retry_after_seconds: 60,
+                },
+                "UPLOAD_BUSY",
+            ),
+            (
+                StorageError::UploadAborted {
+                    upload_id: "u".into(),
+                    reason: "r".into(),
+                },
+                "UPLOAD_ABORTED",
             ),
         ] {
             assert_eq!(serde_json::to_value(&error).unwrap()["code"], code);

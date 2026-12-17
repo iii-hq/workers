@@ -747,7 +747,18 @@ impl GcsRelayUpload {
 
 #[async_trait]
 impl RelayUpload for GcsRelayUpload {
+    /// A chunk waiting to be sent, the write that pushed it over, and what
+    /// is kept back for 256 KiB alignment.
+    fn buffer_bytes(&self) -> u64 {
+        self.size
+            .min((RELAY_CHUNK as u64) + RELAY_WRITE_MAX + 256 * 1024)
+    }
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        // One allocation of the most the buffer holds, never a doubling.
+        if self.buffer.capacity() < self.buffer.len() + bytes.len() {
+            self.buffer
+                .reserve_exact(self.buffer_bytes() as usize - self.buffer.len());
+        }
         self.buffer.extend_from_slice(bytes);
         // Keep at least a byte back: the last chunk must carry the end.
         if self.buffer.len() > RELAY_CHUNK {

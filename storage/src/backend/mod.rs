@@ -436,6 +436,10 @@ pub struct DeleteOutcome {
     pub result: Result<bool, BackendError>,
 }
 
+/// The largest write a relay upload takes at once (`storage::uploadChunk`'s
+/// chunk).
+pub const RELAY_WRITE_MAX: u64 = 8 * 1024 * 1024;
+
 /// A relay upload to start (`Backend::begin_relay_upload`).
 #[derive(Debug, Clone)]
 pub struct RelayUploadReq {
@@ -453,8 +457,11 @@ pub struct RelayUploadReq {
 /// visible at the key before `finish`.
 #[async_trait]
 pub trait RelayUpload: Send {
-    /// Append the next bytes. A failure leaves the upload unusable: the
-    /// caller aborts it.
+    /// The most memory the upload holds at once (the bytes it buffers
+    /// before sending them on), for the worker's relay memory budget.
+    fn buffer_bytes(&self) -> u64;
+    /// Append the next bytes, at most [`RELAY_WRITE_MAX`] at a time. A
+    /// failure leaves the upload unusable: the caller aborts it.
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError>;
     /// Make everything written the object at the key.
     async fn finish(&mut self) -> Result<PutResp, BackendError>;
@@ -614,6 +621,8 @@ pub mod mock {
         pub responses: Mutex<MockResponses>,
         /// What the last relay upload received and how it ended.
         pub relay: std::sync::Arc<Mutex<MockRelay>>,
+        /// The `buffer_bytes` relay uploads report.
+        pub relay_buffer: std::sync::atomic::AtomicU64,
     }
 
     #[derive(Default)]
@@ -623,10 +632,14 @@ pub mod mock {
         pub aborted: bool,
     }
 
-    struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>);
+    struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>, u64);
 
     #[async_trait]
     impl RelayUpload for MockRelayUpload {
+        fn buffer_bytes(&self) -> u64 {
+            self.1
+        }
+
         async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
             self.0.lock().unwrap().bytes.extend_from_slice(bytes);
             Ok(())
@@ -795,7 +808,10 @@ pub mod mock {
         ) -> Result<Box<dyn RelayUpload>, BackendError> {
             self.calls.lock().unwrap().push(MockCall::RelayStart(req));
             *self.relay.lock().unwrap() = MockRelay::default();
-            Ok(Box::new(MockRelayUpload(self.relay.clone())))
+            Ok(Box::new(MockRelayUpload(
+                self.relay.clone(),
+                self.relay_buffer.load(std::sync::atomic::Ordering::SeqCst),
+            )))
         }
 
         fn as_any(&self) -> &dyn std::any::Any {

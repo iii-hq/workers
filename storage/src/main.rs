@@ -26,6 +26,13 @@ struct Cli {
     /// Print the registry publish manifest as JSON and exit. No engine connection.
     #[arg(long)]
     manifest: bool,
+    /// The most relay upload sessions (`storage::uploadStart`) open at once.
+    #[arg(long, env = "STORAGE_RELAY_MAX_SESSIONS", default_value_t = 32)]
+    relay_max_sessions: usize,
+    /// The most memory, in MiB, the relay upload sessions' buffers may hold
+    /// together (S3/R2 parts, GCS chunks; local uploads hold none).
+    #[arg(long, env = "STORAGE_RELAY_MEMORY_MIB", default_value_t = 512)]
+    relay_memory_mib: u64,
 }
 
 #[tokio::main]
@@ -106,7 +113,13 @@ async fn main() -> Result<()> {
     let secrets = Arc::new(storage::secrets::SecretCache::new(
         storage::secrets::bus_fetch(iii.clone()),
     ));
-    let state = AppState::with_secrets(HashMap::new(), secrets);
+    let state = AppState::with_secrets(HashMap::new(), secrets).with_relay_limits(
+        storage::handlers::upload::RelayLimits {
+            max_sessions: cli.relay_max_sessions.max(1),
+            memory_bytes: cli.relay_memory_mib.saturating_mul(1024 * 1024),
+            ..Default::default()
+        },
+    );
     let wired_buckets = Arc::new(RwLock::new(HashSet::new()));
     let store: Arc<dyn configuration::ConfigStore> =
         Arc::new(configuration::EngineStore::new(iii.as_ref().clone()));
@@ -453,7 +466,7 @@ async fn main() -> Result<()> {
             })
             .request_format(schema_of::<upload::StartReq>())
             .description(
-                "Open a relay upload: an object of any size sent through the worker in ordered chunks (uploadChunk, at most `chunk_bytes` each), committed by uploadFinish. For clients that cannot reach the provider; a session idle for an hour is aborted.",
+                "Open a relay upload: an object of any size sent through the worker in ordered chunks (uploadChunk, at most `chunk_bytes` each), committed by uploadFinish. For clients that cannot reach the provider. The `upload_id` is a bearer capability (whoever holds it can send, finish or abort). A session that received no byte for 5 minutes (none yet) or an hour is aborted, and so is one whose bucket is removed, reconfigured or made read-only. Refused with TOO_MANY_UPLOADS or UPLOAD_BUSY (with `retry_after_seconds`) when the worker's session cap or relay memory budget is reached.",
             ),
         );
     }
@@ -469,7 +482,7 @@ async fn main() -> Result<()> {
                 }
             })
             .request_format(schema_of::<upload::ChunkReq>())
-            .description("Append the next chunk (base64, at most 8 MiB decoded) of a relay upload at `offset` = the bytes received so far."),
+            .description("Append the next chunk (base64, at most 8 MiB decoded) of a relay upload at `offset` = the bytes received so far. The last chunk sent again byte for byte is answered without being written twice; any other offset is UPLOAD_OFFSET_MISMATCH."),
         );
     }
     {

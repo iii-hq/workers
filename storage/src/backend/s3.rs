@@ -1060,10 +1060,15 @@ impl Backend for S3Backend {
         &self,
         req: RelayUploadReq,
     ) -> Result<Box<dyn RelayUpload>, BackendError> {
+        let part_size = relay_part_size(req.size).ok_or(BackendError::ObjectTooLarge {
+            actual_size: req.size,
+            cap: RELAY_MAX,
+        })?;
         Ok(Box::new(S3RelayUpload {
             client: self.client.clone(),
             bucket: self.bucket.clone(),
-            part_size: relay_part_size(req.size),
+            part_size,
+            declared: req.size,
             key: req.key,
             content_type: req.content_type,
             if_none_match: req.if_none_match,
@@ -1165,12 +1170,22 @@ const COPY_OBJECT_MAX: u64 = 5 * 1024 * 1024 * 1024;
 /// must be at least 5 MiB).
 const RELAY_PART_MIN: usize = 8 * 1024 * 1024;
 
+/// The largest part a relay upload buffers: what one session may hold in
+/// memory, whatever size it declares.
+const RELAY_PART_MAX: usize = 64 * 1024 * 1024;
+
+/// The largest relay upload to S3/R2: 10,000 parts of [`RELAY_PART_MAX`]
+/// (625 GiB). A larger object goes through a signed PUT or the multipart
+/// controls.
+pub const RELAY_MAX: u64 = 10_000 * RELAY_PART_MAX as u64;
+
 /// A relay upload's part size: [`RELAY_PART_MIN`], or more for an object
-/// that would otherwise need over 10,000 parts, in whole MiB.
-fn relay_part_size(size: u64) -> usize {
+/// that would otherwise need over 10,000 parts, in whole MiB; `None` past
+/// [`RELAY_MAX`].
+fn relay_part_size(size: u64) -> Option<usize> {
     const MIB: u64 = 1024 * 1024;
     let needed = size.div_ceil(10_000).div_ceil(MIB) * MIB;
-    (needed as usize).max(RELAY_PART_MIN)
+    (needed <= RELAY_PART_MAX as u64).then(|| (needed as usize).max(RELAY_PART_MIN))
 }
 
 /// A relay upload to S3/R2: one PutObject when everything fits in the first
@@ -1182,6 +1197,8 @@ struct S3RelayUpload {
     content_type: String,
     if_none_match: bool,
     part_size: usize,
+    /// The size `storage::uploadStart` declared.
+    declared: u64,
     buffer: Vec<u8>,
     upload_id: Option<String>,
     parts: Vec<aws_sdk_s3::types::CompletedPart>,
@@ -1236,7 +1253,18 @@ impl S3RelayUpload {
 
 #[async_trait]
 impl RelayUpload for S3RelayUpload {
+    /// A part, plus the write that completes it (the whole object, when
+    /// it is smaller).
+    fn buffer_bytes(&self) -> u64 {
+        self.declared.min(self.part_size as u64 + RELAY_WRITE_MAX)
+    }
+
     async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        // One allocation of the most the buffer holds, never a doubling.
+        if self.buffer.capacity() < self.buffer.len() + bytes.len() {
+            self.buffer
+                .reserve_exact(self.buffer_bytes() as usize - self.buffer.len());
+        }
         self.buffer.extend_from_slice(bytes);
         self.size += bytes.len() as u64;
         if self.buffer.len() >= self.part_size {
@@ -1783,6 +1811,17 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn a_relay_part_never_exceeds_64_mib() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(relay_part_size(0), Some(RELAY_PART_MIN));
+        assert_eq!(relay_part_size(80_000 * MIB), Some(RELAY_PART_MIN));
+        assert_eq!(relay_part_size(80_001 * MIB), Some(9 * MIB as usize));
+        assert_eq!(relay_part_size(RELAY_MAX), Some(RELAY_PART_MAX));
+        assert_eq!(relay_part_size(RELAY_MAX + 1), None);
+        assert_eq!(relay_part_size(5 * 1024 * 1024 * MIB), None);
     }
 
     #[test]
