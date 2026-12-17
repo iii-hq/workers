@@ -672,7 +672,10 @@ is a multipart copy because S3-compatible stores differ on `CopyObject`
 and its ETag is a multipart one (`"…-N"`). A copy without the condition stays
 one `CopyObject` up to 5 GiB and is a multipart copy above. A copy between
 providers is a conditional `putObject`. On a local bucket every name on one
-directory (`bucket:` shared by two bucket names) shares one commit lock.
+directory (`bucket:` shared by two bucket names) shares one commit lock. That
+lock is the worker process's: two worker processes must not share a
+`data_dir` (their staging files are protected from each other's cleanup, their
+commits are not serialized).
 
 With `if_none_match`, a signed `PUT` answer lists the headers the upload
 must send unchanged (they are part of the signature):
