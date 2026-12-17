@@ -1584,9 +1584,7 @@ impl BuildJob<'_> {
         )
         .await
         .map_err(SandboxError::BuildFailed)?;
-        let leaf = jail_build::BuildLeaf::create(ram, vcpus).map_err(|e| {
-            SandboxError::BuildFailed(format!("cannot make the build's cgroup: {e}"))
-        })?;
+        let leaf = jail_build::BuildLeaf::create(ram, vcpus).map_err(jail_build::no_leaf)?;
         leaf.enroll(&mut vm.command.command);
         Ok((vm, leaf))
     }
@@ -1629,6 +1627,9 @@ impl BuildJob<'_> {
             jail_build::BuildBoundary::Jail(launcher) => {
                 let (vm, leaf) = self.jail_command(launcher).await?;
                 (vm, Some(leaf))
+            }
+            jail_build::BuildBoundary::Unavailable(reason) => {
+                return Err(jail_build::no_boundary(reason));
             }
         };
         self.done
