@@ -573,7 +573,10 @@ fn check_entry(
             Ok(false) => return Ok(false),
             done => done.map(drop),
         },
-        Entry::Log => rotated(dir, name),
+        Entry::Log => match rotated(dir, name) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
         Entry::Guest => return Ok(true),
     };
     fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
@@ -638,9 +641,24 @@ fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
 /// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
 /// lost. A descriptor opened before writes only the rotated file, which the
 /// adapter never writes again.
-fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
-    use nix::fcntl::{OFlag, openat, renameat};
+///
+/// Review M2: as `remade`, this runs without the flock. Only the file that
+/// was opened is moved: when `name` is another file now (a proof that
+/// raced, or a new instance's log), `false` says to check again. A writer
+/// between that check and the rename is a known window.
+fn rotated(dir: &File, name: &str) -> std::io::Result<bool> {
+    use nix::fcntl::{AtFlags, OFlag, openat, renameat};
     let file = super::at::regular_file(dir, name.as_ref())?;
+    let read = nix::sys::stat::fstat(&file)?;
+    #[cfg(test)]
+    if let Some(writer) = tests::BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        writer();
+    }
+    let same = nix::sys::stat::fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|now| now.st_dev == read.st_dev && now.st_ino == read.st_ino);
+    if !same {
+        return Ok(false);
+    }
     renameat(dir, name, dir, super::CONSOLE_LOG_OLD)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     let flags =
@@ -655,7 +673,8 @@ fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
         Ok(_) | Err(nix::errno::Errno::EEXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    dir.sync_all()
+    dir.sync_all()?;
+    Ok(true)
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, it is

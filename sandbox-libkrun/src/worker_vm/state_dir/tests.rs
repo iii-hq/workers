@@ -656,6 +656,37 @@ fn a_fix_never_undoes_a_writer() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// Review M2: a log that another proof or a new instance put at
+/// `console.log` between the open and the rename is never rotated in the
+/// place of the lax one: it stays, and so does `console.log.1`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rotation_moves_only_the_file_it_opened() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(&vm).unwrap();
+    std::fs::write(vm.join("console.log"), "lax").unwrap();
+    std::fs::write(vm.join("console.log.1"), "older").unwrap();
+    chmod(&vm.join("console.log"), 0o644);
+    chmod(&vm.join("console.log.1"), 0o600);
+    let writer = std::fs::File::open(&vm).unwrap();
+    BEFORE_SWAP.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            let mut log = crate::worker_vm::at::fresh_file(&writer, "console.log", 0o600).unwrap();
+            std::io::Write::write_all(&mut log, b"new instance").unwrap();
+        }));
+    });
+    vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(
+        std::fs::read(vm.join("console.log")).unwrap(),
+        b"new instance"
+    );
+    assert_eq!(std::fs::read(vm.join("console.log.1")).unwrap(), b"older");
+    assert_eq!(mode(&vm.join("console.log")), 0o600);
+}
+
 /// Review H1 amendment: a `root` with group write of this user's private
 /// group stays, set to 0755, the same folder; of a shared group, or after a
 /// failed lookup, it moves aside. Other write always moves it aside. Review
