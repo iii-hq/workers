@@ -19,6 +19,8 @@ pub(crate) use filtered::{VIEW_MODE, serve_files, serve_folders};
 #[path = "../../crates/iii-init/src/jail/managed/frame.rs"]
 mod frame;
 #[cfg(target_os = "linux")]
+pub(crate) mod groups;
+#[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
 mod linux;
