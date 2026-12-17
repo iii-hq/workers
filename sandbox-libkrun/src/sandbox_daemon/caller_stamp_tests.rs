@@ -104,6 +104,11 @@ fn worker_requests() -> Vec<(&'static str, Value, Decode)> {
     ]
 }
 
+/// Whether the request refuses an unknown field, probed on its example.
+fn strict(decode: Decode, body: &Value) -> bool {
+    decode(with(body.clone(), "_other")).is_err()
+}
+
 fn assert_s001_unknown(answer: Result<Value, Value>, field: &str, what: &str) {
     let payload = answer.expect_err(what);
     assert_eq!(payload["code"], "S001", "{what}: {payload}");
@@ -117,34 +122,47 @@ fn assert_s001_unknown(answer: Result<Value, Value>, field: &str, what: &str) {
 #[test]
 fn every_worker_request_decodes_with_the_engine_caller_stamp() {
     for (op, body, decode) in worker_requests() {
-        let stamped = with(body.clone(), ENGINE_CALLER_FIELD);
-        assert_eq!(
-            decode(stamped),
-            Ok(body),
-            "{op}: the stamp is dropped, nothing else"
-        );
+        let plain = decode(body.clone());
+        assert!(plain.is_ok(), "{op}: {plain:?}");
+        let stamped = decode(with(body, ENGINE_CALLER_FIELD));
+        assert_eq!(stamped, plain, "{op}: the stamp is dropped, nothing else");
     }
 }
 
 #[test]
 fn strict_requests_still_refuse_any_other_unknown_field() {
-    let strict = [WORKER_START_SEALED, WORKER_SEAL_EVENTS];
-    for (op, body, decode) in worker_requests() {
-        if !strict.contains(&op) {
+    let requests = worker_requests();
+    let strict_ops: Vec<_> = requests
+        .iter()
+        .filter(|(_, body, decode)| strict(*decode, body))
+        .map(|(op, ..)| *op)
+        .collect();
+    for op in [WORKER_START_SEALED, WORKER_SEAL_EVENTS] {
+        assert!(strict_ops.contains(&op), "{op} is strict");
+    }
+    for (op, body, decode) in requests {
+        if !strict_ops.contains(&op) {
             continue;
         }
         assert_s001_unknown(decode(with(body.clone(), "_other")), "_other", op);
         let both = with(with(body.clone(), ENGINE_CALLER_FIELD), "_other");
         assert_s001_unknown(decode(both), "_other", op);
-        // The engine stamps the top level only; a nested one is a client's field.
-        let mut nested = body;
-        let inner = if op == WORKER_START_SEALED {
-            "seal"
-        } else {
-            "run"
-        };
-        nested[inner] = with(nested[inner].take(), ENGINE_CALLER_FIELD);
-        assert_s001_unknown(decode(nested), ENGINE_CALLER_FIELD, op);
+        // The engine stamps the top level only: below it, the stamp is a
+        // field like any other, refused where the inner type is strict.
+        let inner = body
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| v.is_object());
+        for (key, value) in inner {
+            let mut nested = body.clone();
+            nested[key] = with(value.clone(), "_other");
+            if decode(nested.clone()).is_ok() {
+                continue;
+            }
+            nested[key] = with(value.clone(), ENGINE_CALLER_FIELD);
+            assert_s001_unknown(decode(nested), ENGINE_CALLER_FIELD, op);
+        }
     }
 }
 
@@ -170,27 +188,31 @@ async fn sealed_calls_through_the_engine_reach_the_handler() {
 
     let refused = SandboxError::Unauthorized.code().as_str();
     let mut calls = BTreeMap::new();
-    for (op, body, _) in worker_requests() {
-        if ![
-            WORKER_START_SEALED,
-            WORKER_SEAL_EVENTS,
-            WORKER_STATUS,
-            WORKER_STOP,
-        ]
-        .contains(&op)
-        {
+    // The sealed operations and the two Compose calls on a sealed run.
+    let ops = [
+        WORKER_START_SEALED,
+        WORKER_SEAL_EVENTS,
+        WORKER_STATUS,
+        WORKER_STOP,
+    ];
+    for (op, mut body, decode) in worker_requests() {
+        if !ops.contains(&op) {
             continue;
         }
-        let mut body = body;
         body["auth"] = json!("not-the-token");
         calls.insert(
             uuid::Uuid::new_v4(),
             (op, with(body.clone(), ENGINE_CALLER_FIELD), refused),
         );
-        if [WORKER_START_SEALED, WORKER_SEAL_EVENTS].contains(&op) {
+        if strict(decode, &body) {
             calls.insert(uuid::Uuid::new_v4(), (op, with(body, "_other"), "S001"));
         }
     }
+    assert_eq!(
+        calls.len(),
+        ops.len() + 2,
+        "both sealed requests are strict"
+    );
     for (id, (op, data, _)) in &calls {
         let frame = json!({
             "type": "invokefunction",

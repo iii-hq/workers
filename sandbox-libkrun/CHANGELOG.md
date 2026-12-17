@@ -100,9 +100,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 - **Sealed starts through Compose.** The engine adds `_caller_worker_id` to
   the input of every call a worker makes, and the strict sealed requests
-  refused it, so every `worker::start-sealed` from Compose failed with S001
-  (`unknown field`). Every handler now drops that one top-level field before
-  it decodes; any other unknown field is still S001.
+  refused it, so every `worker::start-sealed` and `worker::seal-events` call
+  from Compose failed with S001 (`unknown field`). Every handler now drops
+  that one top-level field before it decodes; any other unknown field is
+  still S001.
 
 ## 0.5.3
 
