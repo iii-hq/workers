@@ -39,6 +39,10 @@ use tokio::sync::oneshot;
 
 type Ready = oneshot::Sender<io::Result<HostGate<UnixStream>>>;
 const DEADLINE: Duration = Duration::from_secs(12);
+/// At most this much of the launcher's stderr reaches ours after the install.
+const SAID_LIMIT: usize = 64 * 1024;
+/// How long the launcher's stderr may stay open after its reap.
+const SAID_WAIT: Duration = Duration::from_secs(2);
 
 pub(super) async fn install(
     plan: BootPlan,
@@ -70,6 +74,14 @@ pub(super) async fn install(
             );
             let _ = ready.send(Err(error));
         } else {
+            // After the release: the run's end, with the launcher's status.
+            if let Err(e) = &result {
+                let _ = writeln!(
+                    io::stderr(),
+                    "iii jail: run ended: {}",
+                    e.to_string().replace('\n', " / ")
+                );
+            }
             let _ = ended.send(result);
         }
     });
@@ -332,33 +344,85 @@ fn run(
             )));
         }
     };
+    // Only trusted code writes this pipe: the launcher and PID 1. PID 1 is
+    // not dumpable and gives the workload /dev/null (managed/mod.rs).
+    let said = running.child.stderr.take().map(|pipe| {
+        let (copied, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = copy_said(pipe, &mut io::stderr(), SAID_LIMIT);
+            let _ = copied.send(());
+        });
+        said
+    });
     ready
         .take()
         .ok_or_else(|| io::Error::other("duplicate jail install"))?
         .send(Ok(gate))
         .map_err(|_| io::Error::other("jail owner cancelled"))?;
     let status = running.child.wait();
-    match (helpers, drain) {
-        (Some(helpers), Some(drain)) => {
-            // PID 1 can have been intentionally killed. Its exit code is not
-            // an unmount receipt; only the reaped launcher's message is.
-            let proof = status
-                .as_ref()
-                .map_err(|_| super::drain::Failure::LauncherWait)
-                .and_then(|_| helpers.finish(&ctl));
-            drain.finish(proof)?;
-        }
-        (None, None) => (),
-        _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
+    if let Some(said) = said {
+        let _ = said.recv_timeout(SAID_WAIT);
     }
-    running.group.retire()?;
-    let status = status?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "managed jail workload exited: {status}"
-        )))
+    let cleanup = (|| {
+        match (helpers, drain) {
+            (Some(helpers), Some(drain)) => {
+                // PID 1 can have been intentionally killed. Its exit code is not
+                // an unmount receipt; only the reaped launcher's message is.
+                let proof = status
+                    .as_ref()
+                    .map_err(|_| super::drain::Failure::LauncherWait)
+                    .and_then(|_| helpers.finish(&ctl));
+                drain.finish(proof)?;
+            }
+            (None, None) => (),
+            _ => return Err(io::Error::other("incomplete filtered jail lifetime")),
+        }
+        running.group.retire()
+    })();
+    run_end(&status, cleanup).map_or(Ok(()), |end| Err(io::Error::other(end)))
+}
+
+/// The run's end after the release: the launcher's status (its workload's,
+/// or 111 for a PID 1 failure), then the first cleanup failure. `None` for
+/// an exit 0 with a clean cleanup.
+fn run_end(
+    status: &io::Result<std::process::ExitStatus>,
+    cleanup: io::Result<()>,
+) -> Option<String> {
+    let launcher = match status {
+        Ok(s) if s.success() && cleanup.is_ok() => return None,
+        Ok(s) => format!("launcher {s}"),
+        Err(e) => format!("launcher wait failed: {e}"),
+    };
+    Some(match cleanup {
+        Ok(()) => launcher,
+        Err(e) => format!("{launcher}; then: {e}"),
+    })
+}
+
+/// Copy at most `limit` bytes, then one truncation line; read on to EOF,
+/// also after a failed write, so that no writer blocks on a full pipe.
+fn copy_said(mut from: impl Read, to: &mut impl Write, limit: usize) -> io::Result<()> {
+    let (mut buf, mut left, mut cut) = ([0u8; 8192], limit, false);
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let take = n.min(left);
+        left -= take;
+        if to.write_all(&buf[..take]).is_err() {
+            (left, cut) = (0, true);
+        }
+        if take < n && !cut {
+            cut = true;
+            let _ = writeln!(
+                to,
+                "\niii jail: launcher stderr truncated after {limit} bytes"
+            );
+        }
     }
 }
 
@@ -411,6 +475,47 @@ mod tests {
         ] {
             assert!(expect_tap(msg).is_err());
         }
+    }
+    /// The run's end names the launcher's exit or signal first, then the
+    /// first cleanup failure; only exit 0 with a clean cleanup is no end.
+    #[test]
+    fn the_run_end_names_the_launcher_status_then_the_cleanup() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let unmount = || Err(io::Error::other("sealed-stop/filtered-unmount"));
+        let end = |raw, cleanup| run_end(&Ok(ExitStatus::from_raw(raw)), cleanup);
+        assert_eq!(end(0, Ok(())), None);
+        assert_eq!(end(111 << 8, Ok(())).unwrap(), "launcher exit status: 111");
+        assert_eq!(end(9, Ok(())).unwrap(), "launcher signal: 9 (SIGKILL)");
+        assert_eq!(
+            end(0, unmount()).unwrap(),
+            "launcher exit status: 0; then: sealed-stop/filtered-unmount"
+        );
+        let lost = run_end(&Err(io::Error::from_raw_os_error(libc::ECHILD)), unmount());
+        assert!(lost.unwrap().starts_with("launcher wait failed: "));
+    }
+    /// At most the limit, one truncation line, and the rest read to EOF.
+    #[test]
+    fn the_launcher_stderr_copy_is_bounded() {
+        let mut out = Vec::new();
+        copy_said(&b"iii-jail: managed init: x\n"[..], &mut out, 64).unwrap();
+        assert_eq!(out, b"iii-jail: managed init: x\n");
+        let said = vec![b'a'; 20_000];
+        let mut rest = &said[..];
+        let mut out = Vec::new();
+        copy_said(&mut rest, &mut out, 10_000).unwrap();
+        assert!(rest.is_empty(), "read to EOF");
+        let line = "\niii jail: launcher stderr truncated after 10000 bytes\n";
+        assert_eq!(out.len(), 10_000 + line.len());
+        assert!(out.ends_with(line.as_bytes()));
+        let mut out = Vec::new();
+        copy_said(&said[..10_000], &mut out, 10_000).unwrap();
+        assert_eq!(out.len(), 10_000, "no line when nothing was cut");
+        // A closed stderr: nothing more is written, the pipe is still read.
+        let mut rest = &said[..];
+        let mut closed = [0u8; 0];
+        copy_said(&mut rest, &mut &mut closed[..], 10_000).unwrap();
+        assert!(rest.is_empty(), "read to EOF after a failed write");
     }
     fn slot(path: &str, read_only: bool) -> ExactSlot {
         ExactSlot {

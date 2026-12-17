@@ -57,7 +57,11 @@ struct Fixture {
 }
 
 fn fixture(gate_ack: bool, selected: SealBoundary) -> Fixture {
-    let mut child = Command::new("cat")
+    fixture_of(Command::new("cat"), gate_ack, selected)
+}
+
+fn fixture_of(mut worker: Command, gate_ack: bool, selected: SealBoundary) -> Fixture {
+    let mut child = worker
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -125,6 +129,24 @@ async fn released_owner_forwards_its_journal_and_stops_on_either_terminal_event(
             assert!(!status(f.reaped).await.success());
         }
     }
+}
+
+/// A worker that fails after the release is the run's end, not an
+/// installation failure.
+#[tokio::test]
+async fn a_worker_failure_after_the_release_is_the_runs_end() {
+    let mut worker = Command::new("sh");
+    worker.args(["-c", "cat >/dev/null; exit 3"]);
+    let f = fixture_of(worker, true, SealBoundary::Jail);
+    let pending = control::await_install(f.control, run()).await.unwrap();
+    let _parent = pending.release().await.unwrap();
+    drop(f.input);
+    assert_eq!(f.boot.await.unwrap(), Err(control::Error::Ended));
+    assert_eq!(status(f.reaped).await.code(), Some(3));
+    assert_eq!(
+        control::Error::Ended.to_string(),
+        "sealed run ended after its release"
+    );
 }
 
 #[tokio::test]

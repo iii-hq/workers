@@ -141,6 +141,9 @@ pub(crate) enum Error {
     Protocol,
     #[error("sealed restrictions not installed")]
     Installation,
+    /// The boot owner's own exit after the release; never sent.
+    #[error("sealed run ended after its release")]
+    Ended,
     #[error(transparent)]
     Startup(#[from] StartupFailure),
     #[error("sealed event journal incomplete")]

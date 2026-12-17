@@ -61,7 +61,7 @@ where
     tokio::select! {
         biased;
         channel = released.forward() => channel,
-        worker = owner.wait() => worker.map_err(|_| Installation),
+        worker = owner.wait() => worker.map_err(|_| control::Error::Ended),
     }
 }
 
