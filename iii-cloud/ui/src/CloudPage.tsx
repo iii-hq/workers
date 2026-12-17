@@ -2,9 +2,10 @@ import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
+import { CloudSetupNotice, cloudSetupAccountMatches, useCloudSetupBridge } from './CloudSetup'
 import { ConnectView } from './ConnectView'
 import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
@@ -17,6 +18,7 @@ import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } 
 import { SetupArea, setupCancel, setupSignedOut } from './Setup'
 import { ProjectShell } from './Sidebar'
 import { StartArea } from './Start'
+import { Starter } from './Starter'
 import type { Status } from './types'
 
 const NARROW_BELOW = 640
@@ -65,6 +67,8 @@ export function CloudPage({
   const [seen, setSeen] = usePaneState<number | null>(`iii-cloud:context:${paneKey}`, null)
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   const { status, error, loaded, refresh } = useStatus(host, { refresh: true })
+  const cloudSetup = useCloudSetupBridge(status)
+  const [starterReviewed, setStarterReviewed] = useState(false)
   const { error: actionError, call } = useActions(host)
   const ctxId = panelContext?.id
   // The person sent this pane where it is (`go`, or a new `panels.open`): only then may it select an environment.
@@ -169,8 +173,53 @@ export function CloudPage({
           <ErrorPanel error={actionError} />
         </div>
       ) : null}
+      {status && cloudSetup.context ? (
+        <CloudSetupNotice host={host} status={status} context={cloudSetup.context} go={go} />
+      ) : null}
     </>
   )
+  if (status && cloudSetup.context?.starter && status.connection.status === 'connected') {
+    const context = cloudSetup.context
+    const authorized = cloudSetupAccountMatches(status, context)
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+        <PageMain className="iii-cloud-main">
+          {authorized ? (
+            <>
+              <Starter
+                host={host}
+                userId={context.userId}
+                teamId={context.teamId}
+                projectId={context.projectId}
+                environmentId={context.environmentId}
+                onReview={(uploadId) => {
+                  cloudSetup.review(uploadId)
+                  setStarterReviewed(true)
+                }}
+              />
+              {starterReviewed ? (
+                <div className="iii-cloud-body">
+                  <Notice
+                    variant="info"
+                    headline="Review the deployment in iii cloud"
+                    detail="The upload is ready. If your browser did not switch tabs, return to the iii cloud tab."
+                  />
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="iii-cloud-body">
+              <Notice
+                variant="warn"
+                headline="This iii cloud account cannot open the requested project"
+                detail="Switch to the account that owns the project, then continue from iii cloud again."
+              />
+            </div>
+          )}
+        </PageMain>
+      </PageShell>
+    )
+  }
   if (status && route && route.at === 'start') {
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     // Home is the cloud's frame too (its header and its tabs); the mini chat belongs to a project's places.

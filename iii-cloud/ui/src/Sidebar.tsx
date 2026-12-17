@@ -22,7 +22,6 @@ import { blockingCount } from './findings'
 import { useActions, useLocked } from './hub'
 import {
   envPageUrl,
-  firstDeployUrl,
   liveOf,
   needsAction,
   plainMessage,
@@ -536,10 +535,6 @@ export function ProjectShell({
               Open in iii cloud
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem onSelect={() => window.open(firstDeployUrl(c.cloud_url), '_blank', 'noopener,noreferrer')}>
-            <ExternalLink aria-hidden />
-            First deploy walkthrough
-          </DropdownMenuItem>
           {!connected ? (
             <DropdownMenuItem
               disabled={busy === 'connect'}

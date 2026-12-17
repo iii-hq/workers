@@ -114,43 +114,6 @@
   gap: 8px;
   max-width: 420px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 16px 16px;
-  padding: 14px 16px;
-  border: 1px dashed var(--color-edge);
-  border-radius: var(--radius-md);
-  color: var(--color-ink);
-  text-decoration: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy:hover {
-  background: var(--color-surface);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy > span:first-child {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy b {
-  font-size: 13px;
-  font-weight: var(--font-weight-semibold);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy > span > span {
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-first-deploy > svg {
-  width: 16px;
-  height: 16px;
-}
 
 [data-iii-ui='iii-cloud'] .iii-cloud-detail-open {
   display: flex;

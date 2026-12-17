@@ -3,7 +3,7 @@
 #
 # The agent may call everything in iii-cloud except what the person does on the
 # page, and what is private. Denied: deploy, promote and every write to iii cloud
-# (api::write, values, secrets, settings, overrides, config import); making a
+# (api::write, starter upload, values, secrets, settings, overrides, config import); making a
 # project or an environment; removing a project from this machine (project::forget);
 # signing out (disconnect), handing work to the
 # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
@@ -55,6 +55,8 @@ rules:
   # Opens the pull request from dev into production with the person's gh: the page's.
   - '!iii-cloud::promote'
   - '!iii-cloud::api::write'
+  # Creates and uploads the example only after the person presses its page button.
+  - '!iii-cloud::starter::prepare'
   # Writes the values the person chose on the page, secrets too: the page's.
   - '!iii-cloud::values::save'
   # The person's "skip for now", on the page.

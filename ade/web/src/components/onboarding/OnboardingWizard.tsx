@@ -145,7 +145,11 @@ export function stepPosition(
  * learn-iii tour (its worker added when it is not running yet), or closing
  * setup to explore alone.
  */
-export function OnboardingWizardHost() {
+export function OnboardingWizardHost({
+  suppressAutoOpen = false,
+}: {
+  suppressAutoOpen?: boolean
+}) {
   const reduceMotion = useReducedMotion()
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
@@ -235,6 +239,7 @@ export function OnboardingWizardHost() {
             : await connectedModelCount().catch(() => null)
         if (
           !cancelled &&
+          !suppressAutoOpen &&
           shouldAutoOpenOnboarding(state, browserIsAutomated(), models)
         ) {
           // Same default as a manual reopen: past the welcome once setup
@@ -247,7 +252,7 @@ export function OnboardingWizardHost() {
     return () => {
       cancelled = true
     }
-  }, [live])
+  }, [live, suppressAutoOpen])
 
   // The first scan decides: something to connect with nothing typed runs
   // now, in the background; nothing found (or a scan that failed) is what

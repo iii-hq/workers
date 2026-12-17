@@ -27,6 +27,7 @@ pub const CREATE_PROJECT_ID: &str = "iii-cloud::project::create";
 pub const CREATE_ENVIRONMENT_ID: &str = "iii-cloud::project::create_environment";
 pub const API_ID: &str = "iii-cloud::api";
 pub const API_WRITE_ID: &str = "iii-cloud::api::write";
+pub const STARTER_PREPARE_ID: &str = "iii-cloud::starter::prepare";
 pub const CHECK_ID: &str = "iii-cloud::check";
 pub const CHECK_GET_ID: &str = "iii-cloud::check::get";
 pub const CHECK_READ_ID: &str = "iii-cloud::check::read";
@@ -73,6 +74,7 @@ pub const FORGET_DESC: &str = "The page's own: take a project off this machine. 
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
 pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.";
+pub const STARTER_PREPARE_DESC: &str = "The page's own: after the person chooses Start with hello-api, verify the named non-production project without a repository, create an isolated public example, run its GET /hello locally, and upload those files for the deployment review. Nothing is deployed. Agents never call it.";
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
 pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
@@ -157,6 +159,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<ApiRequest, ApiResponse>(API_ID, API_DESC),
         spec::<ApiRequest, ApiResponse>(API_WRITE_ID, API_WRITE_DESC),
+        spec::<StarterPrepareRequest, StarterPrepared>(STARTER_PREPARE_ID, STARTER_PREPARE_DESC),
         spec::<CheckRequest, Check>(CHECK_ID, CHECK_DESC),
         spec::<CheckCancelRequest, Run>(CHECK_CANCEL_ID, CHECK_CANCEL_DESC),
         spec::<CheckGetRequest, Check>(CHECK_GET_ID, CHECK_GET_DESC),
@@ -399,6 +402,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         API_WRITE_DESC,
         false,
         |c, r: ApiRequest| async move { crate::api::write(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        STARTER_PREPARE_ID,
+        STARTER_PREPARE_DESC,
+        false,
+        |c, r: StarterPrepareRequest| async move { crate::starter::prepare(&c, r).await },
     );
     register(
         iii,
