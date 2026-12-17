@@ -1087,6 +1087,43 @@ async fn back_over_a_pushstate_before_a_busy_page_stays_in_order() {
     client.shutdown_async().await;
 }
 
+/// A saved tab has the address its back/forward stack points to, so it
+/// reopens where it was: also when a busy page still owes the title of that
+/// address, when the page opened at another address than the one asked, and
+/// when the address is a `#` route.
+#[tokio::test]
+async fn a_tab_is_saved_with_the_address_of_its_stack_also_while_busy() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let moved = serve_html("<script>history.replaceState({}, '', '/moved')</script>");
+    let moved = open(&client, &moved).await;
+    let route = open(&client, &format!("{a}#/inbox")).await;
+    let busy = open(&client, &a).await;
+    evaluate(
+        &client,
+        &busy,
+        "history.pushState({}, '', '/one'); history.pushState({}, '', '/two');
+         setTimeout(() => { const end = Date.now() + 4000; while (Date.now() < end) {} });
+         true",
+    )
+    .await;
+    open(&client, &a).await; // saves every tab
+    let path = h.data_dir.join("data/browser/tabs.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (id, address) in [(moved, "/moved"), (route, "/#/inbox"), (busy, "/two")] {
+        let tabs = saved["tabs"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == json!(id)).unwrap();
+        assert!(tab["url"].as_str().unwrap().ends_with(address), "{tab}");
+        let current = tab["nav"]["index"].as_u64().unwrap() as usize;
+        assert_eq!(tab["url"], tab["nav"]["urls"][current], "{tab}");
+    }
+    client.shutdown_async().await;
+}
+
 /// A page that goes busy right after `browser::navigate` or a reload loads
 /// it, then moves on with `pushState`, answers the handler's title read only
 /// after it moved: the tab's own stack keeps the page it moved to, not the
