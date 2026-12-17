@@ -10,15 +10,10 @@ use std::io;
 #[cfg(target_arch = "aarch64")]
 const NR_RENAMEAT: libc::c_long = 38;
 
-fn service_identity(status: &str) -> io::Result<()> {
-    let field = |key: &str| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(key))
-            .ok_or_else(|| unsupported("missing service credentials"))
-    };
+/// The service gid, after the Uid and Gid rules.
+fn service_ids(status: &str) -> io::Result<u32> {
     let ids = |key| -> io::Result<u32> {
-        let words: Vec<_> = field(key)?.split_whitespace().collect();
+        let words: Vec<_> = field(status, key)?.split_whitespace().collect();
         let [real, effective, saved, fs] = words.as_slice() else {
             return Err(unsupported("invalid service identity"));
         };
@@ -31,17 +26,48 @@ fn service_identity(status: &str) -> io::Result<()> {
         Ok(id)
     };
     ids("Uid:")?;
-    let gid = ids("Gid:")?;
-    if !field("Groups:")?
-        .split_whitespace()
-        .all(|g| g.parse::<u32>() == Ok(gid))
-    {
+    ids("Gid:")
+}
+fn field<'a>(status: &'a str, key: &str) -> io::Result<&'a str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key))
+        .ok_or_else(|| unsupported("missing service credentials"))
+}
+/// Whether Groups holds a group other than `gid`.
+fn other_groups(status: &str, gid: u32) -> io::Result<bool> {
+    let mut other = false;
+    for g in field(status, "Groups:")?.split_whitespace() {
+        let g = g
+            .parse::<u32>()
+            .map_err(|_| unsupported("unexpected supplementary service group"))?;
+        other |= g != gid;
+    }
+    Ok(other)
+}
+fn service_identity(status: &str) -> io::Result<()> {
+    if other_groups(status, service_ids(status)?)? {
         return Err(unsupported("unexpected supplementary service group"));
     }
     Ok(())
 }
 pub fn verify_entry(status: &str) -> io::Result<()> {
     service_identity(status)?;
+    verify_capabilities(status)
+}
+/// Every entry rule but the Groups one. `Some(gid)`: Groups holds another
+/// group, which A drops first (`groups::drop_extra`), then `verify_entry` runs
+/// unchanged. `None`: `verify_entry` holds now.
+pub fn deferred_groups(status: &str) -> io::Result<Option<u32>> {
+    let gid = service_ids(status)?;
+    if !other_groups(status, gid)? {
+        verify_entry(status)?;
+        return Ok(None);
+    }
+    verify_capabilities(status)?;
+    Ok(Some(gid))
+}
+fn verify_capabilities(status: &str) -> io::Result<()> {
     verify(status, &["CapPrm", "CapEff", "NoNewPrivs"])?;
     // The adapter clears both before this exec; name the cause if one is left.
     verify(status, &["CapInh", "CapAmb"])
@@ -457,11 +483,39 @@ mod tests {
         for suffix in ["", " 20"] {
             assert!(service_identity(&format!("{status}{suffix}")).is_ok());
         }
-        for suffix in [" 20 21", " invalid"] {
+        for suffix in [" 20 21", " 21", " invalid"] {
             assert!(service_identity(&format!("{status}{suffix}")).is_err());
         }
         assert!(service_identity(&status.replace("Groups:", "")).is_err());
         assert!(service_identity(&status.replace("10 10 10 10", "10 10 0 10")).is_err());
+    }
+    const ENTRY: &str = "Uid:\t10\t10\t10\t10\nGid:\t20\t20\t20\t20\nGroups:\t20\n\
+                         CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 1ff\nCapAmb: 0\nNoNewPrivs: 1\n";
+    /// The entry refuses any other group; only the drop path defers it.
+    #[test]
+    fn the_entry_refuses_other_groups_and_the_drop_path_defers_only_them() {
+        let extra = ENTRY.replace("Groups:\t20", "Groups:\t4 20 27");
+        assert!(verify_entry(ENTRY).is_ok());
+        assert_eq!(deferred_groups(ENTRY).unwrap(), None);
+        let refused = verify_entry(&extra).unwrap_err();
+        assert!(refused.to_string().contains("supplementary service group"));
+        assert_eq!(deferred_groups(&extra).unwrap(), Some(20));
+        // Every other entry rule still holds on the drop path.
+        for (from, to) in [
+            ("CapEff: 0", "CapEff: 1"),
+            ("CapPrm: 0", "CapPrm: 1"),
+            ("CapInh: 0", "CapInh: 1"),
+            ("CapAmb: 0", "CapAmb: 1"),
+            ("NoNewPrivs: 1", "NoNewPrivs: 0"),
+            ("Uid:\t10\t10\t10\t10", "Uid:\t0\t0\t0\t0"),
+            ("Gid:\t20\t20\t20\t20", "Gid:\t20\t20\t21\t20"),
+            ("Groups:\t4 20 27", "Groups:\t4 x"),
+            ("Groups:\t4 20 27", ""),
+        ] {
+            let bad = extra.replace(from, to);
+            assert!(deferred_groups(&bad).is_err(), "{from} -> {to}");
+            assert!(verify_entry(&bad).is_err(), "{from} -> {to}");
+        }
     }
     #[test]
     fn every_capability_set_and_no_new_privileges_are_required() {

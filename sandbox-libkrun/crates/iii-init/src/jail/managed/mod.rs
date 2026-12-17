@@ -3,6 +3,7 @@
 mod filesystem;
 #[allow(dead_code)] // The host shares this codec and uses the encoder.
 mod frame;
+mod groups;
 mod security;
 mod view;
 
@@ -177,10 +178,13 @@ pub(super) fn launch(args: &[String]) -> io::Result<i32> {
     }
     keep.extend([0, 1, 2]);
     step(sys::close_other_fds(&keep))?;
-    security::verify_entry(&std::fs::read_to_string("/proc/self/status")?)?;
+    let deferred = security::deferred_groups(&std::fs::read_to_string("/proc/self/status")?)?;
     verify_parent_signal()?;
     let parent_pid = unsafe { libc::getppid() };
     let before = ns()?;
+    if let Some(gid) = deferred {
+        groups::drop_extra(args.ctl, gid)?;
+    }
     step(super::enter_namespaces())?;
     step(sys::check(
         unsafe { libc::unshare(libc::CLONE_NEWCGROUP) },
@@ -358,6 +362,17 @@ fn init(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Extra groups are dropped after the entry rules and before the jail's
+    /// own namespaces; `groups::drop_extra` ends with `verify_entry` unchanged.
+    #[test]
+    fn the_launcher_drops_extra_groups_before_its_namespaces() {
+        let src = include_str!("mod.rs");
+        let launch =
+            &src[src.find("pub(super) fn launch").unwrap()..src.find("\nfn init(").unwrap()];
+        let at = |step: &str| launch.find(step).unwrap_or_else(|| panic!("{step}"));
+        assert!(at("security::deferred_groups(") < at("groups::drop_extra(args.ctl, gid)"));
+        assert!(at("groups::drop_extra(args.ctl, gid)") < at("super::enter_namespaces()"));
+    }
     #[test]
     fn managed_launcher_accepts_only_distinct_private_descriptors() {
         let mut args="0123456789abcdef0123456789abcdef 100.96.0.2,100.96.0.1,02:6d:73:00:00:02,1500 128 3 4 5 6 7 -".split_whitespace().map(str::to_owned).collect::<Vec<_>>();
