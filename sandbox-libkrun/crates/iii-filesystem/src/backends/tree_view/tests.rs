@@ -779,3 +779,31 @@ fn the_readers_abort_never_blocks_on_a_full_stream() {
         assert_eq!(errno(call.join().unwrap()), libc::EIO);
     }
 }
+
+/// The jail's folders view (no poll there): requests one after another
+/// pass; a second request in flight ends the view, fail closed.
+#[test]
+fn a_one_request_at_a_time_view_ends_on_a_second_request_in_flight() {
+    let (view, peer) = Peer::new(1);
+    let view = Arc::new(view.one_request_at_a_time());
+    for node in [5, 6] {
+        let v = view.clone();
+        let call = thread::spawn(move || v.getattr(CTX, node, None).map(|(st, _)| st.st_ino));
+        assert_eq!(
+            peer.answer(Ok(&Reply::Attr(attr(node)))),
+            Request::Getattr { node }
+        );
+        assert_eq!(call.join().unwrap().unwrap(), node);
+    }
+
+    let v = view.clone();
+    let first = thread::spawn(move || v.getattr(CTX, 7, None).unwrap_err());
+    assert_eq!(peer.next().1, Request::Getattr { node: 7 });
+    let v = view.clone();
+    let second = thread::spawn(move || v.getattr(CTX, 8, None).unwrap_err());
+    // Not GETATTR 8: the second request never goes out.
+    assert_eq!(peer.next().1, Request::Abort);
+    assert!(peer.quiet());
+    assert_eq!(errno(second.join().unwrap()), libc::EIO);
+    assert_eq!(errno(first.join().unwrap()), libc::EIO);
+}
