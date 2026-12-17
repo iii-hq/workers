@@ -2664,12 +2664,15 @@ class ProfileContractTests(unittest.TestCase):
             "always empty, and the Nobody to answer line, the closing line and the two lines that say what the program "
             "stands in place of were reworded.",
             # The final text ran live after the measurement; those sessions stay out of the means.
-            "The final text then ran two full sessions on Sonnet that are not in the numbers above: they scored 43 and "
-            "42 with 17 and 16 defects fixed and nothing broken, and each of their 7 fixer tasks carried the fixer's "
-            "first sentence word for word.",
+            "The final text then ran eight full sessions that are not in the numbers above.",
+            "On Sonnet they scored 43, 42, 47 and 25, with 16 defects fixed on average and working behaviour broken in "
+            "one of the four.",
+            "On Haiku they scored 40, 38, 33 and 29, with 17 defects fixed on average and working behaviour broken in "
+            "three of the four.",
+            "The fixer's first sentence reached every fixer, word for word in seven sessions and in the agent's own "
+            "words in one.",
             "In short tries of the final text on both models, `runs=off` started no agent in 6 of 6, and a goal that "
             "only asked to find started readers and changed no file in 4 of 4.",
-            "On Haiku the final text ran no full session.",
             "Not measured: other kinds of goals, a review asked for in other words, and the model of the "
             "continuous-integration suite.",
             # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
@@ -2686,7 +2689,8 @@ class ProfileContractTests(unittest.TestCase):
         # model's. A number moved to another claim fails too.
         self.assertEqual(re.findall(r"\d+(?:[.,]\d+)*", section), [
             "0.2.6", "0.2.6", "9,100", "68", "105", "37", "5.5", "29", "37", "7.5", "16", "4", "4", "5.5", "24.5", "30",
-            "6.5", "17", "15", "15", "0.2.6", "12", "15", "1", "5", "37", "43", "42", "17", "16", "7", "6", "6", "4", "4",
+            "6.5", "17", "15", "15", "0.2.6", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
+            "29", "17", "6", "6", "4", "4",
             "73,000", "127,000", "15,000", "32,000", "14",
             "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
         self.assertIn("version: 0.2.7\n", self.manifest)
