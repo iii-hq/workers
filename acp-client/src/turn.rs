@@ -805,8 +805,8 @@ impl Turn {
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
-    /// reset one what a new session starts with. An option the session does
-    /// not list is taken from the agent's shared list; a permission one a
+    /// reset one what a new session starts with. A picked or reset option the
+    /// session does not list is taken from the agent's shared list; a permission one a
     /// person picked that the agent no longer offers, or does not take,
     /// fails the turn, any other is skipped.
     async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
@@ -826,14 +826,18 @@ impl Turn {
         // The mode last: an option set after it could make the agent leave it.
         ids.sort_by_key(|id| Some(id) == mode.as_ref());
         let name = self.entry.name.clone();
-        // A list of one mode is no option of a chat, but the settings' mode must be in it.
+        // Modes that are no option of a chat (fewer than two, legacy ones on
+        // v2) must still have the settings' mode.
+        let options = live.values.chat_options();
         if let (Some(value), Some(option)) = (&self.entry.mode, live.values.mode())
-            && let [(only, _)] = &option.values[..]
-            && only != value
+            && !option.values.iter().any(|(v, _)| v == value)
+            && !options.iter().any(|o| Some(&o.id) == mode.as_ref())
             && !(mode.as_ref()).is_some_and(|id| record.values.contains_key(id))
         {
+            let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
             return Err(Failure::Other(format!(
-                "{name} has no mode \"{value}\". It offers: {only}."
+                "{name} has no mode \"{value}\". It offers: {}.",
+                offers.join(", ")
             )));
         }
         let label = |option: &AgentOption| match Some(&option.id) == mode.as_ref() {
@@ -861,6 +865,8 @@ impl Turn {
             let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
             let option = match listed {
                 Some(option) => option,
+                // The settings' mode alone is set only where the session lists it.
+                None if picked.is_none() && !record.waiting.contains(&id) => continue,
                 None => match shared.chat_options().into_iter().find(|o| o.id == id) {
                     Some(option) => {
                         live.values.take_option(&shared, &id);

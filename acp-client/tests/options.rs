@@ -568,6 +568,34 @@ async fn a_resumed_session_that_lists_nothing_still_gets_the_mode() {
     assert_eq!(logged(&s, "session/prompt").len(), 2);
 }
 
+#[tokio::test]
+async fn a_resumed_session_that_lists_nothing_is_not_sent_the_settings_mode() {
+    let loads_only = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    let script = json!({
+        "answers": {"initialize": {"result": loads_only}},
+        "prompts": [{"updates": [msg("ok")], "exit_after_end": 0}],
+    });
+    let s = boot(script, json!({"mode": "auto"}), fast_run()).await;
+    for turn in ["t1", "t2"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed");
+    }
+    assert_eq!(logged(&s, "session/load").len(), 1);
+    // Only by the first turn, whose session listed it.
+    assert_eq!(logged(&s, "session/set_config_option").len(), 1);
+
+    // A reset does reach it.
+    set(&s, "s1", "mode", json!("default")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t3").await["status"], "completed");
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    assert_eq!(run(&s, "s1", "t4").await["status"], "completed");
+    let sent = logged(&s, "session/set_config_option");
+    assert_eq!(sent.last().unwrap()["value"], "auto", "{sent:?}");
+    assert_eq!(sent.len(), 3, "{sent:?}");
+}
+
 /// `s` was booted with a mode of `default` and `auto`, and a switch `fast`
 /// or none: `"on"` is a value of neither.
 async fn a_lost_value_fails_or_is_skipped(s: &Started) {
@@ -892,21 +920,33 @@ async fn a_reset_default_the_session_does_not_offer_is_skipped() {
 }
 
 #[tokio::test]
-async fn a_settings_mode_outside_a_list_of_one_fails_the_turn() {
-    // One mode is no option of a chat, but the settings ask for another.
-    let script = json!({
-        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [
-            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
-            select("mode", "default", &["default"]),
-        ]}}},
-        "prompts": [{"updates": [msg("ok")]}],
-    });
-    let s = boot(script, json!({"mode": "plan"}), fast_run()).await;
-    let failed = run(&s, "s1", "t1").await;
-    assert_eq!(failed["status"], "failed", "{failed}");
-    assert_eq!(
-        failed["reason"],
-        "Fake has no mode \"plan\". It offers: default."
-    );
-    assert!(logged(&s, "session/prompt").is_empty());
+async fn a_settings_mode_outside_modes_that_are_no_chat_option_fails_the_turn() {
+    let listed = |modes: &[&str]| json!({"sessionId": "fake-1", "configOptions": [select("mode", "default", modes)]});
+    // v2 cannot set legacy modes, so a chat does not offer them.
+    let legacy = json!({"sessionId": "fake-1", "modes": {"currentModeId": "default",
+        "availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}]}});
+    for (protocol, session, offers) in [
+        (1, listed(&["default"]), "default"),
+        (1, listed(&[]), ""),
+        (2, legacy, "default, auto"),
+    ] {
+        let script = json!({
+            "protocol": protocol,
+            "answers": {"session/new": {"result": session}},
+            "prompts": [{"updates": [msg("ok")]}],
+        });
+        let mut entry = match protocol {
+            2 => support::wants_v2(),
+            _ => json!({}),
+        };
+        entry["mode"] = json!("plan");
+        let s = boot(script, entry, fast_run()).await;
+        let failed = run(&s, "s1", "t1").await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert_eq!(
+            failed["reason"],
+            format!("Fake has no mode \"plan\". It offers: {offers}.")
+        );
+        assert!(logged(&s, "session/prompt").is_empty());
+    }
 }
