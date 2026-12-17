@@ -299,6 +299,70 @@ async fn a_writable_folder_needs_project_authority_before_selection() {
     }
 }
 
+fn nofile() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit we own.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    limit
+}
+
+/// The jail's group rule refuses before any admission, pin or selection
+/// (the jail README); without it the same start reaches admission.
+#[tokio::test]
+async fn blocking_groups_refuse_a_jail_start_before_any_admission() {
+    if !isolated("blocking_groups_refuse_a_jail_start_before_any_admission") {
+        return;
+    }
+    use crate::cli::sealed_jail::groups::TEST_GROUPS;
+    use crate::sealed::start_failure::StartCode;
+    let mut low = nofile();
+    low.rlim_cur = low.rlim_max.min(512);
+    // SAFETY: setrlimit reads one rlimit we own; this process runs one test.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+    let f = Fixture::new();
+    let vms = f.manager();
+    // Admission raises the limit, then refuses this missing folder.
+    let mut req = f.req("groups", Some(("missing-folder", false)), false);
+    req.seal.mounts[0].kind = SealMountKind::Directory;
+    *TEST_GROUPS.lock().unwrap() = Some(vec![4_242_424]);
+    let (process, refused) = vms.tracked_start(
+        req.clone(),
+        || panic!("selected before the group check"),
+        |_| panic!("boot descriptors created before the group check"),
+    );
+    let refused = refused.await.unwrap_err();
+    assert!(
+        matches!(&refused, SandboxError::BootFailed(m)
+            if m.starts_with("the jail refuses the adapter's supplementary groups 4242424; ")),
+        "{refused}"
+    );
+    assert_eq!(process.start_hint(), StartCode::BoundarySelection);
+    assert_eq!(nofile().rlim_cur, low.rlim_cur, "no descriptor reserved");
+    assert!(vms.slot(&vm_id("groups")).is_err());
+    *TEST_GROUPS.lock().unwrap() = None;
+    let admitted = vms
+        .start_sealed_with(
+            req,
+            || Ok(SealBoundary::Jail),
+            |_| panic!("boot descriptors created for a refused folder"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        admitted
+            .to_string()
+            .contains("missing-folder does not exist"),
+        "{admitted}"
+    );
+    assert!(nofile().rlim_cur > low.rlim_cur || low.rlim_cur == low.rlim_max);
+}
+
 // Never use the operator's image cache. Each scenario re-execs itself once, with an
 // empty home and one synthetic EROFS lower. The real staging code snapshots the source
 // and looks up this artifact; only platform selection and the boot executable are fakes.

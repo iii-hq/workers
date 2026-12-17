@@ -573,12 +573,24 @@ pub(super) fn supervise_child(
 /// `first`, then the stop's stage. A failed start is refused already, and an
 /// unconfirmed stop keeps the run's slot reserved for reconciliation, so the
 /// first cause keeps its code.
+/// The first error keeps its variant and code. A free-text reason gets the
+/// stage; any other error stays as it is and the stage goes to the log.
 fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
-    use SandboxError::{BootFailed, BoundaryUnavailable};
+    use SandboxError as E;
+    let then = |s: String| format!("{s}; then: {stage}");
     match first {
-        BootFailed(s) => BootFailed(format!("{s}; then: {stage}")),
-        BoundaryUnavailable(s) => BoundaryUnavailable(format!("{s}; then: {stage}")),
-        other => BootFailed(format!("{other}; then: {stage}")),
+        E::BootFailed(s) => E::BootFailed(then(s)),
+        E::StateFolderRefused(s) => E::StateFolderRefused(then(s)),
+        E::BoundaryUnavailable(s) => E::BoundaryUnavailable(then(s)),
+        E::ResourceLimit(s) => E::ResourceLimit(then(s)),
+        E::SourceRejected(s) => E::SourceRejected(then(s)),
+        E::InvalidRequest(s) => E::InvalidRequest(then(s)),
+        E::PrepareFailed(s) => E::PrepareFailed(then(s)),
+        E::BuildFailed(s) => E::BuildFailed(then(s)),
+        other => {
+            tracing::warn!(error = %other, stage, "failed sealed start: stop unconfirmed");
+            other
+        }
     }
 }
 
@@ -1018,6 +1030,34 @@ mod tests {
             e.to_string(),
             "VM boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
         );
+        // Every kind keeps its variant and code; only a free-text reason
+        // gets the stage.
+        let stage = "sealed-stop/filtered-witness";
+        for (first, text) in [
+            (
+                SandboxError::SourceRejected("binary".into()),
+                format!("worker source rejected: binary; then: {stage}"),
+            ),
+            (
+                SandboxError::PrepareFailed("tar".into()),
+                format!("worker prepare failed: tar; then: {stage}"),
+            ),
+            (
+                SandboxError::StateBusy {
+                    vm_id: "v".into(),
+                    instance: 1,
+                },
+                "VM v is busy: instance 1 is preparing or running".into(),
+            ),
+            (
+                SandboxError::Unauthorized,
+                SandboxError::Unauthorized.to_string(),
+            ),
+        ] {
+            let code = first.code();
+            let e = then_stopped(first, stage);
+            assert_eq!((e.code(), e.to_string()), (code, text));
+        }
     }
 
     /// Only an obeyed stop or an exit 0 without provider loss keeps a final page.
