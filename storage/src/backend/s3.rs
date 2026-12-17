@@ -1657,9 +1657,7 @@ fn copy_ranges(size: u64, part: u64) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// A copy refused because its source is no longer the version it was
-/// pinned to.
-
+/// A copy or move onto its own source key.
 fn same_key() -> BackendError {
     BackendError::Provider {
         inner_code: Some("InvalidRequest".into()),
