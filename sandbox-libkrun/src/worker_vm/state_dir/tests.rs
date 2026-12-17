@@ -51,13 +51,12 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
     let foreign = host_fault(1001, 0o755, me).unwrap();
     assert_eq!(
         foreign,
-        "(above the adapter state folder) is owned by another user; make uid 1000 or root its owner"
+        "is owned by another user (uid 1001); make uid 1000 or root its owner"
     );
     for (uid, mode) in [(me, 0o777), (0, 0o757)] {
         assert_eq!(
             host_fault(uid, mode, me).unwrap(),
-            "(above the adapter state folder) is writable by others without the sticky bit; \
-             run chmod o-w on it"
+            "is writable by others without the sticky bit; check its contents, then chmod o-w"
         );
     }
 }
@@ -93,9 +92,15 @@ fn an_own_folder_others_can_write_is_refused() {
     for dir in [&root, &base] {
         chmod(dir, 0o777);
         let refused = message(ensure(&root, &base).unwrap_err());
-        assert!(
-            refused.ends_with("is writable by others; check its contents, then chmod o-w"),
-            "{refused}"
+        let name = if dir == &base {
+            "adapter state folder `~/.iii/sandbox/workers`"
+        } else {
+            "adapter folder `~/.iii/sandbox`"
+        };
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(
+            refused,
+            format!("{name} is writable by others (uid {uid}); check its contents, then chmod o-w")
         );
         assert_eq!(mode(dir), 0o777);
         chmod(dir, 0o700);
@@ -113,12 +118,18 @@ fn an_open_host_folder_refuses_the_state_folder() {
     let refused = message(ensure(&root, &base).unwrap_err());
     assert_eq!(
         refused,
-        format!(
-            "{} (above the adapter state folder) is writable by others without the sticky bit; \
-             run chmod o-w on it",
-            home.display()
-        )
+        "a folder above `~/.iii` is writable by others without the sticky bit; check its \
+         contents, then chmod o-w"
     );
+    chmod(&home.join(".iii"), 0o777);
+    chmod(&home, 0o700);
+    let refused = message(ensure(&root, &base).unwrap_err());
+    assert!(
+        refused.starts_with("`~/.iii` is writable by others"),
+        "{refused}"
+    );
+    chmod(&home.join(".iii"), 0o775);
+    chmod(&home, 0o777);
     chmod(&home, 0o1777);
     ensure(&root, &base).unwrap();
     chmod(&home, 0o700);
@@ -133,7 +144,9 @@ fn a_foreign_or_linked_own_folder_is_refused() {
     let before = mode(shm);
     let refused = message(ensure(shm, shm).unwrap_err());
     assert!(
-        refused.starts_with("/dev/shm is owned by another user; remove it, or make uid "),
+        refused.starts_with(
+            "adapter state folder is owned by another user (uid 0); remove it, or make uid "
+        ),
         "{refused}"
     );
     assert_eq!(mode(shm), before);
@@ -144,12 +157,12 @@ fn a_foreign_or_linked_own_folder_is_refused() {
     std::os::unix::fs::symlink(home.join("real"), &root).unwrap();
     let refused = message(ensure(&root, &base).unwrap_err());
     assert!(
-        refused.starts_with(&format!(
-            "{} is not a directory, is a link, or cannot be opened",
-            root.display()
-        )),
+        refused.starts_with(
+            "adapter folder `~/.iii/sandbox` is not a directory, is a link, or cannot be opened"
+        ),
         "{refused}"
     );
+    assert!(!refused.contains(home.to_str().unwrap()), "{refused}");
 }
 
 /// The S-code: a host fault (S300), never S501 against the grants.

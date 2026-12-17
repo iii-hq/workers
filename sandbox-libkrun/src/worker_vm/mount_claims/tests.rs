@@ -784,11 +784,8 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     fixture::directory(&open);
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let vms = WorkerVms::in_home(&open, Some("project".into()), vec![root.clone()]);
-    let expected = format!(
-        "adapter state folder refused: {} (above the adapter state folder) is writable by \
-         others without the sticky bit; run chmod o-w on it",
-        open.display()
-    );
+    let expected = "adapter state folder refused: a folder above `~/.iii` is writable by others \
+                    without the sticky bit; check its contents, then chmod o-w";
     let refused = build(&vms, "project", "b", &root.join("out"))
         .err()
         .unwrap();

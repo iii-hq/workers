@@ -22,56 +22,106 @@ use crate::sandbox_daemon::SandboxError;
 /// to 0700; one that others can write is refused, as content they planted
 /// (a `<vm_id>` link, a folder of theirs) would stay.
 pub(super) fn ensure(root: &Path, base: &Path) -> Result<(), SandboxError> {
-    // An I/O fault, as before this rule: S216, not a refusal.
-    let io =
-        |path: &Path, e: std::io::Error| SandboxError::FsIo(format!("{}: {e}", path.display()));
-    private_dirs(base).map_err(|e| io(base, e))?;
+    let names = Names::of(root, base);
+    private_dirs(base).map_err(|e| io(names.state, base, "cannot be created", e))?;
     let host = root.parent().unwrap_or(Path::new("/"));
     let own = base
         .strip_prefix(host)
-        .map_err(|_| refused(base, "is not under the adapter root".into()))?;
-    let host = host.canonicalize().map_err(|e| io(host, e))?;
+        .map_err(|_| refused(names.state, base, "is not under the adapter root".into()))?;
+    let host = host
+        .canonicalize()
+        .map_err(|e| io(names.nearest, host, "cannot be resolved", e))?;
     let euid = unsafe { libc::geteuid() };
+    let levels = host.components().count();
     let mut path = PathBuf::from("/");
-    let mut dir = enter(None, &path, HOST)?;
-    above(&dir, &path, euid)?;
-    for c in host.components().skip(1) {
-        path.push(c);
-        dir = enter(Some((&dir, c.as_os_str())), &path, HOST)?;
-        above(&dir, &path, euid)?;
+    let mut dir = None;
+    for (i, c) in host.components().enumerate() {
+        if i > 0 {
+            path.push(c);
+        }
+        let name = if i + 1 == levels {
+            names.nearest
+        } else {
+            names.above
+        };
+        let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
+        above(&next, name, &path, euid)?;
+        dir = Some(next);
     }
+    let mut dir = dir.expect("`/` is a component");
     let depth = own.components().count();
     for (i, c) in own.components().enumerate() {
-        let Component::Normal(name) = c else {
-            return Err(refused(base, "is not a plain path".into()));
+        let name = if i + 1 == depth {
+            names.state
+        } else {
+            names.own
         };
-        path.push(name);
-        dir = enter(Some((&dir, name)), &path, OWN)?;
-        let m = dir.metadata().map_err(|e| refused(&path, e.to_string()))?;
+        let Component::Normal(part) = c else {
+            return Err(refused(name, base, "is not a plain path".into()));
+        };
+        path.push(part);
+        dir = enter(Some((&dir, part)), name, &path, OWN)?;
+        let m = dir
+            .metadata()
+            .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
         if m.uid() != euid {
             return Err(refused(
+                name,
                 &path,
-                format!("is owned by another user; remove it, or make uid {euid} its owner"),
+                format!(
+                    "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
+                    m.uid()
+                ),
             ));
         }
         if m.mode() & 0o002 != 0 {
             return Err(refused(
+                name,
                 &path,
-                "is writable by others; check its contents, then chmod o-w".into(),
+                format!(
+                    "is writable by others (uid {}); check its contents, then chmod o-w",
+                    m.uid()
+                ),
             ));
         }
         if m.mode() & 0o020 != 0 {
             dir.set_permissions(Permissions::from_mode(0o700))
-                .map_err(|e| refused(&path, format!("cannot be set to 0700: {e}")))?;
-            let folder = if i + 1 == depth {
-                "adapter state folder"
-            } else {
-                "adapter folder above the state folder"
-            };
-            tracing::warn!(folder, "set a group-writable folder to 0700");
+                .map_err(|e| refused(name, &path, format!("cannot be set to 0700 ({e})")))?;
+            tracing::warn!(folder = name, "set a group-writable folder to 0700");
         }
     }
     Ok(())
+}
+
+/// Path-free names for the caller's errors: the fixed locations as a
+/// template with a literal `~`. The expanded path goes to the host log only.
+struct Names {
+    state: &'static str,
+    own: &'static str,
+    nearest: &'static str,
+    above: &'static str,
+}
+
+impl Names {
+    fn of(root: &Path, base: &Path) -> &'static Self {
+        const HOME: Names = Names {
+            state: "adapter state folder `~/.iii/sandbox/workers`",
+            own: "adapter folder `~/.iii/sandbox`",
+            nearest: "`~/.iii`",
+            above: "a folder above `~/.iii`",
+        };
+        const OTHER: Names = Names {
+            state: "adapter state folder",
+            own: "an adapter folder above the state folder",
+            nearest: "the folder above the adapter's folders",
+            above: "a folder above the adapter's folders",
+        };
+        if root.ends_with(".iii/sandbox") && base == root.join("workers") {
+            &HOME
+        } else {
+            &OTHER
+        }
+    }
 }
 
 /// The adapter's own folder `path` and the missing folders above it, 0700
@@ -85,10 +135,12 @@ pub(super) fn private_dirs(path: &Path) -> std::io::Result<()> {
 
 /// A folder above the adapter's own: held by this user or root, and not
 /// writable by others unless sticky. Group write is allowed.
-fn above(dir: &File, path: &Path, euid: u32) -> Result<(), SandboxError> {
-    let m = dir.metadata().map_err(|e| refused(path, e.to_string()))?;
+fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxError> {
+    let m = dir
+        .metadata()
+        .map_err(|e| refused(name, path, format!("cannot be read ({e})")))?;
     match host_fault(m.uid(), m.mode(), euid) {
-        Some(fault) => Err(refused(path, fault)),
+        Some(fault) => Err(refused(name, path, fault)),
         None => Ok(()),
     }
 }
@@ -96,14 +148,12 @@ fn above(dir: &File, path: &Path, euid: u32) -> Result<(), SandboxError> {
 fn host_fault(uid: u32, mode: u32, euid: u32) -> Option<String> {
     if uid != euid && uid != 0 {
         return Some(format!(
-            "(above the adapter state folder) is owned by another user; make uid {euid} or root \
-             its owner"
+            "is owned by another user (uid {uid}); make uid {euid} or root its owner"
         ));
     }
     if mode & 0o002 != 0 && mode & 0o1000 == 0 {
         return Some(
-            "(above the adapter state folder) is writable by others without the sticky bit; \
-             run chmod o-w on it"
+            "is writable by others without the sticky bit; check its contents, then chmod o-w"
                 .into(),
         );
     }
@@ -119,6 +169,7 @@ const OWN: OFlag = OFlag::O_RDONLY;
 
 fn enter(
     parent: Option<(&File, &std::ffi::OsStr)>,
+    name: &str,
     path: &Path,
     access: OFlag,
 ) -> Result<File, SandboxError> {
@@ -130,8 +181,9 @@ fn enter(
     .map(File::from)
     .map_err(|e| {
         refused(
+            name,
             path,
-            format!("is not a directory, is a link, or cannot be opened: {e}"),
+            format!("is not a directory, is a link, or cannot be opened ({e})"),
         )
     })
 }
@@ -146,8 +198,18 @@ pub(crate) fn private_tempdir() -> tempfile::TempDir {
         .unwrap()
 }
 
-fn refused(path: &Path, why: String) -> SandboxError {
-    SandboxError::StateFolderRefused(format!("{} {why}", path.display()))
+/// The caller's error names `name`, never `path`: that is for the host log.
+fn refused(name: &str, path: &Path, why: String) -> SandboxError {
+    let text = format!("{name} {why}");
+    tracing::warn!(path = %path.display(), "{text}");
+    SandboxError::StateFolderRefused(text)
+}
+
+/// An I/O fault, as before this rule: S216, not a refusal; path-free too.
+fn io(name: &str, path: &Path, what: &str, e: std::io::Error) -> SandboxError {
+    let text = format!("{name} {what} ({e})");
+    tracing::warn!(path = %path.display(), "{text}");
+    SandboxError::FsIo(text)
 }
 
 #[cfg(test)]
