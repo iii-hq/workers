@@ -614,8 +614,15 @@ fn one_attempt(
         apply_cookie_changes(&mut session.cookies, changes);
     }
     drop((body, method, header_values, keepalive));
-    if let Some(url) = prereq_data.and_then(|data| data.refused) {
-        return Err(format!("{REDIRECT_REFUSED}{url}"));
+    if let Some(mut data) = prereq_data {
+        // A hop that could not connect never reached the callback.
+        if result != curl::CURLE_OK && data.refused.is_none() {
+            let data = (&raw mut data).cast();
+            unsafe { prereq(data, ptr::null_mut(), ptr::null_mut(), 0, 0) };
+        }
+        if let Some(url) = data.refused {
+            return Err(format!("{REDIRECT_REFUSED}{url}"));
+        }
     }
     if result != curl::CURLE_OK {
         let detail = error_buffer
@@ -819,9 +826,16 @@ mod tests {
                 let mut chunk = [0u8; 4096];
                 let read = stream.read(&mut chunk).unwrap_or(0);
                 let request = String::from_utf8_lossy(&chunk[..read]).to_string();
-                let _ = sender.send(request.lines().next().unwrap_or_default().to_string());
-                let _ = stream.write_all(
-                    b"HTTP/1.1 302 Found\r\nLocation: /private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let to = if line.contains("/dead") {
+                    "http://127.0.0.1:1"
+                } else {
+                    ""
+                };
+                let _ = sender.send(line);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\nLocation: {to}/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
             }
         });
@@ -834,14 +848,20 @@ mod tests {
         options.redirect_check = Some(RedirectCheck(std::sync::Arc::new(|url: &str| {
             !url.ends_with("/private")
         })));
-        let error = blocking_fetch(&format!("http://{address}/r"), &options).unwrap_err();
-        assert_eq!(error, format!("{REDIRECT_REFUSED}http://{address}/private"));
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let lines: Vec<String> = requests
-            .try_iter()
-            .filter(|line| !line.is_empty())
-            .collect();
-        assert_eq!(lines, ["GET /r HTTP/1.1"]);
+        // Nothing listens on the second target: refused all the same, not a connection error.
+        for (path, target) in [
+            ("/r", format!("{address}")),
+            ("/dead", "127.0.0.1:1".into()),
+        ] {
+            let error = blocking_fetch(&format!("http://{address}{path}"), &options).unwrap_err();
+            assert_eq!(error, format!("{REDIRECT_REFUSED}http://{target}/private"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let lines: Vec<String> = requests
+                .try_iter()
+                .filter(|line| !line.is_empty())
+                .collect();
+            assert_eq!(lines, [format!("GET {path} HTTP/1.1")]);
+        }
     }
 
     #[tokio::test]
