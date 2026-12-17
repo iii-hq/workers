@@ -1022,7 +1022,7 @@ fn a_folder_run_starts_next_to_an_unproved_build() {
     let refused = run(&p, "b", &[(&file, false)], &[]).err().unwrap();
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m)
-            if m == "unproved or oversized writer footprint"),
+            if m == "unproved writer footprint"),
         "{refused}"
     );
     drop(writer);

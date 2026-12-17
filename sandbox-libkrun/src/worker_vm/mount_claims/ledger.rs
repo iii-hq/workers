@@ -101,7 +101,7 @@ impl Record {
         {
             Ok(&self.roots)
         } else {
-            Err(refused("unproved or oversized writable folder roots"))
+            Err(refused("invalid writable folder roots"))
         }
     }
     fn path(&self, base: &Path) -> PathBuf {
@@ -114,7 +114,7 @@ impl Record {
     pub(super) fn scopes(self) -> Result<Vec<Witness>, SandboxError> {
         self.scopes
             .filter(|s| self.start.is_some() || !s.is_empty())
-            .ok_or_else(|| refused("unproved or oversized writer footprint"))
+            .ok_or_else(|| refused("unproved writer footprint"))
     }
 }
 
