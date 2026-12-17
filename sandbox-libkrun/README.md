@@ -112,10 +112,12 @@ process starts.
   cannot create links, device files, FIFOs or `.iii` names. A new file
   never gets set-user-ID or set-group-ID bits; a new folder keeps only the
   set-group-ID bit it inherits from a set-group-ID parent. Objects show the
-  host's set-ID bits. A chmod of a file whose mode has a set-ID bit is EPERM;
-  clearing works. A chmod of a folder that adds a set-ID bit is EPERM; in
-  the VM a folder chmod may keep or clear an existing bit, in the jail a
-  folder chmod that keeps one is EPERM too (guest filter). A writable folder
+  host's set-ID bits. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM; clearing works. A chmod of a
+  folder that adds a set-ID bit is EPERM. In the jail the guest filter also
+  refuses every chmod whose mode has a set-ID bit: `chmod 02644` on a file
+  works in the VM and is EPERM in the jail, and a folder chmod that keeps a
+  bit is EPERM there too. A writable folder
   grant lets the worker change the mode and times of every object in it,
   its root included, within these set-ID rules; owner changes are refused.
   A file with more than one hard link reads, but an open for write or an
@@ -295,8 +297,13 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
 - **Nested user namespaces.** A command in a jail can make a new user
-  namespace (there is no seccomp filter), which opens more of the kernel to it.
-  A jail build's seccomp filter refuses new namespaces.
+  namespace, which opens more of the kernel to it. A jail build's seccomp
+  filter refuses new namespaces.
+- **One small filter.** The plain jail (`iii-jail run`) has one small seccomp
+  filter: an ioctl that injects terminal input (TIOCSTI) or controls the
+  console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
+  other syscall is allowed. Its PID 1 starts a new session, so the adapter's
+  terminal is never the jail's controlling tty.
 - **Any local user can run the installed copies.** The profiles grant user
   namespaces to the two files, not to the adapter's user: `iii-jail run`, and
   `iii-sealed-vmm` for the program that its caller gives it, work for every
@@ -592,6 +599,8 @@ builds in a VM.
 - A writable mount in a jail build is S305 (`BoundaryUnavailable`). The build
   log names the boundary: `iii: build jail on <ref>` or `iii: build VM on
   <ref>`.
+- 32-bit binaries cannot run in a jail build. Its seccomp filter also
+  refuses the TIOCSTI and TIOCLINUX ioctls (EPERM).
 
 ## Known limits
 

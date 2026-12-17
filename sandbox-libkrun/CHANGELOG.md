@@ -82,10 +82,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   every write in it is EROFS. The worker cannot create links, device
   files, FIFOs or `.iii` names. A new file never gets set-user-ID or
   set-group-ID bits, and a new folder keeps only a set-group-ID bit it
-  inherits from its parent. A chmod of a file whose mode has a set-ID bit is
-  EPERM (clearing works); a chmod of a folder that adds one is EPERM (in the
-  jail, the guest filter also refuses a folder chmod that keeps one). An open for write or an attribute change of a file with more than
-  one link is EPERM. Writes are write-through and `fsync` reaches the host.
+  inherits from its parent. A chmod of a file that sets set-user-ID, or
+  set-group-ID with group execute, is EPERM (clearing works); a chmod of a
+  folder that adds one is EPERM. In the jail the guest filter also refuses
+  every chmod whose mode has a set-ID bit. An open for write or an attribute
+  change of a file with more than one link is EPERM. Writes are write-through and `fsync` reaches the host.
   A file the worker unlinks or renames over stays usable through its open
   descriptors when it has no other link.
   A stop revokes the proxy: it starts no new request (a queued request does
@@ -161,6 +162,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   place of the issuer socket. A stop revokes the files only after the
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
+
+### Security
+
+- The plain jail starts a new session, and the plain jail and the jail build
+  refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
+  inject input into the adapter's terminal (the bubblewrap CVE-2017-5226
+  class).
 
 ## 0.5.3
 
