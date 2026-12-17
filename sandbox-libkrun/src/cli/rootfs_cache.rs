@@ -56,18 +56,22 @@ pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
 /// [`private_cache_root`] for any own folder of the adapter's under `~/.iii`;
 /// `shown` names it in a refusal, with no host path.
 pub(crate) fn private_folder(root: &Path, shown: &str) -> io::Result<()> {
+    // An I/O error (ELOOP for a link) names the folder kind, never the path.
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{shown}: {e}"));
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(root)?;
+        .create(root)
+        .map_err(named)?;
     if let Some(iii) = root.parent() {
         crate::worker_vm::home_folders(iii)?;
     }
     let dir = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(root)?;
-    let m = dir.metadata()?;
+        .open(root)
+        .map_err(named)?;
+    let m = dir.metadata().map_err(named)?;
     let refuse = |why: String| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -85,7 +89,8 @@ pub(crate) fn private_folder(root: &Path, shown: &str) -> io::Result<()> {
         return refuse("is writable by others; check its contents, then chmod o-w".into());
     }
     if m.mode() & 0o020 != 0 {
-        dir.set_permissions(Permissions::from_mode(0o700))?;
+        dir.set_permissions(Permissions::from_mode(0o700))
+            .map_err(named)?;
         tracing::warn!(folder = shown, "set a group-writable folder to 0700");
     }
     Ok(())
@@ -415,6 +420,23 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    /// Round 4: an I/O error on the cache folder (a link: ELOOP) names the
+    /// folder kind and no path.
+    #[test]
+    fn a_linked_cache_folder_names_its_kind_and_no_path() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let root = cache_root();
+        let elsewhere = root.with_file_name("elsewhere");
+        private_folder(&elsewhere, "elsewhere").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+        let text = private_cache_root(&root).unwrap_err().to_string();
+        assert!(
+            text.starts_with("the image cache folder `~/.iii/cache`: ")
+                && !text.contains(dirs::home_dir().unwrap().to_str().unwrap()),
+            "{text}"
+        );
     }
 
     /// Round 4: a refused cache folder is an error, not a miss.

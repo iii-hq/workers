@@ -58,7 +58,8 @@ pub struct VmArgs {
     #[arg(long)]
     pub console: Option<PathBuf>,
 
-    /// libkrunfw shared library; defaults to `~/.iii/lib/libkrunfw.so`.
+    /// libkrunfw shared library; defaults to the adapter's checked lookup
+    /// (III_LIBKRUNFW_PATH, `~/.iii/lib`, the system folders).
     #[arg(long)]
     pub krunfw: Option<PathBuf>,
 
@@ -108,10 +109,10 @@ pub fn shell_quote(word: &str) -> String {
     }
 }
 
+/// The adapter's checked lookup: III_LIBKRUNFW_PATH, then `~/.iii/lib`
+/// only when this user alone can write it, then the system folders.
 fn default_krunfw() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    let path = PathBuf::from(home).join(".iii/lib/libkrunfw.so");
-    path.exists().then_some(path)
+    sandbox_libkrun::cli::firmware::resolve::resolve_libkrunfw_file()
 }
 
 pub fn boot(args: VmArgs) -> Result<Infallible> {

@@ -107,10 +107,11 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
     )
 }
 
-/// Round 4: removes the temporary copies (`.libkrunfw.<name>.<pid>`) that
-/// an earlier start of this adapter left in `lib`, a private folder, when
-/// their process is gone or is this one. An older adapter made them under
-/// the umask; one the group can write would refuse every later start.
+/// Round 4: removes the temporary copies and links
+/// (`.libkrunfw.<name>.<pid>`) that an earlier start of this adapter left in
+/// `lib`, a private folder, when their process is gone or is this one. An
+/// older adapter made the copies under the umask; one the group can write,
+/// or a link whose target is gone, would refuse every later start.
 fn remove_stale_copies(lib: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(lib) else {
         return;
@@ -131,7 +132,10 @@ fn remove_stale_copies(lib: &std::path::Path) {
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
                 == Err(nix::errno::Errno::ESRCH)
         };
-        if entry.file_type().is_ok_and(|t| t.is_file()) && (pid as u32 == own || gone()) {
+        let temp = entry
+            .file_type()
+            .is_ok_and(|t| t.is_file() || t.is_symlink());
+        if temp && (pid as u32 == own || gone()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -381,12 +385,16 @@ mod tests {
                 std::fs::write(temp(pid), b"old").unwrap();
                 chmod(&temp(pid), 0o664);
             }
+            // A temporary link left with its target gone.
+            let link = lib.join(format!(".libkrunfw.so.{dead}"));
+            std::os::unix::fs::symlink("gone", &link).unwrap();
             // One of a live process of another user: kept, so the start is refused.
             let live = temp(1);
             std::fs::write(&live, b"old").unwrap();
             chmod(&live, 0o664);
             let refused = block_on(ensure_libkrunfw_from(b""));
             assert!(!temp(dead).exists() && !temp(std::process::id()).exists());
+            assert!(!link.is_symlink());
             assert!(live.exists());
             if resolve_libkrunfw_dir().is_none() {
                 let text = refused.unwrap_err().to_string();

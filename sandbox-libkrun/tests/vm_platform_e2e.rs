@@ -96,21 +96,12 @@ fn test_vm_boot_platform() {
             return;
         }
     }
-    // Library path `__vm-boot` gets, for its libkrunfw soname fallback.
-    let lib_paths: Vec<String> = [
-        dirs::home_dir().map(|h| h.join(".iii").join("lib").to_string_lossy().to_string()),
-        Some("/usr/local/lib".to_string()),
-        Some("/usr/lib".to_string()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
     // The other prerequisites are checked here, not read back from the boot's
-    // output: past this point every failure is a real boot failure.
-    if !libkrunfw_loadable(&lib_paths) {
+    // output: past this point every failure is a real boot failure. Only a
+    // checked copy counts: `__vm-boot` loads libkrunfw by its full path.
+    if sandbox_libkrun::cli::vm_boot::resolve_krunfw_file_path().is_none() {
         eprintln!(
-            "Skipping: libkrunfw not found (III_LIBKRUNFW_PATH, ~/.iii/lib or the loader's search path)"
+            "Skipping: no checked libkrunfw (III_LIBKRUNFW_PATH, ~/.iii/lib or a system library folder)"
         );
         return;
     }
@@ -187,30 +178,6 @@ fn test_vm_boot_platform() {
         stdout,
         stderr
     );
-}
-
-/// Whether `__vm-boot` can load libkrunfw: the file it resolves itself, or else
-/// the soname msb_krun hands the dynamic loader, with `lib_dirs` searched first.
-fn libkrunfw_loadable(lib_dirs: &[String]) -> bool {
-    if sandbox_libkrun::cli::vm_boot::resolve_krunfw_file_path().is_some() {
-        return true;
-    }
-    let abi = sandbox_libkrun::cli::firmware::constants::LIBKRUNFW_ABI;
-    let soname = if cfg!(target_os = "macos") {
-        format!("libkrunfw.{abi}.dylib")
-    } else {
-        format!("libkrunfw.so.{abi}")
-    };
-    lib_dirs
-        .iter()
-        .map(|dir| format!("{dir}/{soname}"))
-        .chain([soname.clone()])
-        .any(|name| {
-            let name = std::ffi::CString::new(name).expect("library path has a NUL");
-            // SAFETY: dlopen/dlclose of a NUL-terminated path; no symbol is called.
-            let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-            !handle.is_null() && unsafe { libc::dlclose(handle) } == 0
-        })
 }
 
 /// Whether `elf` is a 64-bit little-endian ELF without a PT_INTERP segment,
