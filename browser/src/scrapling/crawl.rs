@@ -20,6 +20,7 @@ use url::Position;
 use crate::config::SecurityMode;
 use crate::scrapling::dom;
 use crate::scrapling::fetch::{MAX_BODY_BYTES, REDIRECT_REFUSED, RedirectCheck};
+use crate::scrapling::markdown;
 use crate::scrapling::page::{PageData, serialize_page};
 use crate::scrapling::robots::{self, Robots};
 
@@ -637,37 +638,44 @@ where
                 continue;
             }
             let item = match result {
-                Ok(page) => match serialize_page(&page, payload, include_html, body_budget) {
-                    Ok(serialized) => {
-                        if depth < opts.max_depth {
-                            let links = extract_links(&page.html, &page.url).unwrap_or_else(|e| {
-                                if !unparsed {
-                                    unparsed = true;
-                                    warnings.push(format!(
-                                        "links of {} were not followed: {e}; the same holds for any later page past that limit",
-                                        cut(&url, 500)
-                                    ));
-                                }
-                                Vec::new()
-                            });
-                            for link in links {
-                                if seen.contains(&link)
-                                    || !domain_ok(&link, opts, &seed_hosts)
-                                    || !path_ok(&link, opts)
-                                {
-                                    continue;
-                                }
-                                seen.insert(link.clone());
-                                frontier.push_back((link, depth + 1, None));
+                Ok(page) => {
+                    let serialized = serialize_page(&page, payload, include_html, body_budget);
+                    // A page too large to render still has links. Any other error
+                    // (a bad selector) would come back on every page they lead to.
+                    let readable = match &serialized {
+                        Ok(_) => true,
+                        Err(e) => e.starts_with(markdown::NOT_RENDERED),
+                    };
+                    if readable && depth < opts.max_depth {
+                        let links = extract_links(&page.html, &page.url).unwrap_or_else(|e| {
+                            if !unparsed {
+                                unparsed = true;
+                                warnings.push(format!(
+                                    "links of {} were not followed: {e}; the same holds for any later page past that limit",
+                                    cut(&url, 500)
+                                ));
                             }
+                            Vec::new()
+                        });
+                        for link in links {
+                            if seen.contains(&link)
+                                || !domain_ok(&link, opts, &seed_hosts)
+                                || !path_ok(&link, opts)
+                            {
+                                continue;
+                            }
+                            seen.insert(link.clone());
+                            frontier.push_back((link, depth + 1, None));
                         }
-                        reduce_page(&url, serialized, include_html)
                     }
-                    Err(e) => {
-                        errors += 1;
-                        json!({"url": url, "error": e})
+                    match serialized {
+                        Ok(serialized) => reduce_page(&url, serialized, include_html),
+                        Err(e) => {
+                            errors += 1;
+                            json!({"url": url, "error": e})
+                        }
                     }
-                },
+                }
                 Err(e) => {
                     errors += 1;
                     json!({"url": url, "error": e})
@@ -1408,6 +1416,33 @@ mod tests {
                 &long[..500]
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn links_of_a_page_too_large_to_render_are_followed() {
+        let (a, b) = ("https://e.com/", "https://e.com/b");
+        let cells = "<td colspan=1000>".repeat(8_000);
+        let large = format!("<a href='/b'>b</a><table><tr>{cells}</table>");
+        let o = opts(json!({"url": a, "max_depth": 1}));
+        let payload = json!({"format": "markdown"});
+        let out = run_on(&o, &[(a, &large), (b, "<p>b</p>")], &payload).await;
+        assert_eq!((out.crawled, out.errors, out.item_count), (2, 1, 1));
+        assert_eq!(
+            out.items[0]["error"],
+            "HTML not rendered: the markdown needs more than 64 MiB"
+        );
+
+        // An error that every page would give still ends the crawl there.
+        let payload = json!({"format": "markdown", "css_selector": "["});
+        let out = run_on(&o, &[(a, &large), (b, "<p>b</p>")], &payload).await;
+        assert_eq!((out.crawled, out.errors), (1, 1));
+
+        // Text that reads as too many tags is an error of that page alone.
+        let tags = "<br>".repeat(crate::scrapling::dom::MAX_NODES + 1);
+        let page = format!("<a href='/b'>b</a><p title='{tags}'>");
+        let payload = json!({"format": "markdown", "css_selector": "p::attr(title)"});
+        let out = run_on(&o, &[(a, &page), (b, "<p>b</p>")], &payload).await;
+        assert_eq!((out.crawled, out.errors), (2, 1));
     }
 
     #[test]
