@@ -457,7 +457,7 @@ mod tests {
     }
 
     /// Round 4: the cache holds `~/.iii` and every folder above it to the
-    /// 3.6d rule: group write (a sticky 1777 folder has it too) passes with
+    /// 3.6d rule: a sticky folder passes (review F1), and group write with
     /// a private group (decision 3); write by others without the sticky
     /// bit, or another owner, refuse with no path.
     #[test]
@@ -472,7 +472,7 @@ mod tests {
         for (lax, ok) in [
             (0o775, group),
             (0o777, false),
-            (0o1777, group),
+            (0o1777, true),
             (0o700, true),
         ] {
             chmod(&iii, lax);
@@ -482,7 +482,7 @@ mod tests {
                     let text = e.to_string();
                     assert!(!ok, "{lax:o}: {text}");
                     let want = match lax {
-                        0o775 | 0o1777 => {
+                        0o775 => {
                             "`~/.iii` is writable by a group that other users share; run \
                              `chmod g-w ~/.iii`"
                         }

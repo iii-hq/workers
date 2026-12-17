@@ -996,8 +996,8 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
 }
 
 /// Rev 3.6d, round 4: the sealed cache holds `~/.iii` and every folder above
-/// it to the host rule (`home_folders`): group write (a sticky 1777 folder
-/// has it too) passes with a private group (decision 3); write by others
+/// it to the host rule (`home_folders`): a sticky folder passes (review
+/// F1), and group write with a private group (decision 3); write by others
 /// without the sticky bit, or another owner, refuse.
 #[test]
 fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
@@ -1013,7 +1013,7 @@ fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
     for (mode, found) in [
         (0o775, group),
         (0o777, false),
-        (0o1777, group),
+        (0o1777, true),
         (0o700, true),
     ] {
         fs::set_permissions(&iii, fs::Permissions::from_mode(mode)).unwrap();

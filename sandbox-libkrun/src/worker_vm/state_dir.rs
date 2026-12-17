@@ -359,6 +359,12 @@ const HOLDER_FIX: &str = "run `chmod g-w` on that folder (the warning log names 
 /// could swap what is in it. Any failed lookup is not private; on macOS no
 /// group is. `name` names the folder, `fix` is the remedy; the text names
 /// no path.
+///
+/// Review F1: a sticky folder of root or this user, the owners the 3.6d
+/// sticky rule trusts, is not held to it. There the sticky bit already
+/// stops others from renaming this user's entries, which is the swap this
+/// rule guards against. So `/tmp`, the home when HOME is unset and the uid
+/// has no passwd home, is not refused.
 fn group_rule(dir: &File, path: &Path, name: &str, fix: &str) -> Result<(), SandboxError> {
     #[allow(unused_mut)]
     let mut st =
@@ -369,15 +375,23 @@ fn group_rule(dir: &File, path: &Path, name: &str, fix: &str) -> Result<(), Sand
     }
     #[allow(clippy::useless_conversion)]
     let mode = u32::from(st.st_mode);
-    match group_fault(mode, st.st_gid, private_group) {
+    match group_fault(mode, st.st_uid, st.st_gid, walk_euid(), private_group) {
         Some(why) => Err(refused(name, path, format!("{why}; {fix}"))),
         None => Ok(()),
     }
 }
 
-/// Why a folder of `mode` and group `gid` is refused by `group_rule`.
-fn group_fault(mode: u32, gid: u32, private: impl FnOnce(u32) -> bool) -> Option<String> {
-    (mode & 0o020 != 0 && !private(gid))
+/// Why a folder of `mode`, owner `uid` and group `gid` is refused by
+/// `group_rule`, for this user `euid`.
+fn group_fault(
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    euid: u32,
+    private: impl FnOnce(u32) -> bool,
+) -> Option<String> {
+    let sticky = mode & 0o1000 != 0 && (uid == 0 || uid == euid);
+    (mode & 0o020 != 0 && !sticky && !private(gid))
         .then(|| "is writable by a group that other users share".into())
 }
 

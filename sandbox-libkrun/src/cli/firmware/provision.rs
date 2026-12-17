@@ -406,7 +406,7 @@ mod tests {
     }
 
     /// Round 4: `~/.iii` and every folder above it take the 3.6d rule on the
-    /// lib path too. Group write (a sticky 1777 `~/.iii` has it too) passes
+    /// lib path too. A sticky `~/.iii` passes (review F1), and group write
     /// with a private group (decision 3); one that others can write, or
     /// another owner above, and no copy there is loaded or made.
     #[cfg(unix)]
@@ -429,7 +429,7 @@ mod tests {
             for (lax, ok) in [
                 (0o775, group),
                 (0o777, false),
-                (0o1777, group),
+                (0o1777, true),
                 (0o700, true),
             ] {
                 chmod(&iii, lax);

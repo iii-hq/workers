@@ -68,7 +68,7 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
 }
 
 /// Round 4: `home_folders`, the one walk of the 3.6d rule, by real folders:
-/// group write (a sticky 1777 `~/.iii` has it too) passes with a private
+/// a sticky `~/.iii` passes (review F1), and group write with a private
 /// group (decision 3); write by others without the sticky bit, or another
 /// owner above, refuse with no path.
 #[test]
@@ -80,7 +80,7 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
     for (mode, ok) in [
         (0o775, group),
         (0o777, false),
-        (0o1777, group),
+        (0o1777, true),
         (0o700, true),
     ] {
         std::fs::set_permissions(&iii, Permissions::from_mode(mode)).unwrap();
@@ -136,6 +136,75 @@ fn home_folders_hold_a_group_writable_home_to_a_private_group() {
             chmod(dir, plain);
             assert_eq!(check(Some(group + 1)), Ok(()), "{name} {plain:o}");
         }
+    }
+}
+
+/// Review F1: a sticky folder of root or this user passes `group_fault`
+/// whatever its group; one of another owner, and one without the sticky
+/// bit, are held to the private group as before.
+#[test]
+fn group_fault_trusts_a_sticky_folder_of_root_or_this_user() {
+    let (me, other, gid) = (1000, 1001, 0);
+    let shared = Some("is writable by a group that other users share".to_string());
+    for owner in [0, me] {
+        assert_eq!(
+            group_fault(0o41777, owner, gid, me, |_| false),
+            None,
+            "{owner}"
+        );
+        assert_eq!(
+            group_fault(0o41770, owner, gid, me, |_| false),
+            None,
+            "{owner}"
+        );
+    }
+    assert_eq!(group_fault(0o41777, other, gid, me, |_| false), shared);
+    for owner in [0, me] {
+        assert_eq!(
+            group_fault(0o40777, owner, gid, me, |_| false),
+            shared,
+            "{owner}"
+        );
+        assert_eq!(
+            group_fault(0o40775, owner, gid, me, |_| false),
+            shared,
+            "{owner}"
+        );
+    }
+    assert_eq!(group_fault(0o40775, me, gid, me, |g| g == gid), None);
+    assert_eq!(group_fault(0o41755, other, gid, me, |_| false), None);
+}
+
+/// Review F1: a 1777 home (`/tmp` when HOME is unset and the uid has no
+/// passwd home) of this user passes `home_folders` with a group that is
+/// not private, and so does a sticky `~/.iii`.
+#[test]
+fn a_sticky_home_of_this_user_passes_with_a_shared_group() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    let iii = home.join(".iii");
+    private_dirs(&iii).unwrap();
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = || {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    for (dir, sticky, plain, name, shown) in [
+        (&home, 0o1777, 0o775, "`$HOME`", "$HOME"),
+        (&iii, 0o1770, 0o770, "`~/.iii`", "~/.iii"),
+    ] {
+        chmod(dir, sticky);
+        assert_eq!(check(), Ok(()), "{dir:?}");
+        chmod(dir, plain);
+        let shared = Err(format!(
+            "{name} is writable by a group that other users share; run `chmod g-w {shown}`"
+        ));
+        assert_eq!(check(), shared, "{dir:?}");
+        chmod(dir, 0o700);
     }
 }
 
