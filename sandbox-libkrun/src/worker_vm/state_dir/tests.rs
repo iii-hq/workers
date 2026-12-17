@@ -139,6 +139,57 @@ fn home_folders_hold_a_group_writable_home_to_a_private_group() {
     }
 }
 
+/// Review F2: when `~/.iii` is a link, the folder that holds the resolved
+/// `~/.iii` and each folder that holds a link on its chain also take
+/// `group_rule`: one of a shared group that can write there could rename
+/// `~/.iii` or a link and put their own folder in its place. The review's
+/// probe (a 0700 home, a 0775 `store` of a shared group, `~/.iii ->
+/// store/iii`), the same by a relative link, through an intermediate link in
+/// `hop`, and through a folder link in `hop`.
+#[test]
+fn home_folders_hold_every_folder_on_the_iii_chain_to_the_group_rule() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (home, store, hop) = (top.join("home"), top.join("store"), top.join("hop"));
+    for dir in [&home, &store.join("iii"), &hop] {
+        private_dirs(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(store.join("iii"), hop.join("iii")).unwrap();
+    std::os::unix::fs::symlink(&store, hop.join("dl")).unwrap();
+    let iii = home.join(".iii");
+    let group = unsafe { libc::geteuid() } + 7;
+    let check = || {
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        out
+    };
+    let shared = Err(
+        "a folder that holds `~/.iii` or a link to it is writable by a group that \
+                      other users share; run `chmod g-w` on that folder (the warning log names \
+                      it)"
+        .to_string(),
+    );
+    for (target, lax) in [
+        (store.join("iii"), &store),
+        (PathBuf::from("../store/iii"), &store),
+        (hop.join("iii"), &hop),
+        (hop.join("iii"), &store),
+        (hop.join("dl/iii"), &hop),
+        (hop.join("dl/iii"), &store),
+    ] {
+        let _ = std::fs::remove_file(&iii);
+        std::os::unix::fs::symlink(&target, &iii).unwrap();
+        assert_eq!(check(), Ok(()), "{target:?}");
+        chmod(lax, 0o775);
+        let out = check();
+        chmod(lax, 0o700);
+        assert_eq!(out, shared, "{target:?} {lax:?}");
+    }
+}
+
 /// Review round 2: a linked `~/.iii` takes the rule on both chains: the
 /// folders that hold the link (`$HOME` and above) and the folders of its
 /// target. Under a sane `$HOME` it passes, as an absolute or a relative link.

@@ -5,6 +5,7 @@
 //! down to the state folder, are private under any umask. The folders above
 //! the root are the host's: they may be group-writable.
 
+use std::collections::VecDeque;
 use std::fs::{File, Permissions};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -134,94 +135,144 @@ fn resolve(
     rules: bool,
     folder: bool,
 ) -> Result<(Leaf, PathBuf), SandboxError> {
-    use nix::sys::stat::{SFlag, fstatat};
-    use std::collections::VecDeque;
-    // The kernel's own limit on links in one path.
-    const MAX_LINKS: u32 = 40;
-    let resolve =
-        |name, path: &Path, e: nix::errno::Errno| io(name, path, "cannot be resolved", e.into());
-    let start = match host.is_absolute() {
-        true => host.to_path_buf(),
+    let todo: VecDeque<_> = parts(&absolute(host, nearest)?).collect();
+    let mut walk = Walk::root(if todo.is_empty() { nearest } else { above_name }, rules)?;
+    match walk.go(todo, nearest, above_name, rules, folder, None)? {
+        Some(st) => Ok((Leaf::Name(st), walk.path)),
+        None => Ok((Leaf::Folder(walk.held.pop().expect("`/` stays")), walk.path)),
+    }
+}
+
+/// `host`, joined to the current folder when relative.
+fn absolute(host: &Path, nearest: &str) -> Result<PathBuf, SandboxError> {
+    match host.is_absolute() {
+        true => Ok(host.to_path_buf()),
         false => std::env::current_dir()
-            .map_err(|e| io(nearest, host, "cannot be resolved", e))?
-            .join(host),
-    };
-    let euid = walk_euid();
-    let mut todo: VecDeque<_> = parts(&start).collect();
-    let mut path = PathBuf::from("/");
-    let name = if todo.is_empty() { nearest } else { above_name };
-    let root = enter(None, name, &path, HOST)?;
-    if rules {
-        above(&root, name, &path, euid)?;
+            .map(|dir| dir.join(host))
+            .map_err(|e| io(nearest, host, "cannot be resolved", e)),
     }
-    let mut held = vec![root];
-    let mut links = 0;
-    while let Some(part) = todo.pop_front() {
-        if part == ".." {
-            if held.len() > 1 {
-                held.pop();
-                path.pop();
-            }
-            continue;
-        }
-        let dir = held.last().expect("`/` stays");
-        let next_path = path.join(&part);
-        let name = if todo.is_empty() { nearest } else { above_name };
-        let st = fstatat(
-            dir,
-            part.as_os_str(),
-            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-        )
-        .map_err(|e| resolve(name, &next_path, e))?;
-        if SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK {
-            links += 1;
-            if links > MAX_LINKS {
-                return Err(resolve(name, &next_path, nix::errno::Errno::ELOOP));
-            }
-            if rules {
-                // The link's record and its folder's; tests can set their owners.
-                #[allow(unused_mut)]
-                let (mut link, mut held) = (
-                    st,
-                    nix::sys::stat::fstat(dir)
-                        .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?,
-                );
-                #[cfg(test)]
-                {
-                    link.st_uid = LINK_UID.get().unwrap_or(link.st_uid);
-                    held.st_uid = LINK_FOLDER_UID.get().unwrap_or(held.st_uid);
-                }
-                #[allow(clippy::useless_conversion)]
-                let mode = u32::from(held.st_mode);
-                if let Some(fault) = link_owner_fault(link.st_uid, held.st_uid, mode, euid) {
-                    return Err(refused(name, &next_path, fault));
-                }
-            }
-            let target = PathBuf::from(
-                nix::fcntl::readlinkat(dir, part.as_os_str())
-                    .map_err(|e| resolve(name, &next_path, e))?,
-            );
-            if target.is_absolute() {
-                held.truncate(1);
-                path = PathBuf::from("/");
-            }
-            let target: Vec<_> = parts(&target).collect();
-            for part in target.into_iter().rev() {
-                todo.push_front(part);
-            }
-            continue;
-        }
-        if !folder && todo.is_empty() {
-            return Ok((Leaf::Name(st), next_path));
-        }
-        let next = enter(Some((dir, &part)), name, &next_path, HOST)?;
+}
+
+/// A walk of the host's folders (`resolve`): the proven folders it holds,
+/// `/` first, and the path they resolve to.
+struct Walk {
+    held: Vec<File>,
+    path: PathBuf,
+    links: u32,
+    euid: u32,
+}
+
+impl Walk {
+    /// `/`, opened and, with `rules`, held to `above`.
+    fn root(name: &str, rules: bool) -> Result<Self, SandboxError> {
+        let (path, euid) = (PathBuf::from("/"), walk_euid());
+        let root = enter(None, name, &path, HOST)?;
         if rules {
-            above(&next, name, &next_path, euid)?;
+            above(&root, name, &path, euid)?;
         }
-        path = next_path;
-        held.push(next);
+        Ok(Walk {
+            held: vec![root],
+            path,
+            links: 0,
+            euid,
+        })
     }
-    Ok((Leaf::Folder(held.pop().expect("`/` stays")), path))
+
+    /// The names in `todo`, from the held folders. Each folder entered is
+    /// pushed on `held`; with `folder` false, the last name, once no link,
+    /// is stat'd and returned instead. Each folder that holds a link on the
+    /// way goes to `holders`, when given.
+    fn go(
+        &mut self,
+        mut todo: VecDeque<std::ffi::OsString>,
+        nearest: &str,
+        above_name: &str,
+        rules: bool,
+        folder: bool,
+        mut holders: Option<&mut Vec<(File, PathBuf)>>,
+    ) -> Result<Option<nix::sys::stat::FileStat>, SandboxError> {
+        use nix::sys::stat::{SFlag, fstatat};
+        // The kernel's own limit on links in one path.
+        const MAX_LINKS: u32 = 40;
+        let resolve = |name, path: &Path, e: nix::errno::Errno| {
+            io(name, path, "cannot be resolved", e.into())
+        };
+        let euid = self.euid;
+        while let Some(part) = todo.pop_front() {
+            if part == ".." {
+                if self.held.len() > 1 {
+                    self.held.pop();
+                    self.path.pop();
+                }
+                continue;
+            }
+            let dir = self.held.last().expect("`/` stays");
+            let next_path = self.path.join(&part);
+            let name = if todo.is_empty() { nearest } else { above_name };
+            let st = fstatat(
+                dir,
+                part.as_os_str(),
+                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .map_err(|e| resolve(name, &next_path, e))?;
+            if SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK {
+                self.links += 1;
+                if self.links > MAX_LINKS {
+                    return Err(resolve(name, &next_path, nix::errno::Errno::ELOOP));
+                }
+                if rules {
+                    // The link's record and its folder's; tests can set their owners.
+                    #[allow(unused_mut)]
+                    let (mut link, mut holder) = (
+                        st,
+                        nix::sys::stat::fstat(dir).map_err(|e| {
+                            refused(name, &self.path, format!("cannot be read ({e})"))
+                        })?,
+                    );
+                    #[cfg(test)]
+                    {
+                        link.st_uid = LINK_UID.get().unwrap_or(link.st_uid);
+                        holder.st_uid = LINK_FOLDER_UID.get().unwrap_or(holder.st_uid);
+                    }
+                    #[allow(clippy::useless_conversion)]
+                    let mode = u32::from(holder.st_mode);
+                    if let Some(fault) = link_owner_fault(link.st_uid, holder.st_uid, mode, euid) {
+                        return Err(refused(name, &next_path, fault));
+                    }
+                }
+                if let Some(holders) = holders.as_deref_mut() {
+                    let copy = dir
+                        .try_clone()
+                        .map_err(|e| io(name, &self.path, "cannot be read", e))?;
+                    holders.push((copy, self.path.clone()));
+                }
+                let target = PathBuf::from(
+                    nix::fcntl::readlinkat(dir, part.as_os_str())
+                        .map_err(|e| resolve(name, &next_path, e))?,
+                );
+                if target.is_absolute() {
+                    self.held.truncate(1);
+                    self.path = PathBuf::from("/");
+                }
+                let target: Vec<_> = parts(&target).collect();
+                for part in target.into_iter().rev() {
+                    todo.push_front(part);
+                }
+                continue;
+            }
+            if !folder && todo.is_empty() {
+                self.path = next_path;
+                return Ok(Some(st));
+            }
+            let next = enter(Some((dir, &part)), name, &next_path, HOST)?;
+            if rules {
+                above(&next, name, &next_path, euid)?;
+            }
+            self.path = next_path;
+            self.held.push(next);
+        }
+        Ok(None)
+    }
 }
 
 /// Round 4 review: the file `path` names, by the walk of `host_walk`: every
@@ -258,14 +309,34 @@ fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
 /// Decision 3: on these paths `$HOME` (the folder that holds `.iii`) and
 /// `~/.iii` also take `group_rule`. The state folder's walk does not come
 /// here: it calls `host_walk` itself.
+///
+/// Review F2: `.iii` is resolved from the held folders of `$HOME`, and
+/// `group_rule` also takes the folder that holds the resolved `~/.iii` and
+/// each folder that holds a link on its chain, by their held descriptors.
+/// One who can write any of them could swap `~/.iii`.
 pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
     let above = "a folder above `~/.iii`";
-    let home = iii.parent().unwrap_or(Path::new("/"));
     let walked = || {
-        let (home_dir, home_path) = host_walk(home, above, above, true)?;
-        let (iii_dir, iii_path) = host_walk(iii, "`~/.iii`", above, true)?;
-        group_rule(&home_dir, &home_path, "`$HOME`", "$HOME")?;
-        group_rule(&iii_dir, &iii_path, "`~/.iii`", "~/.iii")?;
+        let (Some(home), Some(dot_iii)) = (iii.parent(), iii.file_name()) else {
+            return Err(refused("`~/.iii`", iii, "is not a plain path".into()));
+        };
+        let todo: VecDeque<_> = parts(&absolute(home, above)?).collect();
+        let mut walk = Walk::root(above, true)?;
+        walk.go(todo, above, above, true, true, None)?;
+        let home_dir = walk.held.last().expect("`/` stays");
+        group_rule(home_dir, &walk.path, "`$HOME`", "run `chmod g-w $HOME`")?;
+        let mut holders = Vec::new();
+        let todo = VecDeque::from([dot_iii.to_owned()]);
+        walk.go(todo, "`~/.iii`", above, true, true, Some(&mut holders))?;
+        let iii_dir = walk.held.pop().expect("`~/.iii` was entered");
+        group_rule(&iii_dir, &walk.path, "`~/.iii`", "run `chmod g-w ~/.iii`")?;
+        let parent = walk.path.parent().unwrap_or(Path::new("/"));
+        let parent_dir = walk.held.last().expect("`/` stays");
+        for (dir, path) in std::iter::once((parent_dir, parent))
+            .chain(holders.iter().map(|(dir, path)| (dir, path.as_path())))
+        {
+            group_rule(dir, path, HOLDER, HOLDER_FIX)?;
+        }
         Ok(iii_dir)
     };
     walked().map_err(|e| match e {
@@ -277,12 +348,18 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
     })
 }
 
-/// Decision 3: `dir` (`$HOME` or `~/.iii`, at `path`), when its group can
-/// write it, must have this user's private group (`private_group`, the one
-/// rule of M1), or another user of that group could swap what is in it.
-/// Any failed lookup is not private; on macOS no group is. `name` names
-/// the folder, `shown` it in the remedy; the text names no path.
-fn group_rule(dir: &File, path: &Path, name: &str, shown: &str) -> Result<(), SandboxError> {
+/// How `home_folders` names a folder that holds `~/.iii` or a link on its
+/// chain, and the remedy; the warning log names its path.
+const HOLDER: &str = "a folder that holds `~/.iii` or a link to it";
+const HOLDER_FIX: &str = "run `chmod g-w` on that folder (the warning log names it)";
+
+/// Decision 3: `dir` (`$HOME`, `~/.iii` or a `HOLDER`, at `path`), when
+/// its group can write it, must have this user's private group
+/// (`private_group`, the one rule of M1), or another user of that group
+/// could swap what is in it. Any failed lookup is not private; on macOS no
+/// group is. `name` names the folder, `fix` is the remedy; the text names
+/// no path.
+fn group_rule(dir: &File, path: &Path, name: &str, fix: &str) -> Result<(), SandboxError> {
     #[allow(unused_mut)]
     let mut st =
         nix::sys::stat::fstat(dir).map_err(|e| io(name, path, "cannot be read", e.into()))?;
@@ -293,11 +370,7 @@ fn group_rule(dir: &File, path: &Path, name: &str, shown: &str) -> Result<(), Sa
     #[allow(clippy::useless_conversion)]
     let mode = u32::from(st.st_mode);
     match group_fault(mode, st.st_gid, private_group) {
-        Some(why) => Err(refused(
-            name,
-            path,
-            format!("{why}; run `chmod g-w {shown}`"),
-        )),
+        Some(why) => Err(refused(name, path, format!("{why}; {fix}"))),
         None => Ok(()),
     }
 }
