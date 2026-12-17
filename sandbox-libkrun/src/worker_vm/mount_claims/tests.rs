@@ -619,6 +619,63 @@ fn a_marker_never_keeps_the_state_folder_lock() {
     assert!(free(), "the release left its lock held");
 }
 
+/// Review M1: two adapter processes (two `WorkerVms` on one state folder).
+/// The sealed reservation of one reads `<vm_id>/state.json` before the flock;
+/// an ordinary start of the other boots the key before the reservation gets
+/// the flock. Under the flock the reservation sees that boot.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_reservation_follows_a_boot_of_another_adapter() {
+    let (_t, root) = root();
+    let (a, b) = (manager(&root), manager(&root));
+    let id = vm_id("k");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (sealed, ordinary) = std::thread::scope(|s| {
+        // The reservation waits here, after its read and before the flock.
+        let held = a.claims.lock().unwrap();
+        let sealed = s.spawn(|| {
+            a.reserve_sealed_writes("project", "k", &admit(&root, &[]), &[])
+                .map(|r| r.instance().get())
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !matches!(a.slots().get(&id), Some(Slot::Preparing(1, ..))) {
+            assert!(std::time::Instant::now() < deadline, "no reservation waits");
+            std::thread::yield_now();
+        }
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let ordinary = rt
+            .block_on(async { b.launch("k", cmd, Vec::new(), None) })
+            .unwrap()
+            .instance;
+        drop(held);
+        (sealed.join().unwrap().unwrap(), ordinary)
+    });
+    assert_eq!((ordinary, sealed), (1, 2));
+}
+
+/// Review M1: a sealed launch never boots an instance that `<vm_id>/state.json`
+/// already records.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_launch_refuses_an_instance_already_booted() {
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let reservation = vms
+        .reserve_sealed_writes("project", "k", &admit(&root, &[]), &[])
+        .unwrap();
+    let base = crate::worker_vm::state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+    let dir = crate::worker_vm::state_dir::vm_dir_proven(&base, &vms.base, &vm_id("k")).unwrap();
+    crate::worker_vm::store_instance(&dir, reservation.instance().get()).unwrap();
+    let err = reservation
+        .launch(Command::new("unused"), vec![])
+        .unwrap_err();
+    assert!(matches!(err, SandboxError::StateBusy { .. }), "{err:?}");
+}
+
 /// The adapter-state limits stay, with a typed error that names them.
 #[cfg(target_os = "linux")]
 #[test]

@@ -973,6 +973,14 @@ impl WorkerVms {
             _ => return Err(cancelled()),
         };
         let instance = match (writable, start) {
+            // Review M1: a start of another adapter process booted the key
+            // after the reservation; the sealed run never shares its instance.
+            (Some(_), _) if reread >= reserved => {
+                return Err(SandboxError::StateBusy {
+                    vm_id: id,
+                    instance: reread,
+                });
+            }
             (Some(_), _) => reserved,
             (None, None) => reserved.max(self.next_instance(&id, reread, None)?),
             (None, Some(_)) => self.next_instance(&id, stored.max(reread), None)?,

@@ -658,8 +658,18 @@ impl WorkerVms {
             counter => counter,
         }
         .map_err(state_io)?;
+        // Review M1: `stored` was read before the flock. An ordinary start in
+        // another adapter process on this state folder may have booted the key
+        // since; under the flock its `state.json` shows it.
+        let dir = super::state_dir::vm_dir_proven(&lock, &self.base, &vm)?;
+        let booted = read_instance(&dir).map_err(|e| {
+            state_fault(&format!(
+                "the VM state file `~/.iii/sandbox/workers/<vm_id>/{STATE_FILE}` cannot be read ({e})"
+            ))
+        })?;
         let next = read_instance(&counter)
             .map_err(|e| state_fault(&format!("the sealed instance counter cannot be read ({e})")))?
+            .max(booted)
             .checked_add(1)
             .ok_or_else(|| state_fault("sealed instance exhausted"))?
             .max(floor);
@@ -670,7 +680,6 @@ impl WorkerVms {
             .map_err(state_io)?;
         // A scoped stop must authorize the Preparing slot before spawn writes its
         // control files. No write generation exists yet on these fallible operations.
-        let dir = super::state_dir::vm_dir_proven(&lock, &self.base, &vm)?;
         store_state_key(&dir, state_key).map_err(state_io)?;
         let marker = Marker::create(
             &self.base,
