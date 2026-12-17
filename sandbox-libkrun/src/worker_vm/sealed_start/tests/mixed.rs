@@ -55,38 +55,104 @@ async fn refused(
 
 /// No caps (R1, R2): K folders, read-only, writable or both, with N exact
 /// files, on the VM and the jail. Each run passes folder admission (rev
-/// 3.3: before selection) and selects its boundary once. Rev 3.4: the host
-/// folder rules admit the files; the first refusal is the write
-/// reservation's control (this fixture's adapter state is not a trusted
-/// directory), before any proxy or process. No grant count is refused.
+/// 3.3: before selection) and selects its boundary once. Rev 3.6e: the
+/// grants have the umask 002 layout ON PURPOSE (files 0664, folders 0775),
+/// set here, not by the umask, and pass the write reservation's grant
+/// checks; the first refusal is its key check after them, as another
+/// manager holds a live generation of the key. Before any proxy or
+/// process; no grant count is refused.
 #[tokio::test]
 async fn mixed_admission_matrix() {
+    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
-    for i in 0..40 {
-        std::fs::create_dir_all(f.root.join(format!("notes/{i}"))).unwrap();
-    }
-    let vms = f.manager();
-    let placement = |_| {
-        SandboxError::SourceRejected(
-            "a writable scope or a folder above it is owned by another user, \
-             is writable by group or others, or is a link or special file"
-                .into(),
-        )
-        .to_string()
+    let chmod = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
     };
+    for i in 0..40 {
+        let dir = f.root.join(format!("notes/{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        chmod(&dir, 0o775);
+    }
+    chmod(&f.root.join("notes"), 0o775);
+    let files = f.root.join("files");
+    std::fs::create_dir(&files).unwrap();
+    chmod(&files, 0o775);
+    let file = |i: usize| {
+        let path = files.join(i.to_string());
+        if !path.exists() {
+            std::fs::write(&path, b"ordinary file").unwrap();
+            chmod(&path, 0o664);
+        }
+        SealMount {
+            host_path: path.to_str().unwrap().into(),
+            guest_path: format!("/data/f{i}"),
+            kind: SealMountKind::File,
+            read_only: i.is_multiple_of(2),
+        }
+    };
+    let live = f.manager();
+    let none = crate::sealed::mounts::PinnedMountSet::admit(
+        &crate::sealed::mounts::ProjectMountRoot::open(&f.root).unwrap(),
+        &[],
+        crate::sealed::mounts::MountAuthority::Project,
+        &[],
+    )
+    .unwrap();
+    let held = live
+        .reserve_sealed_generation(
+            TOKEN,
+            "mixed",
+            mount_claims::ReservationPins::Direct(&none),
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
+    let vms = f.manager();
+    let state = |vms: &WorkerVms| {
+        let mut names: Vec<_> = std::fs::read_dir(&vms.base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = state(&vms);
     for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
         for k in [0, 1, 3, 40] {
             for modes in [[true, true], [false, false], [true, false]] {
                 for n in [2, 1500] {
                     let mut mounts: Vec<_> = (0..k).map(|i| folder(&f, i, modes[i % 2])).collect();
-                    mounts.extend((0..n).map(|i| file(&f, i, i % 2 == 0)));
-                    let (error, selected) = refused(&vms, &f, mounts, boundary).await;
-                    assert_eq!(error.to_string(), placement(n), "{k} folders, {n} files");
-                    assert_eq!(selected, 1);
+                    mounts.extend((0..n).map(file));
+                    let mut req = f.req("mixed", None, false);
+                    req.seal.mounts = mounts;
+                    let selections = Arc::new(AtomicUsize::new(0));
+                    let counted = selections.clone();
+                    let error = vms
+                        .start_sealed_with(
+                            req,
+                            move || {
+                                counted.fetch_add(1, Ordering::SeqCst);
+                                Ok(boundary)
+                            },
+                            |_| panic!("boot descriptors created for a refused seal"),
+                        )
+                        .await
+                        .unwrap_err();
+                    assert_eq!(
+                        error.to_string(),
+                        "worker source rejected: state key already has a write generation",
+                        "{k} folders, {n} files"
+                    );
+                    assert_eq!(selections.load(Ordering::SeqCst), 1);
+                    assert!(vms.slot(&vm_id("mixed")).is_err());
+                    // No staging or reservation of this run.
+                    assert_eq!(state(&vms), before);
                 }
             }
         }
     }
+    drop(held);
 }
 
 /// Rev 3.3: folder admission refuses before backend selection.

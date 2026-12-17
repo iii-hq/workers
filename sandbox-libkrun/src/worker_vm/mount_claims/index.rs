@@ -333,19 +333,27 @@ fn trusted(file: &File, ancestor: bool) -> Result<(), SandboxError> {
 }
 
 fn trusted_metadata(m: &std::fs::Metadata, ancestor: bool) -> Result<(), SandboxError> {
-    // Kernel-managed sticky temp directories protect entries owned by this uid/root. A
-    // writable grant itself is never a shared sticky directory. No links or special files.
     let uid = unsafe { libc::geteuid() };
-    if (m.uid() != uid && m.uid() != 0)
-        || (m.mode() & 0o022 != 0 && !(ancestor && m.is_dir() && m.mode() & 0o1000 != 0))
+    if fault(m.uid(), m.mode(), uid, ancestor && m.is_dir())
         || (!m.is_dir() && !(m.is_file() && m.nlink() == 1))
     {
         return Err(refused(
             "a writable scope or a folder above it is owned by another user, \
-             is writable by group or others, or is a link or special file",
+             is writable by others, or is a link or special file",
         ));
     }
     Ok(())
+}
+
+/// Rev 3.6e: group write is allowed. The boundary is what the worker can
+/// reach, and a run pins by identity: a replaced file gives ESTALE, and a
+/// folder op walks with openat2 and checks (dev, ino). A group member who can
+/// write the content does not widen that reach. Another owner than this user
+/// or root, or write by others, is refused. A sticky folder above the scope
+/// keeps others' entries out of it; a scope itself is never a shared sticky
+/// folder.
+fn fault(owner: u32, mode: u32, uid: u32, folder_above: bool) -> bool {
+    (owner != uid && owner != 0) || (mode & 0o002 != 0 && !(folder_above && mode & 0o1000 != 0))
 }
 
 impl Witness {
@@ -693,6 +701,39 @@ fn visit(fd: &File, root: Id) -> Result<Option<Vec<Vec<u8>>>, SandboxError> {
         let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
             names.push(name.to_vec());
+        }
+    }
+}
+
+/// Rev 3.6e, by owner and mode alone (synthetic stat values: a test cannot
+/// chown).
+#[cfg(test)]
+mod trust_tests {
+    use super::fault;
+
+    #[test]
+    fn group_write_is_allowed_another_owner_and_other_write_are_not() {
+        let me = 1000;
+        for (owner, mode, above) in [
+            (me, 0o100664, false),
+            (me, 0o40775, false),
+            (me, 0o40775, true),
+            (0, 0o40775, true),
+            (0, 0o41777, true),
+            (me, 0o100600, false),
+        ] {
+            assert!(!fault(owner, mode, me, above), "{owner} {mode:o} {above}");
+        }
+        for (owner, mode, above) in [
+            (1001, 0o100600, false),
+            (1001, 0o40755, true),
+            (me, 0o100666, false),
+            (me, 0o40777, true),
+            (0, 0o40777, true),
+            // A scope itself is never a shared sticky folder.
+            (me, 0o41777, false),
+        ] {
+            assert!(fault(owner, mode, me, above), "{owner} {mode:o} {above}");
         }
     }
 }

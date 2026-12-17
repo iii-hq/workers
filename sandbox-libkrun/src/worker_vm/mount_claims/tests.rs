@@ -263,7 +263,10 @@ fn unknown_topologies_and_records_remain_exclusions() {
     fixture::directory(&a);
     fixture::directory(&b);
     use std::os::unix::fs::PermissionsExt;
+    // Rev 3.6e: group write is allowed; write by others is not.
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o770)).unwrap();
+    drop(reserve(&vms, &root, "group", &a).unwrap());
+    std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o777)).unwrap();
     assert!(reserve(&vms, &root, "shared", &a).is_err());
     fixture::directory(a.join("private"));
     assert!(reserve(&vms, &root, "shared-ancestor", &a.join("private")).is_err());
