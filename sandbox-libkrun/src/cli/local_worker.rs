@@ -85,8 +85,17 @@ fn copy_in_script(excludes: &str, manifest: &str) -> String {
 for name in {root_only}; do
   if [ -d "$SRC/$name" ] && [ ! -L "$SRC/$name" ]; then ROOT_EXCLUDES="$ROOT_EXCLUDES --exclude=./$name"; fi
 done
-mkdir -p "$IIISTATE"
-( set -o pipefail; ( cd "$SRC" && tar -cf - {excludes} $ROOT_EXCLUDES . ) | ( cd "$WS" && tar -xpvf - ) > "$IIISTATE/{manifest}.tmp" ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}
+{}"#,
+        tar_copy(&format!("{excludes} $ROOT_EXCLUDES "), manifest)
+    )
+}
+
+/// `$SRC` into `$WS` with tar, `tar_args` before the `.`; what tar extracted
+/// becomes `$IIISTATE/<manifest>`.
+fn tar_copy(tar_args: &str, manifest: &str) -> String {
+    format!(
+        r#"mkdir -p "$IIISTATE"
+( set -o pipefail; ( cd "$SRC" && tar -cf - {tar_args}. ) | ( cd "$WS" && tar -xpvf - ) > "$IIISTATE/{manifest}.tmp" ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}
 mv -f "$IIISTATE/{manifest}.tmp" "$IIISTATE/{manifest}""#
     )
 }
@@ -101,6 +110,9 @@ static INSTALL_COPY: LazyLock<String> =
 /// A build's copy: its manifest ships in the image.
 static BUILD_COPY: LazyLock<String> =
     LazyLock::new(|| copy_in_script(&BUILD_SOURCE_EXCLUDES, BUILD_MANIFEST));
+/// A jail build's [`BUILD_COPY`]: the host's private copy already left out
+/// what it excludes, so tar takes no `--exclude` (busybox's tar has none).
+static JAIL_BUILD_COPY: LazyLock<String> = LazyLock::new(|| tar_copy("", BUILD_MANIFEST));
 
 /// Guest-only fragment for copying a private local snapshot into the image's
 /// writable workspace. The caller sets SRC, WS and IIISTATE; no live share,
@@ -532,14 +544,15 @@ fn build_script(
     parts.push("echo \"iii: build: copying the worker's code into /workspace\" >&2".to_string());
     if is_bundle {
         // The whole package is the bundle's code; a run never copies it again.
-        parts.push(
-            r#"( set -o pipefail; ( cd "$SRC" && tar -cf - --exclude=.iii . ) | ( cd /workspace && tar -xpf - ) ) || { echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }"#
-                .to_string(),
-        );
+        // A jail's copy has no `.iii` already.
+        parts.push(format!(
+            r#"( set -o pipefail; ( cd "$SRC" && tar -cf - {}. ) | ( cd /workspace && tar -xpf - ) ) || {{ echo "iii: ERROR workspace copy-in failed" >&2; exit 1; }}"#,
+            if jail { "" } else { "--exclude=.iii " }
+        ));
     } else {
         // Its manifest ships in the image, for the first run's cleanup.
         parts.push(format!("WS=/workspace\nIIISTATE={WORKSPACE_STATE}"));
-        parts.push(BUILD_COPY.to_string());
+        parts.push(if jail { &JAIL_BUILD_COPY } else { &BUILD_COPY }.to_string());
     }
     parts.push(
         if jail {

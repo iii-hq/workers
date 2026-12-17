@@ -132,8 +132,23 @@ pub(in crate::worker_vm) async fn build_binary(
     .context("the jail build did not finish in time")??;
     drop(leaf);
     if !status.success() {
-        let tail = String::from_utf8_lossy(&said[said.len().saturating_sub(2048)..]).into_owned();
-        bail!("the jail build failed ({status}): {tail}");
+        // The cause first: R7 prints two lines of a panic.
+        let text = String::from_utf8_lossy(&said);
+        let mut last: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .rev()
+            .take(2)
+            .collect();
+        last.reverse();
+        let start = (text.len().saturating_sub(2048)..text.len())
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(text.len());
+        let tail = &text[start..];
+        bail!(
+            "the jail build failed ({status}): {}\n{tail}",
+            last.join(" | ")
+        );
     }
     leaves_gone(&parent).await?;
     let export = open_build_export(&vm.root).context("the jail left no image root")?;
