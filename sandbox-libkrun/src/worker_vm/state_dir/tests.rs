@@ -196,3 +196,28 @@ fn a_reopened_state_folder_locks_on_its_own() {
     let again = std::fs::metadata(&base).unwrap();
     assert_eq!((m.dev(), m.ino()), (again.dev(), again.ino()));
 }
+
+/// Rev 3.6g: `<vm_id>` as an older adapter left it under umask 002 (0775)
+/// is set 0700; one others can write, or a link, is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vm_folder_follows_the_own_folder_rules() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    std::fs::create_dir(base.join("a")).unwrap();
+    chmod(&base.join("a"), 0o775);
+    vm_folder(&state, &base, "a").unwrap();
+    assert_eq!(mode(&base.join("a")), 0o700);
+    chmod(&base.join("a"), 0o777);
+    let refused = message(vm_folder(&state, &base, "a").unwrap_err());
+    assert!(
+        refused.starts_with("VM folder `~/.iii/sandbox/workers/<vm_id>` is writable by others"),
+        "{refused}"
+    );
+    std::os::unix::fs::symlink(base.join("a"), base.join("b")).unwrap();
+    let refused = message(vm_folder(&state, &base, "b").unwrap_err());
+    assert!(refused.contains("is a link"), "{refused}");
+    vm_folder(&state, &base, "c").unwrap();
+    assert_eq!(mode(&base.join("c")), 0o700);
+}

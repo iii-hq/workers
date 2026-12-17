@@ -106,7 +106,12 @@ pub(super) fn move_to_unused(
 }
 
 /// `renameat` that fails with EEXIST when `to` exists.
-fn rename_new(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr) -> io::Result<()> {
+pub(super) fn rename_new(
+    from_dir: &File,
+    from: &OsStr,
+    to_dir: &File,
+    to: &OsStr,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let (from, to) = (
         std::ffi::CString::new(from.as_bytes())?,

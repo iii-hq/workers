@@ -77,37 +77,62 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
         };
         path.push(part);
         dir = own_child(&dir, part, name, &path)?;
-        let m = dir
-            .metadata()
-            .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
-        if m.uid() != euid {
-            return Err(refused(
-                name,
-                &path,
-                format!(
-                    "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
-                    m.uid()
-                ),
-            ));
-        }
-        if m.mode() & 0o002 != 0 {
-            return Err(refused(
-                name,
-                &path,
-                format!(
-                    "is writable by others (uid {}); check its contents, then chmod o-w",
-                    m.uid()
-                ),
-            ));
-        }
         // `reach` neither changes a mode nor applies the host rule.
-        if rules && m.mode() & 0o020 != 0 {
-            dir.set_permissions(Permissions::from_mode(0o700))
-                .map_err(|e| refused(name, &path, format!("cannot be set to 0700 ({e})")))?;
-            tracing::warn!(folder = name, "set a group-writable folder to 0700");
-        }
+        own_rules(&dir, name, &path, euid, rules)?;
     }
     Ok(dir)
+}
+
+/// Rev 3.6g: `<vm_id>` in the proven state folder `base` (at `shown`), made
+/// 0700 when missing, by the rules of the adapter's own folders: a real
+/// folder (never a link) of this user that others cannot write; group write
+/// is set off. Folders that older adapters made under umask 002 are 0775.
+pub(super) fn vm_folder(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
+    const NAME: &str = "VM folder `~/.iii/sandbox/workers/<vm_id>`";
+    let path = shown.join(id);
+    let dir = own_child(base, id.as_ref(), NAME, &path)?;
+    own_rules(&dir, NAME, &path, unsafe { libc::geteuid() }, true)?;
+    Ok(dir)
+}
+
+/// An adapter folder: this user's, not writable by others. With `fix`, group
+/// write is set off (to 0700) with a warning that names no path.
+fn own_rules(
+    dir: &File,
+    name: &str,
+    path: &Path,
+    euid: u32,
+    fix: bool,
+) -> Result<(), SandboxError> {
+    let m = dir
+        .metadata()
+        .map_err(|e| refused(name, path, format!("cannot be read ({e})")))?;
+    if m.uid() != euid {
+        return Err(refused(
+            name,
+            path,
+            format!(
+                "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
+                m.uid()
+            ),
+        ));
+    }
+    if m.mode() & 0o002 != 0 {
+        return Err(refused(
+            name,
+            path,
+            format!(
+                "is writable by others (uid {}); check its contents, then chmod o-w",
+                m.uid()
+            ),
+        ));
+    }
+    if fix && m.mode() & 0o020 != 0 {
+        dir.set_permissions(Permissions::from_mode(0o700))
+            .map_err(|e| refused(name, path, format!("cannot be set to 0700 ({e})")))?;
+        tracing::warn!(folder = name, "set a group-writable folder to 0700");
+    }
+    Ok(())
 }
 
 /// Path-free names for the caller's errors: the fixed locations as a

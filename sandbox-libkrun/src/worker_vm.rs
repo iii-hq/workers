@@ -350,11 +350,16 @@ impl WorkerVms {
         let image = match image {
             Some(image) => {
                 let vm_dir = self.base.join(&id);
-                let (upper, kept) = adopt_build_mode(&vm_dir, &req.worker_name).map_err(|e| {
-                    SandboxError::BootFailed(format!(
-                        "cannot set up the data disk in {}: {e}",
-                        vm_dir.display()
-                    ))
+                // Rev 3.6g: `<vm_id>` by descriptor from the proven state folder.
+                let (upper, kept) = blocking(|| {
+                    let base = state_dir::ensure(&self.state_root, &self.base)?;
+                    let dir = state_dir::vm_folder(&base, &self.base, &id)?;
+                    adopt_build_mode(&dir, &vm_dir, &req.worker_name).map_err(|e| {
+                        SandboxError::BootFailed(format!(
+                            "cannot set up the data disk in {}: {e}",
+                            vm_dir.display()
+                        ))
+                    })
                 })?;
                 // Now: the seal is written, so no later start logs them again.
                 for note in &kept {
@@ -889,13 +894,18 @@ impl WorkerVms {
         // close leaves the key reserved, even after this adapter restarts. The flock wait
         // leaves the runtime worker (review L6).
         let (generation_lock, instance, (console, lifeline, mut child)) = blocking(|| {
-            let generation_lock = self.lock_build_dirs()?;
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            let generation_lock = lock_dir(state_dir::reopen(&base).map_err(|e| {
+                SandboxError::FsIo(format!("the adapter state folder cannot be opened ({e})"))
+            })?)?;
             if writable.is_some() && generation_lock.is_none() {
                 return Err(SandboxError::BootFailed(
                     "sealed generation lock unavailable".into(),
                 ));
             }
             mount_claims::launch_key(&self.base, &id, writable)?;
+            // Rev 3.6g: `<vm_id>` is a real folder of this user, never a link.
+            state_dir::vm_folder(&base, &self.base, &id)?;
             let instance = match (writable, slots.get(&id)) {
                 (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
                 _ => self.next_instance(&id)?,
@@ -2166,28 +2176,78 @@ fn sweep_build_scratch(vm_dir: &Path) {
 /// `root.pre-build/`, with a fresh `root/` in its place. The data disk is
 /// `<vm_id>/upper.ext4`, outside `root/` (the guest's share), and outlives
 /// every build; only `worker::destroy` removes it.
-fn adopt_build_mode(vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
-    state_dir::private_dirs(vm_dir)?;
+///
+/// Rev 3.6g: `dir` is `vm_dir` open (`state_dir::vm_folder`); every step is
+/// relative to it and follows no link. A `build-mode` or `upper.ext4` that
+/// is not a regular file fails the start, and what it names is not touched.
+fn adopt_build_mode(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
+    use nix::fcntl::OFlag;
     let mut notes = Vec::new();
-    let seal = vm_dir.join(BUILD_MODE_SEAL);
-    if std::fs::symlink_metadata(&seal).is_err() {
-        let dir = File::from(nix::fcntl::open(
-            vm_dir,
-            nix::fcntl::OFlag::O_RDONLY
-                | nix::fcntl::OFlag::O_DIRECTORY
-                | nix::fcntl::OFlag::O_NOFOLLOW
-                | nix::fcntl::OFlag::O_CLOEXEC,
-            nix::sys::stat::Mode::empty(),
-        )?);
-        let (kept, root_moved) = keep_pre_build(&dir, vm_dir, worker)?;
-        if root_moved {
-            std::fs::create_dir(vm_dir.join("root"))?;
+    match at::kind(dir, BUILD_MODE_SEAL.as_ref())? {
+        at::Kind::File => {}
+        at::Kind::Missing => {
+            let (kept, root_moved) = keep_pre_build(dir, vm_dir, worker)?;
+            if root_moved {
+                // The guest's share: the mode a `create_dir` gave it before.
+                nix::sys::stat::mkdirat(
+                    dir,
+                    "root",
+                    nix::sys::stat::Mode::from_bits_truncate(0o777),
+                )?;
+            }
+            notes = kept;
+            let seal: File = nix::fcntl::openat(
+                dir,
+                BUILD_MODE_SEAL,
+                OFlag::O_WRONLY
+                    | OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                nix::sys::stat::Mode::from_bits_truncate(0o644),
+            )?
+            .into();
+            (&seal).write_all(b"1\n")?;
+            seal.sync_all()?;
         }
-        notes = kept;
-        write_new_file(&seal, b"1\n")?;
+        _ => return Err(io::Error::other("build-mode is not a regular file")),
     }
-    let upper = crate::cli::upper::ensure_upper_ext4(vm_dir)?;
-    Ok((upper, notes))
+    Ok((ensure_upper_at(dir, vm_dir)?, notes))
+}
+
+/// `crate::cli::upper::ensure_upper_ext4` relative to the open `vm_dir`
+/// (Rev 3.6g): an `upper.ext4` that is not a regular file fails, never
+/// followed or replaced; a new one is made 0600 and moved in without replace.
+fn ensure_upper_at(dir: &File, vm_dir: &Path) -> io::Result<PathBuf> {
+    use crate::cli::upper::UPPER_NAME;
+    use nix::fcntl::OFlag;
+    let upper = std::ffi::OsStr::new(UPPER_NAME);
+    match at::kind(dir, upper)? {
+        at::Kind::File => return Ok(vm_dir.join(UPPER_NAME)),
+        at::Kind::Missing => {}
+        _ => return Err(io::Error::other("upper.ext4 is not a regular file")),
+    }
+    let tmp = format!("{UPPER_NAME}.{}.partial", std::process::id());
+    at::remove(dir, tmp.as_ref())?;
+    let out: File = nix::fcntl::openat(
+        dir,
+        tmp.as_str(),
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    )?
+    .into();
+    let moved = crate::cli::upper::write_golden_into(out)
+        .and_then(|()| at::rename_new(dir, tmp.as_ref(), dir, upper));
+    if let Err(e) = moved {
+        let _ = at::remove(dir, tmp.as_ref());
+        // Another start of this VM made it first: a regular file is its disk.
+        if e.raw_os_error() != Some(libc::EEXIST)
+            || !matches!(at::kind(dir, upper)?, at::Kind::File)
+        {
+            return Err(e);
+        }
+    }
+    Ok(vm_dir.join(UPPER_NAME))
 }
 
 /// Move the data an earlier adapter kept in `vm_dir/root/` beside it: a 0.26
@@ -4649,6 +4709,46 @@ mod tests {
         assert_eq!(status.exit_code, Some(3), "{status:?}");
     }
 
+    fn adopt(vm_dir: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+        adopt_build_mode(&File::open(vm_dir)?, vm_dir, "w")
+    }
+
+    /// Rev 3.6g: a start follows no link at `<vm_id>`, nor at `build-mode`
+    /// or `upper.ext4` inside it. Each fails, and its target keeps every
+    /// file and byte.
+    #[tokio::test]
+    async fn a_start_follows_no_link_in_the_vm_folder() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(outside.join("root")).unwrap();
+        std::fs::write(outside.join("file"), "keep").unwrap();
+        let before = at::tests::listing(&outside);
+        state_dir::private_dirs(&vms.base).unwrap();
+        let link = vms.base.join(vm_id("k"));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_eq!(
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            "S300"
+        );
+        assert_eq!(at::tests::listing(&outside), before);
+        std::fs::remove_file(&link).unwrap();
+
+        let vm_dir = t.path().join("vm");
+        state_dir::private_dirs(&vm_dir).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), vm_dir.join(BUILD_MODE_SEAL)).unwrap();
+        let e = adopt(&vm_dir).unwrap_err();
+        assert_eq!(e.to_string(), "build-mode is not a regular file");
+        std::fs::remove_file(vm_dir.join(BUILD_MODE_SEAL)).unwrap();
+        std::fs::write(vm_dir.join(BUILD_MODE_SEAL), "1\n").unwrap();
+        let upper = vm_dir.join(crate::cli::upper::UPPER_NAME);
+        std::os::unix::fs::symlink(outside.join("file"), &upper).unwrap();
+        let e = adopt(&vm_dir).unwrap_err();
+        assert_eq!(e.to_string(), "upper.ext4 is not a regular file");
+        assert!(std::fs::symlink_metadata(&upper).unwrap().is_symlink());
+        assert_eq!(at::tests::listing(&outside), before);
+    }
+
     /// A 0.26 overlay VM dir: its disk in the trampoline `root/`.
     #[test]
     fn a_pre_build_overlay_disk_is_kept_beside_root() {
@@ -4657,7 +4757,7 @@ mod tests {
         std::fs::create_dir_all(vm_dir.join("root/runtime")).unwrap();
         std::fs::write(vm_dir.join("root/upper.ext4"), "0.26 data").unwrap();
 
-        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (upper, notes) = adopt(&vm_dir).unwrap();
 
         let kept = vm_dir.join(PRE_BUILD_DISK);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
@@ -4679,7 +4779,7 @@ mod tests {
         // Sealed: the next start keeps the data disk and moves nothing.
         std::fs::write(vm_dir.join("root/upper.ext4"), "planted").unwrap();
         let len = std::fs::metadata(&upper).unwrap().len();
-        let (again, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (again, notes) = adopt(&vm_dir).unwrap();
         assert_eq!((again, notes.len()), (upper.clone(), 0));
         assert_eq!(std::fs::metadata(&upper).unwrap().len(), len);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
@@ -4695,7 +4795,7 @@ mod tests {
         }
         std::fs::write(vm_dir.join("root/var/lib/app/db"), "rows").unwrap();
 
-        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (upper, notes) = adopt(&vm_dir).unwrap();
 
         let kept = vm_dir.join(PRE_BUILD_ROOT);
         assert_eq!(
@@ -4722,7 +4822,7 @@ mod tests {
         std::fs::create_dir_all(vm_dir.join("root")).unwrap();
         std::fs::write(vm_dir.join(PRE_BUILD_DISK), "older").unwrap();
         std::fs::write(vm_dir.join("root/upper.ext4"), "newer").unwrap();
-        let (_, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        let (_, notes) = adopt(&vm_dir).unwrap();
         assert_eq!(
             std::fs::read_to_string(vm_dir.join(PRE_BUILD_DISK)).unwrap(),
             "older"
@@ -5663,7 +5763,7 @@ mod tests {
         assert!(vm.join("root.pre-build/bin").is_dir());
 
         // The next start: the seal stands, nothing moves, the same disk.
-        let (upper, notes) = adopt_build_mode(&vm, "w").unwrap();
+        let (upper, notes) = adopt(&vm).unwrap();
         assert_eq!(upper, vm.join("upper.ext4"));
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(std::fs::read_to_string(&upper).unwrap(), "data");
