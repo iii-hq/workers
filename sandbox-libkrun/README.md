@@ -790,6 +790,25 @@ file descriptor that a member opened on a worker's data disk before this
 version can still read and change it, and so can run code in that guest.
 Destroy the worker to end this.
 
+The image cache `~/.iii/cache` and the firmware folder `~/.iii/lib` take the
+rule of `~/.iii/sandbox`: 0700 under any umask, a group-writable one of the
+adapter's user set to 0700 with a warning, and one of another user or
+writable by others refused. `$HOME`, `~/.iii` and the folders above them, on
+the path as written and on each link target, take the rule of the folders
+above the state folder. A cached rootfs or `.digest` that another user owns,
+or that the group or others can write, is a miss, and the image is pulled
+again; a cached rootfs of another user is refused, never pulled over. Every
+entry in `~/.iii/lib` must be the adapter's user's with no group or other
+write. A link there may point to a file of root or of the adapter's user that
+the group and others cannot write, and every folder on the way to it takes
+the same folder rule. That rule allows group write, so members of the group
+of such a folder can change which file the link reaches; on hosts with shared
+groups, keep those folders 0755. The VM process loads libkrunfw only by the
+full path of that checked copy, or of the copy that `III_LIBKRUNFW_PATH` (an
+absolute path) or a system library folder holds. Those last two are not checked:
+whoever can write them, such as the user who installed Homebrew on a shared
+Mac, chooses code that the VM process runs.
+
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
 writable by others, or when the file is a link, a special file, or a file with

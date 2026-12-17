@@ -217,6 +217,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   group with other members, can write is moved aside once to
   `root.replaced`; one that only your private group can write is kept and
   set to 0755. Every new `root` gets an explicit mode under any umask.
+- **The image cache and `~/.iii/lib` take the state folder's rules.**
+  `~/.iii/cache` and `~/.iii/lib` are made 0700 under any umask. One of the
+  adapter's user that is group-writable is set to 0700 with a warning; one of
+  another user, or that others can write, is refused, and the text names the
+  folder, never the host path. `$HOME`, `~/.iii` and the folders above them,
+  on the path as written and on each link target, take the rule of the
+  folders above the state folder. A cached rootfs or `.digest` that another
+  user owns, or that the group or others can write, is a miss, and the image
+  is pulled again with strict modes; a cached rootfs of another user is
+  refused, never pulled over. Every entry in `~/.iii/lib` must be the
+  adapter's user's with no group or other write. A link there may point to a
+  file of root or of the adapter's user that the group and others cannot
+  write, and every folder on the way to it takes the same folder rule. A copy
+  that breaks these rules is never loaded: the embedded copy replaces it, or
+  the boot is refused when the build embeds none.
+- **libkrunfw is loaded only by its full path.** The VM process gets no
+  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` and never loads libkrunfw by its
+  bare name. It loads the copy that `III_LIBKRUNFW_PATH` names (an absolute
+  path of the file or its folder; a relative one is refused, an empty one is
+  ignored), else the checked copy in `~/.iii/lib`, else one in `/usr/lib` or
+  `/usr/local/lib` (and `/opt/homebrew/opt/libkrun/lib` on macOS). With none,
+  the boot fails with the reason and no host path.
 
 ### Fixed
 
