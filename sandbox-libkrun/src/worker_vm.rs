@@ -536,16 +536,16 @@ impl WorkerVms {
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
         let vm_dir = self.base.join(&id);
-        drop(vm);
-        sweep_build_scratch(&vm_dir);
+        sweep_build_scratch(&vm);
         sweep_image_partials(&out);
         let tag = format!(
             "{}-{}",
             std::process::id(),
             self.build_seq.fetch_add(1, Ordering::SeqCst)
         );
-        let scratch = vm_dir.join(format!("{BUILD_SCRATCH_PREFIX}{tag}"));
-        let _scratch = RemoveOnDrop(scratch.clone());
+        let name = format!("{BUILD_SCRATCH_PREFIX}{tag}");
+        let scratch = vm_dir.join(&name);
+        let _scratch = RemoveIn(vm, name.into());
         let writer = open_writer(&req.logs)?;
         writer.bind(iii);
         let mut log = BuildLog::new(&writer);
@@ -2281,36 +2281,57 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        match std::fs::symlink_metadata(&self.0) {
-            // A jail build's upper can hold folders of mode 000.
-            Ok(m) if m.is_dir() => {
-                let _ = crate::sandbox_daemon::overlay::remove_tree(&self.0);
-            }
-            Ok(_) => {
-                let _ = std::fs::remove_file(&self.0);
-            }
-            Err(_) => {}
+        // A jail build's upper can hold folders of mode 000.
+        let _ = crate::sandbox_daemon::overlay::remove_tree(&self.0);
+    }
+}
+
+/// Removes the entry it names in its folder, by descriptor, when dropped
+/// (review M3): a build's scratch in its proven `<vm_id>`.
+struct RemoveIn(File, std::ffi::OsString);
+
+impl Drop for RemoveIn {
+    fn drop(&mut self) {
+        if let Err(e) = crate::sandbox_daemon::overlay::remove_tree_at(&self.0, &self.1) {
+            tracing::warn!(name = ?self.1, "cannot remove a build scratch: {e}");
         }
     }
 }
 
 /// Remove the scratch dirs (`build-<pid>-<seq>`) that a build of an earlier
-/// adapter process left in `vm_dir`; this process's own builds remove theirs.
-/// Nothing else matches: not the `build-mode` seal.
-fn sweep_build_scratch(vm_dir: &Path) {
+/// adapter process left in `vm`, the proven `<vm_id>`; this process's own
+/// builds remove theirs. Nothing else matches: not the `build-mode` seal,
+/// nor a folder of another owner. By descriptor, following no link (review M3).
+fn sweep_build_scratch(vm: &File) {
     let mine = std::process::id().to_string();
-    let Ok(entries) = std::fs::read_dir(vm_dir) else {
+    let Ok(names) = at::names(vm) else {
         return;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
+    let euid = unsafe { libc::geteuid() };
+    for name in names {
         let stale = name
             .to_str()
             .and_then(|name| name.strip_prefix(BUILD_SCRATCH_PREFIX))
             .and_then(pid_seq)
             .is_some_and(|pid| pid != mine);
-        if stale && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = crate::sandbox_daemon::overlay::remove_tree(&entry.path());
+        let ours = || {
+            nix::sys::stat::fstatat(
+                vm,
+                name.as_os_str(),
+                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .is_ok_and(|st| {
+                nix::sys::stat::SFlag::from_bits_truncate(st.st_mode)
+                    & nix::sys::stat::SFlag::S_IFMT
+                    == nix::sys::stat::SFlag::S_IFDIR
+                    && st.st_uid == euid
+            })
+        };
+        if stale
+            && ours()
+            && let Err(e) = crate::sandbox_daemon::overlay::remove_tree_at(vm, &name)
+        {
+            tracing::warn!(name = ?name, "cannot remove a stale build scratch: {e}");
         }
     }
 }
@@ -6799,10 +6820,51 @@ mod tests {
         // The seal shares the prefix and is no scratch dir.
         std::fs::write(t.path().join(BUILD_MODE_SEAL), "1\n").unwrap();
         std::fs::write(t.path().join("build-2-0"), "a file").unwrap();
-        sweep_build_scratch(t.path());
+        sweep_build_scratch(&File::open(t.path()).unwrap());
         assert!(mine.is_dir() && root.is_dir() && other.is_dir() && !stale.exists());
         assert!(t.path().join(BUILD_MODE_SEAL).is_file());
         assert!(t.path().join("build-2-0").is_file());
+    }
+
+    /// Review M3: a stale scratch with links, a closed folder and a read-only
+    /// folder in it goes whole; a stale name that is a link stays. What the
+    /// links name keeps its modes and contents.
+    #[test]
+    fn a_stale_scratch_goes_and_no_link_in_it_is_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let set = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let t = state_dir::private_tempdir();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        std::fs::write(target.join("inner/f"), "kept").unwrap();
+        set(&target.join("inner"), 0o555);
+        set(&target, 0o750);
+        let vm = t.path().join("vm");
+        let stale = vm.join("build-1-0");
+        std::fs::create_dir_all(stale.join("closed/deep")).unwrap();
+        std::fs::create_dir_all(stale.join("ro")).unwrap();
+        std::os::unix::fs::symlink(&target, stale.join("link")).unwrap();
+        std::os::unix::fs::symlink(target.join("inner"), stale.join("ro/link")).unwrap();
+        std::os::unix::fs::symlink(&target, vm.join("build-2-0")).unwrap();
+        set(&stale.join("ro"), 0o555);
+        set(&stale.join("closed"), 0o000);
+
+        sweep_build_scratch(&File::open(&vm).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&stale).is_err(),
+            "the scratch stays"
+        );
+        assert!(
+            std::fs::symlink_metadata(vm.join("build-2-0"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!((mode(&target), mode(&target.join("inner"))), (0o750, 0o555));
+        assert_eq!(std::fs::read(target.join("inner/f")).unwrap(), b"kept");
+        set(&target.join("inner"), 0o755);
     }
 
     /// A build whose adapter died while writing left its temporary image in the
