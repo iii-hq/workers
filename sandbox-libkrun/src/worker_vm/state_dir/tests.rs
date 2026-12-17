@@ -334,7 +334,8 @@ fn group_writable_entries_are_made_private() {
         .open(vm.join("state_key"))
         .unwrap();
     vm_dir_proven(&state, &base, "v").unwrap();
-    assert_eq!(mode(&vm.join("root")), 0o755);
+    // A start decides on `root` (`root_proven`, review H1).
+    assert_eq!(mode(&vm.join("root")), 0o775);
     assert_eq!(mode(&vm.join("upper.ext4")), 0o644);
     assert_eq!(
         std::fs::metadata(vm.join("upper.ext4")).unwrap().ino(),
@@ -370,4 +371,109 @@ fn reach_refuses_a_linked_claims_folder() {
     chmod(&base.join(claims), 0o770);
     reach(&root, &base).unwrap();
     assert_eq!(mode(&base.join(claims)), 0o770);
+}
+
+#[cfg(target_os = "linux")]
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Review H1: an overlay `root` that group could write, with a planted
+/// folder, moves aside whole; the new `root` (0755) holds only the data
+/// disk, the same inode and bytes, at 0600. The next lax one takes the next
+/// free name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lax_root_is_replaced_and_its_disk_carried() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir_all(vm.join("root/planted")).unwrap();
+    std::fs::write(vm.join("root/planted/init.krun"), "planted").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    chmod(&vm.join("root"), 0o775);
+    chmod(&vm.join("root/upper.ext4"), 0o664);
+    let disk = std::fs::metadata(vm.join("root/upper.ext4")).unwrap().ino();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    assert!(
+        note.contains("`~/.iii/sandbox/workers/<vm_id>/root.replaced`")
+            && note.ends_with("with its data disk"),
+        "{note}"
+    );
+    assert_eq!(names(&vm.join("root")), ["upper.ext4"]);
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    let upper = vm.join("root/upper.ext4");
+    assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
+    assert_eq!(std::fs::read(&upper).unwrap(), b"disk");
+    assert_eq!(mode(&upper), 0o600);
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/planted/init.krun")).unwrap(),
+        b"planted"
+    );
+    // A kept `root` stays; a lax one again goes to the next free name.
+    assert_eq!(root_proven(&dir, &base, "v").unwrap(), None);
+    chmod(&vm.join("root"), 0o757);
+    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    assert!(note.contains("/root.replaced.1`"), "{note}");
+    assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
+}
+
+/// Review H1: a legacy clone `root` that group could write stays aside
+/// whole, and an empty `root` takes its place for a new clone. A disk with
+/// two names is not carried: it stays aside too, and the note says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lax_legacy_root_stays_aside() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    for d in ["root/bin", "root/usr/lib"] {
+        std::fs::create_dir_all(vm.join(d)).unwrap();
+    }
+    std::fs::write(vm.join("root/bin/sh"), "shell").unwrap();
+    std::fs::write(vm.join("root/upper.ext4"), "disk").unwrap();
+    std::fs::hard_link(vm.join("root/upper.ext4"), home.join("second")).unwrap();
+    chmod(&vm.join("root"), 0o775);
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    assert!(note.contains("stays there"), "{note}");
+    assert!(names(&vm.join("root")).is_empty());
+    assert_eq!(mode(&vm.join("root")), 0o755);
+    assert_eq!(
+        std::fs::read(vm.join("root.replaced/bin/sh")).unwrap(),
+        b"shell"
+    );
+    assert!(vm.join("root.replaced/upper.ext4").is_file());
+}
+
+/// Review H1: a missing `root` is made 0755; a kept `root` with a top-level
+/// entry of another user is refused (S300). The chown needs root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_root_entry_of_another_user_is_refused() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let dir = vm_dir_proven(&state, &base, "v").unwrap();
+    assert_eq!(root_proven(&dir, &base, "v").unwrap(), None);
+    let made = base.join("v/root");
+    assert_eq!(mode(&made), 0o755);
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    std::fs::write(made.join("theirs"), "x").unwrap();
+    std::os::unix::fs::lchown(made.join("theirs"), Some(65534), None).unwrap();
+    let refused = message(root_proven(&dir, &base, "v").unwrap_err());
+    assert_eq!(
+        refused,
+        "VM v: `root/theirs` is not yours; check and remove it"
+    );
 }

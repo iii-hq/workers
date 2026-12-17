@@ -178,13 +178,136 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
     )
 }
 
+/// Review H1: the guest's `root/` in the proven `vm`, before a start uses it.
+/// A missing one is made (0755: it is the guest's `/`). One that group or
+/// others could write is not used again (`replace_root`). A kept one holds
+/// only entries of this user at its top level; nothing deeper is read.
+/// Returns, for a replaced `root`, the line that says where it went.
+pub(super) fn root_proven(
+    vm: &File,
+    shown: &Path,
+    id: &str,
+) -> Result<Option<String>, SandboxError> {
+    use nix::sys::stat::fstatat;
+    let path = shown.join(id).join("root");
+    let who = format!("VM {id}:");
+    let st = match fstatat(vm, "root", nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(nix::errno::Errno::ENOENT) => {
+            return match mkdirat(vm, "root", Mode::from_bits_truncate(0o755)) {
+                Ok(()) | Err(nix::errno::Errno::EEXIST) => Ok(None),
+                Err(e) => Err(io(&who, &path, "cannot be created", e.into())),
+            };
+        }
+        Err(e) => return Err(io(&who, &path, "cannot be read", e.into())),
+        Ok(st) => st,
+    };
+    // `vm_dir_proven` checked the type and the owner.
+    if st.st_mode & 0o022 != 0 {
+        return replace_root(vm, shown, id).map(Some);
+    }
+    let root = super::at::folder(vm, "root".as_ref())
+        .map_err(|e| io(&who, &path, "cannot be opened", e))?;
+    let names = super::at::names(&root).map_err(|e| io(&who, &path, "cannot be read", e))?;
+    let euid = unsafe { libc::geteuid() };
+    for name in names {
+        let st = match fstatat(
+            &root,
+            name.as_os_str(),
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        ) {
+            Err(nix::errno::Errno::ENOENT) => continue,
+            Err(e) => return Err(io(&who, &path.join(&name), "cannot be read", e.into())),
+            Ok(st) => st,
+        };
+        if st.st_uid != euid {
+            let text = format!(
+                "{who} `root/{}` is not yours; check and remove it",
+                name.to_string_lossy()
+            );
+            tracing::warn!(path = %path.join(&name).display(), uid = st.st_uid, "{text}");
+            return Err(SandboxError::StateFolderRefused(text));
+        }
+    }
+    Ok(None)
+}
+
+/// A `root` that group or others could write, and so could hold entries of
+/// theirs: it moves aside to `root.replaced[.<n>]` (never over a name) and a
+/// new `root` is made, a new trampoline or a new clone. Its data disk
+/// `upper.ext4` moves into the new `root` when it is a regular file of this
+/// user with one name, whatever its mode, and is set to 0600: the disk is
+/// never lost. A descriptor opened on it before stays open (a known limit).
+/// Returns the line that says where the old `root` went.
+fn replace_root(vm: &File, shown: &Path, id: &str) -> Result<String, SandboxError> {
+    use crate::cli::upper::UPPER_NAME;
+    use nix::sys::stat::{SFlag, fstatat};
+    let vm_path = shown.join(id);
+    let who = format!("VM {id}:");
+    let fault = |what: &str, e: std::io::Error| io(&who, &vm_path.join("root"), what, e);
+    let old = super::at::folder(vm, "root".as_ref()).map_err(|e| fault("cannot be opened", e))?;
+    let kept = super::at::move_to_unused(vm, "root".as_ref(), vm, super::ROOT_REPLACED)
+        .map_err(|e| fault("cannot be moved aside", e))?;
+    match mkdirat(vm, "root", Mode::from_bits_truncate(0o755)) {
+        Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
+        Err(e) => return Err(fault("cannot be made again", e.into())),
+    }
+    let euid = unsafe { libc::geteuid() };
+    let ours = |st: &nix::sys::stat::FileStat| {
+        SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits()) == SFlag::S_IFREG
+            && st.st_uid == euid
+            && st.st_nlink == 1
+    };
+    let disk = std::ffi::OsStr::new(UPPER_NAME);
+    let found = fstatat(&old, disk, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).ok();
+    let carried = found.as_ref().is_some_and(ours);
+    if carried {
+        let new =
+            super::at::folder(vm, "root".as_ref()).map_err(|e| fault("cannot be opened", e))?;
+        super::at::move_new(&old, disk, &new, UPPER_NAME)
+            .map_err(|e| fault("cannot take its data disk", e))?;
+        // Checked again on the moved file: `old` could still be written.
+        let file = super::at::regular_file(&new, disk);
+        let fixed = file.and_then(|f| {
+            let st = nix::sys::stat::fstat(&f)?;
+            if !ours(&st) {
+                return Err(std::io::Error::other(
+                    "is not a file of this user with one name",
+                ));
+            }
+            f.set_permissions(Permissions::from_mode(0o600))
+        });
+        fixed.map_err(|e| {
+            let text = format!("{who} `root/{UPPER_NAME}` {e}; check and remove it");
+            tracing::warn!(path = %vm_path.join("root").join(UPPER_NAME).display(), "{text}");
+            SandboxError::StateFolderRefused(text)
+        })?;
+    }
+    let note = format!(
+        "`root` could be written by group or others: it moved to \
+         `~/.iii/sandbox/workers/<vm_id>/{kept}`, and a new `root` is made{}",
+        match (carried, found.is_some()) {
+            (true, _) => " with its data disk",
+            (false, true) => {
+                "; its `upper.ext4` is not a file of this user with one name and stays there"
+            }
+            (false, false) => "",
+        }
+    );
+    tracing::warn!(path = %vm_path.join(&kept).display(), vm_id = id, "{note}");
+    Ok(note)
+}
+
 /// What a structural entry of an adapter folder must be: never a link, a
 /// FIFO, a socket or a device; this user's; a file with one name.
 #[derive(Clone, Copy)]
 enum Entry {
     /// A folder. Group and other write go: all of the mode, but for 0700,
-    /// with `private`; only that write for the guest's `root/`.
+    /// with `private`.
     Folder { private: bool },
+    /// The guest's `root/`: its mode stays as it is here. A start decides
+    /// on it (`root_proven`), and a `root` that others could write is not
+    /// used again (review H1).
+    Guest,
     /// A large file, the data disk: group and other write go by `fchmod`.
     /// A descriptor opened before stays open (a known limit).
     Disk,
@@ -203,7 +326,7 @@ const LOG: u64 = 2 * super::CONSOLE_LOG_CAP;
 /// names made with O_EXCL (`build-<pid>-<seq>`, the temp files); the
 /// contents of `root/` are the guest's and never read.
 const VM_ENTRIES: &[(&str, Entry)] = &[
-    ("root", Entry::Folder { private: false }),
+    ("root", Entry::Guest),
     (crate::cli::upper::UPPER_NAME, Entry::Disk),
     (super::STATE_FILE, Entry::Small(SMALL)),
     (super::STATE_KEY_FILE, Entry::Small(SMALL)),
@@ -253,7 +376,7 @@ fn check_entries(
             Ok(st) => st,
         };
         let kind = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
-        let folder = matches!(entry, Entry::Folder { .. });
+        let folder = matches!(entry, Entry::Folder { .. } | Entry::Guest);
         match (folder, kind) {
             (true, SFlag::S_IFDIR) | (false, SFlag::S_IFREG) => {}
             (true, _) => return Err(bad("is not a folder".into())),
@@ -276,6 +399,7 @@ fn check_entries(
                 let to = if private { 0o700 } else { mode & !0o022 };
                 f.set_permissions(Permissions::from_mode(to))
             }),
+            Entry::Guest => continue,
             Entry::Disk => super::at::regular_file(dir, name.as_ref())
                 .and_then(|f| f.set_permissions(Permissions::from_mode(mode & !0o022))),
             Entry::Small(bound) => remade(dir, name, bound),

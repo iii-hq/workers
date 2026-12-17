@@ -88,6 +88,9 @@ const BUILD_MODE_SEAL: &str = "build-mode";
 /// dir: a 0.26 overlay disk (`root/upper.ext4`) and a legacy rootfs clone (`root/`).
 const PRE_BUILD_DISK: &str = "upper.ext4.pre-build";
 const PRE_BUILD_ROOT: &str = "root.pre-build";
+/// Where a start moves a `root/` that group or others could write
+/// (`state_dir::root_proven`, review H1), as `root.replaced[.<n>]`.
+const ROOT_REPLACED: &str = "root.replaced";
 /// `<vm_id>/build-dir`, beside `root/` and out of the guest's reach: the build
 /// directory the VM's scoped token claimed (see `claim_build_dir`).
 const BUILD_DIR_RECORD: &str = "build-dir";
@@ -349,13 +352,14 @@ impl WorkerVms {
         // Rev 3.6h: `<vm_id>` proven and locked down before anything in it is
         // read or written: the build-dir record, the data disk, the command.
         let overlay = crate::cli::overlay::overlay_active();
-        let vm = blocking(|| {
+        let (vm, replaced) = blocking(|| {
             let base = state_dir::ensure(&self.state_root, &self.base)?;
             let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+            let replaced = state_dir::root_proven(&vm, &self.base, &id)?;
             if overlay && req.build.is_none() {
                 state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
             }
-            Ok::<_, SandboxError>(vm)
+            Ok::<_, SandboxError>((vm, replaced))
         })?;
         // Under the reservation: no destroy runs while the claim writes the
         // VM's build-dir record, so none leaves it behind.
@@ -367,7 +371,11 @@ impl WorkerVms {
         };
         // A build's image is made: its base image no longer matters.
         source.validate(&dir, req.build.is_none())?;
-        let mut notes = Vec::new();
+        // Review H1: the client reads where a replaced `root` went.
+        let mut notes: Vec<String> = replaced
+            .map(|note| format!("{}: {note}", req.worker_name))
+            .into_iter()
+            .collect();
         let image = match image {
             Some(image) => {
                 let vm_dir = self.base.join(&id);
@@ -388,7 +396,7 @@ impl WorkerVms {
                 for note in &kept {
                     tracing::warn!(vm_id = %id, "{note}");
                 }
-                notes = kept;
+                notes.extend(kept);
                 Some(BootImage { image, upper })
             }
             None => None,
@@ -2454,8 +2462,9 @@ fn keep_pre_build(dir: &File, vm_dir: &Path, worker: &str) -> io::Result<(Vec<St
 /// What `worker::destroy` without `prune` removes from `vm_dir`: the VM's
 /// runtime state (`root/`, the console log, `state.json`, the state-key file,
 /// build scratch) and its `build-dir` record, which frees its build directory.
-/// What stays is the VM's data, the data disk `upper.ext4` and the pre-build
-/// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`), with the seal
+/// What stays is the VM's data, the data disk `upper.ext4`, the pre-build
+/// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`) and a
+/// replaced root (`root.replaced[.<n>]`, review H1), with the seal
 /// `build-mode`: a later start with `build` boots over the same data disk.
 /// Every destroy first moves the disk of a start without `build`
 /// (`root/upper.ext4`, a 0.26 disk among them) or a legacy rootfs clone
@@ -2530,17 +2539,20 @@ fn remove_runtime_state(
     Ok((removed, kept))
 }
 
-/// A name in `<vm_id>/` that holds the VM's data: `upper.ext4`, and the
-/// pre-build copies `upper.ext4.pre-build[.<n>]` and `root.pre-build[.<n>]`.
+/// A name in `<vm_id>/` that holds the VM's data: `upper.ext4`, the
+/// pre-build copies `upper.ext4.pre-build[.<n>]` and `root.pre-build[.<n>]`,
+/// and a replaced root `root.replaced[.<n>]`.
 fn is_vm_data(name: &str) -> bool {
     name == crate::cli::upper::UPPER_NAME
-        || [PRE_BUILD_DISK, PRE_BUILD_ROOT].iter().any(|kept| {
-            name == *kept
-                || name
-                    .strip_prefix(kept)
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
+        || [PRE_BUILD_DISK, PRE_BUILD_ROOT, ROOT_REPLACED]
+            .iter()
+            .any(|kept| {
+                name == *kept
+                    || name
+                        .strip_prefix(kept)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
 }
 
 /// `error`, followed by the paths a migration kept: a boot that fails after
@@ -4012,13 +4024,12 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let dir = vms.base.join(vm_id("k"));
-        state_dir::private_dirs(&dir.join("root")).unwrap();
+        state_dir::private_dirs(&dir).unwrap();
         std::fs::write(dir.join(STATE_FILE), r#"{"instance":3}"#).unwrap();
         std::fs::write(dir.join(STATE_KEY_FILE), "k").unwrap();
         std::fs::write(dir.join(CONSOLE_LOG), "old log").unwrap();
         for (path, mode) in [
             (dir.clone(), 0o775),
-            (dir.join("root"), 0o775),
             (dir.join(STATE_FILE), 0o664),
             (dir.join(STATE_KEY_FILE), 0o664),
             (dir.join(CONSOLE_LOG), 0o664),
@@ -4029,7 +4040,6 @@ mod tests {
         assert_eq!(started.instance, 4);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join("root")), 0o755);
         for file in [STATE_FILE, STATE_KEY_FILE, CONSOLE_LOG] {
             assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
         }
@@ -6131,6 +6141,29 @@ mod tests {
         assert!(!reply.destroyed);
         assert_eq!(reply.kept.len(), 4, "{:?}", reply.kept);
         assert!(vm.join("upper.ext4").is_file());
+    }
+
+    /// Review H1: a replaced root is the VM's data: a destroy without `prune`
+    /// keeps every `root.replaced[.<n>]`, one with `prune` removes them.
+    #[test]
+    fn a_destroy_keeps_a_replaced_root_unless_pruned() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = vms.base.join(vm_id("k"));
+        state_dir::private_dirs(&vm).unwrap();
+        for d in ["root.replaced/bin", "root.replaced.1/usr", "root"] {
+            std::fs::create_dir_all(vm.join(d)).unwrap();
+        }
+        let reply = vms.destroy(keep_req("t", "k")).unwrap();
+        assert!(reply.destroyed);
+        assert_eq!(
+            reply.kept,
+            ["root.replaced", "root.replaced.1"].map(|n| vm.join(n).display().to_string())
+        );
+        assert!(vm.join("root.replaced/bin").is_dir() && vm.join("root.replaced.1/usr").is_dir());
+        assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
+        assert!(!vm.exists());
     }
 
     /// With `prune`, destroy leaves nothing, the data and the record included.
