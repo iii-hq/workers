@@ -6519,11 +6519,17 @@ mod tests {
     /// mount or another case on APFS is the same, matched by identity.
     #[test]
     fn an_output_dir_is_checked_again_once_made() {
+        use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let t = t.path().canonicalize().unwrap();
         let home = t.join("home");
         std::fs::create_dir_all(home.join(".iii")).unwrap();
         std::fs::create_dir_all(t.join("project")).unwrap();
+        // Explicit modes: a test that runs the passthrough's FUSE `init` in
+        // this process leaves umask 0, and the state walk refuses o+w.
+        for dir in [t.clone(), home.clone(), home.join(".iii")] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let vms = WorkerVms::new(
             home.join(".iii/sandbox/workers"),
             Some("t".into()),
