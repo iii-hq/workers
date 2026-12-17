@@ -622,13 +622,18 @@ impl From<SandboxErrorWire> for iii_sdk::Error {
     }
 }
 
+/// Top-level field the engine adds to the input of every call a worker makes
+/// (Compose's included): transport metadata, not part of any request.
+pub const ENGINE_CALLER_FIELD: &str = "_caller_worker_id";
+
 /// A handler's request, decoded by the handler instead of the SDK.
 ///
 /// `RegisterFunction::new_async` decodes a typed argument before the handler
 /// runs and answers a failure as a bare `serialization error`, with no S-code.
 /// Taking `Payload<T>` instead keeps that failure for [`Payload::decode`],
 /// which answers S001 like every other invalid request. The advertised
-/// request schema is `T`'s.
+/// request schema is `T`'s. Every registered function decodes through it, so
+/// it is also where [`ENGINE_CALLER_FIELD`] goes.
 pub struct Payload<T>(pub Result<T, serde_json::Error>);
 
 impl<T> Payload<T> {
@@ -641,7 +646,12 @@ impl<T> Payload<T> {
 impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Payload<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         // Any JSON value decodes, so the SDK always reaches the handler.
-        let value = serde_json::Value::deserialize(d)?;
+        let mut value = serde_json::Value::deserialize(d)?;
+        // A strict request (`deny_unknown_fields`) would refuse the engine's
+        // stamp. Only that top-level field goes; any other is still refused.
+        if let Some(input) = value.as_object_mut() {
+            input.remove(ENGINE_CALLER_FIELD);
+        }
         Ok(Self(serde_json::from_value(value)))
     }
 }
