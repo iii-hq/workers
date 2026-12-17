@@ -291,8 +291,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   one subgid id, reads the map back, and the launcher keeps only its primary
   group. The S300 refusal now comes only when the drop cannot work here, and
   names one more remedy: install uidmap and give the user a `/etc/subgid`
-  range. A drop that fails at launch gives the same S300. `--clear-groups`
-  still works.
+  range; the manager's log names why the drop cannot work. A drop that fails
+  at launch (a refused request, the helper or its read-back) gives the same
+  S300. PID 1 refuses any group but the jail's. `--clear-groups` still
+  works.
 - **A refused jail start no longer locks its key.** When the launcher
   refused the install, the boot owner never wrote the drain witness, so the
   next start of the same key failed with S502 in the same process, and with
