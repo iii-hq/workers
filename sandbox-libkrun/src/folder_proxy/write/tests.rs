@@ -406,9 +406,10 @@ fn setattr_sets_size_mode_and_times() {
     assert_eq!(err(setattr(&e.t, node, 64, 0, 0, NOW, NOW)), libc::EINVAL);
 }
 
-/// Rev 3.5d: a directory's MODE may keep or clear its own set-ID bits (the
+/// Rev 3.5e: a directory's MODE may keep or clear its own set-ID bits (the
 /// attributes show them, and chmod tools send them back), never add one. A
-/// file's MODE with any set-ID bit is EPERM; clearing works.
+/// file's MODE with set-user-ID, or set-group-ID with group execute, is
+/// EPERM; clearing works.
 #[test]
 fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     let e = env();
@@ -449,17 +450,55 @@ fn setattr_keeps_or_clears_set_id_bits_but_never_adds_one() {
     }
     assert_eq!(perm(attr(chmod_node(&e.t, f, 0o700))), 0o700);
     assert_eq!(mode(&e.rw.join("f")), 0o700);
-    // A set-group-ID file: keeping is EPERM, clearing works.
+    // A set-group-ID file with g+x: keeping is EPERM, clearing works.
     fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o2755)).unwrap();
     assert_eq!(err(chmod_node(&e.t, f, 0o2755)), libc::EPERM);
     assert_eq!(mode(&e.rw.join("f")), 0o2755);
     assert_eq!(perm(attr(chmod_node(&e.t, f, 0o755))), 0o755);
     assert_eq!(mode(&e.rw.join("f")), 0o755);
+    // Rev 3.5e: set-group-ID without g+x grants nothing and passes;
+    // set-user-ID never does.
+    fs::set_permissions(e.rw.join("f"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(err(chmod_node(&e.t, f, 0o2755)), libc::EPERM);
+    assert_eq!(err(chmod_node(&e.t, f, 0o4644)), libc::EPERM);
+    assert_eq!(mode(&e.rw.join("f")), 0o644);
+    assert_eq!(perm(attr(chmod_node(&e.t, f, 0o2644))), 0o2644);
+    assert_eq!(mode(&e.rw.join("f")), 0o2644);
 
     // A plain directory: adding g+s is EPERM.
     let d = entry(mkdir(&e.t, RW, b"d", 0o755)).node;
     assert_eq!(err(chmod_node(&e.t, d, 0o2755)), libc::EPERM);
     assert_eq!(mode(&e.rw.join("d")), 0o755);
+}
+
+/// Rev 3.5e: a write or a truncation of a 0o6745 file. The guest kernel
+/// sends SETATTR MODE (with the file type) without set-user-ID first; the
+/// host's write or truncation clears that bit too. Both pass and the file
+/// ends 0o2745.
+#[test]
+fn a_write_or_truncation_of_a_set_id_file_passes_and_keeps_set_group_id() {
+    let e = env();
+    const KILLPRIV: u32 = libc::S_IFREG | 0o2745;
+    let p = e.rw.join("f");
+    fs::write(&p, b"data").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
+    let f = lookup(&e.t, RW, b"f").unwrap();
+    let h = open(&e.t, f, RDWR).unwrap();
+    assert_eq!(attr(chmod_node(&e.t, f, KILLPRIV)).mode & 0o7777, 0o2745);
+    assert_eq!(written(write(&e.t, h, 0, b"DATA")), 4);
+    assert_eq!(fs::read(&p).unwrap(), b"DATA");
+    assert_eq!(mode(&p), 0o2745);
+    // A write alone: the host clears set-user-ID the same way.
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
+    assert_eq!(written(write(&e.t, h, 4, b"!")), 1);
+    assert_eq!(mode(&p), 0o2745);
+
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o6745)).unwrap();
+    let both = set::MODE | set::SIZE;
+    let a = attr(setattr(&e.t, f, both, KILLPRIV, 1, NOW, NOW));
+    assert_eq!((a.mode & 0o7777, a.size), (0o2745, 1));
+    assert_eq!(fs::read(&p).unwrap(), b"D");
+    assert_eq!(mode(&p), 0o2745);
 }
 
 #[test]

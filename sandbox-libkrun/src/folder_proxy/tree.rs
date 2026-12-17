@@ -518,8 +518,10 @@ impl Tree {
     }
 
     /// The policy's attributes of an object: the host mode, set-ID and
-    /// write bits too. A chmod can then send set-ID bits back to keep them
-    /// (rev 3.5; the view mounts are nosuid), and a mode-checking kernel
+    /// write bits too. A chmod of a directory can then send its set-ID bits
+    /// back to keep them (rev 3.5; the view mounts are nosuid); a file keeps
+    /// only a set-group-ID without group execute (rev 3.5e). A mode-checking
+    /// kernel
     /// answers a write in a read-only folder with the mount's EROFS, not
     /// EACCES (rev 3.6b); the ro mount and the proxy refuse every write.
     pub(super) fn attr(&self, node: u64, fd: &OwnedFd) -> Result<Attr, Errno> {
