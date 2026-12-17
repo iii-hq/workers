@@ -93,6 +93,47 @@ fn home_folders_hold_home_iii_to_the_host_rule() {
     }
 }
 
+/// Review round 2: a linked `~/.iii` takes the rule on both chains: the
+/// folders that hold the link (`$HOME` and above) and the folders of its
+/// target. Under a sane `$HOME` it passes, as an absolute or a relative link.
+#[test]
+fn a_linked_home_iii_takes_the_rule_on_both_chains() {
+    let t = private_tempdir();
+    let top = t.path().canonicalize().unwrap();
+    let (home, store) = (top.join("home"), top.join("store"));
+    let iii = home.join(".iii");
+    private_dirs(&home).unwrap();
+    private_dirs(&store.join("iii/lib")).unwrap();
+    let open = "is writable by others without the sticky bit; check its contents, then chmod o-w";
+    for target in [store.join("iii"), PathBuf::from("../store/iii")] {
+        let _ = std::fs::remove_file(&iii);
+        std::os::unix::fs::symlink(&target, &iii).unwrap();
+        let (_, resolved) = host_walk(&iii, "`~/.iii`", "a folder above `~/.iii`", true).unwrap();
+        assert_eq!(resolved, store.join("iii"), "{target:?}");
+        assert!(crate::cli::firmware::resolve::lib_dir_fault(&iii.join("lib")).is_none());
+        for (folder, name) in [
+            (&home, "a folder above `~/.iii`"),
+            (&store, "a folder above `~/.iii`"),
+            (&store.join("iii"), "`~/.iii`"),
+        ] {
+            chmod(folder, 0o777);
+            let refused = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+            let lib = crate::cli::firmware::resolve::lib_dir_fault(&iii.join("lib"));
+            chmod(folder, 0o700);
+            assert_eq!(
+                refused,
+                Err(format!("{name} {open}")),
+                "{target:?} {folder:?}"
+            );
+            assert!(lib.is_some(), "{target:?} {folder:?}");
+        }
+    }
+    // A loop of links is an error, not a hang.
+    std::fs::remove_file(&iii).unwrap();
+    std::os::unix::fs::symlink(".iii", &iii).unwrap();
+    assert!(home_folders(&iii).is_err());
+}
+
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
 /// 0775 or 0770 end 0700, and a missing one is made 0700.
 #[cfg(target_os = "linux")]

@@ -91,36 +91,98 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
 }
 
 /// Rev 3.6d: the host's folders, `/` down to `host`, each opened from its
-/// parent's descriptor (the rule follows links in `host`, resolved first)
-/// and, with `rules`, held by this user or root and not writable by others
-/// unless sticky (`above`). The one walk of that rule: the adapter state
-/// folder, the image cache, the sealed image cache and `~/.iii/lib` take it.
-/// `nearest` names `host` in a refusal, `above_name` the others.
+/// parent's descriptor and, with `rules`, held by this user or root and not
+/// writable by others unless sticky (`above`). The one walk of that rule:
+/// the adapter state folder, the image cache, the sealed image cache and
+/// `~/.iii/lib` take it. `nearest` names `host` in a refusal, `above_name`
+/// the others. Returns `host` opened, and its resolved path.
+///
+/// Review round 2: `host` is resolved one name at a time, and each link is
+/// read from the proven folder that holds it. So the rule holds both
+/// chains: every folder that holds a name of `host` or of a link target
+/// (`$HOME` and above for a linked `~/.iii`), and every folder of the
+/// target. A linked `~/.iii` (moved to another disk) is not refused.
 fn host_walk(
     host: &Path,
     nearest: &str,
     above_name: &str,
     rules: bool,
 ) -> Result<(File, PathBuf), SandboxError> {
-    let host = host
-        .canonicalize()
-        .map_err(|e| io(nearest, host, "cannot be resolved", e))?;
+    use nix::sys::stat::{SFlag, fstatat};
+    use std::collections::VecDeque;
+    // The kernel's own limit on links in one path.
+    const MAX_LINKS: u32 = 40;
+    let resolve =
+        |name, path: &Path, e: nix::errno::Errno| io(name, path, "cannot be resolved", e.into());
+    let start = match host.is_absolute() {
+        true => host.to_path_buf(),
+        false => std::env::current_dir()
+            .map_err(|e| io(nearest, host, "cannot be resolved", e))?
+            .join(host),
+    };
     let euid = walk_euid();
-    let levels = host.components().count();
+    let mut todo: VecDeque<_> = parts(&start).collect();
     let mut path = PathBuf::from("/");
-    let mut dir = None;
-    for (i, c) in host.components().enumerate() {
-        if i > 0 {
-            path.push(c);
-        }
-        let name = if i + 1 == levels { nearest } else { above_name };
-        let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
-        if rules {
-            above(&next, name, &path, euid)?;
-        }
-        dir = Some(next);
+    let name = if todo.is_empty() { nearest } else { above_name };
+    let root = enter(None, name, &path, HOST)?;
+    if rules {
+        above(&root, name, &path, euid)?;
     }
-    Ok((dir.expect("`/` is a component"), path))
+    let mut held = vec![root];
+    let mut links = 0;
+    while let Some(part) = todo.pop_front() {
+        if part == ".." {
+            if held.len() > 1 {
+                held.pop();
+                path.pop();
+            }
+            continue;
+        }
+        let dir = held.last().expect("`/` stays");
+        let next_path = path.join(&part);
+        let name = if todo.is_empty() { nearest } else { above_name };
+        let st = fstatat(
+            dir,
+            part.as_os_str(),
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        )
+        .map_err(|e| resolve(name, &next_path, e))?;
+        if SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK {
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(resolve(name, &next_path, nix::errno::Errno::ELOOP));
+            }
+            let target = PathBuf::from(
+                nix::fcntl::readlinkat(dir, part.as_os_str())
+                    .map_err(|e| resolve(name, &next_path, e))?,
+            );
+            if target.is_absolute() {
+                held.truncate(1);
+                path = PathBuf::from("/");
+            }
+            let target: Vec<_> = parts(&target).collect();
+            for part in target.into_iter().rev() {
+                todo.push_front(part);
+            }
+            continue;
+        }
+        let next = enter(Some((dir, &part)), name, &next_path, HOST)?;
+        if rules {
+            above(&next, name, &next_path, euid)?;
+        }
+        path = next_path;
+        held.push(next);
+    }
+    Ok((held.pop().expect("`/` stays"), path))
+}
+
+/// The names of `path` to resolve: `..` kept, `/` and `.` dropped.
+fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
+    path.components().filter_map(|c| match c {
+        Component::Normal(part) => Some(part.to_owned()),
+        Component::ParentDir => Some("..".into()),
+        Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+    })
 }
 
 /// Round 4: the 3.6d rule for `~/.iii` (`iii`, which exists) and every
