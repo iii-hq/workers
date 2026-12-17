@@ -703,8 +703,9 @@ S508.
 
 A VM build copies the worker's code from a share of the real folder, and its tar
 must leave names out: the base image needs a tar with `--exclude` (the tar of
-Ubuntu's busybox-static has none). A jail build copies from the host's private
-copy, which already left those names out, so any tar works there.
+Ubuntu's busybox-static has none). A jail build and a sealed run of a local
+worker copy from the host's private copy, which already left those names out,
+so any tar works there.
 
 The boot cleanup of `/workspace` trusts a manifest line only when it is one
 plain name, but busybox tar (alpine images) prints names raw. A name that holds
@@ -736,9 +737,11 @@ blocks. Compose keeps the token across `compose::update` and `compose::restart`,
 so stop Compose and run `iii compose --up` after the upgrade, which replaces it.
 
 The adapter makes `~/.iii/sandbox` and `~/.iii/sandbox/workers` 0700 whatever
-the umask, and sets one it owns that is group- or other-writable back to 0700,
-with a warning. If one of them is a link, is not a folder, or another user owns
-it, the adapter refuses it (S300, `adapter state folder refused`). A folder above
+the umask, and sets one it owns that is group-writable back to 0700, with a
+warning. If one of them is writable by others, is a link, is not a folder, or
+another user owns it, the adapter refuses it (S300, `adapter state folder
+refused`); the text names the folder as `~/...`, never the expanded path, and
+the host log has the path. A folder above
 them is refused (S300) only when a user other than the adapter's user or root
 owns it, or when others can write it without the sticky bit. Group write on those
 folders is allowed, so members of the group that owns `~/.iii` or a folder above

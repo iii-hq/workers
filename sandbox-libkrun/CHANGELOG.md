@@ -118,7 +118,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   read-only mounts. The build has the VM's memory (no swap) and CPU limits,
   `pids.max` 4096, a disk guard and a seccomp deny-list, and it writes the
   same `image.erofs` and `image.id`. A writable mount in such a build is S305.
-  The build log line `iii: build jail on <ref>` names the boundary.
+  The build log line `iii: build jail on <ref>` names the boundary. The jail
+  build, and a sealed run of a local worker, copy the code with a plain `tar`
+  (the host's private copy already left the excluded names out), so a base
+  image with busybox `tar` works.
 
 ### Changed
 
@@ -130,8 +133,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   permission in it.
 - **Hosts with umask 002.** The adapter makes `~/.iii/sandbox` and
   `~/.iii/sandbox/workers` 0700 whatever the umask, and sets one it owns that
-  is group- or other-writable back to 0700, with a warning. One of them that
-  is a link, is not a folder, or is another user's is refused. A folder above
+  is group-writable back to 0700, with a warning. One of them that others can
+  write, that is a link or not a folder, or that is another user's is refused. A folder above
   them is refused only when another user than the adapter's or root owns it,
   or when others can write it without the sticky bit. Both refusals are S300
   `adapter state folder refused: ...`. A writable exact file of a sealed start
