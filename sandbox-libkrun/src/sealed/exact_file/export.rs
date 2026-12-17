@@ -92,8 +92,13 @@ impl DynFileSystem for ExportSet {
             entry_timeout: Duration::ZERO,
         })
     }
-    /// No attribute changes. Rev 3.5: a set-user-ID or set-group-ID mode is
-    /// EPERM, on the VM and the jail alike; the host mode never changes.
+    /// No attribute changes: the host file never changes. A read-only slot
+    /// is EROFS first. Rev 3.5d: a mode with any set-ID bit is EPERM,
+    /// decided here with no owner query; any other change is ENOSYS. The
+    /// export answers the same on both boundaries. In the jail, the guest
+    /// filter refuses a set-ID chmod before it. In the VM, the export shows
+    /// uid 0 to worker 65534, so the guest kernel (`default_permissions`)
+    /// refuses every chmod first: there only the unit tests prove this rule.
     fn setattr(
         &self,
         _: Context,
