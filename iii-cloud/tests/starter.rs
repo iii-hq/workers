@@ -1,10 +1,12 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_cloud::connect::connect;
+use iii_cloud::ctx::Credential;
 use iii_cloud::starter::prepare;
-use iii_cloud::types::{ConnectRequest, StarterPrepareRequest, TeamRole, User};
+use iii_cloud::types::{ConnectRequest, Method, StarterPrepareRequest, TeamRole, User};
 use serde_json::json;
 use support::{Fake, harness};
 use wiremock::matchers::{header, method, path};
@@ -59,8 +61,17 @@ async fn connected(server: &MockServer, env: serde_json::Value) -> support::Harn
     )
     .await
     .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user": { "id": USER }
+        })))
+        .mount(server)
+        .await;
     let config = h.ctx.config().await;
     let mut connection = h.ctx.connection(&config);
+    connection.method = Some(Method::Browser);
+    connection.api_key = None;
     connection.user = Some(User {
         id: USER.into(),
         email: "person@example.com".into(),
@@ -73,6 +84,10 @@ async fn connected(server: &MockServer, env: serde_json::Value) -> support::Harn
         role: "developer".into(),
     }];
     h.ctx.set_connection(connection);
+    *h.ctx.cred.lock().unwrap() = Some(Credential {
+        method: Method::Browser,
+        token: KEY.into(),
+    });
     h
 }
 
@@ -86,18 +101,33 @@ fn request() -> StarterPrepareRequest {
     }
 }
 
-#[tokio::test]
-async fn it_runs_the_public_example_and_uploads_it_without_deploying() {
-    let server = MockServer::start().await;
-    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+async fn empty_project(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path(format!("/api/v1/teams/{TEAM}/projects/{PROJECT}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": PROJECT,
             "repository": null
         })))
-        .mount(&server)
+        .mount(server)
         .await;
+}
+
+async fn successful_upload(server: &MockServer, expected: u64) {
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/uploads"
+        )))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": UPLOAD })))
+        .expect(expected)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn it_runs_the_public_example_and_uploads_it_without_deploying() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    empty_project(&server).await;
     Mock::given(method("POST"))
         .and(path(format!(
             "/api/v1/teams/{TEAM}/environments/{ENV}/uploads"
@@ -183,14 +213,7 @@ async fn it_refuses_a_project_with_a_repository_before_writing_files() {
 async fn it_refuses_production_before_writing_files() {
     let server = MockServer::start().await;
     let h = connected(&server, environment(true, json!("main"))).await;
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/projects/{PROJECT}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": PROJECT,
-            "repository": null
-        })))
-        .mount(&server)
-        .await;
+    empty_project(&server).await;
 
     let error = prepare(&h.ctx, request()).await.unwrap_err();
 
@@ -235,4 +258,150 @@ async fn it_refuses_an_invisible_response_message() {
 
     assert_eq!(error.code, "INVALID_REQUEST");
     assert!(!h.ctx.config().await.data_path().join("starters").exists());
+}
+
+#[tokio::test]
+async fn it_rechecks_the_account_after_local_verification() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    empty_project(&server).await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(move |_: &wiremock::Request| {
+            let user = if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                USER
+            } else {
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            };
+            ResponseTemplate::new(200).set_body_json(json!({ "user": { "id": user } }))
+        })
+        .with_priority(1)
+        .expect(2)
+        .mount(&server)
+        .await;
+    successful_upload(&server, 0).await;
+
+    let error = prepare(&h.ctx, request()).await.unwrap_err();
+
+    assert_eq!(error.code, "STARTER_USER_CHANGED");
+}
+
+#[tokio::test]
+async fn it_rechecks_the_environment_after_local_verification() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    empty_project(&server).await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(move |_: &wiremock::Request| {
+            let changed = reads.fetch_add(1, Ordering::SeqCst) > 0;
+            let branch = if changed {
+                json!("main")
+            } else {
+                serde_json::Value::Null
+            };
+            ResponseTemplate::new(200).set_body_json(environment(changed, branch))
+        })
+        .with_priority(1)
+        .expect(2)
+        .mount(&server)
+        .await;
+    successful_upload(&server, 0).await;
+
+    let error = prepare(&h.ctx, request()).await.unwrap_err();
+
+    assert_eq!(error.code, "STARTER_REQUIRES_STAGING");
+}
+
+#[tokio::test]
+async fn two_explicit_starts_are_isolated_and_never_deploy() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    empty_project(&server).await;
+    successful_upload(&server, 2).await;
+
+    let (one, two) = tokio::join!(prepare(&h.ctx, request()), prepare(&h.ctx, request()));
+    let (one, two) = (one.unwrap(), two.unwrap());
+
+    assert_ne!(one.path, two.path);
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.path().contains("deployments"))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_upload_requires_an_explicit_retry_and_never_deploys() {
+    let server = MockServer::start().await;
+    let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+    empty_project(&server).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/uploads"
+        )))
+        .respond_with(
+            move |_: &wiremock::Request| match seen.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(429),
+                1 => ResponseTemplate::new(503),
+                _ => ResponseTemplate::new(201).set_body_json(json!({ "id": UPLOAD })),
+            },
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+
+    let error = prepare(&h.ctx, request()).await.unwrap_err();
+    assert_eq!(error.code, "STARTER_UPLOAD_LIMITED");
+    assert_eq!(error.status, Some(429));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let error = prepare(&h.ctx, request()).await.unwrap_err();
+    assert_eq!(error.status, Some(503));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+    let prepared = prepare(&h.ctx, request()).await.unwrap();
+
+    assert_eq!(prepared.upload_id, UPLOAD);
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.path().contains("deployments"))
+    );
+}
+
+#[tokio::test]
+async fn missing_node_is_a_verification_failure_before_upload() {
+    const CHILD: &str = "III_CLOUD_STARTER_NO_NODE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let server = MockServer::start().await;
+        let h = connected(&server, environment(false, serde_json::Value::Null)).await;
+        empty_project(&server).await;
+        successful_upload(&server, 0).await;
+        let error = prepare(&h.ctx, request()).await.unwrap_err();
+        assert_eq!(error.code, "NODE_MISSING");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "missing_node_is_a_verification_failure_before_upload",
+        ])
+        .env(CHILD, "1")
+        .env("PATH", "/directory-that-does-not-exist")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

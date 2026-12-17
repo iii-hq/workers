@@ -852,6 +852,10 @@
     "message": "The selected iii Cloud team changed. Return to the project and try again."
   },
   {
+    "code": "STARTER_UPLOAD_LIMITED",
+    "message": "Cloud is limiting uploads. Wait a few seconds and run the check again."
+  },
+  {
     "code": "STARTER_USER_CHANGED",
     "message": "The signed-in iii Cloud user changed. Return to the project and try again."
   },

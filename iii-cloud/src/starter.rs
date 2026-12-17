@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use crate::cloud::{Req, cloud_error};
-use crate::ctx::Ctx;
+use crate::ctx::{Credential, Ctx};
 use crate::error::{CloudError, Res, cut};
 use crate::types::{StarterPrepareRequest, StarterPrepared};
 
@@ -89,7 +89,16 @@ fn message(request: &StarterPrepareRequest) -> Res<String> {
     Ok(message.to_string())
 }
 
-async fn target(ctx: &Ctx, request: &StarterPrepareRequest) -> Res<()> {
+async fn call(ctx: &Ctx, credential: &Credential, request: Req) -> Res<Value> {
+    let (status, body) = ctx.send(credential, &request).await?;
+    if (200..300).contains(&status) {
+        Ok(body)
+    } else {
+        Err(cloud_error(status, &body))
+    }
+}
+
+async fn target(ctx: &Ctx, credential: &Credential, request: &StarterPrepareRequest) -> Res<()> {
     let config = ctx.config().await;
     let connection = ctx.connection(&config);
     if connection.user.as_ref().map(|user| user.id.as_str()) != Some(&request.user_id) {
@@ -121,8 +130,15 @@ async fn target(ctx: &Ctx, request: &StarterPrepareRequest) -> Res<()> {
             "user_id, team_id, project_id and environment_id must be UUIDs",
         ));
     }
+    let identity = call(ctx, credential, Req::get("/me")).await?;
+    if identity.pointer("/user/id").and_then(Value::as_str) != Some(&request.user_id) {
+        return Err(CloudError::new(
+            "STARTER_USER_CHANGED",
+            "The signed-in iii Cloud user changed. Return to the project and try again.",
+        ));
+    }
     let project_path = format!("/teams/{}/projects/{}", request.team_id, request.project_id);
-    let project = ctx.call(&Req::get(project_path)).await?;
+    let project = call(ctx, credential, Req::get(project_path)).await?;
     if !project.get("repository").is_some_and(Value::is_null) {
         return Err(CloudError::new(
             "STARTER_REQUIRES_EMPTY_PROJECT",
@@ -133,7 +149,7 @@ async fn target(ctx: &Ctx, request: &StarterPrepareRequest) -> Res<()> {
         "/teams/{}/environments/{}",
         request.team_id, request.environment_id
     );
-    let environment = ctx.call(&Req::get(environment_path)).await?;
+    let environment = call(ctx, credential, Req::get(environment_path)).await?;
     if environment.get("project_id").and_then(Value::as_str) != Some(&request.project_id) {
         return Err(CloudError::new(
             "STARTER_TARGET_CHANGED",
@@ -287,10 +303,14 @@ async fn archive(root: &Path) -> Res<PathBuf> {
     Ok(archive)
 }
 
-async fn upload(ctx: &Ctx, request: &StarterPrepareRequest, archive: &Path) -> Res<String> {
+async fn upload(
+    ctx: &Ctx,
+    credential: &Credential,
+    request: &StarterPrepareRequest,
+    archive: &Path,
+) -> Res<String> {
     let bytes = tokio::fs::read(archive).await.map_err(io_error)?;
     let digest = hex::encode(Sha256::digest(&bytes));
-    let credential = ctx.credential().await?;
     let config = ctx.config().await;
     let url = format!(
         "{}/teams/{}/environments/{}/uploads",
@@ -301,7 +321,7 @@ async fn upload(ctx: &Ctx, request: &StarterPrepareRequest, archive: &Path) -> R
     let response = ctx
         .http
         .post(url)
-        .bearer_auth(credential.token)
+        .bearer_auth(&credential.token)
         .header("Content-Type", "application/gzip")
         .header(
             "Idempotency-Key",
@@ -320,6 +340,13 @@ async fn upload(ctx: &Ctx, request: &StarterPrepareRequest, archive: &Path) -> R
             )
         })?;
     let status = response.status().as_u16();
+    if status == 429 {
+        return Err(CloudError::new(
+            "STARTER_UPLOAD_LIMITED",
+            "Cloud is limiting uploads. Wait a few seconds and run the check again.",
+        )
+        .with_status(status));
+    }
     let body: Value = response.json().await.unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         return Err(cloud_error(status, &body));
@@ -334,7 +361,8 @@ async fn upload(ctx: &Ctx, request: &StarterPrepareRequest, archive: &Path) -> R
 /// Prepare, prove and upload the example. The upload is inert until the person reviews and deploys it.
 pub async fn prepare(ctx: &Arc<Ctx>, request: StarterPrepareRequest) -> Res<StarterPrepared> {
     let message = message(&request)?;
-    target(ctx, &request).await?;
+    let credential = ctx.credential().await?;
+    target(ctx, &credential, &request).await?;
     let root = ctx
         .config()
         .await
@@ -346,7 +374,8 @@ pub async fn prepare(ctx: &Arc<Ctx>, request: StarterPrepareRequest) -> Res<Star
     materialize(&root, &message)?;
     verify(ctx, &root, &message).await?;
     let archive = archive(&root).await?;
-    let upload_id = upload(ctx, &request, &archive).await?;
+    target(ctx, &credential, &request).await?;
+    let upload_id = upload(ctx, &credential, &request, &archive).await?;
     Ok(StarterPrepared {
         upload_id,
         path: root.to_string_lossy().into_owned(),
