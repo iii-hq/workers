@@ -968,11 +968,15 @@ impl WorkerVms {
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
             // Review C14: a record of an earlier session reserves its folder
-            // too; a folder that is gone holds no pinned file.
+            // too; a folder that is gone holds no pinned file. O_PATH: no
+            // FIFO blocks, and a link at the folder's name is refused.
             for (_, dir, _) in reserved_build_dirs(&state, token)? {
-                match File::open(dir) {
-                    Ok(fd) => other.push(fd),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                use nix::fcntl::OFlag;
+                let flags =
+                    OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+                match nix::fcntl::open(&dir, flags, nix::sys::stat::Mode::empty()) {
+                    Ok(fd) => other.push(File::from(fd)),
+                    Err(_) if mount_claims::gone(&dir) => (),
                     Err(e) => return Err(boot_error(e)),
                 }
             }

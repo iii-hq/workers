@@ -104,9 +104,18 @@ pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
         )
     })
 }
-/// Whether no entry is at `path` (or above it) now.
-fn gone(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+/// Review C14: a part of a path is missing, or one above it is now a file.
+fn missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether no entry is at `path` now: a part of it is missing, or one above
+/// it is a file.
+pub(super) fn gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| missing(&e))
 }
 
 /// Review C14: whether one of `mine`, a run's writable folder roots, is at or
@@ -115,8 +124,16 @@ fn gone(path: &Path) -> bool {
 /// a folder. A chain that cannot be read counts as at or above (fail closed).
 #[cfg(target_os = "linux")]
 fn under_a_root(mine: &index::RootSet, path: &Path) -> bool {
+    // The nearest folder that exists: past missing parts and a part that is
+    // now a file.
     let mut existing = path;
-    while gone(existing) {
+    loop {
+        match std::fs::metadata(existing) {
+            Ok(m) if m.is_dir() => break,
+            Ok(_) => (),
+            Err(e) if missing(&e) => (),
+            Err(_) => return true,
+        }
         let Some(parent) = existing.parent() else {
             return true;
         };
@@ -139,16 +156,37 @@ fn under_a_root(_mine: &index::RootSet, _path: &Path) -> bool {
     true
 }
 
-/// Review C14: a recorded build directory that does not exist. The host path
-/// goes to the log only (review L7).
-fn missing_build_dir(vm: &str, dir: &Path) -> SandboxError {
+/// Review C14: a recorded build directory that does not exist, named in a
+/// host root or in `~`. The host path goes to the log only (review L7).
+fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf]) -> SandboxError {
+    let named = roots
+        .iter()
+        .find_map(|root| dir.strip_prefix(root).ok())
+        .map(|rel| format!("`<host root>/{}`", rel.display()))
+        .or_else(|| {
+            let home = dirs::home_dir()?;
+            Some(format!("`~/{}`", dir.strip_prefix(home).ok()?.display()))
+        })
+        .unwrap_or_else(|| "outside the host roots".into());
     let text = format!(
-        "the build directory of VM {vm}, recorded in `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, \
-         does not exist and is in a writable folder of this run; destroy VM {vm}, or delete \
-         that record, to grant that folder"
+        "the build directory {named} of VM {vm}, recorded in \
+         `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, does not exist and is in a writable \
+         folder of this run; destroy VM {vm}, or delete that record, to grant that folder"
     );
     tracing::warn!(dir = %dir.display(), "{text}");
     refused(&text)
+}
+
+/// Review C14: a refusal for the build directory that VM `vm` recorded, with
+/// no proof of this session: it names the VM.
+fn of_record(vm: &str, e: SandboxError) -> SandboxError {
+    let named = |m: String| format!("{m} (the build directory that VM {vm} recorded)");
+    match e {
+        SandboxError::BuildDirRefused(m) => SandboxError::BuildDirRefused(named(m)),
+        SandboxError::BootFailed(m) => SandboxError::BootFailed(named(m)),
+        SandboxError::FsIo(m) => SandboxError::FsIo(named(m)),
+        e => e,
+    }
 }
 
 fn state_io(e: io::Error) -> SandboxError {
@@ -681,25 +719,40 @@ impl WorkerVms {
                 }
             }
         }
-        if writes {
-            // Review C14: every readable record, of this session or not.
-            for (id, dir, _) in reserved_build_dirs(&lock, auth)? {
-                let w = match Witness::directory(&dir) {
-                    Ok(w) => w,
-                    // A folder that is gone holds nothing now, but a build
-                    // makes it again by its path: only a writable folder of
-                    // this run at or above that path is refused.
-                    Err(_) if gone(&dir) => {
-                        if under_a_root(&mine, &dir) {
-                            return Err(missing_build_dir(&id, &dir));
-                        }
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
+        // Review C14: the recorded build directories, of this session or not.
+        // With writable exact files, every readable record (an unreadable one
+        // is S216); with writable folders only, the folders that are gone.
+        let records = if writes {
+            reserved_build_dirs(&lock, auth)?
+        } else if !roots.is_empty() {
+            build_dir_records(&lock, auth, false).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for (id, dir, proven) in records {
+            // A folder that is gone holds nothing now, but a build makes it
+            // again by its path: a writable folder of this run at or above
+            // that path is refused. The run's own build directory may be in
+            // it.
+            if gone(&dir) {
+                if id != vm && under_a_root(&mine, &dir) {
+                    return Err(missing_build_dir(&id, &dir, &self.roots));
+                }
+                continue;
+            }
+            if !writes {
+                continue;
+            }
+            if proven {
+                let w = Witness::directory(&dir)?;
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
+                continue;
             }
+            // Not proven: maybe another project's, so its tree is not
+            // audited; only the run's writable files are kept out of it.
+            let w = Witness::directory(&dir).map_err(|e| of_record(&id, e))?;
+            batch.compare(&w, false).map_err(|e| of_record(&id, e))?;
         }
         // One durable high-water mark outside prunable VM state: even a destroy plus
         // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.

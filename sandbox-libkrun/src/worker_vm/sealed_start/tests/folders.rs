@@ -365,9 +365,10 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
 
 /// Review C14: the build directory records of earlier sessions (Compose
 /// mints a token per session) still reserve their folders, and never fail
-/// the start: with three such records (one folder gone) a file outside
-/// them is admitted; a recorded folder that holds the file refuses it. A
-/// record that cannot be read names no folder: S216.
+/// the start: with such records (a folder gone, or under a file) a file
+/// outside them is admitted; a recorded folder that holds the file refuses
+/// it, and one that is a FIFO is refused without a wait. A record that
+/// cannot be read names no folder: S216.
 #[tokio::test]
 async fn records_of_earlier_sessions_reserve_their_folders() {
     if !alone("records_of_earlier_sessions_reserve_their_folders") {
@@ -396,6 +397,9 @@ async fn records_of_earlier_sessions_reserve_their_folders() {
     }
     mount_claims::fixture::directory(builds.join("one"));
     mount_claims::fixture::directory(builds.join("two"));
+    // A part above a recorded folder that is now a file: it is gone too.
+    std::fs::write(builds.join("file"), b"").unwrap();
+    record("old-5", &builds.join("file/out"));
     let manager = WorkerVms::new(base.clone(), Some(TOKEN.into()), vec![f.root.clone()])
         .with_exact_project(File::open(&f.root).unwrap())
         .unwrap();
@@ -422,6 +426,13 @@ async fn records_of_earlier_sessions_reserve_their_folders() {
     assert_ne!(inside.code().as_str(), "S216", "{inside}");
     std::fs::remove_dir_all(base.join(vm_id("old-4"))).unwrap();
     admit().await.unwrap();
+    // A FIFO at a recorded name never blocks the start: it is refused.
+    let fifo = builds.join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    record("old-6", &fifo);
+    let blocked = tokio::time::timeout(std::time::Duration::from_secs(10), admit()).await;
+    assert!(blocked.expect("a FIFO blocked the start").is_err());
+    std::fs::remove_dir_all(base.join(vm_id("old-6"))).unwrap();
     let unread = base
         .join(vm_id("old-2"))
         .join(crate::worker_vm::BUILD_DIR_RECORD);
