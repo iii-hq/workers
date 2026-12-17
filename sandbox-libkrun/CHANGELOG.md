@@ -284,6 +284,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   that names the groups and the remedy: run Compose as a dedicated service
   user, or start it with `setpriv --reuid=<user> --regid=<group>
   --clear-groups`.
+- **A refused jail start no longer locks its key.** When the launcher
+  refused the install, the boot owner never wrote the drain witness, so the
+  next start of the same key failed with S502 in the same process, and with
+  "already has a write generation" after a restart. The boot owner now
+  writes it when no stage helper started, the launcher was reaped and the
+  run's cgroup was retired; once a helper started, the key stays held.
 - **A writable mount must not hold `.iii` or the adapter's state.** Only a
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a
