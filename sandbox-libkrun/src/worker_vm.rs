@@ -518,6 +518,12 @@ impl WorkerVms {
         // Under the hold, so no `destroy` removes the claim while this build
         // writes; the claim creates the directory, so a refused token creates
         // nothing and two claims never both create one directory.
+        // Rev 3.6h, review M2: `<vm_id>` proven and locked down before the
+        // claim records anything in it; the scratch is made in it.
+        let vm = blocking(|| {
+            let base = state_dir::ensure(&self.state_root, &self.base)?;
+            state_dir::vm_dir_proven(&base, &self.base, &id)
+        })?;
         let (out, writer_claim) = blocking(|| {
             self.claim_build_output(
                 &req.auth,
@@ -530,11 +536,7 @@ impl WorkerVms {
         // A base image in the request stands in for the manifest's.
         source.validate(&dir, base_image.is_none())?;
         let vm_dir = self.base.join(&id);
-        // Rev 3.6h: the scratch is made in a proven, locked-down `<vm_id>`.
-        blocking(|| {
-            let base = state_dir::ensure(&self.state_root, &self.base)?;
-            state_dir::vm_dir_proven(&base, &self.base, &id).map(drop)
-        })?;
+        drop(vm);
         sweep_build_scratch(&vm_dir);
         sweep_image_partials(&out);
         let tag = format!(
@@ -800,6 +802,10 @@ impl WorkerVms {
         // A scoped token that got here derives from a non-empty project token.
         let token = self.token.as_deref().unwrap_or("");
         let id = vm_id(state_key);
+        // Review M2: the record goes in a proven, locked-down `<vm_id>`, by
+        // descriptor; proven before the claim creates anything.
+        let base = state_dir::ensure(&self.state_root, &self.base)?;
+        let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
         let mut own = self.recorded_owner(token, &id, dir, field)?;
         let dir = made()?;
         if create.is_some() {
@@ -809,9 +815,11 @@ impl WorkerVms {
             return Ok(dir);
         }
         // A first claim, a move from another directory, or a new spelling.
-        store_build_dir(&self.base, &id, state_key, &dir, token).map_err(|e| {
-            SandboxError::FsIo(format!("cannot record the build directory of VM {id}: {e}"))
-        })?;
+        store_build_dir(&vm, state_key, &dir, token)
+            .and_then(|()| base.sync_all())
+            .map_err(|e| {
+                SandboxError::FsIo(format!("cannot record the build directory of VM {id}: {e}"))
+            })?;
         Ok(dir)
     }
 
@@ -2909,17 +2917,11 @@ fn read_build_dir(base: &Path, id: &str, token: &str) -> Option<PathBuf> {
     .then_some(record.dir)
 }
 
-/// Record `dir` as the build directory of VM `id` (`state_key`'s) in
-/// `<base>/<id>/build-dir`: a temp file flushed and renamed over the record, and
-/// the directories flushed, so a crash or a power failure leaves the previous
+/// Record `dir` as the build directory of `state_key`'s VM in `build-dir` of
+/// `vm`, its proven `<vm_id>`: a temp file flushed and renamed over the record,
+/// and the folder flushed, so a crash or a power failure leaves the previous
 /// record or this one, whole.
-fn store_build_dir(
-    base: &Path,
-    id: &str,
-    state_key: &str,
-    dir: &Path,
-    token: &str,
-) -> io::Result<()> {
+fn store_build_dir(vm: &File, state_key: &str, dir: &Path, token: &str) -> io::Result<()> {
     let record = BuildDirRecord {
         state_key: state_key.to_string(),
         dir: dir.to_path_buf(),
@@ -2927,25 +2929,7 @@ fn store_build_dir(
     };
     // A directory whose path is not UTF-8 fails here, and is never claimed.
     let data = serde_json::to_vec(&record)?;
-    let vm_dir = base.join(id);
-    state_dir::private_dirs(&vm_dir)?;
-    sync_dir(base)?;
-    let tmp = vm_dir.join(format!("{BUILD_DIR_RECORD}.tmp"));
-    // A crash between the create and the rename leaves it behind.
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)?;
-    file.write_all(&data)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, vm_dir.join(BUILD_DIR_RECORD))?;
-    sync_dir(&vm_dir)
+    at::replace_file(vm, BUILD_DIR_RECORD, &data)
 }
 
 /// Every build directory a VM of `token`'s project recorded under `base`, with
@@ -3269,6 +3253,12 @@ mod tests {
         })
         .await
         .expect_err("prepare must be refused")
+    }
+
+    /// `store_build_dir` in `<base>/<id>`, made if missing.
+    fn record_build_dir(base: &Path, id: &str, key: &str, dir: &Path, token: &str) {
+        state_dir::private_dirs(&base.join(id)).unwrap();
+        store_build_dir(&File::open(base.join(id)).unwrap(), key, dir, token).unwrap();
     }
 
     fn sh(script: &str) -> tokio::process::Command {
@@ -5723,7 +5713,7 @@ mod tests {
         // new token nobody holds a directory, and a forged record holds none.
         let rotated = vms(t, Some("u"), vec![t.into()]);
         claim(&rotated, &scoped_auth_token("u", "c"), "c", &dir_a).unwrap();
-        store_build_dir(&t.join("workers"), &vm_id("e"), "e", &dir_c, "not-t").unwrap();
+        record_build_dir(&t.join("workers"), &vm_id("e"), "e", &dir_c, "not-t");
         claim(&again, &f, "f", &dir_c).unwrap();
     }
 
@@ -5760,7 +5750,7 @@ mod tests {
         let alias = PathBuf::from(format!("/proc/self/root{}", dir_b.display()));
         assert_ne!(alias, dir_b);
         let base = t.join("workers");
-        store_build_dir(&base, &vm_id("b"), "b", &alias, "t").unwrap();
+        record_build_dir(&base, &vm_id("b"), "b", &alias, "t");
         let vms = vms(t, Some("t"), vec![t.into()]);
         let a = scoped_auth_token("t", "a");
         assert_eq!(code(claim(&vms, &a, "a", &dir_b)), "S505");
@@ -5800,7 +5790,8 @@ mod tests {
 
     /// A record counts only in its own VM's dir, and only as a regular file: a
     /// valid record copied into another VM's dir, or a `build-dir` that is a
-    /// symlink to one, holds nothing, and a claim replaces the link itself.
+    /// symlink to one, holds nothing. A claim of that VM refuses the link
+    /// (Rev 3.6h, review M2) and leaves its target as it was.
     #[test]
     fn a_transplanted_or_linked_record_counts_for_nothing() {
         let t = state_dir::private_tempdir();
@@ -5820,18 +5811,47 @@ mod tests {
         claim(&vms, &a, "a", &dir_a).unwrap();
 
         // C's record, valid, moved out and linked back.
-        store_build_dir(&base, &vm_id("c"), "c", &dir_c, "t").unwrap();
+        record_build_dir(&base, &vm_id("c"), "c", &dir_c, "t");
         let target = t.join("elsewhere-record");
         std::fs::rename(record_of(t, "c"), &target).unwrap();
         std::os::unix::fs::symlink(&target, record_of(t, "c")).unwrap();
         let kept = std::fs::read(&target).unwrap();
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), None);
         claim(&vms, &d, "d", &dir_c).unwrap();
+        assert_eq!(code(claim(&vms, &c, "c", &dir_x)), "S300");
+        assert_eq!(std::fs::read(&target).unwrap(), kept);
+        std::fs::remove_file(record_of(t, "c")).unwrap();
         claim(&vms, &c, "c", &dir_x).unwrap();
         let record = std::fs::symlink_metadata(record_of(t, "c")).unwrap();
         assert!(record.is_file(), "{record:?}");
         assert_eq!(std::fs::read(&target).unwrap(), kept);
         assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), Some(dir_x));
+    }
+
+    /// Review M2: a `<vm_id>` that is a link refuses a scoped claim before the
+    /// claim makes the output folder, and its target stays as it was.
+    #[test]
+    fn a_linked_vm_folder_refuses_a_scoped_claim_before_any_write() {
+        let t = state_dir::private_tempdir();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let target = t.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), "kept").unwrap();
+        let base = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+        drop(base);
+        std::os::unix::fs::symlink(&target, t.join("workers").join(vm_id("k"))).unwrap();
+        let out = t.join("out");
+        let scoped = scoped_auth_token("t", "k");
+        let got = vms.claim_build_dir(&scoped, "k", &out, "output_dir", Some("out"));
+        assert_eq!(code(got), "S300");
+        assert!(!out.exists(), "the claim made the output folder");
+        let names: Vec<_> = std::fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["keep"]);
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"kept");
     }
 
     /// A scoped `worker::destroy` deletes its own VM's record only: another
