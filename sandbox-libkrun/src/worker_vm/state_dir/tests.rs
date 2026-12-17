@@ -355,6 +355,34 @@ fn group_writable_entries_are_made_private() {
     assert_eq!(std::fs::read(vm.join("console.log")).unwrap(), b"log");
 }
 
+/// Review L7: a lax log of an older adapter larger than its bound keeps its
+/// last whole lines, made 0600, and no start fails on it. The refusal of a
+/// VM folder names the VM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_lax_log_keeps_its_tail() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    std::fs::create_dir(&vm).unwrap();
+    let lines = (LOG / 16 + 1000) as usize;
+    let log: String = (0..lines).map(|i| format!("line {i:010}\n")).collect();
+    assert!(log.len() as u64 > LOG);
+    std::fs::write(vm.join("console.log"), &log).unwrap();
+    chmod(&vm.join("console.log"), 0o644);
+    vm_dir_proven(&state, &base, "v").unwrap();
+    let kept = std::fs::read_to_string(vm.join("console.log")).unwrap();
+    assert_eq!(mode(&vm.join("console.log")), 0o600);
+    assert!(kept.len() as u64 <= LOG && kept.len() as u64 > LOG - 16);
+    assert!(log.ends_with(&kept) && kept.starts_with("line "));
+
+    std::fs::remove_dir_all(&vm).unwrap();
+    std::os::unix::fs::symlink(&home, &vm).unwrap();
+    let refused = message(vm_dir_proven(&state, &base, "v").unwrap_err());
+    assert!(refused.starts_with("VM v: VM folder"), "{refused}");
+}
+
 /// Rev 3.6h: a destroy's walk (`reach`) refuses a linked claims folder too,
 /// before `launch_key` reads below it, and changes no mode. Review L6: it
 /// refuses a claims folder or counter file that others could write.

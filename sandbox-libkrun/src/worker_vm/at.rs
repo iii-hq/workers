@@ -195,7 +195,9 @@ pub(super) fn fresh_file(dir: &File, name: &str, mode: u32) -> io::Result<File> 
 pub(super) fn replace_file(dir: &File, name: &str, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let tmp = format!("{name}.tmp");
-    let mut file = fresh_file(dir, &tmp, 0o600)?;
+    // Review L7: a folder or a foreign file at the temp name is named.
+    let mut file = fresh_file(dir, &tmp, 0o600)
+        .map_err(|e| io::Error::new(e.kind(), format!("`{tmp}`: {e}")))?;
     file.write_all(data)?;
     file.sync_all()?;
     nix::fcntl::renameat(dir, tmp.as_str(), dir, name)?;

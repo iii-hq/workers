@@ -134,14 +134,16 @@ pub(super) fn vm_dir_proven(base: &File, shown: &Path, id: &str) -> Result<File,
 /// write.
 pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File, SandboxError> {
     let path = shown.join(id);
-    let dir = own_child(base, id.as_ref(), VM_FOLDER, &path)?;
+    // Review L7: the refusal names the VM.
+    let folder = format!("VM {id}: {VM_FOLDER}");
+    let dir = own_child(base, id.as_ref(), &folder, &path)?;
     let m = dir
         .metadata()
-        .map_err(|e| refused(VM_FOLDER, &path, format!("cannot be read ({e})")))?;
+        .map_err(|e| refused(&folder, &path, format!("cannot be read ({e})")))?;
     let euid = unsafe { libc::geteuid() };
     if m.uid() != euid {
         return Err(refused(
-            VM_FOLDER,
+            &folder,
             &path,
             format!(
                 "is owned by another user (uid {}); remove it, or make uid {euid} its owner",
@@ -152,7 +154,7 @@ pub(super) fn vm_dir_locked(base: &File, shown: &Path, id: &str) -> Result<File,
     // Review M4: exactly 0700; only a lost group or other write is told.
     if m.mode() & 0o077 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))
-            .map_err(|e| refused(VM_FOLDER, &path, format!("cannot be set to 0700 ({e})")))?;
+            .map_err(|e| refused(&folder, &path, format!("cannot be set to 0700 ({e})")))?;
     }
     if m.mode() & 0o022 != 0 {
         tracing::warn!(
@@ -170,7 +172,7 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
     let path = shown.join(id).join("root");
     let root = match super::at::folder(vm, "root".as_ref()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        root => root.map_err(|e| io(VM_FOLDER, &path, "cannot be opened", e))?,
+        root => root.map_err(|e| io(&format!("VM {id}: `root`"), &path, "cannot be opened", e))?,
     };
     let who = format!("VM {id}:");
     check_entries(
@@ -382,6 +384,9 @@ enum Entry {
     /// no descriptor opened before the lock-down reads or writes the file at
     /// the name (review M4).
     Small(u64),
+    /// A log: as `Small`, but a larger one keeps its last whole lines up to
+    /// the bound (review L7: an older adapter's log could pass it).
+    Log(u64),
 }
 
 const SMALL: u64 = 64 * 1024;
@@ -399,8 +404,8 @@ const VM_ENTRIES: &[(&str, Entry)] = &[
     (super::STATE_KEY_FILE, Entry::Small(SMALL)),
     (super::BUILD_MODE_SEAL, Entry::Small(SMALL)),
     (super::BUILD_DIR_RECORD, Entry::Small(SMALL)),
-    (super::CONSOLE_LOG, Entry::Small(LOG)),
-    (super::CONSOLE_LOG_OLD, Entry::Small(LOG)),
+    (super::CONSOLE_LOG, Entry::Log(LOG)),
+    (super::CONSOLE_LOG_OLD, Entry::Log(LOG)),
 ];
 
 /// Rev 3.6h: the entries of the state folder the adapter itself uses. The
@@ -484,7 +489,7 @@ fn check_entry(
     let mode = u32::from(st.st_mode) & 0o7777;
     // Review M4: exact modes. Only a lost group or other write is told.
     let lax = match entry {
-        Entry::Folder | Entry::Small(_) => mode & 0o077 != 0,
+        Entry::Folder | Entry::Small(_) | Entry::Log(_) => mode & 0o077 != 0,
         Entry::Disk => mode != 0o600,
         Entry::Guest => false,
     };
@@ -501,10 +506,12 @@ fn check_entry(
             .and_then(|f| f.set_permissions(Permissions::from_mode(0o700))),
         Entry::Disk => super::at::regular_file(dir, name.as_ref())
             .and_then(|f| f.set_permissions(Permissions::from_mode(0o600))),
-        Entry::Small(bound) => match remade(dir, name, bound) {
-            Ok(false) => return Ok(false),
-            done => done.map(drop),
-        },
+        Entry::Small(bound) | Entry::Log(bound) => {
+            match remade(dir, name, bound, matches!(entry, Entry::Log(_))) {
+                Ok(false) => return Ok(false),
+                done => done.map(drop),
+            }
+        }
         Entry::Guest => return Ok(true),
     };
     fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
@@ -523,17 +530,30 @@ fn check_entry(
 /// and it goes over `name` only while `name` is still the file read: a
 /// writer that replaced it meanwhile wins, and `false` says to check again.
 /// A writer between that check and the rename is a known window.
-fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
+fn remade(dir: &File, name: &str, bound: u64, tail: bool) -> std::io::Result<bool> {
     use nix::fcntl::AtFlags;
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let file = super::at::regular_file(dir, name.as_ref())?;
+    let mut file = super::at::regular_file(dir, name.as_ref())?;
     let read = nix::sys::stat::fstat(&file)?;
     let mut data = Vec::new();
+    let skip = (read.st_size as u64).saturating_sub(bound);
+    if tail && skip > 0 {
+        // From the byte before the last `bound`: a newline there starts them.
+        file.seek(SeekFrom::Start(skip - 1))?;
+    }
     file.take(bound + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > bound {
+    if data.len() as u64 > bound && !tail {
         return Err(std::io::Error::other(format!("larger than {bound} bytes")));
+    }
+    if tail && (skip > 0 || data.len() as u64 > bound) {
+        // The whole lines in the last `bound` bytes.
+        let cut = data
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(data.len(), |n| n + 1);
+        data.drain(..cut);
     }
     let tmp = format!(
         "{name}.{}-{}.private",

@@ -853,12 +853,18 @@ impl WorkerVms {
                 continue;
             }
             if vm != id {
-                return Err(SandboxError::BuildDirRefused(format!(
-                    "{field} {} is the build directory of VM {vm}, recorded in {}, not of VM \
-                     {id}; destroy VM {vm}, or delete that file, to use it for VM {id}",
-                    dir.display(),
-                    self.base.join(&vm).join(BUILD_DIR_RECORD).display()
-                )));
+                // Review L7: host paths go to the log only.
+                let text = format!(
+                    "{field} is the build directory of VM {vm}, recorded in \
+                     `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, not of VM {id}; \
+                     destroy VM {vm}, or delete that record, to use it for VM {id}"
+                );
+                tracing::warn!(
+                    dir = %dir.display(),
+                    record = %self.base.join(&vm).join(BUILD_DIR_RECORD).display(),
+                    "{text}"
+                );
+                return Err(SandboxError::BuildDirRefused(text));
             }
             own = Some(recorded);
         }
@@ -3560,6 +3566,20 @@ mod tests {
         wait_ended(&vms, &id, 1).await;
     }
 
+    /// Review L7: a folder at the temp name of a replaced file is named in
+    /// the error.
+    #[test]
+    fn a_replace_names_a_folder_at_its_temp_name() {
+        let t = state_dir::private_tempdir();
+        std::fs::create_dir(t.path().join(format!("{STATE_FILE}.tmp"))).unwrap();
+        let dir = File::open(t.path()).unwrap();
+        let e = at::replace_file(&dir, STATE_FILE, b"1").unwrap_err();
+        assert!(
+            e.to_string().contains(&format!("`{STATE_FILE}.tmp`")),
+            "{e}"
+        );
+    }
+
     /// A stop delayed past a destroy and a new boot must not reach that boot,
     /// even when the destroying daemon never booted the VM itself.
     #[tokio::test]
@@ -5816,7 +5836,7 @@ mod tests {
     }
 
     /// A scoped token never takes a directory another VM of the project
-    /// recorded: S505, naming the record and the way out. The project token is
+    /// recorded: S505, naming the record (no host path) and the way out. The project token is
     /// never checked and records nothing.
     #[test]
     fn a_scoped_token_never_takes_a_dir_another_vm_recorded() {
@@ -5835,12 +5855,14 @@ mod tests {
         let message = err.to_string();
         for part in [
             vm_id("b"),
-            record_of(t, "b").display().to_string(),
+            format!("`~/.iii/sandbox/workers/{}/{BUILD_DIR_RECORD}`", vm_id("b")),
             "destroy VM".to_string(),
-            "delete that file".to_string(),
+            "delete that record".to_string(),
         ] {
             assert!(message.contains(&part), "{part}: {message}");
         }
+        // Review L7: no host path.
+        assert!(!message.contains(&t.display().to_string()), "{message}");
         // C, which has recorded nothing, cannot take B's either.
         assert_eq!(code(claim(&first, &c, "c", &dir_b)), "S505");
         // The project token goes anywhere and records nothing.
@@ -5929,6 +5951,10 @@ mod tests {
         assert!(!new.exists());
         let b = scoped_auth_token("t", "b");
         let refused = vms.claim_build_dir(&b, "b", &new, "output_dir", Some("new"));
+        // Review L7: no host path in the text.
+        let text = refused.as_ref().unwrap_err().to_string();
+        assert!(!text.contains(&t.display().to_string()), "{text}");
+        assert!(text.contains("~/.iii/sandbox/workers/"), "{text}");
         assert_eq!(code(refused), "S505");
         let base = t.join("workers");
         assert_eq!(read_build_dir(&base, &vm_id("b"), "t"), None);
