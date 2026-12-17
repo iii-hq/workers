@@ -861,33 +861,111 @@ async fn the_runs_env_is_written_only_where_git_says_it_is_untracked() {
     let w = world(false, "developer").await;
     put_ok(&w.server).await;
     let mut sel = iii_cloud::check::selected(&w.h.ctx).unwrap();
-    let write = |sel: iii_cloud::check::Selected| {
+    let write = |sel: iii_cloud::check::Selected, name: &'static str| {
         let ctx = w.h.ctx.clone();
         async move {
-            iii_cloud::secret::write_value(
+            let w = iii_cloud::secret::write_value(
                 &ctx,
                 &sel,
-                "GH_TOKEN",
+                name,
                 "secret",
                 "v-1",
                 Some(MANIFEST),
                 true,
             )
-            .await
-            .local
+            .await;
+            (w.local, w.skipped)
         }
     };
-    assert_eq!(write(sel.clone()).await, LocalOutcome::Set);
+    assert_eq!(
+        write(sel.clone(), "GH_TOKEN").await,
+        (LocalOutcome::Set, None)
+    );
+    // A name the run here does not read (it has its own default): iii cloud only, and said so.
+    assert_eq!(
+        write(sel.clone(), "RELEASE_SHA").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::NotRead))
+    );
     // Tracked: left alone.
     git(&w.ws, &["add", "api/.env"]);
-    assert_eq!(write(sel.clone()).await, LocalOutcome::Skipped);
-    // No repository at all: unknown, so not written either.
+    assert_eq!(
+        write(sel.clone(), "GH_TOKEN").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::Tracked))
+    );
+    // No repository at all: unknown, so not written either, and not called "tracked".
     let plain = w.checkout.parent().unwrap().join("plain");
     std::fs::create_dir_all(plain.join("api")).unwrap();
     std::fs::write(plain.join(MANIFEST), COMPOSE).unwrap();
     sel.workspace = plain.clone();
-    assert_eq!(write(sel).await, LocalOutcome::Skipped);
+    assert_eq!(
+        write(sel, "GH_TOKEN").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::NoRepository))
+    );
     assert!(!plain.join("api/.env").exists());
+}
+
+/// An env file the repository does not commit (a gitignored `.env`) with its example committed beside it:
+/// iii cloud delivers each name of the example to the container once it is saved (`ENV_FILE_MISSING`), so
+/// the values card asks for them, the agent may ask for one, and a value typed for one reaches the run's
+/// `.env`, the file compose reads. easy-ponto's keys were in such a file and the page said every name was set.
+#[tokio::test]
+async fn an_uncommitted_env_files_example_names_are_values_the_container_needs() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: [./.env]\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n  web:\n    worker: path://./workers/web\n    env_file: ./web.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    std::fs::write(
+        w.ws.join("api/.env.example"),
+        "# the app's keys\nAPP_KEY=\nexport SIGNING_KEY=\"\"\nIII_URL=ws://x\nIII_CLOUD_TOKEN=x\nIII_TELEMETRY_ENABLED=false\nbad-name=1\nAPP_KEY=again\nGH_TOKEN=\n",
+    )
+    .unwrap();
+    // A committed env file: its names come from the file itself, never asked for.
+    std::fs::write(w.ws.join("api/web.env"), "FROM_FILE=1\n").unwrap();
+    std::fs::write(w.ws.join("api/web.env.example"), "FROM_EXAMPLE=\n").unwrap();
+    git(
+        &w.ws,
+        &[
+            "add",
+            "api/web.env",
+            "api/web.env.example",
+            "api/.env.example",
+        ],
+    );
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["GH_TOKEN", "APP_KEY", "SIGNING_KEY"]);
+    let key = item(&v, "APP_KEY");
+    assert_eq!(key.need, Need::Required);
+    assert_eq!(key.containers, ["api"]);
+    assert_eq!(key.line, Some(4), "the env_file line");
+    // The agent may ask the person for one: the file reads it through the env file.
+    iii_cloud::secret::ask(&w.h.ctx, ask_of("APP_KEY", None))
+        .await
+        .unwrap();
+    put_ok(&w.server).await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([
+            {"name": "APP_KEY", "from": "typed", "type": "secret", "value": "typed-app-key-0005"}
+        ])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    let env = std::fs::read_to_string(w.ws.join("api/.env")).unwrap();
+    assert!(env.contains("APP_KEY=typed-app-key-0005"), "{env}");
+    let asked =
+        w.h.ctx
+            .store
+            .read(|s| s.secrets.iter().find(|r| r.name == "APP_KEY").cloned())
+            .unwrap();
+    assert_eq!(asked.local, Some(LocalOutcome::Set));
+    assert_eq!(asked.local_skipped, None);
+    // The run's own `.env` written there is not committed: the example still counts.
+    assert!(item(&read(&w).await, "SIGNING_KEY").need == Need::Required);
+    // A value reached iii cloud: a check made before now is not the plan a deploy would get.
+    assert!(w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
 }
 
 fn ask_of(name: &str, mode: Option<SecretMode>) -> SecretAsk {

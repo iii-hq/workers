@@ -444,6 +444,10 @@
     "message": "A deploy of {} is already being sent."
   },
   {
+    "code": "VALUES_CHANGED",
+    "message": "Values were saved for {} after this check, and iii cloud's plan reads them. Check again, then deploy."
+  },
+  {
     "code": "SOURCE_CHANGED",
     "message": "{}'s source or compose file changed after this check. Check again."
   },

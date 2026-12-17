@@ -1522,10 +1522,13 @@ export function CheckStage(props: CheckStageProps) {
   // The check is of a source the person replaced: none of its lists, parts or numbers is the current state, so they
   // are folded under Details (closed) and the screen asks for a new check.
   const replaced = staleSource && !running
-  const ready = !!c?.ready && !running && !ofFailed && !staleSource
+  // A value reached iii cloud after this check (the values row, Secrets & variables): iii cloud's plan reads another
+  // set of names now, so Deploy waits for a new check (`check_values_changed`; the worker refuses `VALUES_CHANGED`).
+  const valuesChanged = !!c && !!s.check_values_changed && !running && !staleSource
+  const ready = !!c?.ready && !running && !ofFailed && !staleSource && !valuesChanged
   // Deploy needs only iii cloud's plan to accept the commit: the local run and what is checked here inform, and iii
   // cloud runs its own stages, keeping what is live when a deployment fails them.
-  const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
+  const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource && !valuesChanged)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   // A deploy-fix agent stays engaged on its fix's passed check: its bar (working, asks, Stop) is still the truth.
   const engaged = fixing(s) && (!ready || !!failedDeploy || (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix')
@@ -1655,6 +1658,16 @@ export function CheckStage(props: CheckStageProps) {
           { label: 'Check again', onClick: checkAgain },
           ...(lasting && consoleUrl ? [{ label: 'Open in iii cloud', href: consoleUrl }] : []),
         ],
+      })
+    }
+    if (valuesChanged) {
+      stops.push({
+        key: 'values',
+        variant: 'info',
+        headline: 'Values changed after this check',
+        detail: `${sha7(c.commit)} was checked before the values saved since, and iii cloud's plan reads them. Check again to deploy with them.`,
+        acts: [{ label: 'Check again', onClick: checkAgain }],
+        lock: 'Check again first.',
       })
     }
     if (staleSource && !running) {
@@ -2471,7 +2484,7 @@ export function CheckStage(props: CheckStageProps) {
   // (The sign-in, the plan and the run have their own line; a replaced source has no lines, so its sign-in is here.)
   const notices = replaced
     ? stops.filter((x) => x.key === 'source' || x.key === 'signin')
-    : stops.filter((x) => ['source', 'held', 'busy', 'changed', 'moved', 'prblocked'].includes(x.key))
+    : stops.filter((x) => ['source', 'values', 'held', 'busy', 'changed', 'moved', 'prblocked'].includes(x.key))
 
   const configItem = warnings.find(configAction)
   // A warning's own actions: copy the config, skip it, undo the skip, open iii cloud.

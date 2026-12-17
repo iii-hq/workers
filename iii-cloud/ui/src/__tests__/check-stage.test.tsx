@@ -1028,6 +1028,20 @@ describe('the review: what a check that is not ready still offers', () => {
     expect(sub).not.toMatch(/\d+ commits?/)
   })
 
+  it('values saved after the check lock Deploy until a new check, and say why', async () => {
+    // easy-ponto: two keys saved on the page after the check; Deploy stayed open and the deployment was cancelled at
+    // validation (the plan reads which names are set). The worker says so by `check_values_changed`.
+    const s = B('deploy-passed')
+    await stage(s)
+    expect(deployButtons().some((b) => !b.hasAttribute('disabled'))).toBe(true)
+    expect(text()).not.toContain('Values changed after this check')
+    await stage({ ...s, check_values_changed: true })
+    expect(text()).toContain('Values changed after this check')
+    expect(text()).toContain("iii cloud's plan reads them")
+    expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
+    expect(btn('Check again')).toBeTruthy()
+  })
+
   it('a pick is used while there is no check or the shown one is stale, never for a current check', async () => {
     const s = B('deploy-passed')
     const h = await stage(s)

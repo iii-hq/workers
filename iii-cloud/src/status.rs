@@ -112,6 +112,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .unwrap_or_default(),
             check: s.check.clone(),
             check_stale: s.check.as_ref().is_some_and(|c| !s.source_unchanged(&c.id)),
+            check_values_changed: s
+                .check
+                .as_ref()
+                .is_some_and(|c| s.values_changed_since(&c.id)),
             checks: s.checks.iter().map(CheckSummary::from).collect(),
             recent_projects: s
                 .recent_projects
@@ -583,7 +587,7 @@ pub fn merged_variables(
         .and_then(|(_, manifest)| manifest)
         .or(sel.env.manifest.clone());
     if let Some(m) = crate::local::Manifest::load(&sel.workspace, manifest_rel.as_deref()) {
-        let uses = m.variable_uses().0;
+        let uses = m.reads();
         for u in &uses {
             if rows.iter().any(|r| r.name == u.name) {
                 continue;

@@ -70,7 +70,7 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
         && let Ok(manifest) = crate::values::manifest_of(ctx, &sel, None)
         && let Some(m) = crate::local::Manifest::load(&sel.workspace, Some(&manifest))
     {
-        if !m.variable_uses().0.iter().any(|u| u.name == request.name) {
+        if !m.reads().iter().any(|u| u.name == request.name) {
             return Err(CloudError::new(
                 "NOT_READ_BY_FILE",
                 format!(
@@ -116,6 +116,7 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
         },
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: now(),
         resolved_at: None,
         error: None,
@@ -209,6 +210,7 @@ async fn page_request(ctx: &Arc<Ctx>, request: &ProvideRequest) -> Res<SecretReq
         state: SecretState::Waiting,
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: now(),
         resolved_at: None,
         error: None,
@@ -315,6 +317,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
             (Some(_), false) => CloudOutcome::Failed,
         });
         next.local = Some(written.local);
+        next.local_skipped = written.skipped;
         if let Some(e) = written.local_error {
             next.error.get_or_insert(e);
         }
@@ -331,6 +334,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         next.state = SecretState::LeftEmpty;
         next.cloud = Some(CloudOutcome::Skipped);
         next.local = Some(LocalOutcome::Skipped);
+        next.local_skipped = None;
     }
     next.resolved_at =
         (!matches!(next.state, SecretState::Failed | SecretState::Waiting)).then(now);
@@ -354,6 +358,8 @@ pub struct Written {
     /// The cloud's refusal: its code and status (its text is never shown).
     pub cloud_error: Option<CloudError>,
     pub local: LocalOutcome,
+    /// Why `local` is `Skipped`.
+    pub skipped: Option<LocalSkip>,
     /// The run's `.env` could not be written.
     pub local_error: Option<WorkerError>,
 }
@@ -381,6 +387,9 @@ pub async fn write_value(
     );
     put.verb = Some(reqwest::Method::PUT);
     let cloud_error = ctx.call(&put).await.err();
+    if cloud_error.is_none() {
+        mark_values_saved(ctx, &sel.env.id);
+    }
     let manifest_dir = manifest
         .and_then(crate::local::confined)
         .and_then(|m| Path::new(m).parent())
@@ -406,8 +415,9 @@ pub async fn write_value(
     };
     // A value of several lines (a key file) is for iii cloud only: `.env` can't hold it.
     let skip_multiline = value.contains(['\n', '\r', '\0']);
-    // Exit 1 is "not tracked"; anything else (tracked, no repository, no git) keeps it out.
-    let untracked = || async {
+    // Exit 1 is "not tracked" and 0 "tracked"; anything else (no repository, no git) is unknown,
+    // which keeps it out too.
+    let tracked = || async {
         tool::run(
             "git",
             // Literal: the folder's name may hold `[` or `*`.
@@ -422,21 +432,52 @@ pub async fn write_value(
             "TOOL_MISSING",
         )
         .await
-        .is_ok_and(|o| o.code == Some(1))
+        .ok()
+        .and_then(|o| match o.code {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
     };
-    let (local, local_error) = if !wanted || skip_multiline || !untracked().await {
-        (LocalOutcome::Skipped, None)
+    let skip = if !wanted {
+        Some(if cloud_error.is_some() {
+            LocalSkip::CloudFailed
+        } else {
+            LocalSkip::NotRead
+        })
+    } else if skip_multiline {
+        Some(LocalSkip::MultiLine)
     } else {
-        match set_env_line(&env_file, name, value) {
-            Ok(()) => (LocalOutcome::Set, None),
-            Err(e) => (LocalOutcome::Skipped, Some(e.to_worker_error())),
+        match tracked().await {
+            Some(false) => None,
+            Some(true) => Some(LocalSkip::Tracked),
+            None => Some(LocalSkip::NoRepository),
         }
+    };
+    let (local, skipped, local_error) = match skip {
+        Some(why) => (LocalOutcome::Skipped, Some(why), None),
+        None => match set_env_line(&env_file, name, value) {
+            Ok(()) => (LocalOutcome::Set, None, None),
+            Err(e) => (
+                LocalOutcome::Skipped,
+                Some(LocalSkip::WriteFailed),
+                Some(e.to_worker_error()),
+            ),
+        },
     };
     Written {
         cloud_error,
         local,
+        skipped,
         local_error,
     }
+}
+
+/// A value reached iii cloud for `env_id` now: the checks before it are of another plan.
+pub(crate) fn mark_values_saved(ctx: &Ctx, env_id: &str) {
+    ctx.store.update(|s| {
+        s.values_saved_at.insert(env_id.to_string(), now());
+    });
 }
 
 /// One writer per `.env` at a time: two secrets provided together both land.

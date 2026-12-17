@@ -998,6 +998,26 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
 
 /* ── what became of the agent's asks ────────────────────────────────── */
 
+/** Why a saved value did not reach the run's `.env`, as the worker recorded it. */
+export function localSkipped(why: SecretRequest['local_skipped']): string {
+  switch (why) {
+    case 'tracked':
+      return 'The file is tracked by git, so the value stays in iii cloud only.'
+    case 'no_repository':
+      return "This copy isn't a git repository, so the .env can't be known to stay out of git: the value stays in iii cloud only."
+    case 'not_read':
+      return "The run here doesn't read this name, so the value stays in iii cloud only."
+    case 'multi_line':
+      return "A value of several lines can't go in a .env: it stays in iii cloud only."
+    case 'copied':
+      return 'Copied inside iii cloud from another environment: no value passed through this machine.'
+    case 'write_failed':
+      return "The .env couldn't be written; the value is in iii cloud."
+    default:
+      return 'The value stays in iii cloud only.'
+  }
+}
+
 function Asked({ c }: { c: Ctx }) {
   const mine = c.status.secrets.filter((r) => r.environment_id === c.envId)
   return (
@@ -1009,7 +1029,7 @@ function Asked({ c }: { c: Ctx }) {
             key={r.id}
             variant="info"
             headline={`${r.name}: not written to .env`}
-            detail="The file is tracked by git, so the value stays in iii cloud only."
+            detail={localSkipped(r.local_skipped)}
           />
         ))}
       {mine.map((r) =>

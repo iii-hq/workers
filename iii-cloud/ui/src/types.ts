@@ -20,6 +20,11 @@ export type Status = {
    * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
    */
   check_stale?: boolean
+  /**
+   * A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan reads another set of
+   * names now, so Deploy refuses the check (`VALUES_CHANGED`) until the next one. Absent from older workers: false.
+   */
+  check_values_changed?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
@@ -357,6 +362,8 @@ export type SecretRequest = {
   state: 'waiting' | 'set' | 'left_empty' | 'noted' | 'failed'
   cloud: 'set' | 'skipped' | 'failed' | null
   local: 'set' | 'skipped' | null
+  /** Why `local` is `skipped` (absent on records made before the worker kept it). */
+  local_skipped?: 'not_read' | 'tracked' | 'no_repository' | 'multi_line' | 'cloud_failed' | 'write_failed' | 'copied'
   asked_at: string
   resolved_at: string | null
   error: WorkerError | null

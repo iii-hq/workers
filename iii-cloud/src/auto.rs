@@ -124,7 +124,7 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             format!("{manifest} can't be read, so no name can be checked against it."),
         )
     })?;
-    let uses = m.variable_uses().0;
+    let uses = m.reads();
     // Unreadable cloud: nothing is known to be unset, so nothing is written.
     let stored = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
         .await

@@ -1713,6 +1713,27 @@ pub enum LocalOutcome {
     Skipped,
 }
 
+/// Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page
+/// says this, never a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSkip {
+    /// The run here does not read the name (the compose file reads it with a default, or not at all).
+    NotRead,
+    /// git tracks the `.env`: a value there would be committed.
+    Tracked,
+    /// The folder is not a git repository (or git did not answer): whether the `.env` is tracked is unknown.
+    NoRepository,
+    /// A value of several lines: a `.env` line can't hold it.
+    MultiLine,
+    /// iii cloud did not take the value, so the run's copy was not written either.
+    CloudFailed,
+    /// The `.env` could not be written (its error is the record's).
+    WriteFailed,
+    /// Copied from another environment inside iii cloud: no value passed through here.
+    Copied,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SecretRequest {
     pub id: String,
@@ -1725,6 +1746,9 @@ pub struct SecretRequest {
     pub state: SecretState,
     pub cloud: Option<CloudOutcome>,
     pub local: Option<LocalOutcome>,
+    /// Why `local` is `skipped`, when it is (absent in records made before it was kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_skipped: Option<LocalSkip>,
     pub asked_at: String,
     pub resolved_at: Option<String>,
     pub error: Option<WorkerError>,
@@ -1920,6 +1944,11 @@ pub struct Status {
     /// folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
     #[serde(default)]
     pub check_stale: bool,
+    /// A value reached iii cloud for the latest check's environment after it ran: iii cloud's
+    /// plan now reads another set of names, so Deploy refuses the check (`VALUES_CHANGED`) until
+    /// the next one.
+    #[serde(default)]
+    pub check_values_changed: bool,
     /// Every kept check in short, of every environment, newest first (the
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]

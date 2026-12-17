@@ -15,6 +15,8 @@ use crate::types::*;
 pub struct Manifest {
     pub file: PathBuf,
     pub dir: PathBuf,
+    /// The repository root the file was read from (the workspace or the person's folder).
+    pub root: PathBuf,
     pub text: String,
     pub yaml: Value,
 }
@@ -31,6 +33,7 @@ impl Manifest {
         let yaml: Value = serde_yaml_ng::from_str(&text).ok()?;
         Some(Manifest {
             dir: file.parent()?.to_path_buf(),
+            root: workspace.to_path_buf(),
             file,
             text,
             yaml,
@@ -469,6 +472,191 @@ impl Manifest {
     }
 }
 
+/// The suffixes of an env file's committed example, in the order iii cloud looks for them
+/// (`crates/plan/src/environment.rs`, `EXAMPLES`).
+const ENV_EXAMPLES: [&str; 4] = ["example", "sample", "template", "dist"];
+/// The names iii cloud sets or reads itself (`iii_core::reserved_env`), plus the prefix: never
+/// delivered from an env file, so never one of its names here.
+const RESERVED_ENV: [&str; 6] = [
+    "III_URL",
+    "III_TOKEN",
+    "III_NAMESPACE",
+    "III_WORKER_NAME",
+    "III_CONFIG_NAME",
+    "III_COMPOSE_DIR",
+];
+const RESERVED_ENV_PREFIX: &str = "III_CLOUD_";
+const TELEMETRY_ENV: &str = "III_TELEMETRY_ENABLED";
+/// An example larger than this is not read.
+const MAX_EXAMPLE: u64 = 1 << 20;
+
+/// An `env_file` of a container that the repository does not commit (a gitignored `.env`), with
+/// the example committed beside it: iii cloud delivers each name the example lists to the
+/// container when a value is saved for it (`ENV_FILE_MISSING` lists the ones still unset).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvExample {
+    pub container: String,
+    /// The env file, from the repository root.
+    pub file: String,
+    /// Its example, from the repository root.
+    pub example: String,
+    /// The example's names, in its order, once each, as iii cloud takes them.
+    pub names: Vec<String>,
+    /// The line of the container's `env_file` key (1-based).
+    pub line: Option<u32>,
+}
+
+/// `path` from the repository root with `.` and `..` resolved, lexically (iii cloud's
+/// `within_repo`); `None` when it leaves the repository or is absolute.
+fn within_root(path: &Path) -> Option<String> {
+    let mut parts: Vec<&str> = vec![];
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?),
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The keys of an example, as iii cloud reads an env file (`crates/plan/src/environment.rs`,
+/// `env_file`): `NAME=value` and `export NAME=value` lines, `#` lines skipped; first seen wins.
+fn example_keys(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, _)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let usable = is_var_name(name)
+            && !RESERVED_ENV.contains(&name)
+            && !name.starts_with(RESERVED_ENV_PREFIX)
+            && name != TELEMETRY_ENV;
+        if usable && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Whether the repository commits `rel` (from `root`). A file that is not there is not committed
+/// (a worktree holds every committed file); one that is there counts unless git says it is
+/// untracked (the run's own `.env`, which this worker writes).
+fn committed(root: &Path, rel: &str) -> bool {
+    if std::fs::symlink_metadata(root.join(rel)).is_err() {
+        return false;
+    }
+    let untracked = std::process::Command::new("git")
+        .args(["--literal-pathspecs", "ls-files", "--error-unmatch", rel])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() == Some(1));
+    !untracked
+}
+
+impl Manifest {
+    /// Every `env_file` of a container that the repository does not commit and that has an
+    /// example committed beside it, in compose order (iii cloud's `environment::absent` with an
+    /// example). An entry that leaves the repository is the cloud's `PATH_OUTSIDE_BUNDLE`, not here.
+    pub fn env_examples(&self) -> Vec<EnvExample> {
+        let Ok(dir) = self.dir.strip_prefix(&self.root) else {
+            return vec![];
+        };
+        let mut out: Vec<EnvExample> = vec![];
+        for (name, container) in self.containers() {
+            let entries: Vec<&str> = match container.get("env_file") {
+                Some(Value::String(one)) => vec![one.as_str()],
+                Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
+                _ => continue,
+            };
+            for entry in entries {
+                let Some(file) = within_root(&dir.join(entry)) else {
+                    continue;
+                };
+                if committed(&self.root, &file) {
+                    continue;
+                }
+                let found = ENV_EXAMPLES.iter().find_map(|suffix| {
+                    let example = format!("{file}.{suffix}");
+                    let path = crate::values::inside(&self.root, Path::new(&example))?;
+                    (std::fs::metadata(&path).ok()?.len() <= MAX_EXAMPLE).then_some(())?;
+                    let text = String::from_utf8(std::fs::read(&path).ok()?).ok()?;
+                    Some((example, example_keys(&text)))
+                });
+                let Some((example, names)) = found else {
+                    continue;
+                };
+                out.push(EnvExample {
+                    line: self.env_file_line(&name),
+                    container: name.clone(),
+                    file,
+                    example,
+                    names,
+                });
+            }
+        }
+        out
+    }
+
+    /// The line of `container`'s `env_file` key: the first one under the container's own key.
+    fn env_file_line(&self, container: &str) -> Option<u32> {
+        let lines: Vec<&str> = self.text.lines().collect();
+        let own = lines.iter().position(|l| {
+            let t = l.trim_start();
+            l.len() > t.len()
+                && (t
+                    .strip_prefix(container)
+                    .is_some_and(|r| r.starts_with(':'))
+                    || t.strip_prefix(&format!("\"{container}\""))
+                        .is_some_and(|r| r.starts_with(':')))
+        })?;
+        lines[own + 1..]
+            .iter()
+            .position(|l| {
+                let t = l.trim_start();
+                !t.starts_with('#') && t.starts_with("env_file")
+            })
+            .map(|i| (own + 1 + i) as u32 + 1)
+    }
+
+    /// The names a container gets from an example of an env file the repository does not commit,
+    /// each needing a value (iii cloud delivers an unset one empty).
+    pub fn example_uses(&self) -> Vec<VarUse> {
+        self.env_examples()
+            .into_iter()
+            .flat_map(|e| {
+                let (container, line) = (e.container, e.line);
+                e.names.into_iter().map(move |name| VarUse {
+                    name,
+                    default: None,
+                    container: container.clone(),
+                    line,
+                })
+            })
+            .collect()
+    }
+
+    /// Every name the compose file gives a container, as iii cloud delivers them: the `${NAME}`
+    /// references ([`Manifest::variable_uses`]) and then the names of an uncommitted env file's
+    /// example ([`Manifest::example_uses`]).
+    pub fn reads(&self) -> Vec<VarUse> {
+        let mut uses = self.variable_uses().0;
+        uses.extend(self.example_uses());
+        uses
+    }
+}
+
 /// The run's own `.env`: the workspace root's, then the compose file's
 /// folder's (which wins), the last line of a name winning.
 pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
@@ -500,10 +688,11 @@ pub fn empty_default_variables(m: &Manifest) -> Vec<String> {
     found
 }
 
-/// Names the compose file reads with no default (`${NAME}`), in order, without repeats.
+/// Names the compose file reads with no default (`${NAME}`), and the names of an uncommitted env
+/// file's example, in order, without repeats.
 pub fn required_variables(m: &Manifest) -> Vec<String> {
     let mut found: Vec<String> = vec![];
-    for u in m.variable_uses().0 {
+    for u in m.reads() {
         if u.default.is_none() && !found.contains(&u.name) {
             found.push(u.name);
         }
@@ -1342,9 +1531,30 @@ mod tests {
         Manifest {
             file: PathBuf::from("/r/worker-compose.yaml"),
             dir: PathBuf::from("/r"),
+            root: PathBuf::from("/r"),
             text: text.to_string(),
             yaml: serde_yaml_ng::from_str(text).unwrap(),
         }
+    }
+
+    #[test]
+    fn an_examples_names_are_read_as_iii_cloud_reads_an_env_file() {
+        let text = "# keys\n\nA=\nexport B=\"x\"\n  C = 1\nIII_URL=x\nIII_CLOUD_X=1\nIII_TELEMETRY_ENABLED=0\nIII_OTHER=1\nbad-name=1\nno equals\nA=again\n";
+        assert_eq!(example_keys(text), vec!["A", "B", "C", "III_OTHER"]);
+    }
+
+    #[test]
+    fn an_env_file_path_stays_in_the_repository() {
+        assert_eq!(
+            within_root(Path::new("api/./.env")).as_deref(),
+            Some("api/.env")
+        );
+        assert_eq!(
+            within_root(Path::new("api/../.env")).as_deref(),
+            Some(".env")
+        );
+        assert_eq!(within_root(Path::new("../.env")), None);
+        assert_eq!(within_root(Path::new("/etc/env")), None);
     }
 
     #[test]

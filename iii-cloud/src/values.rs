@@ -319,7 +319,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     };
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
-    for u in m.variable_uses().0 {
+    for u in m.reads() {
         if skip(&u.name) {
             continue;
         }
@@ -924,11 +924,18 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     }
     // Every other item: one PUT each, WRITE_AT_A_TIME at once. A refusal of the
     // session stops the chunks after the one it came in.
-    let mut set_names: Vec<(String, LocalOutcome)> = vec![];
+    let mut set_names: Vec<(String, LocalOutcome, Option<LocalSkip>)> = vec![];
     for (i, item) in request.items.iter().enumerate() {
         if matches!(item, SaveItem::Copy { .. }) && results[i].as_ref().is_some_and(|r| r.ok) {
-            set_names.push((item.name().to_string(), LocalOutcome::Skipped));
+            set_names.push((
+                item.name().to_string(),
+                LocalOutcome::Skipped,
+                Some(LocalSkip::Copied),
+            ));
         }
+    }
+    if !set_names.is_empty() {
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
     }
     let pending: Vec<usize> = (0..request.items.len())
         .filter(|&i| results[i].is_none() && !matches!(request.items[i], SaveItem::Copy { .. }))
@@ -1038,7 +1045,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             };
             let outcome = match &written.cloud_error {
                 None => {
-                    set_names.push((item.name().to_string(), written.local));
+                    set_names.push((item.name().to_string(), written.local, written.skipped));
                     Ok(())
                 }
                 Some(e) => {
@@ -1066,10 +1073,11 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             .iter_mut()
             .filter(|r| r.environment_id == sel.env.id && r.state == SecretState::Waiting)
         {
-            if let Some((_, local)) = set_names.iter().find(|(n, _)| *n == r.name) {
+            if let Some((_, local, skipped)) = set_names.iter().find(|(n, _, _)| *n == r.name) {
                 r.state = SecretState::Set;
                 r.cloud = Some(CloudOutcome::Set);
                 r.local = Some(*local);
+                r.local_skipped = *skipped;
                 r.error = None;
                 r.resolved_at = Some(now());
                 out.push(r.clone());
@@ -1083,7 +1091,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     // The person's own value replaces what the agent had filled.
     ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&sel.env.id) {
-            for (name, _) in &set_names {
+            for (name, _, _) in &set_names {
                 marks.remove(name);
             }
         }

@@ -180,6 +180,7 @@ Besides problems, a call can fail with a code:
 - `BRANCH_NOT_MOVED`: the environment could not be pointed at its own branch (the message says what iii cloud answered). Nothing was deployed; deploying again retries without pushing again.
 - `PR_HEAD_CHANGED`: the pull request's head moved after the check. Check again.
 - `SOURCE_CHANGED`: the environment's source or compose file changed after the check (the workspace was selected again for another one). Check again.
+- `VALUES_CHANGED`: values were saved for the environment after the check, and iii cloud's plan reads which names are set: a deployment of that check would be cancelled at validation. Nothing was pushed. Check again, then deploy.
 - `WORKTREE_FAILED`: `git worktree add` failed. Read the message.
 - `KEY_SIGN_IN_UNAVAILABLE`: this iii cloud has no API key sign-in yet (and no team and environment ids were sent). Call `iii-cloud::connect {method: "browser"}`, or send `team_id` and `environment_id` with the key.
 - `IDEMPOTENCY_KEY_REUSED`: the key was used for another request. Use a new key.

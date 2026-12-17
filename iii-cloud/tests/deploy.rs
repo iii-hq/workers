@@ -2256,6 +2256,7 @@ async fn a_database_url_is_never_asked_from_the_person_unless_it_is_outside_the_
         state: SecretState::Waiting,
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: "t".into(),
         resolved_at: None,
         error: None,
@@ -3816,6 +3817,54 @@ async fn deploy_refuses_a_check_whose_source_or_compose_file_was_replaced() {
         deploy_chk(&s).await.err().map(|e| e.code),
         Some("SOURCE_CHANGED".to_string())
     );
+}
+
+/// A value saved for the environment after the check changes iii cloud's plan (it reads which names are set):
+/// Deploy refuses that check before anything is pushed or made, and the status says so, so the page locks
+/// Deploy. easy-ponto's second deployment was made from such a check and cancelled at validation.
+#[tokio::test]
+async fn deploy_refuses_a_check_older_than_a_saved_value_and_the_status_says_so() {
+    let s = setup(plan(false)).await;
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let (env, checked_at) = s.h.ctx.store.read(|st| {
+        let c = st.check.clone().unwrap();
+        (c.environment_id, c.checked_at)
+    });
+    let after = format!("{checked_at}9");
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at.insert(env.clone(), after.clone());
+    });
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(status.check_values_changed);
+    let writes = |rs: Vec<wiremock::Request>| {
+        rs.into_iter()
+            .filter(|r| r.method.as_str() != "GET")
+            .count()
+    };
+    let sent_before = writes(s.server.received_requests().await.unwrap());
+    let err = deploy_chk(&s).await.unwrap_err();
+    assert_eq!(err.code, "VALUES_CHANGED");
+    assert_eq!(
+        err.message,
+        "Values were saved for production after this check, and iii cloud's plan reads them. Check again, then deploy."
+    );
+    assert_eq!(
+        writes(s.server.received_requests().await.unwrap()),
+        sent_before,
+        "refused before anything is made in iii cloud"
+    );
+    // A value saved before the check is part of its plan.
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at
+            .insert(env.clone(), "2000-01-01T00:00:00.000Z".into());
+    });
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(!status.check_values_changed);
 }
 
 #[tokio::test]
