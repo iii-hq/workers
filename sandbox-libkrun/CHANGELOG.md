@@ -35,8 +35,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `/usr/local/libexec/iii/iii-sealed-vmm`, with the profile `iii-sealed-vmm`:
   that copy runs only the namespace step of a sealed worker's VMM. On such a
   host, a sealed start (`vm` or `jail`) without a matching copy stops before
-  any exec with code 18 and the root-step hint. `iii-jail uninstall` removes
-  both copies and both profiles.
+  any exec: `worker::start-sealed` answers S300 with the message "VM boot
+  failed: this host restricts unprivileged user namespaces: run the root step
+  ...". `iii-jail uninstall` removes both copies and both profiles.
 - **Sealed starts through the engine.** `adapter::info` advertises
   `worker.seal` in the overlay mode only when a sealed backend works on the
   host, and registers `worker::start-sealed` and `worker::seal-events`. The

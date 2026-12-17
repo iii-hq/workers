@@ -5,7 +5,7 @@
 //! ```text
 //! pin(path) ── root-owned regular file, no group/world write, no set-ID,
 //!              executable, bytes == JAIL_BYTES ──> Some(descriptor)
-//! required(path) ── no such copy, and AppArmor restricts userns ──> RootStep (code 18)
+//! required(path) ── no such copy, and AppArmor restricts userns ──> RootStep (S300; private hint 18)
 //!                └─ no such copy, no restriction ──> None (run without it)
 //! ```
 use crate::sealed::control::StartupFailure;
