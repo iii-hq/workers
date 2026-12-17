@@ -122,7 +122,9 @@ pub(super) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Gives a new file the owner and mode of the one it replaces. A chown that
-/// is refused keeps PID 1 the owner ([`mode_after_chown`]).
+/// is refused keeps PID 1 the owner ([`mode_after_chown`]). An overflow id
+/// hides an id with no mapping here, so a source that shows one loses its
+/// set-ID bits too.
 pub(super) fn take_owner_and_mode(
     f: &std::fs::File,
     uid: u32,
@@ -130,17 +132,48 @@ pub(super) fn take_owner_and_mode(
     mode: u32,
 ) -> std::io::Result<()> {
     let now = f.metadata()?;
-    let (uid, gid) = (
-        (uid != now.uid()).then_some(uid),
-        (gid != now.gid()).then_some(gid),
-    );
+    let overflow = overflow_ids();
     // Before the mode: chown clears the set-ID bits.
-    let chown = match (uid, gid) {
+    let chown = match ids_to_give((uid, gid), (now.uid(), now.gid()), overflow) {
         (None, None) => Ok(()),
-        _ => std::os::unix::fs::fchown(f, uid, gid),
+        (uid, gid) => std::os::unix::fs::fchown(f, uid, gid),
     };
-    let mode = mode_after_chown(chown, mode & 0o7777)?;
+    let mut mode = mode_after_chown(chown, mode & 0o7777)?;
+    if uid == overflow.0 || gid == overflow.1 {
+        mode &= !0o6000;
+    }
     f.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// The ids a chown must give: each one that differs from the file's now. An
+/// overflow id is never equal, as two of them can hide two different ids.
+pub(super) fn ids_to_give(
+    want: (u32, u32),
+    now: (u32, u32),
+    overflow: (u32, u32),
+) -> (Option<u32>, Option<u32>) {
+    let give = |want, now, overflow| (want != now || want == overflow).then_some(want);
+    (
+        give(want.0, now.0, overflow.0),
+        give(want.1, now.1, overflow.1),
+    )
+}
+
+/// The kernel's overflow uid and gid: what an id with no mapping shows.
+fn overflow_ids() -> (u32, u32) {
+    static IDS: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *IDS.get_or_init(|| {
+        let read = |file| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(65534)
+        };
+        (
+            read("/proc/sys/kernel/overflowuid"),
+            read("/proc/sys/kernel/overflowgid"),
+        )
+    })
 }
 
 /// The mode a new file gets after its chown. Only root may give a file away

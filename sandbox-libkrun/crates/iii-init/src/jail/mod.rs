@@ -758,6 +758,9 @@ mod tests {
             eprintln!("[skip] /dev/shm and the temp dir share a filesystem");
             return;
         }
+        // New files take our gid, not that of a set-GID temp dir.
+        std::os::unix::fs::chown(dir.path(), None, Some(gid)).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let src = shm.path().join("src");
         std::fs::write(&src, "x").unwrap();
         std::os::unix::fs::chown(&src, None, Some(other)).unwrap();

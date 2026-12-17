@@ -2126,3 +2126,42 @@ fn replace_line_takes_an_expansion_of_exactly_its_budget() {
     assert_eq!(got, Some(("bcdefa".to_string(), 1)));
     assert_eq!(ops::replace_line(&re, "abcdef", &template, false, 5), None);
 }
+
+/// A chown gives only the ids that differ; an overflow id always counts as
+/// different.
+#[test]
+fn the_chown_gives_only_the_ids_that_differ() {
+    let over = (65534, 65534);
+    let cases = [
+        ((1, 2), (1, 2), (None, None)),
+        ((1, 2), (3, 2), (Some(1), None)),
+        ((1, 2), (1, 3), (None, Some(2))),
+        ((1, 2), (3, 4), (Some(1), Some(2))),
+        ((65534, 2), (65534, 2), (Some(65534), None)),
+        ((1, 65534), (1, 65534), (None, Some(65534))),
+    ];
+    for (want, now, give) in cases {
+        assert_eq!(ops::ids_to_give(want, now, over), give, "{want:?} {now:?}");
+    }
+}
+
+/// A file given its own ids keeps its set-ID bits (no chown is made); a
+/// source with the overflow gid loses them, though the ids look equal.
+#[test]
+fn an_overflow_id_clears_the_set_id_bits() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmpdir();
+    let path = dir.path().join("f");
+    let f = std::fs::File::create(&path).unwrap();
+    // Our gid, not that of a set-GID temp dir: else chmod drops set-GID.
+    // SAFETY: no failure mode.
+    std::os::unix::fs::fchown(&f, None, Some(unsafe { libc::getegid() })).unwrap();
+    let md = f.metadata().unwrap();
+    ops::take_owner_and_mode(&f, md.uid(), md.gid(), 0o6755).unwrap();
+    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o6755);
+    let overflow: u32 = std::fs::read_to_string("/proc/sys/kernel/overflowgid")
+        .map_or(65534, |s| s.trim().parse().unwrap());
+    // As root the chown to it works; else it is refused. Either way the bits go.
+    ops::take_owner_and_mode(&f, md.uid(), overflow, 0o6755).unwrap();
+    assert_eq!(f.metadata().unwrap().mode() & 0o7777, 0o755);
+}
