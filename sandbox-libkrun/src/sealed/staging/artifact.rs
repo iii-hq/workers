@@ -31,15 +31,15 @@ const MAX_CONFIG: u64 = 128 * 1024;
 
 use super::header::Header;
 
-// Native cache directories record their host owner in the base EROFS. A
-// managed jail maps the service uid/gid to guest root. A build's ids, on
-// the other hand, are already guest ids and must be representable as such.
-fn owner_supported(uid: u32, gid: u32, native_cache: bool) -> bool {
+// A jail lowers only owners it can show: 0:0, or the adapter's euid:egid,
+// which the managed jail maps to guest root. A VM build and the native cache
+// record that host owner for base files; a jail build writes 0:0. The adapter
+// creates every lowered file itself, so neither gives an id it does not have.
+// Any other owner is refused.
+fn owner_supported(uid: u32, gid: u32) -> bool {
     // SAFETY: getegid takes no arguments and has no preconditions.
     (uid == 0 && gid == 0)
-        || (native_cache
-            && uid == super::linux::effective_uid()
-            && gid == unsafe { libc::getegid() })
+        || (uid == super::linux::effective_uid() && gid == unsafe { libc::getegid() })
 }
 fn version(f: &File) -> Result<(u64, u64, i64, i64)> {
     let m = f.metadata().map_err(io_error)?;
@@ -215,21 +215,12 @@ pub(super) fn lower(
     }
     let jail = matches!(boundary, SealBoundary::Jail).then(|| stage.join("lower"));
     if let Some(root) = &jail {
-        if !owner_supported(header.uid, header.gid, build.is_none())
-            || header.mode & 0o6700 != 0o700
-        {
+        if !owner_supported(header.uid, header.gid) || header.mode & 0o6700 != 0o700 {
             return Err(unsupported());
         }
         directory(root)?;
     }
-    let env = inspect(
-        &mut reader,
-        &header,
-        jail.as_deref(),
-        build.is_none(),
-        stop,
-        package,
-    )?;
+    let env = inspect(&mut reader, &header, jail.as_deref(), stop, package)?;
     let lower = if let Some(root) = jail {
         fs::set_permissions(&root, fs::Permissions::from_mode(header.mode)).map_err(io_error)?;
         filetime::set_file_mtime(&root, header.mtime).map_err(io_error)?;
@@ -261,7 +252,6 @@ fn inspect(
     reader: &mut ErofsReader,
     header: &Header,
     jail: Option<&Path>,
-    native_cache: bool,
     stop: &AtomicBool,
     package: Package,
 ) -> Result<ImageEnv> {
@@ -334,7 +324,7 @@ fn inspect(
             let p = root.join(path);
             let mode = u32::from(e.metadata.mode) & 0o7777;
             if !e.xattrs.is_empty()
-                || !owner_supported(e.metadata.uid, e.metadata.gid, native_cache)
+                || !owner_supported(e.metadata.uid, e.metadata.gid)
                 || mode & 0o6000 != 0
             {
                 return Err(unsupported().into());
