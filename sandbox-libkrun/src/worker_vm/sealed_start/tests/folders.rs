@@ -383,6 +383,75 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     assert!(admit(&manager).await.is_ok());
 }
 
+/// Review C14: the build directory records of earlier sessions (Compose
+/// mints a token per session) still reserve their folders, and never fail
+/// the start: with three such records (one folder gone) a file outside
+/// them is admitted; a recorded folder that holds the file refuses it. A
+/// record that cannot be read names no folder: S216.
+#[tokio::test]
+async fn records_of_earlier_sessions_reserve_their_folders() {
+    if !alone("records_of_earlier_sessions_reserve_their_folders") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let state = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = state.path().join("manager");
+    mount_claims::fixture::directory(&base);
+    let record = |key: &str, dir: &Path| {
+        let vm = base.join(vm_id(key));
+        crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+        let token = format!("{key}-session");
+        crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, &token).unwrap();
+    };
+    // Build folders on the state's device, as a project's are: apart from
+    // the placement.
+    let builds = state.path().join("builds");
+    for (key, dir) in [("old-1", "one"), ("old-2", "two"), ("old-3", "gone")] {
+        record(key, &builds.join(dir));
+    }
+    mount_claims::fixture::directory(builds.join("one"));
+    mount_claims::fixture::directory(builds.join("two"));
+    let manager = WorkerVms::new(base.clone(), Some(TOKEN.into()), vec![f.root.clone()])
+        .with_exact_project(File::open(&f.root).unwrap())
+        .unwrap();
+    let source = f.root.join("src");
+    let process = Process::new().0;
+    let admit = async || {
+        let req = f.req("notes", Some(("a", false)), false);
+        let mounts = &req.seal.mounts;
+        manager
+            .pin_grants(
+                BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
+                &source,
+                true,
+                None,
+                &process,
+            )
+            .await
+            .map(drop)
+    };
+    admit().await.unwrap();
+    // An earlier session's folder that holds the file: refused.
+    record("old-4", &f.root);
+    let inside = admit().await.unwrap_err();
+    assert_ne!(inside.code().as_str(), "S216", "{inside}");
+    std::fs::remove_dir_all(base.join(vm_id("old-4"))).unwrap();
+    admit().await.unwrap();
+    let unread = base
+        .join(vm_id("old-2"))
+        .join(crate::worker_vm::BUILD_DIR_RECORD);
+    for bytes in [b"incomplete".to_vec(), vec![b' '; 64 * 1024 + 1]] {
+        std::fs::write(&unread, bytes).unwrap();
+        let refused = admit().await.unwrap_err();
+        assert_eq!(refused.code().as_str(), "S216", "{refused}");
+    }
+}
+
 #[tokio::test]
 async fn manager_control_cancellation_during_staging_waits_for_owner() {
     let f = Fixture::new();

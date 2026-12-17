@@ -253,6 +253,72 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
     drop(reserve(&vms, &root, "other", &output).unwrap());
 }
 
+/// Review C14: on the writes route the record of an earlier session (another
+/// token) reserves its folder as a record of this session does. A recorded
+/// folder that is gone refuses only a run with a writable folder at or above
+/// its path, with a message that names no host path; never S216.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_earlier_sessions_build_folder_stays_reserved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_t, root) = root();
+    let vms = manager(&root);
+    let record = |key: &str, dir: &Path| {
+        let vm = vms.base.join(vm_id(key));
+        crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+        crate::worker_vm::store_build_dir(
+            &File::open(&vm).unwrap(),
+            key,
+            dir,
+            "an-earlier-session",
+        )
+        .unwrap();
+    };
+    let file = |path: &Path| {
+        std::fs::write(path, b"fixture").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let out = root.join("out");
+    fixture::directory(&out);
+    file(&out.join("f"));
+    let elsewhere = root.join("elsewhere");
+    file(&elsewhere);
+    record("old", &out);
+    let refused = reserve(&vms, &root, "in", &out.join("f")).err().unwrap();
+    assert!(refused.to_string().contains("overlapping"), "{refused}");
+    drop(reserve(&vms, &root, "out", &elsewhere).unwrap());
+
+    let tree = root.join("tree");
+    let side = root.join("side");
+    fixture::directory(&tree);
+    fixture::directory(&side);
+    record("gone", &tree.join("build/out"));
+    let labels = [elsewhere.clone()];
+    let pins = admit(&root, &labels);
+    let folder = |dir: &Path| writable_root(&File::open(dir).unwrap()).unwrap();
+    let start = |roots: &[FolderRoot]| {
+        vms.reserve_sealed_generation(
+            "project",
+            "w",
+            ReservationPins::Direct(&pins),
+            &labels,
+            roots,
+            None,
+        )
+    };
+    // A writable folder of the run above the gone folder.
+    let above = start(&[folder(&tree)]).err().unwrap();
+    assert_eq!(above.code().as_str(), "S505", "{above}");
+    let text = above.to_string();
+    assert!(text.contains("does not exist"), "{text}");
+    assert!(!text.contains(root.to_str().unwrap()), "{text}");
+    // A writable folder elsewhere.
+    drop(start(&[folder(&side)]).unwrap());
+    // A read-only folder is no writable root of the run
+    // (`writable_roots`), so one above the gone folder is none here.
+    drop(start(&[]).unwrap());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn unknown_topologies_and_records_remain_exclusions() {

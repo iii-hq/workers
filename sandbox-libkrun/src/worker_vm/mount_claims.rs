@@ -104,6 +104,53 @@ pub(super) fn writable_root(pin: &File) -> Result<FolderRoot, SandboxError> {
         )
     })
 }
+/// Whether no entry is at `path` (or above it) now.
+fn gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Review C14: whether one of `mine`, a run's writable folder roots, is at or
+/// above `path`, which does not exist: by the identity chain of its nearest
+/// folder that exists, and the parts below it. An exact file is never above
+/// a folder. A chain that cannot be read counts as at or above (fail closed).
+#[cfg(target_os = "linux")]
+fn under_a_root(mine: &index::RootSet, path: &Path) -> bool {
+    let mut existing = path;
+    while gone(existing) {
+        let Some(parent) = existing.parent() else {
+            return true;
+        };
+        existing = parent;
+    }
+    let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+    let Some((existing, lineage)) = existing
+        .canonicalize()
+        .ok()
+        .and_then(|e| FolderRoot::at(&e).map(|l| (e, l)))
+    else {
+        return true;
+    };
+    let chain = lineage.chain();
+    mine.holds(&chain[index::hidden_depth(chain, &existing, rest)..])
+}
+
+#[cfg(not(target_os = "linux"))]
+fn under_a_root(_mine: &index::RootSet, _path: &Path) -> bool {
+    true
+}
+
+/// Review C14: a recorded build directory that does not exist. The host path
+/// goes to the log only (review L7).
+fn missing_build_dir(vm: &str, dir: &Path) -> SandboxError {
+    let text = format!(
+        "the build directory of VM {vm}, recorded in `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, \
+         does not exist and is in a writable folder of this run; destroy VM {vm}, or delete \
+         that record, to grant that folder"
+    );
+    tracing::warn!(dir = %dir.display(), "{text}");
+    refused(&text)
+}
+
 fn state_io(e: io::Error) -> SandboxError {
     SandboxError::FsIo(format!("cannot verify mount reservation state: {e}"))
 }
@@ -624,7 +671,7 @@ impl WorkerVms {
         // overlap. The run's own build directory may be in them.
         #[cfg(target_os = "linux")]
         if !roots.is_empty() {
-            let dirs = recorded_build_dirs(&self.base, auth, false).unwrap_or_default();
+            let dirs = recorded_build_dirs(&self.base, auth).unwrap_or_default();
             for (id, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {
                 let Ok(dir) = dir.canonicalize() else {
                     continue;
@@ -635,8 +682,21 @@ impl WorkerVms {
             }
         }
         if writes {
-            for (_, dir) in recorded_build_dirs(&self.base, auth, true)? {
-                let w = Witness::directory(&dir)?;
+            // Review C14: every readable record, of this session or not.
+            for (id, dir, _) in reserved_build_dirs(&self.base, auth)? {
+                let w = match Witness::directory(&dir) {
+                    Ok(w) => w,
+                    // A folder that is gone holds nothing now, but a build
+                    // makes it again by its path: only a writable folder of
+                    // this run at or above that path is refused.
+                    Err(_) if gone(&dir) => {
+                        if under_a_root(&mine, &dir) {
+                            return Err(missing_build_dir(&id, &dir));
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 batch.compare(&w, false)?;
                 batch.audit(self, &w)?;
             }

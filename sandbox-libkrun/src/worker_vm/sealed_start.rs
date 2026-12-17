@@ -967,8 +967,14 @@ impl WorkerVms {
                 }
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
-            for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
-                other.push(File::open(dir).map_err(boot_error)?);
+            // Review C14: a record of an earlier session reserves its folder
+            // too; a folder that is gone holds no pinned file.
+            for (_, dir, _) in reserved_build_dirs(&self.base, token)? {
+                match File::open(dir) {
+                    Ok(fd) => other.push(fd),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(boot_error(e)),
+                }
             }
             other.extend(package);
             // R2: the host is the limit. A pin and an owner copy per file.
