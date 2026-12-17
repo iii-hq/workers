@@ -486,7 +486,9 @@ fn parse_markdown_tree(input: &str) -> Result<MarkdownTree, String> {
         }
         // The converter calls itself once per level. The first parse allows
         // html, body and 256 levels; only text that reads as tags goes deeper.
-        if !self_closing && !VOID_TAGS.contains(&name.as_str()) && stack.len() <= 258 {
+        // One more for an open script or style, whose text must stay inside it.
+        let deepest = 258 + usize::from(matches!(name.as_str(), "script" | "style"));
+        if !self_closing && !VOID_TAGS.contains(&name.as_str()) && stack.len() <= deepest {
             stack.push(node);
         }
     }
@@ -1349,6 +1351,14 @@ mod tests {
         };
         assert_eq!(quotes(256, None), 256);
         assert_eq!(quotes(50_000, Some("p::text")), 258);
+
+        // An open `<script>` at that depth still keeps its text out.
+        for depth in [257, 258, 300] {
+            let deep = "&lt;blockquote&gt;".repeat(depth);
+            let doc = dom::parse(&format!("<p>{deep}x&lt;script&gt;y&lt;script&gt;z</p>")).unwrap();
+            let md = render(&doc, "markdown", Some("p::text"), false).unwrap();
+            assert!(md.ends_with("> x"), "{depth}: {}", &md[md.len() - 9..]);
+        }
 
         let void = "<basefont><frame><isindex>".repeat(50_000);
         let doc = dom::parse(&format!("<body>{void}<ul><li>a<ul><li>b")).unwrap();
