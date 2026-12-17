@@ -780,7 +780,10 @@ mod tests {
     }
 
     /// The jail script's copy and checks with busybox's tools (the R7 lane's
-    /// base image), on a host copy of code made under umask 077.
+    /// base image), on a host copy of a tree that umask 077 made. A
+    /// regression test where this busybox's tar has no `--exclude` (Ubuntu's),
+    /// as the old script used it. The script runs under umask 022, as the
+    /// jail's PID 1 sets it: busybox's tar, not root here, applies the umask.
     #[test]
     fn the_jail_script_copies_with_busybox_tar() {
         let Some(busybox) = ["/usr/bin/busybox", "/bin/busybox"]
@@ -791,9 +794,24 @@ mod tests {
             eprintln!("[skip] no busybox on this host");
             return;
         };
+        let probe = tempfile::tempdir().unwrap();
+        let exclude = std::process::Command::new(busybox)
+            .args(["tar", "-cf", "/dev/null", "--exclude=x", "."])
+            .current_dir(probe.path())
+            .output()
+            .unwrap();
+        if exclude.status.success() {
+            eprintln!("[note] this busybox's tar has --exclude: the old script passes here too");
+        }
         for bundle in [true, false] {
             let t = tempfile::tempdir().unwrap();
             let t = t.path();
+            // The paths go into the script as they are.
+            let plain = t.to_str().unwrap();
+            if plain.contains(' ') || plain.contains("/workspace") {
+                eprintln!("[skip] the temp folder {plain} has a space or /workspace");
+                return;
+            }
             let (src, copy, ws, state, bin) = (
                 t.join("src"),
                 t.join("copy"),
@@ -808,11 +826,12 @@ mod tests {
             std::fs::write(src.join(".iii/state"), "x").unwrap();
             std::fs::write(src.join("lib/a"), "a").unwrap();
             std::fs::write(src.join("peer"), "#!/bin/sh\n").unwrap();
+            // The copy keeps each mode, whatever the umask of its process.
             for (path, mode) in [
                 (src.clone(), 0o700),
                 (src.join("lib"), 0o700),
                 (src.join("lib/a"), 0o600),
-                (src.join("peer"), 0o700),
+                (src.join("peer"), 0o755),
             ] {
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
             }
@@ -822,6 +841,17 @@ mod tests {
                 CopyRules::build_source(Vec::new())
             };
             private_copy(&src, &copy, &rules, &AtomicBool::new(false)).unwrap();
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+            assert_eq!(
+                [
+                    &copy,
+                    &copy.join("lib"),
+                    &copy.join("lib/a"),
+                    &copy.join("peer")
+                ]
+                .map(|p| mode(p)),
+                [0o700, 0o700, 0o600, 0o755]
+            );
             std::fs::create_dir(&ws).unwrap();
             std::fs::create_dir(&bin).unwrap();
             for applet in ["sh", "tar", "mkdir", "mv", "awk", "mountpoint", "cat"] {
@@ -837,19 +867,21 @@ mod tests {
                 base_image: None,
             };
             let mut script = build_script(&project, bundle, Some("peer"), true);
-            // The jail's paths, and no mount here.
+            // The jail's paths, `/workspace` first (no temp path has it),
+            // and no mount here.
             for (from, to) in [
+                ("/workspace", ws.to_str().unwrap()),
                 ("mountpoint -q \"$SRC\"", "true"),
                 ("/mnt/host-src", copy.to_str().unwrap()),
                 (super::super::WORKSPACE_STATE, state.to_str().unwrap()),
-                ("/workspace", ws.to_str().unwrap()),
             ] {
                 // A bundle keeps no manifest.
-                assert!(script.contains(from) || bundle, "{from}");
+                let state_of_bundle = bundle && from == super::super::WORKSPACE_STATE;
+                assert!(script.contains(from) || state_of_bundle, "{from}");
                 script = script.replace(from, to);
             }
             let out = std::process::Command::new(bin.join("sh"))
-                .args(["-c", &format!("umask 077\n{script}")])
+                .args(["-c", &format!("umask 022\n{script}")])
                 .env_clear()
                 .env("PATH", &bin)
                 .output()
@@ -859,8 +891,8 @@ mod tests {
             assert!(log.contains("scripts done"), "{log}");
             assert_eq!(tree(&ws), ["lib/", "lib/a", "peer"], "bundle {bundle}");
             assert_eq!(
-                std::fs::metadata(ws.join("peer")).unwrap().mode() & 0o777,
-                0o700
+                [ws.join("lib/a"), ws.join("peer")].map(|p| mode(&p)),
+                [0o600, 0o755]
             );
             assert_eq!(bundle, !state.join(super::super::BUILD_MANIFEST).exists());
         }
