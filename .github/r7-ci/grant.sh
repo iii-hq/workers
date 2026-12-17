@@ -396,31 +396,71 @@ r7_bounded() {
   if (( n > 40 )); then printf '%s: %d more\n' "$1" "$((n - 40))"; fi
 }
 
+# True for a task of a host service that the runner starts on its own
+# (systemd-timedated by D-Bus, the Azure agent's log collector): all four
+# uids 0, in /system.slice/<unit>.service or under /azure.slice/, and no
+# R7 unit on its path. A task that is not root cannot move itself into a
+# root-owned cgroup, and a jailed task's uids show as its host uid here.
+# usage: r7_host_service <cgroup> <real> <effective> <saved> <fs>
+r7_host_service() {
+  local cg=$1 service='^/system\.slice/[A-Za-z0-9:_.@-]+\.service(/.*)?$'
+  [[ $# == 5 && $2 == 0 && $3 == 0 && $4 == 0 && $5 == 0 ]] || return 1
+  [[ $cg =~ $service || $cg == /azure.slice/?* ]] || return 1
+  [[ $cg != *' (deleted)'* && $cg != */r7* ]]
+}
+
+# The unit of a host service's cgroup: `<unit>.service` below /system.slice,
+# or the last part under /azure.slice when it is a scope or a service.
+# usage: r7_host_unit <cgroup>
+r7_host_unit() {
+  if [[ $1 =~ ^/system\.slice/([A-Za-z0-9:_.@-]+\.service)(/.*)?$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ ${1##*/} == *.scope || ${1##*/} == *.service ]]; then
+    printf '%s\n' "${1##*/}"
+  fi
+}
+
 # One line per live task of any UID whose cgroup did not exist at the
 # baseline, and per transient unit or drop-in that was not there:
 #   task <cgroup> pid=<pid> uids=<real>/<effective> comm=<comm>
 #   unit <transient|system.control> <name>
+# A host service's task (r7_host_service), and a new transient unit that is
+# such a task's unit (r7_host_unit), are listed but not counted:
+#   host <cgroup> comm=<comm>
+#   host unit transient <name>
 # Paths and names are shell-quoted, so each item is one line. Only comm,
 # status and cgroup are read: never a command line or an environment.
 # usage: r7_new_items <baseline> [/proc] [/run/systemd]
 r7_new_items() {
-  local -A known=()
-  local line f dir name key a b
+  local -A known=() host=()
+  local line f dir name key a b c d cg unit
   while IFS= read -r line; do
     if [[ $line == 'cgroup '* ]]; then known[${line#cgroup }]=1; fi
   done < "$1"
   for f in "${2:-/proc}"/[0-9]*/cgroup; do
     line=$(grep -m1 '^0::' "$f" 2>/dev/null) || continue
-    if [[ -n ${known[${line#0::}]:-} ]]; then continue; fi
-    dir=${f%/cgroup} name='' key='' a='' b=''
+    cg=${line#0::}
+    if [[ -n ${known[$cg]:-} ]]; then continue; fi
+    dir=${f%/cgroup} name='' key='' a='' b='' c='' d=''
     { IFS= read -r -d '' name < "$dir/comm"; } 2>/dev/null || :
     name=${name%$'\n'}
-    { while read -r key a b _; do [[ $key != Uid: ]] || break; done < "$dir/status"; } 2>/dev/null || :
-    if [[ $key != Uid: ]]; then a='?' b='?'; fi
-    printf 'task %q pid=%s uids=%s/%s comm=%q\n' "${line#0::}" "${dir##*/}" "$a" "$b" "${name:-?}"
+    { while read -r key a b c d _; do [[ $key != Uid: ]] || break; done < "$dir/status"; } 2>/dev/null || :
+    if [[ $key != Uid: ]]; then a='?' b='?' c='?' d='?'; fi
+    if r7_host_service "$cg" "$a" "$b" "$c" "$d"; then
+      unit=$(r7_host_unit "$cg")
+      if [[ -n $unit ]]; then host[$unit]=1; fi
+      printf 'host %q comm=%q\n' "$cg" "${name:-?}"
+      continue
+    fi
+    printf 'task %q pid=%s uids=%s/%s comm=%q\n' "$cg" "${dir##*/}" "$a" "$b" "${name:-?}"
   done
   while IFS= read -r line; do
-    if [[ -n $line ]]; then printf 'unit %s %q\n' "${line%% *}" "${line#* }"; fi
+    if [[ -z $line ]]; then continue; fi
+    if [[ $line == 'transient '* && -n ${host[${line#transient }]:-} ]]; then
+      printf 'host unit transient %q\n' "${line#transient }"
+    else
+      printf 'unit %s %q\n' "${line%% *}" "${line#* }"
+    fi
   done < <(LC_ALL=C comm -13 <(grep -E '^(transient|system\.control) ' "$1" || :) \
     <(r7_systemd_state "${3:-/run/systemd}" | LC_ALL=C sort))
 }
@@ -436,14 +476,19 @@ r7_new_since() {
 # One scan: the counts, and on a failure every item (at most 40 lines) on stderr.
 # usage: r7_nothing_new <label> <baseline> [/proc] [/run/systemd]
 r7_nothing_new() {
-  local label=$1 items tasks units
+  local label=$1 items tasks units line
   shift
   items=$(r7_new_items "$@")
   tasks=$(grep -c '^task ' <<< "$items" || :)
   units=$(grep -c '^unit ' <<< "$items" || :)
   printf 'R7 %s: tasks in new cgroups=%s; new transient units=%s\n' "$label" "$tasks" "$units"
+  while IFS= read -r line; do
+    if [[ $line == 'host '* ]]; then printf '%s\n' "${line#host }"; fi
+  done <<< "$items" | r7_bounded "R7 host service, ignored"
   if [[ $tasks == 0 && $units == 0 ]]; then return 0; fi
-  r7_bounded "R7 new since the baseline" <<< "$items" >&2
+  while IFS= read -r line; do
+    if [[ $line != 'host '* ]]; then printf '%s\n' "$line"; fi
+  done <<< "$items" | r7_bounded "R7 new since the baseline" >&2
   return 1
 }
 

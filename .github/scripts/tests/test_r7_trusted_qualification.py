@@ -1007,6 +1007,93 @@ class GrantEffects(unittest.TestCase):
             # The counts come from the same items.
             self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '3 1\n')
 
+    def test_a_root_task_of_a_host_service_is_listed_not_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
+            (cg / 'system.slice/runner.service').mkdir(parents=True)
+            (run / 'transient').mkdir(parents=True)
+            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+
+            def task(pid, path, comm, uids):
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / 'cgroup').write_text(f'0::{path}\n')
+                (proc / pid / 'comm').write_text(comm + '\n')
+                (proc / pid / 'status').write_text(f'Name:\t{comm}\nUid:\t' + '\t'.join(map(str, uids)) + '\n')
+            # Seen on GitHub runners: D-Bus starts timedated; the Azure agent runs its log collector.
+            task('90', '/system.slice/systemd-timedated.service', 'systemd-timedat', (0, 0, 0, 0))
+            task('91', '/azure.slice/azure-walinuxagent.slice/azure-walinuxagent-logcollector.slice/collect-logs.scope',
+                 'python3', (0, 0, 0, 0))
+            (run / 'transient/collect-logs.scope').write_text('')
+            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stderr), (0, ''))
+            self.assertEqual(r.stdout.splitlines(), [
+                'R7 the test: tasks in new cgroups=0; new transient units=0',
+                'R7 host service, ignored: /system.slice/systemd-timedated.service comm=systemd-timedat',
+                'R7 host service, ignored: /azure.slice/azure-walinuxagent.slice/'
+                'azure-walinuxagent-logcollector.slice/collect-logs.scope comm=python3',
+                'R7 host service, ignored: unit transient collect-logs.scope'])
+            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '0 0\n')
+            # Each case that is not a root task of a host service stays fatal.
+            fatal = {
+                '92': ('/system.slice/escaped.service', (0, 1001, 0, 0)),  # one uid is not 0
+                '103': ('/system.slice/setuid.service', (1001, 0, 0, 0)),  # a setuid-root binary
+                '104': ('/system.slice/saved.service', (0, 0, 1001, 0)),
+                '105': ('/system.slice/fs.service', (0, 0, 0, 1001)),
+                '106': ('/system.slice/three.service', (0, 0, 0)),  # a short Uid line
+                '107': ('/user.slice/u/system.slice/x.service', (0, 0, 0, 0)),  # not at the top
+                '108': ('/system.slice/foo.service/x (deleted)', (0, 0, 0, 0)),
+                '109': ('/azure.slice/a.scope (deleted)', (0, 0, 0, 0)),
+                '93': ('/system.slice/other.service', (1001, 1001, 1001, 1001)),
+                '94': ('/system.slice/r7-accept.service', (0, 0, 0, 0)),  # an R7 unit
+                '95': ('/system.slice/host.service/r7-x', (0, 0, 0, 0)),  # an R7 part below
+                '96': ('/azure.slice/r7-y.scope', (0, 0, 0, 0)),
+                '97': ('/system.slice/cron.service (deleted)', (0, 0, 0, 0)),
+                '98': ('/system.slice/session.scope', (0, 0, 0, 0)),  # not a service
+                '99': ('/user.slice/user-0.slice/session-3.scope', (0, 0, 0, 0)),
+                '100': ('/azure.slice', (0, 0, 0, 0)),
+                '101': ('/system.slice.service', (0, 0, 0, 0)),
+            }
+            for pid, (path, uids) in fatal.items():
+                task(pid, path, 'x', uids)
+            (proc / '102').mkdir()  # no status: uids unknown
+            (proc / '102' / 'cgroup').write_text('0::/system.slice/unread.service\n')
+            (run / 'transient/escaped.service').write_text('')  # no ignored task has this name
+            # A root task below a service: its unit is foo.service, not bar.service.
+            task('110', '/system.slice/foo.service/bar.service', 'x', (0, 0, 0, 0))
+            (run / 'transient/bar.service').write_text('')
+            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout.splitlines()[0], 'R7 the test: tasks in new cgroups=18; new transient units=2')
+            self.assertEqual(len(r.stdout.splitlines()), 5)
+            self.assertIn('R7 host service, ignored: /system.slice/foo.service/bar.service comm=x', r.stdout)
+            bad = r.stderr.splitlines()
+            self.assertEqual(len(bad), 20)
+            self.assertFalse([line for line in bad if 'ignored' in line or 'timedated' in line or 'collect-logs' in line])
+            self.assertIn('R7 new since the baseline: unit transient escaped.service', bad)
+            self.assertIn('R7 new since the baseline: unit transient bar.service', bad)
+            self.assertEqual(grant('r7_new_since "$@"', b0, proc, run).stdout, '18 2\n')
+
+    def test_ignored_host_services_are_printed_bounded_and_escaped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cg, proc, run, b0 = (Path(tmp) / n for n in ('cgroup', 'proc', 'run', 'b0'))
+            (cg / 'system.slice').mkdir(parents=True)
+            (run / 'transient').mkdir(parents=True)
+            self.assertEqual(grant('r7_baseline "$@"', b0, cg, run).returncode, 0)
+            for n in range(45):
+                pid = str(200 + n)
+                (proc / pid).mkdir(parents=True)
+                (proc / pid / 'cgroup').write_text(f'0::/azure.slice/a{n:02d}.slice/x##[error].scope\n')
+                (proc / pid / 'comm').write_text('c\n')
+                (proc / pid / 'status').write_text('Uid:\t0\t0\t0\t0\n')
+            r = grant('r7_nothing_new "the test" "$@"', b0, proc, run)
+            self.assertEqual((r.returncode, r.stderr), (0, ''))
+            lines = r.stdout.splitlines()
+            self.assertEqual(lines[0], 'R7 the test: tasks in new cgroups=0; new transient units=0')
+            self.assertEqual(len(lines), 42)
+            self.assertEqual(lines[-1], 'R7 host service, ignored: 5 more')
+            self.assertNotIn('##[', r.stdout)
+            self.assertIn('\\x23\\x23', lines[1])
+
     def test_the_scans_read_no_command_line_or_environment(self):
         text = GRANT.read_text()
         for name in ('r7_new_items', 'r7_survivor_items'):
