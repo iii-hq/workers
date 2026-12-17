@@ -580,18 +580,42 @@ impl AgentCache {
     /// Copies the chat option `id` from `from`, with no current value.
     pub fn take_option(&mut self, from: &AgentCache, id: &str) {
         if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {
-            let mut raw = raw.clone();
-            if let Some(raw) = raw.as_object_mut() {
-                raw.remove("currentValue");
-                raw.remove("current_value");
-            }
-            self.config_options.push(raw);
-        } else if let (Some(Value::Object(modes)), "mode") = (&from.legacy_modes, id) {
-            let mut modes = modes.clone();
-            modes.remove("currentModeId");
-            modes.remove("current_mode_id");
-            self.legacy_modes = Some(Value::Object(modes));
+            self.config_options.push(raw.clone());
+        } else if id == "mode" {
+            self.legacy_modes = from.legacy_modes.clone();
         }
+        self.forget_option(id);
+    }
+
+    /// Drops the current value of the chat option `id`.
+    pub fn forget_option(&mut self, id: &str) {
+        let option = self.config_options.iter_mut().find(|o| o["id"] == id);
+        let (raw, keys) = match option {
+            Some(raw) => (Some(raw), ["currentValue", "current_value"]),
+            None => (
+                self.legacy_modes.as_mut().filter(|_| id == "mode"),
+                ["currentModeId", "current_mode_id"],
+            ),
+        };
+        if let Some(raw) = raw.and_then(Value::as_object_mut) {
+            raw.retain(|key, _| !keys.contains(&key.as_str()));
+        }
+    }
+
+    /// The name of the option `id` and the value the agent reports for it,
+    /// also when it is no chat option (fewer than two values).
+    pub fn reported(&self, id: &str) -> Option<(String, Option<OptionValue>)> {
+        if let Some(raw) = self.config_options.iter().find(|o| o["id"] == id) {
+            let name = raw["name"].as_str().unwrap_or(id).to_string();
+            let now = field(raw, "currentValue", "current_value");
+            return Some((
+                name,
+                now.and_then(|v| serde_json::from_value(v.clone()).ok()),
+            ));
+        }
+        let modes = self.legacy_modes.as_ref().filter(|_| id == "mode")?;
+        let now = text(modes, "currentModeId", "current_mode_id");
+        Some(("Mode".into(), now.map(OptionValue::Text)))
     }
 
     /// True when `id` names one of the agent's config options, which are set

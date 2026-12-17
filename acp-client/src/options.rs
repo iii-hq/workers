@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
-use crate::config::AgentEntry;
+use crate::config::{AgentEntry, HARNESS_PREFIX};
 use crate::host::{state_get, state_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
@@ -107,8 +107,8 @@ pub struct OptionsReset {
 pub(crate) struct Records {
     /// Every chat read since boot, by session id; an empty record for one with none.
     chats: Mutex<HashMap<String, ChatRecord>>,
-    /// Held by each write and each read from state, so memory never goes back
-    /// to an older record.
+    /// Held by each write. A read from state needs no lock: it never replaces
+    /// a record in memory.
     writes: tokio::sync::Mutex<()>,
 }
 
@@ -299,15 +299,6 @@ impl Manager {
         }
     }
 
-    /// Reads the stored record into memory, once per session.
-    pub(crate) async fn load_options(&self, session_id: &str) -> Result<(), String> {
-        if lock(&self.records.chats).contains_key(session_id) {
-            return Ok(());
-        }
-        let _write = self.records.writes.lock().await;
-        self.load_held(session_id).await
-    }
-
     /// From memory; empty for a chat with none or with another agent's,
     /// whose `rev` it keeps so a window never sees `rev` go back.
     pub(crate) fn chat_record(&self, session_id: &str, key: &str) -> ChatRecord {
@@ -328,9 +319,9 @@ impl Manager {
     pub(crate) async fn release_options(&self, session_id: &str) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
-            self.load_held(session_id).await?;
+            self.load_options(session_id).await?;
             let stored = lock(&self.records.chats).get(session_id).cloned();
-            // A chat with none has the empty record `load_held` keeps, with no agent.
+            // A chat with none has the empty record `load_options` keeps, with no agent.
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
@@ -350,8 +341,8 @@ impl Manager {
         Ok(())
     }
 
-    /// The caller holds `records.writes`.
-    async fn load_held(&self, session_id: &str) -> Result<(), String> {
+    /// Reads the stored record into memory, once per session.
+    pub(crate) async fn load_options(&self, session_id: &str) -> Result<(), String> {
         if lock(&self.records.chats).contains_key(session_id) {
             return Ok(());
         }
@@ -363,8 +354,24 @@ impl Manager {
                 })
                 .ok()
         });
-        lock(&self.records.chats).insert(session_id.to_string(), record.unwrap_or_default());
+        (lock(&self.records.chats).entry(session_id.to_string()))
+            .or_insert_with(|| record.unwrap_or_default());
         Ok(())
+    }
+
+    /// Refuses when the chat runs in a harness other than this agent's. A
+    /// draft has none yet.
+    async fn check_harness(&self, key: &str, session_id: &str) -> Result<(), String> {
+        let payload = json!({"session_id": session_id});
+        let chat = self.host().call("session::get", payload, 10_000).await;
+        let chat =
+            chat.map_err(|e| format!("Could not read which harness this chat runs in: {e}"))?;
+        match chat["meta"]["harness"].as_str() {
+            Some(harness) if !harness.is_empty() && harness != format!("{HARNESS_PREFIX}{key}") => {
+                Err("This chat runs in another harness now.".into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Applies `f` to the chat's record, a new one when it has none or
@@ -379,11 +386,16 @@ impl Manager {
             return Err("The session_id is empty.".into());
         }
         let _write = self.records.writes.lock().await;
-        self.load_held(session_id).await?;
+        self.load_options(session_id).await?;
         let stored = lock(&self.records.chats)
             .get(session_id)
             .cloned()
             .unwrap_or_default();
+        // A late write of the chat's former agent must not drop the picks
+        // that make the chat ask.
+        if stored.agent != key && !(stored.values.is_empty() && stored.picks.is_empty()) {
+            self.check_harness(key, session_id).await?;
+        }
         let mut record = self.chat_record(session_id, key);
         // Grows across agents too, so a window never takes the new record for an old one.
         record.rev = stored.rev + 1;

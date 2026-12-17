@@ -370,16 +370,17 @@ pub(crate) async fn handle(
             let before = live.values.chat_options();
             live.values.absorb_update(&update);
             let after = live.values.chat_options();
-            if agents_own {
-                manager
-                    .options_reported(&live.session_id, key, &before, &after)
-                    .await;
-            }
+            // First, so the windows are told the list the new value is in.
             manager
                 .update_cache(key, live.sign_ins, |c| {
                     c.keeping_currents(|c| c.absorb_update(&update));
                 })
                 .await;
+            if agents_own {
+                manager
+                    .options_reported(&live.session_id, key, &before, &after)
+                    .await;
+            }
         }
         Some("subagent_update" | "session_message" | "session_message_chunk") => {
             let mapper = &mut live.between.mapper;

@@ -797,7 +797,7 @@ impl Turn {
                     json!({"sessionId": live.acp_session_id, "modelId": value}),
                 ),
             };
-            if !self.set(live, method, params).await? {
+            if !self.set(live, method, params, None).await? {
                 live.values.set_current(kind, &value);
             }
         }
@@ -915,23 +915,44 @@ impl Turn {
                         json!({"sessionId": live.acp_session_id, "modeId": text}),
                     ),
                 };
-                if !self.set(live, method, params).await? {
-                    live.values.set_option(&id, &value);
+                // An answer with no list (v1 `set_mode`) is taken at its
+                // word, unless the agent reports another value than the one
+                // picked. That may be older than the set, so it is set again.
+                for _ in 0..2 {
+                    if self.set(live, method, params.clone(), Some(&id)).await? {
+                        break;
+                    }
+                    match live.values.reported(&id) {
+                        Some((_, Some(now))) if person && now != value => {}
+                        _ => {
+                            live.values.set_option(&id, &value);
+                            break;
+                        }
+                    }
                 }
             }
         }
-        // An agent that lists nothing back (v1 `set_mode`) is taken at its word.
-        for option in live.values.chat_options() {
-            let wanted =
-                (record.values.get(&option.id)).filter(|_| record.picks.contains(&option.id));
-            if let (Some(wanted), Some(now)) = (wanted, &option.current)
-                && wanted != now
-            {
-                let (label, wanted, now) = (label(&option), json!(wanted), json!(now));
-                return Err(Failure::Other(format!(
-                    "{name} did not take the {label} {wanted}: it reports {now}. Pick a mode in the composer."
-                )));
-            }
+        // Also when the answer to a set left a picked option with one value, or none.
+        for id in &record.picks {
+            let Some(wanted) = record.values.get(id) else {
+                continue;
+            };
+            let what = match live.values.reported(id) {
+                Some((_, now)) if now.as_ref().is_none_or(|now| now == wanted) => continue,
+                Some((option, now)) => {
+                    let label = if Some(id) == mode.as_ref() {
+                        "mode"
+                    } else {
+                        &option
+                    };
+                    let (wanted, now) = (json!(wanted), json!(now));
+                    format!("did not take the {label} {wanted}: it reports {now}")
+                }
+                None => format!("has no {id} {}", json!(wanted)),
+            };
+            return Err(Failure::Other(format!(
+                "{name} {what}. Pick a mode in the composer."
+            )));
         }
         self.manager
             .options_applied(&session_id, &key, &record)
@@ -941,9 +962,19 @@ impl Turn {
 
     /// Sends one option change. True when the answer listed the options,
     /// which then replace the session's: a new model can bring other effort
-    /// levels, so what comes next is checked against them.
-    async fn set(&mut self, live: &mut Live, method: &str, params: Value) -> Result<bool, Failure> {
+    /// levels, so what comes next is checked against them. With `chat_option`,
+    /// its id, only what the agent said since the last read is its value after.
+    async fn set(
+        &mut self,
+        live: &mut Live,
+        method: &str,
+        params: Value,
+        chat_option: Option<&str>,
+    ) -> Result<bool, Failure> {
         let answer = self.call(&live.process, method, params).await?;
+        if let Some(id) = chat_option {
+            live.values.forget_option(id);
+        }
         self.read_queued(live, true).await;
         if !live.values.absorb_config_answer(&answer) {
             return Ok(false);
@@ -1515,13 +1546,14 @@ impl Turn {
                 live.values.absorb_update(&update);
                 let (session_id, key) = (&self.req.session_id, &self.entry.key);
                 let after = live.values.chat_options();
-                (self.manager)
-                    .options_reported(session_id, key, &before, &after)
-                    .await;
+                // First, so the windows are told the list the new value is in.
                 self.manager
                     .update_cache(key, self.sign_ins, |c| {
                         c.keeping_currents(|c| c.absorb_update(&update));
                     })
+                    .await;
+                (self.manager)
+                    .options_reported(session_id, key, &before, &after)
                     .await;
             }
             Some("subagent_update" | "session_message" | "session_message_chunk") => {
