@@ -529,16 +529,100 @@ async fn write_controls_on_s3() {
     atomic("s3", &state, backend.as_ref(), true).await;
     s3_extras(&state).await;
     racing_copies(&state).await;
-    let probes = storage::handlers::list_objects::handle(
-        &state,
-        from(json!({"bucket": BUCKET, "prefix": ".iii-storage/"})),
+    // What the provider holds under the worker's prefix, not the listing
+    // (which never shows it).
+    let probes = backend
+        .list(storage::backend::ListReq {
+            prefix: ".iii-storage/".into(),
+            delimiter: None,
+            cursor: None,
+            limit: 100,
+        })
+        .await
+        .unwrap();
+    assert!(
+        probes.objects.is_empty(),
+        "the If-Match probe cleans up: {:?}",
+        probes.objects.iter().map(|o| &o.key).collect::<Vec<_>>()
+    );
+}
+
+/// On a versioned bucket a move leaves the replaced source recoverable and
+/// the If-Match probe leaves no version or delete marker behind.
+#[tokio::test]
+async fn s3_versioned_bucket_moves() {
+    use aws_sdk_s3::types::{BucketVersioningStatus, VersioningConfiguration};
+    let Ok(endpoint) = std::env::var("STORAGE_E2E_S3_ENDPOINT") else {
+        eprintln!("e2e:writes — skip s3 versioned: STORAGE_E2E_S3_ENDPOINT not set");
+        return;
+    };
+    let key = |name: &str| std::env::var(name).unwrap_or_else(|_| "minioadmin".into());
+    let backend = storage::backend::s3::S3Backend::build(
+        storage::backend::s3::S3BackendOpts {
+            region: "us-east-1",
+            credentials: Some(storage::backend::s3::S3StaticCreds {
+                access_key_id: key("STORAGE_E2E_S3_ACCESS_KEY_ID"),
+                secret_access_key: key("STORAGE_E2E_S3_SECRET_ACCESS_KEY"),
+                session_token: None,
+            }),
+            endpoint_url: Some(endpoint),
+            force_path_style: true,
+            provider_tag: "s3",
+            fast_fail: false,
+        },
+        format!(
+            "w-e2e-versions-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ),
     )
     .await
     .unwrap();
-    assert!(
-        probes.objects.is_empty(),
-        "the If-Match probe cleans up: {probes:?}"
+    backend.ensure_bucket().await.unwrap();
+    let (client, bucket) = backend.sdk();
+    let (client, bucket) = (client.clone(), bucket.to_string());
+    client
+        .put_bucket_versioning()
+        .bucket(&bucket)
+        .versioning_configuration(
+            VersioningConfiguration::builder()
+                .status(BucketVersioningStatus::Enabled)
+                .build(),
+        )
+        .send()
+        .await
+        .expect("versioning on the e2e MinIO");
+    let state = state(Arc::new(backend));
+    put(&state, "v/from.txt", b"one", false).await.unwrap();
+    let moved = move_object::handle(
+        &state,
+        from(json!({"bucket": BUCKET, "source_key": "v/from.txt", "key": "v/to.txt"})),
+    )
+    .await
+    .unwrap();
+    assert!(moved.source_deleted);
+    assert_eq!(body(&state, "v/to.txt").await.unwrap(), b"one");
+    let versions = client
+        .list_object_versions()
+        .bucket(&bucket)
+        .send()
+        .await
+        .unwrap();
+    let under = |prefix: &str| {
+        versions
+            .versions()
+            .iter()
+            .filter_map(|v| v.key())
+            .chain(versions.delete_markers().iter().filter_map(|m| m.key()))
+            .filter(|key| key.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(
+        under(".iii-storage/"),
+        0,
+        "the probe left versions: {versions:?}"
     );
+    // A plain delete: the source is a delete marker over its version.
+    assert_eq!(under("v/from.txt"), 2, "{versions:?}");
 }
 
 /// Conditional copies and moves racing for one key: exactly one wins, the

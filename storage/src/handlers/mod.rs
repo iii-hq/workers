@@ -275,6 +275,14 @@ pub fn validate_key(key: &str) -> Result<(), StorageError> {
         .collect::<String>()
         .to_ascii_lowercase()
         .replace("%2e", ".");
+    if crate::backend::is_reserved_key(key) {
+        return Err(StorageError::InvalidKey {
+            reason: format!(
+                "keys under `{}` are reserved for the worker",
+                crate::backend::RESERVED_PREFIX
+            ),
+        });
+    }
     if as_url
         .split(['/', '\\'])
         .any(|segment| matches!(segment, "." | ".."))
@@ -376,6 +384,22 @@ mod tests {
         let mock = Arc::new(MockBackend::default());
         let backends = HashMap::from([("b".to_string(), mock.clone() as Arc<dyn Backend>)]);
         (AppState::new(backends), mock)
+    }
+
+    #[tokio::test]
+    async fn every_handler_refuses_the_worker_s_own_keys() {
+        for key in [".iii-storage/probe/x", ".iii-storage/"] {
+            let (state, mock) = state();
+            for result in every_key_handler(&state, key).await {
+                let err = result.expect_err(key);
+                assert!(err.contains("INVALID_KEY"), "{key}: {err}");
+                assert!(err.contains("reserved"), "{key}: {err}");
+            }
+            assert!(mock.calls.lock().unwrap().is_empty(), "{key}");
+        }
+        for key in ["iii-storage/x", ".iii-storagex/y", "a/.iii-storage/b"] {
+            assert!(validate_key(key).is_ok(), "{key} is an ordinary key");
+        }
     }
 
     #[tokio::test]

@@ -436,6 +436,16 @@ pub struct DeleteOutcome {
     pub result: Result<bool, BackendError>,
 }
 
+/// Keys under this prefix are the worker's own (the S3 delete probe):
+/// clients can neither read nor write them, and listings and object events
+/// leave them out.
+pub const RESERVED_PREFIX: &str = ".iii-storage/";
+
+/// Whether `key` is under [`RESERVED_PREFIX`].
+pub fn is_reserved_key(key: &str) -> bool {
+    key.starts_with(RESERVED_PREFIX)
+}
+
 /// A copy's source was replaced while it was being copied: nothing was
 /// written; the caller may retry.
 pub fn source_changed() -> BackendError {

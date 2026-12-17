@@ -34,8 +34,34 @@ pub struct S3Backend {
     copy_scope: String,
     /// The part size of a server-side multipart copy ([`COPY_PART_SIZE`]).
     copy_part_size: u64,
-    /// Whether DeleteObject honours `If-Match`, once probed.
-    delete_if_match: tokio::sync::OnceCell<bool>,
+    /// Whether DeleteObject honours `If-Match`, as probed (held while a
+    /// probe runs, so concurrent moves wait for one probe).
+    delete_if_match: tokio::sync::Mutex<DeleteProbe>,
+}
+
+/// What the worker knows about a bucket's DeleteObject and `If-Match`.
+#[derive(Debug, Clone, Copy, Default)]
+enum DeleteProbe {
+    #[default]
+    Unknown,
+    Known(bool),
+    /// The probe could not run (its object could not be written): moves use
+    /// a HEAD until [`PROBE_RETRY`] has passed.
+    Failed(std::time::Instant),
+}
+
+/// How long a probe that could not run is not tried again.
+const PROBE_RETRY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+impl DeleteProbe {
+    /// The answer without probing, when there is one.
+    fn cached(&self) -> Option<bool> {
+        match self {
+            Self::Known(known) => Some(*known),
+            Self::Failed(at) if at.elapsed() < PROBE_RETRY => Some(false),
+            _ => None,
+        }
+    }
 }
 
 pub struct S3BackendOpts<'a> {
@@ -109,7 +135,7 @@ impl S3Backend {
             location_constraint,
             copy_scope,
             copy_part_size: COPY_PART_SIZE,
-            delete_if_match: tokio::sync::OnceCell::new(),
+            delete_if_match: tokio::sync::Mutex::new(DeleteProbe::Unknown),
         })
     }
 
@@ -120,6 +146,13 @@ impl S3Backend {
     pub fn with_copy_part_size(mut self, bytes: u64) -> Self {
         self.copy_part_size = bytes;
         self
+    }
+
+    /// The SDK client and the bucket, for tests that look at what the
+    /// worker left in the bucket (object versions, raw listings).
+    #[doc(hidden)]
+    pub fn sdk(&self) -> (&aws_sdk_s3::Client, &str) {
+        (&self.client, &self.bucket)
     }
 
     /// R2 implements no SHA-256 checksum on multipart parts.
@@ -1559,23 +1592,32 @@ impl S3Backend {
     /// Whether this bucket's DeleteObject refuses a wrong `If-Match` with
     /// 412 (AWS S3 does; MinIO ignores the header and deletes). Probed once
     /// with a throwaway object under `.iii-storage/probe/`; a probe that
-    /// cannot run counts as "no" and is tried again next time.
+    /// cannot run counts as "no" for [`PROBE_RETRY`], then runs again.
     async fn delete_honours_if_match(&self) -> bool {
-        if let Some(known) = self.delete_if_match.get() {
-            return *known;
+        let mut probe = self.delete_if_match.lock().await;
+        if let Some(known) = probe.cached() {
+            return known;
         }
         match self.probe_delete_if_match().await {
-            Some(known) => *self.delete_if_match.get_or_init(|| async { known }).await,
-            None => false,
+            Some(known) => {
+                *probe = DeleteProbe::Known(known);
+                known
+            }
+            None => {
+                *probe = DeleteProbe::Failed(std::time::Instant::now());
+                false
+            }
         }
     }
 
     async fn probe_delete_if_match(&self) -> Option<bool> {
         let key = format!(
-            ".iii-storage/probe/delete-if-match-{}",
+            "{}probe/delete-if-match-{}",
+            super::RESERVED_PREFIX,
             hex::encode(rand::random::<[u8; 8]>())
         );
-        self.client
+        let put = self
+            .client
             .put_object()
             .bucket(&self.bucket)
             .key(&key)
@@ -1592,12 +1634,31 @@ impl S3Backend {
             .send()
             .await;
         let honoured = matches!(&wrong, Err(error) if precondition_failed(error));
-        if honoured || wrong.is_err() {
+        // Leave nothing behind: on a versioned bucket the probe's version
+        // and the delete marker a refused condition did not stop, by id.
+        let mut versions: Vec<Option<String>> = Vec::new();
+        match put
+            .version_id()
+            .filter(|id| !id.is_empty() && *id != "null")
+        {
+            Some(version) => {
+                versions.push(Some(version.to_string()));
+                if let Ok(deleted) = &wrong
+                    && let Some(marker) = deleted.version_id().filter(|id| !id.is_empty())
+                {
+                    versions.push(Some(marker.to_string()));
+                }
+            }
+            None if wrong.is_err() => versions.push(None),
+            None => {}
+        }
+        for version in versions {
             let _ = self
                 .client
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)
+                .set_version_id(version)
                 .send()
                 .await;
         }
@@ -1803,6 +1864,22 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn a_probe_that_could_not_run_is_retried_after_ten_minutes() {
+        assert_eq!(DeleteProbe::Unknown.cached(), None);
+        assert_eq!(DeleteProbe::Known(true).cached(), Some(true));
+        assert_eq!(DeleteProbe::Known(false).cached(), Some(false));
+        let now = std::time::Instant::now();
+        assert_eq!(
+            DeleteProbe::Failed(now).cached(),
+            Some(false),
+            "a HEAD meanwhile"
+        );
+        if let Some(earlier) = now.checked_sub(PROBE_RETRY + std::time::Duration::from_secs(1)) {
+            assert_eq!(DeleteProbe::Failed(earlier).cached(), None, "probed again");
+        }
     }
 
     #[test]

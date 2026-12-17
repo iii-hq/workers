@@ -778,12 +778,20 @@ alone):
   bucket the replaced object is still there as the noncurrent version behind
   the delete marker.
 
-On S3 and R2 the worker learns which one a bucket is once, the first time it
-moves an object there: it writes an object under `.iii-storage/probe/`,
-deletes it with a wrong `If-Match`, expects `412`, and removes the probe
-(on a versioned bucket its versions stay under that prefix). When the probe
-cannot be written (read-only credentials), moves use `head`. Deletes never
-fall back to an unconditional delete without saying so.
+On S3 and R2 the worker learns which one a bucket is the first time it moves
+an object there (again after the worker restarts or the bucket is
+reconfigured): it writes an object under `.iii-storage/probe/`, deletes it
+with a wrong `If-Match`, expects `412`, and removes the probe. On a
+versioned bucket it removes the probe's version and delete marker by id;
+credentials without `s3:DeleteObjectVersion` leave one probe version (and
+marker) behind each time. When the probe cannot be written (read-only
+credentials), moves use `head` and the probe is tried again after 10
+minutes. Deletes never fall back to an unconditional delete without saying
+so.
+
+Keys under `.iii-storage/` are the worker's own: every call naming one is
+`INVALID_KEY`, `listObjects` never shows them, and they raise no object
+events.
 
 Per backend:
 
