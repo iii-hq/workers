@@ -41,7 +41,7 @@ use std::{
     },
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread::JoinHandle,
@@ -121,6 +121,8 @@ struct Shared {
     abort: Mutex<bool>,
     waiting: Mutex<Waiting>,
     next: AtomicU64,
+    /// At most one request waits for a reply (`one_request_at_a_time`).
+    serial: AtomicBool,
 }
 
 /// `write`, held for one frame. Its drop (also on a panic) sends the
@@ -184,8 +186,9 @@ impl Shared {
     /// reply before it reads on, so it never blocks on a write: `NO_WAIT`
     /// bytes at a time when poll says the stream takes them, and the
     /// replies in between are dropped. Where poll is refused (the jail's
-    /// folder filter), the blocking `abort`: the jail's one FUSE thread has
-    /// one request in flight, so the proxy never waits for this reader.
+    /// folder filter), the blocking `abort`: that view has one request in
+    /// flight (`one_request_at_a_time`), so the proxy never waits for this
+    /// reader.
     fn abort_reading(&self, frame: &mut Frame) {
         frame.bytes.extend_from_slice(&abort_frame());
         let mut scratch = [0; 4096];
@@ -281,6 +284,13 @@ impl Shared {
             if w.closed {
                 return Err(err(libc::EIO));
             }
+            if self.serial.load(Ordering::Relaxed) && !w.replies.is_empty() {
+                // More than one caller: fail closed, before the blocking
+                // `ABORT` could wait for a proxy that waits for this view.
+                drop(w);
+                self.fault();
+                return Err(err(libc::EIO));
+            }
             w.replies.insert(id, tx);
         }
         if let Err(e) = self.send(id, req) {
@@ -344,6 +354,7 @@ impl TreeViewFs {
             abort: Mutex::new(false),
             waiting: Mutex::default(),
             next: AtomicU64::new(1),
+            serial: AtomicBool::new(false),
         });
         let thread = {
             let shared = shared.clone();
@@ -375,6 +386,15 @@ impl TreeViewFs {
     /// then applies the owner bits to the worker with these ids.
     pub fn owned_by(mut self, uid: u32, gid: u32) -> Self {
         self.owner = (uid, gid);
+        self
+    }
+
+    /// For a view whose filter refuses poll (the jail's folders view): the
+    /// reader's `ABORT` then blocks, safe only while one request waits for
+    /// a reply (one FUSE thread). A second request in flight ends the view
+    /// (EIO, `ABORT`): more FUSE threads need poll in that filter first.
+    pub fn one_request_at_a_time(self) -> Self {
+        self.shared.serial.store(true, Ordering::Relaxed);
         self
     }
 

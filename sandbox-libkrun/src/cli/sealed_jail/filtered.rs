@@ -141,7 +141,9 @@ pub(super) fn folders(
     filter: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     restrict()?;
-    let fs = Arc::new(TreeViewFs::new(stream)?);
+    // One FUSE thread: `serve` runs on this one. The filter gives this view
+    // no poll, so a second request in flight ends it (see `confine`).
+    let fs = Arc::new(TreeViewFs::new(stream)?.one_request_at_a_time());
     filter()?;
     fuse_dev::serve(device, fs)
 }
