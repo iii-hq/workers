@@ -23,8 +23,8 @@ export interface AgentOptionsHandle {
   reset(): void
 }
 
-/** The first refusal of the changes still out, and the harness they are for. */
-type Refusal = { harness: string; err: unknown } | null
+/** The first refusal of the changes still out: its harness, and its option (none for a reset). */
+type Refusal = { harness: string; id: unknown; err: unknown } | null
 
 /**
  * The last change out of each chat, by session; none once it is answered. One
@@ -35,11 +35,11 @@ type Refusal = { harness: string; err: unknown } | null
  */
 const tails = new Map<string, Promise<Refusal>>()
 
-async function drained(sessionId: string, harness?: string): Promise<void> {
+async function drained(sessionId: string): Promise<Refusal> {
   let refusal: Refusal = null
   for (let tail = tails.get(sessionId); tail; tail = tails.get(sessionId))
     refusal = await tail
-  if (refusal && refusal.harness === harness) throw refusal.err
+  return refusal
 }
 
 /**
@@ -50,7 +50,10 @@ export function optionChanges(
   sessionId: string,
   harness?: string,
 ): Promise<void> | null {
-  return tails.has(sessionId) ? drained(sessionId, harness) : null
+  if (!tails.has(sessionId)) return null
+  return drained(sessionId).then((refusal) => {
+    if (refusal && refusal.harness === harness) throw refusal.err
+  })
 }
 
 /** The connection to one chat's options on one harness; a new one when either changes. */
@@ -65,6 +68,8 @@ interface Link {
   confirmed: AgentOptionsView | null
   /** Changes not yet answered; while any is, the person's picks stay shown. */
   out: number
+  /** The options the person changed since the chat opened; `undefined` is a reset. */
+  changed: Set<unknown>
   /** The reads sent, and the newest one answered. */
   reads: number
   answered: number
@@ -145,9 +150,12 @@ export function useAgentOptions({
     if (!sessionId || !harness) return
     let link: Link | null = null
     let alive = true
-    // One made before the person left the chat and came back.
-    optionChanges(sessionId, harness)?.catch((err: unknown) => {
-      if (alive) setError(errText(err))
+    // One made before the person left the chat and came back, unless they
+    // changed that option again since.
+    void drained(sessionId).then((refusal) => {
+      if (!alive || refusal?.harness !== harness) return
+      if (link?.changed.has(refusal.id) || link?.changed.has(undefined)) return
+      setError(errText(refusal.err))
     })
     const cleanups: Array<() => void> = []
     void (async () => {
@@ -166,6 +174,7 @@ export function useAgentOptions({
         floor: null,
         confirmed: null,
         out: 0,
+        changed: new Set(),
         reads: 0,
         answered: 0,
       }
@@ -221,6 +230,7 @@ export function useAgentOptions({
       const link = linkRef.current
       if (!link) return
       setError(null)
+      link.changed.add(payload.id)
       link.out++
       const earlier = tails.get(link.sessionId) ?? Promise.resolve(null)
       const tail = earlier.then(async (before): Promise<Refusal> => {
@@ -236,7 +246,7 @@ export function useAgentOptions({
           return refusal
         } catch (err) {
           if (link.alive) setError(errText(err))
-          return refusal ?? { harness: link.harness, err }
+          return refusal ?? { harness: link.harness, id: payload.id, err }
         }
       })
       tails.set(link.sessionId, tail)

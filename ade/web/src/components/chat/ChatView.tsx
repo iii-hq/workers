@@ -1138,6 +1138,8 @@ export function ChatView({
   // attempt must not claim its leftovers are `delivering…` (a cancelled
   // turn's queue lands in the transcript unreacted).
   const stopSeenRef = useRef(false)
+  // The Stops so far: a send that waits compares it before and after.
+  const stopsRef = useRef(0)
   useEffect(() => {
     if (!streamingIndicator) {
       stopRequestedRef.current = false
@@ -2561,6 +2563,7 @@ export function ChatView({
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
+      const stopsBefore = stopsRef.current
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
@@ -2574,6 +2577,12 @@ export function ChatView({
               'error',
             ),
           )
+          return
+        }
+        // Stop gives back what waits, as it does with the queue.
+        if (stopsRef.current !== stopsBefore) {
+          restoreDraft(payload)
+          onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
           return
         }
         // The rest of this send has the model of the harness it started in.
@@ -3534,6 +3543,7 @@ export function ChatView({
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
+    stopsRef.current++
     setStopping(true)
     setStopRequested(true)
     abortRef.current?.abort()

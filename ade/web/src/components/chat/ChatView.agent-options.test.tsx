@@ -40,6 +40,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 const composer = vi.hoisted(() => ({
   props: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+    onStop?: () => void
     agentOptions?: AgentOptionsHandle | null
   },
 }))
@@ -230,6 +231,33 @@ describe("a send and the agent's options", () => {
     )
     await act(async () => root.unmount())
     vi.unstubAllGlobals()
+  })
+
+  it('a_message_that_waits_goes_back_when_the_person_presses_stop', async () => {
+    let answer!: () => void
+    withPending(
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+    )
+    const { onSubmit, onStop } = render({ ...chat, status: 'working' })
+    const sending = onSubmit({ text: 'Keep me', attachments: [] })
+    onStop?.()
+    answer()
+    await sending
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledWith(
+      's_1',
+      expect.objectContaining({
+        content:
+          'Your queued message was not sent. It is back in the composer.',
+      }),
+    )
+    // The next one goes out.
+    withPending(Promise.resolve())
+    await onSubmit({ text: 'Go', attachments: [] })
+    expect(stream).toHaveBeenCalledTimes(1)
   })
 
   it('hands the options to the composer', () => {

@@ -472,6 +472,49 @@ describe('useAgentOptions', () => {
     expect(handle?.error).toBe('no plan')
   })
 
+  it('an_old_refusal_does_not_come_back_after_a_newer_pick', async () => {
+    const second = deferred<unknown>()
+    const answers = [second.promise, wire(4, 'plan')]
+    let refused = false
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => {
+        if (refused) return answers.shift()
+        refused = true
+        throw { code: 'invocation_failed', message: 'no plan' }
+      },
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    act(() => root?.unmount())
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    second.resolve(wire(3, 'auto'))
+    await settle()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
+    expect(modeOf()).toBe('plan')
+    expect(handle?.error).toBeNull()
+  })
+
+  it('an_old_refusal_is_told_after_a_newer_pick_of_another_option', async () => {
+    const first = deferred<unknown>()
+    const answers = [first.promise, wire(3)]
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers.shift(),
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => root?.unmount())
+    await mount(fake.client)
+    act(() => handle?.pick('fast', true))
+    first.reject({ code: 'invocation_failed', message: 'no plan' })
+    await settle()
+    expect(modeOf()).toBe('default')
+    expect(handle?.error).toBe('no plan')
+  })
+
   it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {
     let view: object = { ...wire(0), options: [] }
     const fake = fakeClient({ [GET]: () => view })
