@@ -13,11 +13,16 @@ use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
 use gcloud_storage::http::error::ErrorResponse;
 use gcloud_storage::http::objects::Object;
+use gcloud_storage::http::objects::copy::CopyObjectRequest;
 use gcloud_storage::http::objects::delete::DeleteObjectRequest;
 use gcloud_storage::http::objects::download::Range;
 use gcloud_storage::http::objects::get::GetObjectRequest;
 use gcloud_storage::http::objects::list::ListObjectsRequest;
+use gcloud_storage::http::objects::rewrite::RewriteObjectRequest;
 use gcloud_storage::http::objects::upload::{Media, UploadObjectRequest, UploadType};
+use gcloud_storage::http::resumable_upload_client::{
+    ChunkSize, ResumableUploadClient, UploadStatus,
+};
 use gcloud_storage::sign::{SignedURLMethod, SignedURLOptions};
 use std::borrow::Cow;
 use std::time::Duration;
@@ -37,6 +42,9 @@ pub struct GcsBackend {
     /// failures all read as [`UNUSABLE_KEY_FILE`], never as the auth
     /// library's own words about the file.
     host_key_file: bool,
+    /// Two buckets with the same scope (endpoint and credentials) are
+    /// reachable with one client, so one can copy from the other.
+    copy_scope: String,
 }
 
 pub struct GcsBackendOpts {
@@ -54,6 +62,22 @@ pub struct GcsBackendOpts {
 impl GcsBackend {
     pub async fn build(opts: GcsBackendOpts, bucket: String) -> Result<Self, BackendError> {
         let uses_host_key_file = opts.credentials_json.is_none() && opts.credentials_file.is_some();
+        // Credentials are named by a digest, never kept as they are.
+        let credentials = match (&opts.credentials_json, &opts.credentials_file) {
+            (Some(json), _) => {
+                use sha2::Digest;
+                format!(
+                    "json:{}",
+                    hex::encode(sha2::Sha256::digest(json.as_bytes()))
+                )
+            }
+            (None, Some(path)) => format!("file:{path}"),
+            (None, None) => "adc".to_string(),
+        };
+        let copy_scope = format!(
+            "{}|{credentials}",
+            opts.endpoint_url.as_deref().unwrap_or("")
+        );
         let mut config = if let Some(json) = opts.credentials_json.as_deref() {
             // The parse error never quotes the input (it may be a key).
             let creds = gcloud_auth::credentials::CredentialsFile::new_from_str(json)
@@ -118,7 +142,111 @@ impl GcsBackend {
             endpoint_overridden,
             can_sign,
             host_key_file: uses_host_key_file,
+            copy_scope,
         })
+    }
+
+    /// A backend on an emulator without credentials (tests).
+    #[doc(hidden)]
+    pub fn anonymous(endpoint_url: &str, bucket: String) -> Self {
+        let mut config = ClientConfig::default().anonymous();
+        config.storage_endpoint = endpoint_url.to_string();
+        Self {
+            client: Client::new(config),
+            bucket,
+            endpoint_overridden: true,
+            can_sign: false,
+            host_key_file: false,
+            copy_scope: format!("{endpoint_url}|anonymous"),
+        }
+    }
+
+    /// The object's current generation and metadata.
+    async fn object(&self, key: &str) -> Result<Object, BackendError> {
+        self.client
+            .get_object(&GetObjectRequest {
+                bucket: self.bucket.clone(),
+                object: key.to_string(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| self.map_error(e))
+    }
+
+    /// Copy `source` (pinned to its `generation`) from `source_bucket` to
+    /// `key` here, server-side: `objects.copy`, which refuses a taken key
+    /// with `if_none_match`; when GCS cannot copy in one call (another
+    /// location or storage class) and no precondition on the destination is
+    /// needed, `objects.rewrite` until done.
+    async fn server_copy(
+        &self,
+        source_bucket: &str,
+        source: &Object,
+        key: &str,
+        metadata: Option<Object>,
+        if_none_match: bool,
+    ) -> Result<Object, BackendError> {
+        let copied = self
+            .client
+            .copy_object(&CopyObjectRequest {
+                destination_bucket: self.bucket.clone(),
+                destination_object: key.to_string(),
+                source_bucket: source_bucket.to_string(),
+                source_object: source.name.clone(),
+                if_source_generation_match: Some(source.generation),
+                if_generation_match: if_none_match.then_some(0),
+                metadata: metadata.clone(),
+                ..Default::default()
+            })
+            .await;
+        let error = match copied {
+            Ok(object) => return Ok(object),
+            Err(error) => error,
+        };
+        match gcs_status(&error) {
+            Some(412) => {
+                return Err(if if_none_match && self.object(key).await.is_ok() {
+                    BackendError::AlreadyExists
+                } else {
+                    BackendError::Provider {
+                        inner_code: Some("412".into()),
+                        message: "the source object changed during the copy; retry".into(),
+                    }
+                });
+            }
+            Some(400 | 413 | 500..) if !if_none_match => {}
+            _ => return Err(self.map_error(error)),
+        }
+        let mut token = None;
+        loop {
+            let step = self
+                .client
+                .rewrite_object(&RewriteObjectRequest {
+                    destination_bucket: self.bucket.clone(),
+                    destination_object: key.to_string(),
+                    source_bucket: source_bucket.to_string(),
+                    source_object: source.name.clone(),
+                    source_generation: Some(source.generation),
+                    rewrite_token: token.take(),
+                    destination_metadata: metadata.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.map_error(e))?;
+            if step.done {
+                return step.resource.ok_or_else(|| BackendError::Provider {
+                    inner_code: None,
+                    message: "gcs rewrite finished without the object".into(),
+                });
+            }
+            token = step.rewrite_token;
+            if token.is_none() {
+                return Err(BackendError::Provider {
+                    inner_code: None,
+                    message: "gcs rewrite answered neither done nor a token".into(),
+                });
+            }
+        }
     }
 }
 
@@ -129,7 +257,10 @@ impl Backend for GcsBackend {
         // Switch from Simple to Multipart upload only when the caller actually
         // supplied cache_control or metadata. Simple is cheaper (no multipart
         // framing), so we keep it for the common case of a bare body.
-        let needs_multipart = req.cache_control.is_some() || !req.metadata.is_empty();
+        // A create-only write goes multipart too: GCS checks
+        // `ifGenerationMatch` on every upload type, emulators on this one.
+        let needs_multipart =
+            req.cache_control.is_some() || !req.metadata.is_empty() || req.if_none_match;
         let upload = if needs_multipart {
             let metadata = if req.metadata.is_empty() {
                 None
@@ -156,13 +287,14 @@ impl Backend for GcsBackend {
             .upload_object(
                 &UploadObjectRequest {
                     bucket: self.bucket.clone(),
+                    if_generation_match: req.if_none_match.then_some(0),
                     ..Default::default()
                 },
                 req.body,
                 &upload,
             )
             .await
-            .map_err(|e| self.map_error(e))?;
+            .map_err(|e| self.conditional_error(e, req.if_none_match))?;
         Ok(PutResp {
             etag: object.etag,
             size,
@@ -344,8 +476,16 @@ impl Backend for GcsBackend {
             PresignMethod::Get => SignedURLMethod::GET,
             PresignMethod::Put => SignedURLMethod::PUT,
         };
+        let mut headers = HashMap::new();
         if matches!(req.method, PresignMethod::Put) {
             opts.content_type = req.content_type.clone();
+            if let Some(content_type) = &req.content_type {
+                headers.insert("Content-Type".to_string(), content_type.clone());
+            }
+            if req.if_none_match {
+                opts.headers = vec![format!("{GENERATION_MATCH_HEADER}:0")];
+                headers.insert(GENERATION_MATCH_HEADER.to_string(), "0".to_string());
+            }
         }
         if let Some(cd) = &req.response_content_disposition {
             opts.query_parameters
@@ -361,7 +501,101 @@ impl Backend for GcsBackend {
             .await
             .map_err(|e| BackendError::PresignUnsupported(format!("gcs signed_url: {e}")))?;
         let expires_at = Utc::now() + chrono::Duration::seconds(req.expires_in_seconds as i64);
-        Ok(PresignResp { url, expires_at })
+        Ok(PresignResp {
+            url,
+            expires_at,
+            headers,
+        })
+    }
+
+    async fn copy_from(
+        &self,
+        source: &dyn Backend,
+        req: &CopyReq,
+    ) -> Result<Option<CopyResp>, BackendError> {
+        let Some(source) = source.as_any().downcast_ref::<GcsBackend>() else {
+            return Ok(None);
+        };
+        if source.copy_scope != self.copy_scope {
+            return Ok(None);
+        }
+        let object = source.object(&req.source_key).await?;
+        // Without overrides the copy keeps the source's headers; with any,
+        // content type and metadata default to the source's and cache
+        // control is dropped (as on the other providers).
+        let metadata = (!req.keeps_headers()).then(|| Object {
+            content_type: req
+                .content_type
+                .clone()
+                .or_else(|| object.content_type.clone()),
+            cache_control: req.cache_control.clone(),
+            metadata: req.metadata.clone().or_else(|| object.metadata.clone()),
+            ..Default::default()
+        });
+        let copied = self
+            .server_copy(
+                &source.bucket,
+                &object,
+                &req.key,
+                metadata,
+                req.if_none_match,
+            )
+            .await?;
+        Ok(Some(CopyResp {
+            etag: copied.etag,
+            size: copied.size.max(0) as u64,
+            version_id: Some(copied.generation.to_string()),
+        }))
+    }
+
+    /// A server-side copy pinned to the source's generation, then a delete
+    /// of the source only while it is still that generation.
+    async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        let object = self.object(&req.source_key).await?;
+        let copied = self
+            .server_copy(&self.bucket, &object, &req.key, None, req.if_none_match)
+            .await?;
+        let deleted = self
+            .client
+            .delete_object(&DeleteObjectRequest {
+                bucket: self.bucket.clone(),
+                object: req.source_key.clone(),
+                if_generation_match: Some(object.generation),
+                ..Default::default()
+            })
+            .await;
+        let source_deleted = match deleted {
+            Ok(()) => true,
+            Err(error) => match gcs_status(&error) {
+                Some(412) => false,
+                Some(404) => true,
+                _ => return Err(self.map_error(error)),
+            },
+        };
+        Ok(Some(MoveResp {
+            etag: copied.etag,
+            size: copied.size.max(0) as u64,
+            version_id: Some(copied.generation.to_string()),
+            source_deleted,
+        }))
+    }
+
+    async fn begin_relay_upload(
+        &self,
+        req: RelayUploadReq,
+    ) -> Result<Box<dyn RelayUpload>, BackendError> {
+        Ok(Box::new(GcsRelayUpload {
+            client: self.client.clone(),
+            bucket: self.bucket.clone(),
+            host_key_file: self.host_key_file,
+            key: req.key,
+            content_type: req.content_type,
+            size: req.size,
+            if_none_match: req.if_none_match,
+            buffer: Vec::new(),
+            session: None,
+            sent: 0,
+        }))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -412,6 +646,155 @@ impl Backend for GcsBackend {
     }
 }
 
+/// The header a signed PUT carries to create only (generation 0 = absent).
+const GENERATION_MATCH_HEADER: &str = "x-goog-if-generation-match";
+
+/// What a relay upload buffers before it opens a resumable session and
+/// sends: a multiple of 256 KiB, as every chunk but the last must be.
+const RELAY_CHUNK: usize = 8 * 1024 * 1024;
+
+/// A relay upload to GCS: one upload when everything fits in the first
+/// chunk, else a resumable session fed 256 KiB-aligned chunks, the rest at
+/// `finish`. The precondition rides on the session and holds at the end.
+struct GcsRelayUpload {
+    client: Client,
+    bucket: String,
+    host_key_file: bool,
+    key: String,
+    content_type: String,
+    size: u64,
+    if_none_match: bool,
+    buffer: Vec<u8>,
+    session: Option<ResumableUploadClient>,
+    sent: u64,
+}
+
+impl GcsRelayUpload {
+    fn map_error(&self, error: GcsHttpError) -> BackendError {
+        if self.host_key_file && matches!(error, GcsHttpError::TokenSource(_)) {
+            return BackendError::AuthFailed(UNUSABLE_KEY_FILE.into());
+        }
+        if self.if_none_match && gcs_status(&error) == Some(412) {
+            return BackendError::AlreadyExists;
+        }
+        map_gcs_error(error)
+    }
+
+    /// The upload's request: the object's metadata travels with it
+    /// (multipart, or a metadata-initiated resumable session).
+    fn request(&self) -> (UploadObjectRequest, UploadType) {
+        (
+            UploadObjectRequest {
+                bucket: self.bucket.clone(),
+                if_generation_match: self.if_none_match.then_some(0),
+                ..Default::default()
+            },
+            UploadType::Multipart(Box::new(Object {
+                name: self.key.clone(),
+                bucket: self.bucket.clone(),
+                content_type: Some(self.content_type.clone()),
+                ..Default::default()
+            })),
+        )
+    }
+
+    /// Send `len` bytes from the front of the buffer; `last` ends the
+    /// upload and returns the object.
+    async fn send(&mut self, len: usize, last: bool) -> Result<Option<Object>, BackendError> {
+        let session = match &self.session {
+            Some(session) => session.clone(),
+            None => {
+                let (req, kind) = self.request();
+                let session = self
+                    .client
+                    .prepare_resumable_upload(&req, &kind)
+                    .await
+                    .map_err(|e| self.map_error(e))?;
+                self.session = Some(session.clone());
+                session
+            }
+        };
+        let chunk: Vec<u8> = self.buffer.drain(..len).collect();
+        let first = self.sent;
+        let range = if len == 0 {
+            ChunkSize::new(first, first, Some(self.size))
+        } else {
+            ChunkSize::new(first, first + len as u64 - 1, last.then_some(self.size))
+        };
+        let status = session
+            .upload_multiple_chunk(chunk, &range)
+            .await
+            .map_err(|e| self.map_error(e))?;
+        self.sent += len as u64;
+        match status {
+            UploadStatus::Ok(object) if last => Ok(Some(object)),
+            UploadStatus::ResumeIncomplete(_) | UploadStatus::NotStarted if !last => Ok(None),
+            _ => Err(BackendError::Provider {
+                inner_code: None,
+                message: "gcs resumable upload answered out of order".into(),
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl RelayUpload for GcsRelayUpload {
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        self.buffer.extend_from_slice(bytes);
+        // Keep at least a byte back: the last chunk must carry the end.
+        if self.buffer.len() > RELAY_CHUNK {
+            let len = (self.buffer.len() - 1) / (256 * 1024) * (256 * 1024);
+            self.send(len, false).await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<PutResp, BackendError> {
+        let object = if self.session.is_none() {
+            let (req, kind) = self.request();
+            let body = std::mem::take(&mut self.buffer);
+            self.client
+                .upload_object(&req, body, &kind)
+                .await
+                .map_err(|e| self.map_error(e))?
+        } else {
+            let len = self.buffer.len();
+            self.send(len, true)
+                .await?
+                .ok_or_else(|| BackendError::Provider {
+                    inner_code: None,
+                    message: "gcs resumable upload finished without the object".into(),
+                })?
+        };
+        self.session = None;
+        Ok(PutResp {
+            etag: object.etag,
+            size: object.size.max(0) as u64,
+            version_id: Some(object.generation.to_string()),
+        })
+    }
+
+    async fn abort(&mut self) {
+        self.buffer = Vec::new();
+        if let Some(session) = self.session.take()
+            && let Err(error) = session.cancel().await
+        {
+            tracing::warn!(error = %error, "cancel gcs relay upload session");
+        }
+    }
+}
+
+/// The HTTP status of a failed call, whether or not GCS sent a JSON error.
+fn gcs_status(error: &GcsHttpError) -> Option<u16> {
+    match error {
+        GcsHttpError::Response(ErrorResponse { code, .. }) => Some(*code),
+        GcsHttpError::HttpClient(error) | GcsHttpError::RawResponse(error, _) => {
+            error.status().map(|status| status.as_u16())
+        }
+        _ => None,
+    }
+}
+
 /// The largest `credentials_file` read (a service-account key is ~2.4 KiB).
 pub const KEY_FILE_CAP: u64 = 64 * 1024;
 
@@ -434,6 +817,15 @@ impl GcsBackend {
             return BackendError::AuthFailed(UNUSABLE_KEY_FILE.into());
         }
         map_gcs_error(err)
+    }
+
+    /// [`GcsBackend::map_error`]; with `if_none_match`, a 412 is the key
+    /// being taken.
+    fn conditional_error(&self, err: GcsHttpError, if_none_match: bool) -> BackendError {
+        if if_none_match && gcs_status(&err) == Some(412) {
+            return BackendError::AlreadyExists;
+        }
+        self.map_error(err)
     }
 }
 
@@ -545,6 +937,7 @@ mod tests {
             endpoint_overridden: true,
             can_sign: false,
             host_key_file: false,
+            copy_scope: String::new(),
         };
         let head = backend
             .head(HeadReq {

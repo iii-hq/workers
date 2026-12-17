@@ -41,6 +41,10 @@ type HmacSha256 = Hmac<Sha256>;
 
 const OBJECTS_DIR: &str = "objects";
 const TMP_SUFFIX: &str = ".upload";
+/// A staging file untouched for this long belongs to no upload in progress
+/// (every write touches it, and a relay session expires after an hour
+/// idle): one left by a crash or a kill is removed when its bucket opens.
+const STALE_UPLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone)]
 pub struct LocalBackendCtx {
@@ -461,6 +465,7 @@ impl LocalService {
                 bucket_root.display()
             ))
         })?;
+        sweep_stale_uploads(bucket_root.join(OBJECTS_DIR));
         let backend = Arc::new(LocalBackend {
             service: self.clone(),
             store: Arc::new(LocalStore {
@@ -570,11 +575,45 @@ struct StoredMetadata {
 
 struct PendingUpload {
     file: File,
-    temp_path: PathBuf,
+    temp: TempFile,
     data_path: PathBuf,
     metadata_path: PathBuf,
     hasher: Sha256,
     size: u64,
+}
+
+/// A staging file, removed when dropped unless it was committed: an upload
+/// dropped mid-way (a client that disconnects, a cancelled call, a failed
+/// write) leaves nothing in the objects directory.
+struct TempFile {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl TempFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            committed: false,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file was renamed into place: nothing to remove.
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl LocalBackend {
@@ -641,7 +680,7 @@ impl LocalBackend {
         })?;
         Ok(PendingUpload {
             file,
-            temp_path,
+            temp: TempFile::new(temp_path),
             data_path,
             metadata_path,
             hasher: Sha256::new(),
@@ -671,6 +710,9 @@ impl LocalBackend {
         Ok(())
     }
 
+    /// Make a pending upload the object at `key`. With `if_none_match` the
+    /// commit is refused (`AlreadyExists`) when the key holds an object,
+    /// checked under the commit lock so two such writes cannot both win.
     async fn commit_upload(
         &self,
         mut pending: PendingUpload,
@@ -678,6 +720,7 @@ impl LocalBackend {
         content_type: String,
         cache_control: Option<String>,
         metadata: HashMap<String, String>,
+        if_none_match: bool,
     ) -> Result<StoredMetadata, BackendError> {
         pending
             .file
@@ -707,24 +750,29 @@ impl LocalBackend {
         };
         let encoded = serde_json::to_vec(&stored)
             .map_err(|error| provider_error(format!("serialize local object metadata: {error}")))?;
-        let metadata_temp = pending
-            .metadata_path
-            .with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>()));
-        tokio::fs::write(&metadata_temp, encoded)
+        let metadata_temp = TempFile::new(
+            pending
+                .metadata_path
+                .with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>())),
+        );
+        tokio::fs::write(metadata_temp.path(), encoded)
             .await
             .map_err(|error| {
                 provider_error(format!(
                     "write metadata temp file {}: {error}",
-                    metadata_temp.display()
+                    metadata_temp.path().display()
                 ))
             })?;
 
         let _guard = self.store.commit_lock.lock().await;
+        if if_none_match && self.exists(&pending.metadata_path).await? {
+            return Err(BackendError::AlreadyExists);
+        }
         let previous = tokio::fs::read(&pending.metadata_path)
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
-        tokio::fs::rename(&pending.temp_path, &pending.data_path)
+        tokio::fs::rename(pending.temp.path(), &pending.data_path)
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -732,7 +780,8 @@ impl LocalBackend {
                     pending.data_path.display()
                 ))
             })?;
-        tokio::fs::rename(&metadata_temp, &pending.metadata_path)
+        pending.temp.commit();
+        tokio::fs::rename(metadata_temp.path(), &pending.metadata_path)
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -740,6 +789,7 @@ impl LocalBackend {
                     pending.metadata_path.display()
                 ))
             })?;
+        metadata_temp.commit();
         if let Some(previous) = previous
             && previous.data_file != stored.data_file
         {
@@ -778,8 +828,16 @@ impl LocalBackend {
     }
 
     async fn abort_upload(pending: PendingUpload) {
-        drop(pending.file);
-        let _ = tokio::fs::remove_file(pending.temp_path).await;
+        let PendingUpload { file, temp, .. } = pending;
+        drop(file);
+        let _ = tokio::fs::remove_file(temp.path()).await;
+    }
+
+    /// Whether a metadata file is there.
+    async fn exists(&self, metadata_path: &Path) -> Result<bool, BackendError> {
+        tokio::fs::try_exists(metadata_path)
+            .await
+            .map_err(|error| provider_error(format!("stat local object: {error}")))
     }
 
     async fn stream_into_pending<S, E>(
@@ -788,11 +846,17 @@ impl LocalBackend {
         key: String,
         content_type: String,
         max_size_bytes: Option<u64>,
+        if_none_match: bool,
     ) -> Result<StoredMetadata, BackendError>
     where
         S: Stream<Item = Result<Bytes, E>>,
         E: Display,
     {
+        // Refuse before reading a byte when the key is already taken; the
+        // commit checks again under the lock.
+        if if_none_match && self.exists(&self.store.metadata_path(&key)).await? {
+            return Err(BackendError::AlreadyExists);
+        }
         let mut pending = self.begin_upload(&key).await?;
         futures_util::pin_mut!(stream);
         while let Some(chunk) = stream.next().await {
@@ -808,8 +872,73 @@ impl LocalBackend {
                 return Err(error);
             }
         }
-        self.commit_upload(pending, key, content_type, None, HashMap::new())
-            .await
+        self.commit_upload(
+            pending,
+            key,
+            content_type,
+            None,
+            HashMap::new(),
+            if_none_match,
+        )
+        .await
+    }
+
+    /// Another handle on the same bucket, for work that outlives `&self`.
+    fn handle(&self) -> LocalBackend {
+        LocalBackend {
+            service: self.service.clone(),
+            store: self.store.clone(),
+        }
+    }
+}
+
+/// A relay upload into a local bucket: a pending file in the objects
+/// directory, committed like any other upload.
+struct LocalRelayUpload {
+    backend: LocalBackend,
+    pending: Option<PendingUpload>,
+    key: String,
+    content_type: String,
+    if_none_match: bool,
+}
+
+#[async_trait]
+impl RelayUpload for LocalRelayUpload {
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        let pending = self
+            .pending
+            .as_mut()
+            .ok_or_else(|| provider_error("the local upload is closed"))?;
+        LocalBackend::write_chunk(pending, bytes, None).await
+    }
+
+    async fn finish(&mut self) -> Result<PutResp, BackendError> {
+        let pending = self
+            .pending
+            .take()
+            .ok_or_else(|| provider_error("the local upload is closed"))?;
+        let stored = self
+            .backend
+            .commit_upload(
+                pending,
+                self.key.clone(),
+                self.content_type.clone(),
+                None,
+                HashMap::new(),
+                self.if_none_match,
+            )
+            .await?;
+        Ok(PutResp {
+            etag: stored.etag,
+            size: stored.size,
+            version_id: None,
+        })
+    }
+
+    async fn abort(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            LocalBackend::abort_upload(pending).await;
+        }
     }
 }
 
@@ -851,6 +980,7 @@ impl Backend for LocalBackend {
                 req.content_type,
                 req.cache_control,
                 req.metadata,
+                req.if_none_match,
             )
             .await?;
         Ok(PutResp {
@@ -1017,6 +1147,18 @@ impl Backend for LocalBackend {
             PresignMethod::Get => SignedKind::Download,
             PresignMethod::Put => SignedKind::Put,
         };
+        // The listener checks the PUT's Content-Type against the signed one
+        // (octet-stream when none was signed); `if_none_match` rides in the
+        // token and is checked when the upload commits.
+        let headers = match kind {
+            SignedKind::Put => HashMap::from([(
+                "Content-Type".to_string(),
+                req.content_type
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".to_string()),
+            )]),
+            _ => HashMap::new(),
+        };
         let operation = SignedOperation {
             kind,
             bucket: self.store.worker_bucket.clone(),
@@ -1026,6 +1168,7 @@ impl Backend for LocalBackend {
             max_size_bytes: None,
             response_content_disposition: req.response_content_disposition,
             response_content_type: req.response_content_type,
+            if_none_match: kind == SignedKind::Put && req.if_none_match,
         };
         let route = if kind == SignedKind::Download {
             "/v1/objects/download"
@@ -1035,6 +1178,7 @@ impl Backend for LocalBackend {
         Ok(PresignResp {
             url: self.service.signed_url(route, &operation)?,
             expires_at,
+            headers,
         })
     }
 
@@ -1049,6 +1193,7 @@ impl Backend for LocalBackend {
             max_size_bytes: req.max_size_bytes,
             response_content_disposition: None,
             response_content_type: None,
+            if_none_match: false,
         };
         Ok(PresignPostResp {
             url: self.service.signed_url("/v1/objects/upload", &operation)?,
@@ -1106,12 +1251,102 @@ impl Backend for LocalBackend {
                 req.content_type.clone().unwrap_or(metadata.content_type),
                 cache_control,
                 req.metadata.clone().unwrap_or(metadata.metadata),
+                req.if_none_match,
             )
             .await?;
         Ok(Some(CopyResp {
             etag: stored.etag,
             size: stored.size,
             version_id: None,
+        }))
+    }
+
+    /// A rename: the source's bytes get a second name (a hard link) under
+    /// the destination, its metadata is written there, and the source is
+    /// removed, all under the commit lock. No byte is copied. `Ok(None)`
+    /// when the filesystem cannot link (the handler copies instead).
+    async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        let source_path = self.store.metadata_path(&req.source_key);
+        let target_path = self.store.metadata_path(&req.key);
+        let parent = target_path
+            .parent()
+            .ok_or_else(|| provider_error("local object path has no parent"))?
+            .to_path_buf();
+        tokio::fs::create_dir_all(&parent).await.map_err(|error| {
+            provider_error(format!("create object shard {}: {error}", parent.display()))
+        })?;
+        let guard = self.store.commit_lock.lock().await;
+        let source = self.metadata(&req.source_key).await?;
+        if req.if_none_match && self.exists(&target_path).await? {
+            return Err(BackendError::AlreadyExists);
+        }
+        let previous = tokio::fs::read(&target_path)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
+        let mut nonce = [0_u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let digest = hex::encode(Sha256::digest(req.key.as_bytes()));
+        let data_file = format!("{digest}-{}.data", hex::encode(nonce));
+        let data_path = parent.join(&data_file);
+        if let Err(error) =
+            tokio::fs::hard_link(self.store.data_path(&source.data_file), &data_path).await
+        {
+            tracing::debug!(error = %error, "local move falls back to a copy: no hard link");
+            return Ok(None);
+        }
+        let linked = TempFile::new(data_path);
+        let stored = StoredMetadata {
+            key: req.key.clone(),
+            data_file,
+            last_modified: Utc::now(),
+            ..source.clone()
+        };
+        let encoded = serde_json::to_vec(&stored)
+            .map_err(|error| provider_error(format!("serialize local object metadata: {error}")))?;
+        let metadata_temp = TempFile::new(
+            target_path.with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>())),
+        );
+        tokio::fs::write(metadata_temp.path(), encoded)
+            .await
+            .map_err(|error| provider_error(format!("write metadata temp file: {error}")))?;
+        tokio::fs::rename(metadata_temp.path(), &target_path)
+            .await
+            .map_err(|error| {
+                provider_error(format!(
+                    "commit metadata {}: {error}",
+                    target_path.display()
+                ))
+            })?;
+        metadata_temp.commit();
+        linked.commit();
+        if let Some(previous) = previous {
+            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
+        }
+        let _ = tokio::fs::remove_file(&source_path).await;
+        let _ = tokio::fs::remove_file(self.store.data_path(&source.data_file)).await;
+        drop(guard);
+        self.emit_created(&stored);
+        self.emit_deleted(req.source_key.clone());
+        Ok(Some(MoveResp {
+            etag: stored.etag,
+            size: stored.size,
+            version_id: None,
+            source_deleted: true,
+        }))
+    }
+
+    async fn begin_relay_upload(
+        &self,
+        req: RelayUploadReq,
+    ) -> Result<Box<dyn RelayUpload>, BackendError> {
+        let pending = self.begin_upload(&req.key).await?;
+        Ok(Box::new(LocalRelayUpload {
+            backend: self.handle(),
+            pending: Some(pending),
+            key: req.key,
+            content_type: req.content_type,
+            if_none_match: req.if_none_match,
         }))
     }
 
@@ -1142,6 +1377,9 @@ struct SignedOperation {
     max_size_bytes: Option<u64>,
     response_content_disposition: Option<String>,
     response_content_type: Option<String>,
+    /// A PUT that commits only when the key holds no object (412 else).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    if_none_match: bool,
 }
 
 #[derive(Deserialize)]
@@ -1365,6 +1603,7 @@ async fn put_upload_handler(
             operation.key,
             content_type,
             operation.max_size_bytes,
+            operation.if_none_match,
         )
         .await
     {
@@ -1430,6 +1669,7 @@ async fn post_upload_handler(
                         operation.key.clone(),
                         expected_content_type.clone(),
                         operation.max_size_bytes,
+                        operation.if_none_match,
                     )
                     .await
                 {
@@ -1471,6 +1711,7 @@ fn upload_response(stored: StoredMetadata) -> Response {
 fn backend_error_response(error: BackendError) -> Response {
     match error {
         BackendError::NotFound => StatusCode::NOT_FOUND.into_response(),
+        BackendError::AlreadyExists => StatusCode::PRECONDITION_FAILED.into_response(),
         BackendError::ObjectTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         BackendError::AuthFailed(_) => StatusCode::UNAUTHORIZED.into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1516,6 +1757,53 @@ fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
         }
     }
     Ok(out)
+}
+
+/// Remove the staging files (`*.upload`) older than [`STALE_UPLOAD_AGE`]
+/// under a bucket's objects directory, off the async threads.
+fn sweep_stale_uploads(objects: PathBuf) {
+    let sweep = move || {
+        let removed = remove_stale_uploads(&objects, STALE_UPLOAD_AGE);
+        if removed > 0 {
+            tracing::info!(removed, path = %objects.display(), "removed stale local upload files");
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn_blocking(sweep);
+        }
+        Err(_) => sweep(),
+    }
+}
+
+/// Remove the `*.upload` files under `objects/<shard>/` whose last write is
+/// older than `age`; returns how many went.
+fn remove_stale_uploads(objects: &Path, age: std::time::Duration) -> usize {
+    let mut removed = 0;
+    let Ok(shards) = std::fs::read_dir(objects) else {
+        return 0;
+    };
+    for shard in shards.flatten() {
+        if !shard.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let stale = file.file_name().to_string_lossy().ends_with(TMP_SUFFIX)
+                && file
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|elapsed| elapsed > age);
+            if stale && std::fs::remove_file(file.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 fn encode_cursor(cursor: &(String, u8)) -> String {
@@ -1614,6 +1902,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::from([("source".into(), "test".into())]),
+                if_none_match: false,
             })
             .await
             .unwrap();
@@ -1653,6 +1942,7 @@ mod tests {
                 content_type: "text/plain".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap();
@@ -1732,6 +2022,7 @@ mod tests {
                 expires_in_seconds: 60,
                 response_content_disposition: None,
                 response_content_type: None,
+                if_none_match: false,
             })
             .await
             .unwrap();
@@ -1811,6 +2102,7 @@ mod tests {
                 content_type: "application/octet-stream".into(),
                 cache_control: Some("no-store".into()),
                 metadata: HashMap::from([("sha".to_string(), "1".to_string())]),
+                if_none_match: false,
             })
             .await
             .unwrap();
@@ -1855,6 +2147,7 @@ mod tests {
                 content_type: Some("application/x-apple-diskimage".into()),
                 cache_control: Some("public, max-age=31536000, immutable".into()),
                 metadata: None,
+                if_none_match: false,
             },
         )
         .await
@@ -1928,6 +2221,7 @@ mod tests {
                 content_type: "video/mp4".into(),
                 cache_control: None,
                 metadata: HashMap::new(),
+                if_none_match: false,
             })
             .await
             .unwrap();
@@ -1942,6 +2236,7 @@ mod tests {
                 expires_in_seconds: 60,
                 response_content_disposition: Some("attachment; filename=\"v.mp4\"".into()),
                 response_content_type: None,
+                if_none_match: false,
             })
             .await
             .unwrap()
@@ -2196,6 +2491,7 @@ mod tests {
                 expires_in_seconds: 60,
                 response_content_disposition: None,
                 response_content_type: None,
+                if_none_match: false,
             })
             .await
             .unwrap()
@@ -2230,6 +2526,7 @@ mod tests {
                 expires_in_seconds: 60,
                 response_content_disposition: None,
                 response_content_type: None,
+                if_none_match: false,
             })
             .await
             .unwrap()
@@ -2275,5 +2572,346 @@ mod tests {
         assert!(runtime.prepare_update(Some(&rejected), true).await.is_err());
         assert_eq!(runtime.current_addr().await, Some(running_addr));
         runtime.shutdown().await;
+    }
+
+    /// Every file under `root` whose name ends with `suffix`.
+    fn files_ending(root: &Path, suffix: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.to_string_lossy().ends_with(suffix) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    fn put_req(key: &str, body: &[u8], if_none_match: bool) -> PutReq {
+        PutReq {
+            key: key.into(),
+            body: body.to_vec(),
+            content_type: "text/plain".into(),
+            cache_control: None,
+            metadata: HashMap::new(),
+            if_none_match,
+        }
+    }
+
+    async fn body_of(backend: &Arc<dyn Backend>, key: &str) -> Result<Vec<u8>, BackendError> {
+        backend
+            .get(GetReq {
+                key: key.into(),
+                ..Default::default()
+            })
+            .await
+            .map(|got| got.body)
+    }
+
+    #[tokio::test]
+    async fn conditional_writes_refuse_a_taken_key_and_leave_nothing_behind() {
+        let (temp, backend, _prepared) = backend(false).await;
+        backend.put(put_req("a.txt", b"first", true)).await.unwrap();
+        assert!(matches!(
+            backend.put(put_req("a.txt", b"second", true)).await,
+            Err(BackendError::AlreadyExists)
+        ));
+        assert_eq!(body_of(&backend, "a.txt").await.unwrap(), b"first");
+        backend
+            .put(put_req("b.txt", b"other", false))
+            .await
+            .unwrap();
+        let copy = CopyReq {
+            source_key: "b.txt".into(),
+            key: "a.txt".into(),
+            if_none_match: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            backend.copy_from(backend.as_ref(), &copy).await,
+            Err(BackendError::AlreadyExists)
+        ));
+        assert_eq!(body_of(&backend, "a.txt").await.unwrap(), b"first");
+        assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
+        assert_eq!(files_ending(temp.path(), ".data").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_move_renames_without_copying_the_bytes() {
+        let (temp, backend, _prepared) = backend(false).await;
+        backend
+            .put(put_req("a.txt", b"moved", false))
+            .await
+            .unwrap();
+        backend
+            .put(put_req("taken.txt", b"keep", false))
+            .await
+            .unwrap();
+        let refused = backend
+            .move_object(&MoveReq {
+                source_key: "a.txt".into(),
+                key: "taken.txt".into(),
+                if_none_match: true,
+            })
+            .await;
+        assert!(matches!(refused, Err(BackendError::AlreadyExists)));
+        assert_eq!(body_of(&backend, "a.txt").await.unwrap(), b"moved");
+        assert_eq!(body_of(&backend, "taken.txt").await.unwrap(), b"keep");
+
+        let moved = backend
+            .move_object(&MoveReq {
+                source_key: "a.txt".into(),
+                key: "dir/b.txt".into(),
+                if_none_match: true,
+            })
+            .await
+            .unwrap()
+            .expect("a local bucket moves server-side");
+        assert!(moved.source_deleted);
+        assert_eq!(moved.size, 5);
+        assert_eq!(body_of(&backend, "dir/b.txt").await.unwrap(), b"moved");
+        assert!(matches!(
+            body_of(&backend, "a.txt").await,
+            Err(BackendError::NotFound)
+        ));
+        // Onto a taken key without the condition: replaced, its old bytes
+        // removed.
+        backend
+            .move_object(&MoveReq {
+                source_key: "dir/b.txt".into(),
+                key: "taken.txt".into(),
+                if_none_match: false,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(body_of(&backend, "taken.txt").await.unwrap(), b"moved");
+        assert_eq!(files_ending(temp.path(), ".data").len(), 1);
+        assert_eq!(files_ending(temp.path(), ".json").len(), 1);
+        assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
+        assert!(matches!(
+            backend
+                .move_object(&MoveReq {
+                    source_key: "missing".into(),
+                    key: "x".into(),
+                    if_none_match: false,
+                })
+                .await,
+            Err(BackendError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_relay_upload_is_invisible_until_it_finishes() {
+        let (temp, backend, _prepared) = backend(false).await;
+        let mut upload = backend
+            .begin_relay_upload(RelayUploadReq {
+                key: "big.bin".into(),
+                content_type: "application/octet-stream".into(),
+                size: 6,
+                if_none_match: true,
+            })
+            .await
+            .unwrap();
+        upload.write(b"abc").await.unwrap();
+        upload.write(b"def").await.unwrap();
+        assert!(matches!(
+            body_of(&backend, "big.bin").await,
+            Err(BackendError::NotFound)
+        ));
+        let done = upload.finish().await.unwrap();
+        assert_eq!(done.size, 6);
+        assert_eq!(body_of(&backend, "big.bin").await.unwrap(), b"abcdef");
+
+        let mut taken = backend
+            .begin_relay_upload(RelayUploadReq {
+                key: "big.bin".into(),
+                content_type: "application/octet-stream".into(),
+                size: 1,
+                if_none_match: true,
+            })
+            .await
+            .unwrap();
+        taken.write(b"x").await.unwrap();
+        assert!(matches!(
+            taken.finish().await,
+            Err(BackendError::AlreadyExists)
+        ));
+        let mut aborted = backend
+            .begin_relay_upload(RelayUploadReq {
+                key: "gone.bin".into(),
+                content_type: "application/octet-stream".into(),
+                size: 3,
+                if_none_match: false,
+            })
+            .await
+            .unwrap();
+        aborted.write(b"abc").await.unwrap();
+        assert_eq!(files_ending(temp.path(), TMP_SUFFIX).len(), 1);
+        aborted.abort().await;
+        assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
+        assert_eq!(body_of(&backend, "big.bin").await.unwrap(), b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn a_put_dropped_mid_body_leaves_no_staging_file() {
+        use tokio::io::AsyncWriteExt;
+        let (temp, backend, mut prepared) = backend(true).await;
+        let handle = start_http(&mut prepared).unwrap();
+        let signed = backend
+            .presign(PresignReq {
+                key: "cancelled.bin".into(),
+                method: PresignMethod::Put,
+                content_type: Some("application/octet-stream".into()),
+                expires_in_seconds: 60,
+                response_content_disposition: None,
+                response_content_type: None,
+                if_none_match: false,
+            })
+            .await
+            .unwrap();
+        let url = Url::parse(&signed.url).unwrap();
+        let target = format!("{}?{}", url.path(), url.query().unwrap());
+        let mut stream = tokio::net::TcpStream::connect(handle.addr).await.unwrap();
+        let head = format!(
+            "PUT {target} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\n\r\n",
+            handle.addr
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&[7_u8; 64 * 1024]).await.unwrap();
+        stream.flush().await.unwrap();
+        // The bytes reach the staging file, then the client goes away.
+        let mut staged = false;
+        for _ in 0..100 {
+            if !files_ending(temp.path(), TMP_SUFFIX).is_empty() {
+                staged = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(staged, "the upload never started");
+        drop(stream);
+        let mut left = files_ending(temp.path(), TMP_SUFFIX);
+        for _ in 0..100 {
+            if left.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            left = files_ending(temp.path(), TMP_SUFFIX);
+        }
+        assert!(left.is_empty(), "{left:?}");
+        assert!(matches!(
+            body_of(&backend, "cancelled.bin").await,
+            Err(BackendError::NotFound)
+        ));
+        handle.shutdown();
+    }
+
+    /// The listener drops a request's future when its client goes away
+    /// (cancelled, timed out) while the upload is still running.
+    #[tokio::test]
+    async fn an_upload_dropped_mid_way_leaves_no_staging_file() {
+        let (temp, backend, _prepared) = backend(false).await;
+        let local = backend.as_any().downcast_ref::<LocalBackend>().unwrap();
+        let body =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
+                .chain(futures_util::stream::pending());
+        let upload = local.stream_into_pending(body, "k".into(), "text/plain".into(), None, false);
+        let dropped = tokio::time::timeout(std::time::Duration::from_millis(200), upload).await;
+        assert!(dropped.is_err(), "the body never ends");
+        assert!(files_ending(temp.path(), TMP_SUFFIX).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_create_only_signed_put_answers_412_on_a_taken_key() {
+        let (_temp, backend, mut prepared) = backend(true).await;
+        let handle = start_http(&mut prepared).unwrap();
+        let signed = backend
+            .presign(PresignReq {
+                key: "once.txt".into(),
+                method: PresignMethod::Put,
+                content_type: Some("text/plain".into()),
+                expires_in_seconds: 60,
+                response_content_disposition: None,
+                response_content_type: None,
+                if_none_match: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            signed.headers,
+            HashMap::from([("Content-Type".to_string(), "text/plain".to_string())])
+        );
+        let client = reqwest::Client::new();
+        let send = |body: &'static str| {
+            let mut request = client.put(&signed.url).body(body);
+            for (name, value) in &signed.headers {
+                request = request.header(name, value);
+            }
+            request.send()
+        };
+        assert_eq!(send("first").await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(
+            send("second").await.unwrap().status(),
+            StatusCode::PRECONDITION_FAILED
+        );
+        assert_eq!(body_of(&backend, "once.txt").await.unwrap(), b"first");
+        handle.shutdown();
+    }
+
+    #[test]
+    fn stale_staging_files_are_removed_and_fresh_ones_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let shard = temp.path().join("ab");
+        std::fs::create_dir_all(&shard).unwrap();
+        let stale = shard.join(format!("abc-1.data-{TMP_SUFFIX}"));
+        let fresh = shard.join(format!("abc-2.data-{TMP_SUFFIX}"));
+        let data = shard.join("abc-3.data");
+        for path in [&stale, &fresh, &data] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+        for path in [&stale, &data] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        assert_eq!(remove_stale_uploads(temp.path(), STALE_UPLOAD_AGE), 1);
+        assert!(!stale.exists() && fresh.exists() && data.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_many_reports_every_key() {
+        let (_temp, backend, _prepared) = backend(false).await;
+        backend.put(put_req("a", b"1", false)).await.unwrap();
+        backend.put(put_req("b", b"2", false)).await.unwrap();
+        let keys = vec!["a".to_string(), "missing".to_string(), "b".to_string()];
+        let outcomes = backend.delete_many(&keys).await.unwrap();
+        let summary: Vec<(String, bool)> = outcomes
+            .into_iter()
+            .map(|outcome| (outcome.key, outcome.result.unwrap()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("a".to_string(), true),
+                ("missing".to_string(), false),
+                ("b".to_string(), true)
+            ]
+        );
+        assert!(matches!(
+            body_of(&backend, "a").await,
+            Err(BackendError::NotFound)
+        ));
     }
 }

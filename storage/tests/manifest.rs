@@ -48,3 +48,25 @@ fn manifest_subcommand_emits_valid_json() {
         "supported_targets must not be empty"
     );
 }
+
+/// Every function the worker registers is named in its permissions file:
+/// allowed, denied, or written down as approval-gated.
+#[test]
+fn permissions_file_names_every_function() {
+    let permissions =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/iii-permissions.yaml"))
+            .unwrap();
+    let main =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
+    let registered: Vec<&str> = main
+        .split('"')
+        .filter(|part| part.starts_with("storage::") && !part.contains(' '))
+        .collect();
+    assert!(registered.len() >= 25, "{registered:?}");
+    for id in registered {
+        assert!(
+            permissions.contains(id),
+            "{id} missing from iii-permissions.yaml"
+        );
+    }
+}

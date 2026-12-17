@@ -1,0 +1,199 @@
+//! `storage::deleteObjects` — delete up to 1,000 keys of one bucket in one
+//! call: one DeleteObjects request on S3 and R2, one delete per key (a few
+//! at a time) on GCS and local buckets.
+
+use super::{AppState, err_to_str, validate_key};
+use crate::backend::BackendError;
+use crate::error::{StorageError, backend_error_to_storage};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// The most keys one call takes (S3's DeleteObjects limit).
+pub const MAX_KEYS: usize = 1000;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteObjectsReq {
+    pub bucket: String,
+    /// At most 1,000 keys; a repeated key counts once.
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeleteObjectsResp {
+    /// Keys that hold no object after the call, removed by it or already
+    /// absent, in request order.
+    pub deleted: Vec<String>,
+    /// Keys that could not be deleted, in request order.
+    pub errors: Vec<DeleteObjectsError>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeleteObjectsError {
+    pub key: String,
+    /// The error code a single `storage::deleteObject` would fail with
+    /// (`INVALID_KEY`, `PROVIDER_AUTH_FAILED`, `PROVIDER_ERROR`, …).
+    pub code: String,
+    pub message: String,
+}
+
+pub async fn handle(state: &AppState, req: DeleteObjectsReq) -> Result<DeleteObjectsResp, String> {
+    if req.keys.len() > MAX_KEYS {
+        return Err(err_to_str(StorageError::ConfigError {
+            message: format!(
+                "invalid request: `keys`: at most {MAX_KEYS} keys per call, got {}",
+                req.keys.len()
+            ),
+        }));
+    }
+    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
+    // Each key once, in request order.
+    let mut seen = HashSet::new();
+    let order: Vec<String> = req
+        .keys
+        .into_iter()
+        .filter(|key| seen.insert(key.clone()))
+        .collect();
+    let mut results: HashMap<String, Result<(), StorageError>> = HashMap::new();
+    let mut valid = Vec::new();
+    for key in &order {
+        match validate_key(key) {
+            Ok(()) => valid.push(key.clone()),
+            Err(error) => {
+                results.insert(key.clone(), Err(error));
+            }
+        }
+    }
+    if !valid.is_empty() {
+        let outcomes = backend.delete_many(&valid).await.map_err(|error| {
+            err_to_str(backend_error_to_storage(
+                error,
+                backend.provider(),
+                &req.bucket,
+                "",
+            ))
+        })?;
+        for outcome in outcomes {
+            let result = match outcome.result {
+                Ok(_) | Err(BackendError::NotFound) => Ok(()),
+                Err(error) => Err(backend_error_to_storage(
+                    error,
+                    backend.provider(),
+                    &req.bucket,
+                    &outcome.key,
+                )),
+            };
+            results.insert(outcome.key, result);
+        }
+    }
+    let mut deleted = Vec::new();
+    let mut errors = Vec::new();
+    for key in order {
+        match results.remove(&key) {
+            Some(Ok(())) => deleted.push(key),
+            Some(Err(error)) => errors.push(entry(key, error)),
+            None => errors.push(entry(
+                key,
+                StorageError::ProviderError {
+                    provider: backend.provider().to_string(),
+                    inner_code: None,
+                    message: "the provider did not report this key".into(),
+                },
+            )),
+        }
+    }
+    Ok(DeleteObjectsResp { deleted, errors })
+}
+
+fn entry(key: String, error: StorageError) -> DeleteObjectsError {
+    let code = serde_json::to_value(&error)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("code")
+                .and_then(|code| code.as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| "PROVIDER_ERROR".to_string());
+    DeleteObjectsError {
+        key,
+        code,
+        message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::backend::mock::{MockBackend, MockCall};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn state() -> (AppState, Arc<MockBackend>) {
+        let mock = Arc::new(MockBackend::default());
+        let backends = HashMap::from([("files".to_string(), mock.clone() as Arc<dyn Backend>)]);
+        (AppState::new(backends), mock)
+    }
+
+    fn req(v: serde_json::Value) -> DeleteObjectsReq {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn deletes_each_key_once_and_reports_bad_keys() {
+        let (state, mock) = state();
+        let resp = handle(
+            &state,
+            req(json!({"bucket": "files", "keys": ["a", "dir/../x", "b", "a"]})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.deleted, vec!["a", "b"]);
+        assert_eq!(resp.errors.len(), 1);
+        assert_eq!(resp.errors[0].key, "dir/../x");
+        assert_eq!(resp.errors[0].code, "INVALID_KEY");
+        let deletes: Vec<String> = mock
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::Delete(d) => Some(d.key.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deletes, vec!["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_key_is_listed_with_its_code() {
+        let (state, mock) = state();
+        mock.responses.lock().unwrap().delete =
+            Some(Err(BackendError::AuthFailed("denied".into())));
+        let resp = handle(&state, req(json!({"bucket": "files", "keys": ["a"]})))
+            .await
+            .unwrap();
+        assert!(resp.deleted.is_empty());
+        assert_eq!(resp.errors[0].code, "PROVIDER_AUTH_FAILED");
+        assert_eq!(resp.errors[0].key, "a");
+    }
+
+    #[tokio::test]
+    async fn more_than_a_thousand_keys_is_refused() {
+        let (state, mock) = state();
+        let keys: Vec<String> = (0..1001).map(|i| format!("k{i}")).collect();
+        let error = handle(&state, req(json!({"bucket": "files", "keys": keys})))
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("CONFIG_ERROR") && error.contains("1000"),
+            "{error}"
+        );
+        assert!(mock.calls.lock().unwrap().is_empty());
+        let empty = handle(&state, req(json!({"bucket": "files", "keys": []})))
+            .await
+            .unwrap();
+        assert!(empty.deleted.is_empty() && empty.errors.is_empty());
+    }
+}

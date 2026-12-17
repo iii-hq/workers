@@ -40,6 +40,7 @@ async fn s3_round_trip() {
         force_path_style: None,
         notifications: None,
         display: None,
+        read_only: false,
     });
     let material = storage::material::Material::literal(&cfg).expect("literal credentials");
     let backend = factory::build(
@@ -64,6 +65,7 @@ async fn s3_round_trip() {
             content_type: "application/octet-stream".into(),
             cache_control: None,
             metadata: HashMap::new(),
+            if_none_match: false,
         })
         .await
         .expect("put");
@@ -113,6 +115,7 @@ async fn s3_copy_between_buckets_server_side() {
             force_path_style: Some(true),
             notifications: None,
             display: None,
+            read_only: false,
         });
         async move {
             let material = storage::material::Material::literal(&cfg).expect("literal credentials");
@@ -141,6 +144,7 @@ async fn s3_copy_between_buckets_server_side() {
             content_type: "application/octet-stream".into(),
             cache_control: None,
             metadata: HashMap::from([("sha".to_string(), "1".to_string())]),
+            if_none_match: false,
         })
         .await
         .expect("put");
@@ -154,6 +158,7 @@ async fn s3_copy_between_buckets_server_side() {
                 content_type: Some("application/x-apple-diskimage".into()),
                 cache_control: Some("public, max-age=31536000, immutable".into()),
                 metadata: None,
+                if_none_match: false,
             },
         )
         .await

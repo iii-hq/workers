@@ -89,6 +89,48 @@ pub trait Backend: Send + Sync {
         Ok(None)
     }
 
+    /// Move `req.source_key` to `req.key` inside this bucket without the
+    /// bytes passing through the worker: a copy pinned to the source's
+    /// current version, then the source removed only while it is still that
+    /// version. `Ok(None)` when the backend cannot; `storage::moveObject`
+    /// then copies through the worker and deletes.
+    async fn move_object(&self, _req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        Ok(None)
+    }
+
+    /// Delete several keys. One outcome per key, in order: `Ok(true)`
+    /// removed, `Ok(false)` already gone. The default deletes them one by
+    /// one, [`DELETE_CONCURRENCY`] at a time; an `Err` fails the whole call.
+    async fn delete_many(&self, keys: &[String]) -> Result<Vec<DeleteOutcome>, BackendError> {
+        use futures_util::StreamExt;
+        Ok(futures_util::stream::iter(keys.iter().cloned())
+            .map(|key| async move {
+                let result = self
+                    .delete(DeleteReq {
+                        key: key.clone(),
+                        version_id: None,
+                    })
+                    .await
+                    .map(|done| done.deleted);
+                DeleteOutcome { key, result }
+            })
+            .buffered(DELETE_CONCURRENCY)
+            .collect()
+            .await)
+    }
+
+    /// Start a relay upload: the bytes arrive in order through
+    /// [`RelayUpload::write`] and become the object at
+    /// [`RelayUpload::finish`]. Unsupported by default.
+    async fn begin_relay_upload(
+        &self,
+        _req: RelayUploadReq,
+    ) -> Result<Box<dyn RelayUpload>, BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "relay uploads are not supported by this provider".into(),
+        ))
+    }
+
     /// The concrete backend behind a `dyn Backend`, so `copy_from` can tell
     /// whether the source is one it can copy from.
     fn as_any(&self) -> &dyn std::any::Any;
@@ -226,6 +268,9 @@ pub struct PutReq {
     pub content_type: String,
     pub cache_control: Option<String>,
     pub metadata: HashMap<String, String>,
+    /// Write only when the key holds no object, atomically:
+    /// `BackendError::AlreadyExists` otherwise.
+    pub if_none_match: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +318,9 @@ pub struct CopyReq {
     pub content_type: Option<String>,
     pub cache_control: Option<String>,
     pub metadata: Option<HashMap<String, String>>,
+    /// Copy only when the destination key holds no object, atomically:
+    /// `BackendError::AlreadyExists` otherwise.
+    pub if_none_match: bool,
 }
 
 impl CopyReq {
@@ -287,6 +335,64 @@ pub struct CopyResp {
     pub etag: String,
     pub size: u64,
     pub version_id: Option<String>,
+}
+
+/// A move inside one bucket (`Backend::move_object`).
+#[derive(Debug, Clone, Default)]
+pub struct MoveReq {
+    pub source_key: String,
+    pub key: String,
+    /// Move only when the destination key holds no object, atomically.
+    pub if_none_match: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveResp {
+    pub etag: String,
+    pub size: u64,
+    pub version_id: Option<String>,
+    /// False when the source changed between the copy and its removal: the
+    /// destination holds the version that was copied and the source keeps
+    /// the newer one.
+    pub source_deleted: bool,
+}
+
+/// How many deletes `Backend::delete_many` runs at once by default.
+pub const DELETE_CONCURRENCY: usize = 8;
+
+/// One key's result in `Backend::delete_many`.
+#[derive(Debug)]
+pub struct DeleteOutcome {
+    pub key: String,
+    /// `Ok(true)` removed, `Ok(false)` already gone.
+    pub result: Result<bool, BackendError>,
+}
+
+/// A relay upload to start (`Backend::begin_relay_upload`).
+#[derive(Debug, Clone)]
+pub struct RelayUploadReq {
+    pub key: String,
+    pub content_type: String,
+    /// The object's size, declared up front: every byte arrives before
+    /// `finish`.
+    pub size: u64,
+    /// Commit only when the key holds no object, atomically.
+    pub if_none_match: bool,
+}
+
+/// A relay upload in progress: the bytes go to the provider as they come
+/// (in parts, a resumable session, or a pending file), and nothing is
+/// visible at the key before `finish`.
+#[async_trait]
+pub trait RelayUpload: Send {
+    /// Append the next bytes. A failure leaves the upload unusable: the
+    /// caller aborts it.
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError>;
+    /// Make everything written the object at the key.
+    async fn finish(&mut self) -> Result<PutResp, BackendError>;
+    /// Give the upload up and remove what the provider staged for it
+    /// (best effort, never fails).
+    async fn abort(&mut self);
 }
 
 #[derive(Debug, Clone, Default)]
@@ -353,6 +459,9 @@ pub struct PresignReq {
     pub key: String,
     pub method: PresignMethod,
     pub content_type: Option<String>,
+    /// PUT only: the upload succeeds only when the key holds no object.
+    /// The answer's `headers` say what the client must send.
+    pub if_none_match: bool,
     pub expires_in_seconds: u64,
     /// GET-only: override the `Content-Disposition` header on the served response.
     /// Ignored for `Put` presign; providers SHOULD return an error if set on a Put.
@@ -366,6 +475,8 @@ pub struct PresignReq {
 pub struct PresignResp {
     pub url: String,
     pub expires_at: DateTime<Utc>,
+    /// Headers the request must carry as they are (signed into the URL).
+    pub headers: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -404,6 +515,10 @@ pub enum BackendError {
     #[error("offset {offset} past the end of a {size}-byte object")]
     InvalidRange { offset: u64, size: u64 },
 
+    /// A write that must not replace an object found the key taken.
+    #[error("the key already holds an object")]
+    AlreadyExists,
+
     /// Wraps any other provider-side error. `inner_code` is the SDK's stable
     /// code (e.g. AWS error code, GCS HTTP status, CF API error number).
     #[error("provider error: {message}")]
@@ -425,6 +540,39 @@ pub mod mock {
     pub struct MockBackend {
         pub calls: Mutex<Vec<MockCall>>,
         pub responses: Mutex<MockResponses>,
+        /// What the last relay upload received and how it ended.
+        pub relay: std::sync::Arc<Mutex<MockRelay>>,
+    }
+
+    #[derive(Default)]
+    pub struct MockRelay {
+        pub bytes: Vec<u8>,
+        pub finished: bool,
+        pub aborted: bool,
+    }
+
+    struct MockRelayUpload(std::sync::Arc<Mutex<MockRelay>>);
+
+    #[async_trait]
+    impl RelayUpload for MockRelayUpload {
+        async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+            self.0.lock().unwrap().bytes.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        async fn finish(&mut self) -> Result<PutResp, BackendError> {
+            let mut relay = self.0.lock().unwrap();
+            relay.finished = true;
+            Ok(PutResp {
+                etag: "\"relayed\"".to_string(),
+                size: relay.bytes.len() as u64,
+                version_id: None,
+            })
+        }
+
+        async fn abort(&mut self) {
+            self.0.lock().unwrap().aborted = true;
+        }
     }
 
     #[derive(Debug, Clone)]
@@ -436,6 +584,7 @@ pub mod mock {
         List(ListReq),
         Presign(PresignReq),
         PresignPost(PresignPostReq),
+        RelayStart(RelayUploadReq),
     }
 
     #[derive(Default)]
@@ -541,6 +690,7 @@ pub mod mock {
                     Ok(PresignResp {
                         url: "https://example.test/presigned".to_string(),
                         expires_at: Utc::now() + chrono::Duration::seconds(expires_in as i64),
+                        headers: HashMap::new(),
                     })
                 })
         }
@@ -565,6 +715,15 @@ pub mod mock {
                         expires_at: Utc::now() + chrono::Duration::seconds(expires_in as i64),
                     })
                 })
+        }
+
+        async fn begin_relay_upload(
+            &self,
+            req: RelayUploadReq,
+        ) -> Result<Box<dyn RelayUpload>, BackendError> {
+            self.calls.lock().unwrap().push(MockCall::RelayStart(req));
+            *self.relay.lock().unwrap() = MockRelay::default();
+            Ok(Box::new(MockRelayUpload(self.relay.clone())))
         }
 
         fn as_any(&self) -> &dyn std::any::Any {
@@ -592,6 +751,7 @@ pub mod mock {
                     offset: *offset,
                     size: *size,
                 },
+                BackendError::AlreadyExists => BackendError::AlreadyExists,
                 BackendError::Provider {
                     inner_code,
                     message,
@@ -618,6 +778,7 @@ mod backend_tests {
             content_type: "text/plain".into(),
             cache_control: None,
             metadata: Default::default(),
+            if_none_match: false,
         })
         .await
         .unwrap();

@@ -110,6 +110,9 @@ pub struct S3BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for S3BucketConfig {
@@ -133,6 +136,7 @@ impl std::fmt::Debug for S3BucketConfig {
             .field("force_path_style", &self.force_path_style)
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -160,6 +164,9 @@ pub struct GcsBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for GcsBucketConfig {
@@ -177,6 +184,7 @@ impl std::fmt::Debug for GcsBucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -204,6 +212,9 @@ pub struct R2BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for R2BucketConfig {
@@ -219,6 +230,7 @@ impl std::fmt::Debug for R2BucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -245,6 +257,9 @@ pub struct LocalBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// How clients draw a bucket. Never read by the worker itself.
@@ -314,6 +329,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "force_path_style",
             "notifications",
             "display",
+            "read_only",
         ],
         "r2" => &[
             "provider",
@@ -324,6 +340,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
         "gcs" => &[
             "provider",
@@ -333,8 +350,9 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
-        "local" => &["provider", "bucket", "display"],
+        "local" => &["provider", "bucket", "display", "read_only"],
         _ => return None,
     })
 }
@@ -410,6 +428,16 @@ impl BucketConfig {
             .filter(|value| !value.is_empty())
             .unwrap_or(name)
             .to_string()
+    }
+
+    /// `read_only: true`: the worker refuses writes to the bucket.
+    pub fn read_only(&self) -> bool {
+        match self {
+            Self::S3(v) => v.read_only,
+            Self::Gcs(v) => v.read_only,
+            Self::R2(v) => v.read_only,
+            Self::Local(v) => v.read_only,
+        }
     }
 
     pub fn display(&self) -> Option<&BucketDisplay> {

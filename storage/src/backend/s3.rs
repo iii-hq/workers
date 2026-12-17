@@ -386,7 +386,13 @@ impl Backend for S3Backend {
         for (k, v) in req.metadata {
             put = put.metadata(k, v);
         }
-        let resp = put.send().await.map_err(map_s3_error)?;
+        if req.if_none_match {
+            put = put.if_none_match("*");
+        }
+        let resp = put
+            .send()
+            .await
+            .map_err(|error| conditional_error(error, req.if_none_match))?;
         Ok(PutResp {
             etag: resp.e_tag.unwrap_or_default(),
             size,
@@ -619,7 +625,9 @@ impl Backend for S3Backend {
             )
             .send()
             .await
-            .map_err(map_s3_error)?;
+            // Completion is always create-only; only a caller that asked for
+            // it by name gets the refusal as `AlreadyExists`.
+            .map_err(|error| conditional_error(error, req.if_none_match.is_some()))?;
         let etag = r
             .e_tag()
             .ok_or_else(|| multipart_invalid("missing completion ETag"))?
@@ -799,12 +807,29 @@ impl Backend for S3Backend {
                 if let Some(ct) = &req.content_type {
                     put = put.content_type(ct);
                 }
+                if req.if_none_match {
+                    put = put.if_none_match("*");
+                }
                 put.presigned(cfg).await.map_err(map_s3_error)?
             }
         };
+        let mut headers = HashMap::new();
+        if matches!(req.method, PresignMethod::Put) {
+            for (name, value) in presigned.headers() {
+                if !name.eq_ignore_ascii_case("host")
+                    && !name.eq_ignore_ascii_case("content-length")
+                {
+                    headers.insert(signed_header_name(name), value.to_string());
+                }
+            }
+        }
         let url = presigned.uri().to_string();
         let expires_at = Utc::now() + chrono::Duration::seconds(req.expires_in_seconds as i64);
-        Ok(PresignResp { url, expires_at })
+        Ok(PresignResp {
+            url,
+            expires_at,
+            headers,
+        })
     }
 
     async fn copy_from(
@@ -856,7 +881,16 @@ impl Backend for S3Backend {
                 copy = copy.metadata(name, value);
             }
         }
-        let resp = copy.send().await.map_err(map_s3_error)?;
+        if req.if_none_match {
+            copy = copy.if_none_match("*");
+        }
+        let resp = match copy.send().await {
+            Ok(resp) => resp,
+            Err(error) if precondition_failed(&error) => {
+                return Err(self.copy_refused(&req.key, req.if_none_match).await);
+            }
+            Err(error) => return Err(map_s3_error(error)),
+        };
         let etag = resp
             .copy_object_result
             .and_then(|result| result.e_tag)
@@ -865,6 +899,151 @@ impl Backend for S3Backend {
             etag,
             size: head.size,
             version_id: resp.version_id,
+        }))
+    }
+
+    /// CopyObject pinned to the source's ETag, then DeleteObject of the
+    /// source while it is still that version. Objects over CopyObject's
+    /// 5 GiB limit are left to the handler.
+    async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+        let head = self
+            .head(HeadReq {
+                key: req.source_key.clone(),
+                ..Default::default()
+            })
+            .await?;
+        if head.size > COPY_OBJECT_MAX {
+            return Ok(None);
+        }
+        let mut copy = self
+            .client
+            .copy_object()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .copy_source(copy_source(&self.bucket, &req.source_key));
+        if !head.etag.is_empty() {
+            copy = copy.copy_source_if_match(&head.etag);
+        }
+        if req.if_none_match {
+            copy = copy.if_none_match("*");
+        }
+        let resp = match copy.send().await {
+            Ok(resp) => resp,
+            Err(error) if precondition_failed(&error) => {
+                return Err(self.copy_refused(&req.key, req.if_none_match).await);
+            }
+            Err(error) => return Err(map_s3_error(error)),
+        };
+        let etag = resp
+            .copy_object_result
+            .and_then(|result| result.e_tag)
+            .unwrap_or_else(|| head.etag.clone());
+        let source_deleted = self
+            .delete_if_unchanged(&req.source_key, &head.etag)
+            .await?;
+        Ok(Some(MoveResp {
+            etag,
+            size: head.size,
+            version_id: resp.version_id,
+            source_deleted,
+        }))
+    }
+
+    /// One DeleteObjects request for up to 1,000 keys. A key that was not
+    /// there is reported deleted, as S3 does.
+    async fn delete_many(&self, keys: &[String]) -> Result<Vec<DeleteOutcome>, BackendError> {
+        use aws_sdk_s3::types::{Delete, ObjectIdentifier};
+        let objects = keys
+            .iter()
+            .map(|key| ObjectIdentifier::builder().key(key).build())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| BackendError::Provider {
+                inner_code: None,
+                message: format!("delete objects: {error}"),
+            })?;
+        let delete = Delete::builder()
+            .set_objects(Some(objects))
+            .quiet(false)
+            .build()
+            .map_err(|error| BackendError::Provider {
+                inner_code: None,
+                message: format!("delete objects: {error}"),
+            })?;
+        let resp = self
+            .client
+            .delete_objects()
+            .bucket(&self.bucket)
+            .delete(delete)
+            .customize()
+            // AWS takes the SDK's CRC32 for the required body checksum;
+            // S3-compatible stores (MinIO) still require Content-MD5.
+            .mutate_request(|request| {
+                if let Some(body) = request.body().bytes() {
+                    use base64::Engine as _;
+                    use md5::Digest as _;
+                    let digest = md5::Md5::digest(body);
+                    let value = base64::engine::general_purpose::STANDARD.encode(digest);
+                    request.headers_mut().insert("Content-MD5", value);
+                }
+            })
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        let deleted: std::collections::HashSet<&str> = resp
+            .deleted()
+            .iter()
+            .filter_map(|done| done.key())
+            .collect();
+        let errors: HashMap<&str, (Option<&str>, &str)> = resp
+            .errors()
+            .iter()
+            .filter_map(|error| {
+                Some((
+                    error.key()?,
+                    (error.code(), error.message().unwrap_or_default()),
+                ))
+            })
+            .collect();
+        Ok(keys
+            .iter()
+            .map(|key| {
+                let result = match errors.get(key.as_str()) {
+                    Some((Some("AccessDenied"), message)) => {
+                        Err(BackendError::AuthFailed(message.to_string()))
+                    }
+                    Some((code, message)) => Err(BackendError::Provider {
+                        inner_code: code.map(str::to_string),
+                        message: message.to_string(),
+                    }),
+                    None if deleted.contains(key.as_str()) => Ok(true),
+                    None => Err(BackendError::Provider {
+                        inner_code: None,
+                        message: "the provider did not report this key".into(),
+                    }),
+                };
+                DeleteOutcome {
+                    key: key.clone(),
+                    result,
+                }
+            })
+            .collect())
+    }
+
+    async fn begin_relay_upload(
+        &self,
+        req: RelayUploadReq,
+    ) -> Result<Box<dyn RelayUpload>, BackendError> {
+        Ok(Box::new(S3RelayUpload {
+            client: self.client.clone(),
+            bucket: self.bucket.clone(),
+            part_size: relay_part_size(req.size),
+            key: req.key,
+            content_type: req.content_type,
+            if_none_match: req.if_none_match,
+            buffer: Vec::new(),
+            upload_id: None,
+            parts: Vec::new(),
+            size: 0,
         }))
     }
 
@@ -952,6 +1131,252 @@ impl Backend for S3Backend {
 /// Map an aws-sdk-s3 SdkError into a BackendError. NoSuchKey/NotFound responses
 /// fold into BackendError::NotFound; auth issues into AuthFailed; everything
 /// else surfaces with a stable code in `inner_code`.
+/// CopyObject copies at most 5 GiB in one request.
+const COPY_OBJECT_MAX: u64 = 5 * 1024 * 1024 * 1024;
+
+/// The smallest part a relay upload sends to S3 (every part but the last
+/// must be at least 5 MiB).
+const RELAY_PART_MIN: usize = 8 * 1024 * 1024;
+
+/// A relay upload's part size: [`RELAY_PART_MIN`], or more for an object
+/// that would otherwise need over 10,000 parts, in whole MiB.
+fn relay_part_size(size: u64) -> usize {
+    const MIB: u64 = 1024 * 1024;
+    let needed = size.div_ceil(10_000).div_ceil(MIB) * MIB;
+    (needed as usize).max(RELAY_PART_MIN)
+}
+
+/// A relay upload to S3/R2: one PutObject when everything fits in the first
+/// part, else a multipart upload whose parts are buffered to the part size.
+struct S3RelayUpload {
+    client: Client,
+    bucket: String,
+    key: String,
+    content_type: String,
+    if_none_match: bool,
+    part_size: usize,
+    buffer: Vec<u8>,
+    upload_id: Option<String>,
+    parts: Vec<aws_sdk_s3::types::CompletedPart>,
+    size: u64,
+}
+
+impl S3RelayUpload {
+    async fn send_part(&mut self) -> Result<(), BackendError> {
+        let upload_id = match &self.upload_id {
+            Some(id) => id.clone(),
+            None => {
+                let created = self
+                    .client
+                    .create_multipart_upload()
+                    .bucket(&self.bucket)
+                    .key(&self.key)
+                    .content_type(&self.content_type)
+                    .send()
+                    .await
+                    .map_err(map_s3_error)?;
+                let id = created
+                    .upload_id()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| multipart_invalid("missing upload id"))?
+                    .to_string();
+                self.upload_id = Some(id.clone());
+                id
+            }
+        };
+        let number = self.parts.len() as i32 + 1;
+        let body = std::mem::take(&mut self.buffer);
+        let sent = self
+            .client
+            .upload_part()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .upload_id(upload_id)
+            .part_number(number)
+            .body(ByteStream::from(body))
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        self.parts.push(
+            aws_sdk_s3::types::CompletedPart::builder()
+                .part_number(number)
+                .e_tag(sent.e_tag().unwrap_or_default())
+                .build(),
+        );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl RelayUpload for S3RelayUpload {
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        self.buffer.extend_from_slice(bytes);
+        self.size += bytes.len() as u64;
+        if self.buffer.len() >= self.part_size {
+            self.send_part().await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<PutResp, BackendError> {
+        let if_none_match = self.if_none_match;
+        let Some(upload_id) = self.upload_id.clone() else {
+            let mut put = self
+                .client
+                .put_object()
+                .bucket(&self.bucket)
+                .key(&self.key)
+                .content_type(&self.content_type)
+                .body(ByteStream::from(std::mem::take(&mut self.buffer)));
+            if self.if_none_match {
+                put = put.if_none_match("*");
+            }
+            let resp = put
+                .send()
+                .await
+                .map_err(|error| conditional_error(error, if_none_match))?;
+            return Ok(PutResp {
+                etag: resp.e_tag.unwrap_or_default(),
+                size: self.size,
+                version_id: resp.version_id,
+            });
+        };
+        if !self.buffer.is_empty() {
+            self.send_part().await?;
+        }
+        let mut complete = self
+            .client
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .upload_id(&upload_id)
+            .multipart_upload(
+                aws_sdk_s3::types::CompletedMultipartUpload::builder()
+                    .set_parts(Some(self.parts.clone()))
+                    .build(),
+            );
+        if self.if_none_match {
+            complete = complete.if_none_match("*");
+        }
+        let resp = complete
+            .send()
+            .await
+            .map_err(|error| conditional_error(error, if_none_match))?;
+        self.upload_id = None;
+        Ok(PutResp {
+            etag: resp.e_tag.unwrap_or_default(),
+            size: self.size,
+            version_id: resp.version_id,
+        })
+    }
+
+    async fn abort(&mut self) {
+        self.buffer = Vec::new();
+        if let Some(upload_id) = self.upload_id.take()
+            && let Err(error) = self
+                .client
+                .abort_multipart_upload()
+                .bucket(&self.bucket)
+                .key(&self.key)
+                .upload_id(upload_id)
+                .send()
+                .await
+        {
+            tracing::warn!(error = %describe_sdk_error(&error), "abort relay multipart upload");
+        }
+    }
+}
+
+impl S3Backend {
+    /// A CopyObject answered 412: with `if_none_match` and a destination
+    /// that is there, the key is taken; otherwise the source changed after
+    /// it was read (its ETag no longer matches).
+    async fn copy_refused(&self, key: &str, if_none_match: bool) -> BackendError {
+        if if_none_match
+            && self
+                .head(HeadReq {
+                    key: key.to_string(),
+                    ..Default::default()
+                })
+                .await
+                .is_ok()
+        {
+            return BackendError::AlreadyExists;
+        }
+        BackendError::Provider {
+            inner_code: Some("PreconditionFailed".into()),
+            message: "the source object changed during the copy; retry".into(),
+        }
+    }
+
+    /// Delete `key` only while its ETag is still `etag`: false when it
+    /// changed (or vanished before the check). A HEAD checks first, and the
+    /// DeleteObject carries `If-Match` where the provider honours it.
+    async fn delete_if_unchanged(&self, key: &str, etag: &str) -> Result<bool, BackendError> {
+        match self
+            .head(HeadReq {
+                key: key.to_string(),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(current) if current.etag == etag => {}
+            Ok(_) => return Ok(false),
+            Err(BackendError::NotFound) => return Ok(true),
+            Err(error) => return Err(error),
+        }
+        let delete = self.client.delete_object().bucket(&self.bucket).key(key);
+        let conditional = if etag.is_empty() {
+            delete.clone().send().await
+        } else {
+            delete.clone().if_match(etag).send().await
+        };
+        match conditional {
+            Ok(_) => Ok(true),
+            Err(error) if precondition_failed(&error) => Ok(false),
+            Err(error) if status_of(&error) == Some(404) => Ok(true),
+            // A provider without conditional deletes (501, or 400 naming
+            // the header): the HEAD above was the check.
+            Err(error) if matches!(status_of(&error), Some(400 | 501)) => {
+                delete.send().await.map_err(map_s3_error)?;
+                Ok(true)
+            }
+            Err(error) => Err(map_s3_error(error)),
+        }
+    }
+}
+
+/// A 412 answer: a precondition (`If-None-Match`, `If-Match`,
+/// `x-amz-copy-source-if-match`) did not hold.
+fn precondition_failed<E>(error: &SdkError<E, aws_smithy_runtime_api::http::Response>) -> bool {
+    status_of(error) == Some(412)
+}
+
+/// A write's failure: with `if_none_match`, a 412 is the key being taken.
+fn conditional_error<E>(
+    error: SdkError<E, aws_smithy_runtime_api::http::Response>,
+    if_none_match: bool,
+) -> BackendError
+where
+    E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
+{
+    if if_none_match && precondition_failed(&error) {
+        BackendError::AlreadyExists
+    } else {
+        map_s3_error(error)
+    }
+}
+
+/// How a signed header is shown to the client: `Content-Type` and
+/// `If-None-Match` in their usual case, any other as signed.
+fn signed_header_name(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "content-type" => "Content-Type".into(),
+        "if-none-match" => "If-None-Match".into(),
+        _ => name.to_string(),
+    }
+}
+
 fn composite_checksum(
     value: &str,
     kind: Option<&str>,

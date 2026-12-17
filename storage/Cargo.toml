@@ -2,7 +2,7 @@
 
 [package]
 name = "storage"
-version = "0.2.12"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -54,6 +54,8 @@ reqwest = { version = "0.12", features = ["rustls-tls", "multipart"], default-fe
 axum = { version = "=0.8.8", features = ["multipart"] }
 tower-http = { version = "0.6", features = ["cors"] }
 hmac = "0.12"
+# Content-MD5 of DeleteObjects: S3-compatible stores (MinIO) still require it.
+md-5 = "0.11"
 sha2 = "0.10"
 iii-console-ui = { path = "../crates/console-ui" }
 

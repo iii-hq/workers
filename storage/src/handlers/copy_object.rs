@@ -7,9 +7,10 @@
 //! worker, whatever their size. Any other pair is copied through the worker,
 //! buffered, up to [`COPY_THROUGH_WORKER_CAP`].
 
-use super::{AppState, err_to_str, validate_key};
+use super::{AppState, IfNoneMatch, ensure_absent, err_to_str, validate_key};
 use crate::backend::{
-    BackendError, CopyReq as BackendCopyReq, GetReq, HeadReq, PutReq as BackendPutReq,
+    Backend, BackendError, CopyReq as BackendCopyReq, GetReq, HeadReq, PutReq as BackendPutReq,
+    PutResp as BackendPutResp,
 };
 use crate::error::{StorageError, backend_error_to_storage};
 use schemars::JsonSchema;
@@ -33,6 +34,10 @@ pub struct CopyReq {
     pub content_type: Option<String>,
     pub cache_control: Option<String>,
     pub metadata: Option<HashMap<String, String>>,
+    /// `"*"`: copy only when `bucket`/`key` holds no object
+    /// (`OBJECT_EXISTS` otherwise, and nothing is written).
+    #[serde(default)]
+    pub if_none_match: Option<IfNoneMatch>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -58,7 +63,12 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         .backend(&req.source_bucket)
         .await
         .map_err(err_to_str)?;
-    let target = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let target = state.writable(&req.bucket).await.map_err(err_to_str)?;
+    if req.if_none_match.is_some() {
+        ensure_absent(target.as_ref(), &req.bucket, &req.key)
+            .await
+            .map_err(err_to_str)?;
+    }
     // A missing object is the source; any other failure is reported against
     // the destination, where the write happens.
     let fail = |error: BackendError, provider: &str| {
@@ -74,6 +84,7 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         content_type: req.content_type.clone(),
         cache_control: req.cache_control.clone(),
         metadata: req.metadata.clone(),
+        if_none_match: req.if_none_match.is_some(),
     };
     if let Some(done) = target
         .copy_from(source.as_ref(), &copy)
@@ -88,42 +99,58 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         });
     }
 
-    let read = source
-        .get(GetReq {
-            key: req.source_key.clone(),
-            max_inline_bytes: Some(COPY_THROUGH_WORKER_CAP),
-            ..Default::default()
-        })
+    let (written, _) = copy_through_worker(source.as_ref(), target.as_ref(), &copy)
         .await
-        .map_err(|error| fail(error, source.provider()))?;
-    let metadata = match copy.metadata {
-        Some(metadata) => metadata,
-        None => source
-            .head(HeadReq {
-                key: req.source_key.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| fail(error, source.provider()))?
-            .metadata
-            .unwrap_or_default(),
-    };
-    let written = target
-        .put(BackendPutReq {
-            key: req.key.clone(),
-            body: read.body,
-            content_type: copy.content_type.unwrap_or(read.content_type),
-            cache_control: copy.cache_control,
-            metadata,
-        })
-        .await
-        .map_err(|error| fail(error, target.provider()))?;
+        .map_err(|(error, provider)| fail(error, provider))?;
     Ok(CopyResp {
         etag: written.etag,
         size: written.size,
         version_id: written.version_id,
         server_side: false,
     })
+}
+
+/// Copy through the worker: read the source (at most
+/// [`COPY_THROUGH_WORKER_CAP`] bytes, held in memory) and write it to the
+/// target. Returns the write and the ETag of the source version read; a
+/// failure comes with the provider it happened on.
+pub(crate) async fn copy_through_worker(
+    source: &dyn Backend,
+    target: &dyn Backend,
+    copy: &BackendCopyReq,
+) -> Result<(BackendPutResp, String), (BackendError, &'static str)> {
+    let read = source
+        .get(GetReq {
+            key: copy.source_key.clone(),
+            max_inline_bytes: Some(COPY_THROUGH_WORKER_CAP),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| (error, source.provider()))?;
+    let metadata = match &copy.metadata {
+        Some(metadata) => metadata.clone(),
+        None => source
+            .head(HeadReq {
+                key: copy.source_key.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| (error, source.provider()))?
+            .metadata
+            .unwrap_or_default(),
+    };
+    let written = target
+        .put(BackendPutReq {
+            key: copy.key.clone(),
+            body: read.body,
+            content_type: copy.content_type.clone().unwrap_or(read.content_type),
+            cache_control: copy.cache_control.clone(),
+            metadata,
+            if_none_match: copy.if_none_match,
+        })
+        .await
+        .map_err(|error| (error, target.provider()))?;
+    Ok((written, read.etag))
 }
 
 #[cfg(test)]

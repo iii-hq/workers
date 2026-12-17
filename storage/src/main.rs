@@ -9,9 +9,9 @@ use storage::config::{WorkerConfig, redact_url};
 use storage::configuration;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
-    AppState, buckets, copy_object, delete_object, get_object, head_object, list_buckets,
-    list_objects, multipart, parse_request, presign_post, presign_url, put_object, schema_of,
-    test_bucket,
+    AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
+    list_buckets, list_objects, move_object, multipart, parse_request, presign_post, presign_url,
+    put_object, schema_of, test_bucket, upload,
 };
 use tokio::sync::RwLock;
 
@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
                 async move { put_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii.",
+                "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii. `if_none_match: \"*\"` writes only if the key is free (else OBJECT_EXISTS).",
             ),
         );
     }
@@ -287,7 +287,7 @@ async fn main() -> Result<()> {
                 async move { presign_url::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii.",
+                "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii. A PUT answer lists the `headers` the upload must send; `if_none_match: \"*\"` makes the upload create-only (HTTP 412 on a taken key).",
             ),
         );
     }
@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
                 async move { copy_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); otherwise it goes through the worker, up to 64 MiB.",
+                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, GCS, local); otherwise it goes through the worker, up to 64 MiB. `if_none_match: \"*\"` refuses a taken key with OBJECT_EXISTS.",
             ),
         );
     }
@@ -406,6 +406,103 @@ async fn main() -> Result<()> {
         );
     }
 
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::moveObject",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: move_object::MoveReq = parse_request(req)?;
+                    move_object::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<move_object::MoveReq>())
+            .description(
+                "Rename an object inside one bucket (`source_key` → `key`). The provider moves it itself (local and GCS at any size, S3 and R2 up to 5 GiB): a copy pinned to the source's version, then the source removed while it is still that version. `if_none_match: \"*\"` refuses a taken `key` with OBJECT_EXISTS.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::deleteObjects",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: delete_objects::DeleteObjectsReq = parse_request(req)?;
+                    delete_objects::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<delete_objects::DeleteObjectsReq>())
+            .description(
+                "Delete up to 1,000 keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::uploadStart",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: upload::StartReq = parse_request(req)?;
+                    upload::start(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<upload::StartReq>())
+            .description(
+                "Open a relay upload: an object of any size sent through the worker in ordered chunks (uploadChunk, at most `chunk_bytes` each), committed by uploadFinish. For clients that cannot reach the provider; a session idle for an hour is aborted.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::uploadChunk",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: upload::ChunkReq = parse_request(req)?;
+                    upload::chunk(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<upload::ChunkReq>())
+            .description("Append the next chunk (base64, at most 8 MiB decoded) of a relay upload at `offset` = the bytes received so far."),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::uploadFinish",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: upload::FinishReq = parse_request(req)?;
+                    upload::finish(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<upload::FinishReq>())
+            .description("Commit a relay upload once every byte arrived, checking the optional SHA-256 (base64) first. Answers etag, size and the object's `uri`."),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::uploadAbort",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: upload::AbortReq = parse_request(req)?;
+                    upload::abort(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<upload::AbortReq>())
+            .description("Abort a relay upload and remove what it staged."),
+        );
+    }
+
     // storage::on-object-created / storage::on-object-deleted: private,
     // observed per bucket, called by the notifications sources.
     storage::events::source::register(&iii, wired_buckets.clone(), state.reconfigure_gate.clone());
@@ -413,14 +510,16 @@ async fn main() -> Result<()> {
     configuration::observe_config_changes(&iii, state.clone(), runtime.clone());
     configuration::observe_secret_changes(&iii, state.clone(), runtime.clone());
     let _maintenance = runtime.spawn_maintenance(state.clone());
+    let _upload_sweeper = state.uploads.clone().spawn_sweeper();
 
     storage::ui::register(&iii);
 
     tracing::info!(
-        "storage registered 12 functions, storage::on-object-created and storage::on-object-deleted, waiting for invocations"
+        "storage registered its functions, storage::on-object-created and storage::on-object-deleted, waiting for invocations"
     );
     wait_for_shutdown_signal().await?;
     tracing::info!("storage shutting down");
+    state.uploads.abort_all().await;
     runtime.shutdown().await;
     iii.shutdown_async().await;
     Ok(())
