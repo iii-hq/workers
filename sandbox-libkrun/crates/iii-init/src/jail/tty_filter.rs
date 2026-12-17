@@ -189,6 +189,51 @@ mod tests {
         );
     }
 
+    /// The kernel's numbers, written out (not taken from `ABIS`): a wrong or
+    /// missing entry fails here.
+    #[test]
+    fn each_abi_refuses_by_the_kernels_numbers() {
+        let (sti, linux, tcgets) = (0x5412, 0x541C, libc::TCGETS as u32);
+        #[cfg(target_arch = "x86_64")]
+        let cases = [
+            // x86-64 ioctl, then x32 (514, the bit) and pre-5.4 x32 (514).
+            (0xc000_003e, 16, sti, DENY),
+            (0xc000_003e, 16, linux, DENY),
+            (0xc000_003e, 16, tcgets, ALLOW),
+            (0xc000_003e, 514, sti, DENY),
+            (0xc000_003e, 0x4000_0202, sti, DENY),
+            (0xc000_003e, 0x4000_0202, linux, DENY),
+            (0xc000_003e, 0x4000_0202, tcgets, ALLOW),
+            (0xc000_003e, 0x4000_0010, sti, DENY),
+            (0xc000_003e, 0, sti, ALLOW),
+            // i386 ioctl is 54; read is 3.
+            (0x4000_0003, 54, sti, DENY),
+            (0x4000_0003, 54, linux, DENY),
+            (0x4000_0003, 54, tcgets, ALLOW),
+            (0x4000_0003, 3, sti, ALLOW),
+        ];
+        #[cfg(target_arch = "aarch64")]
+        let cases = [
+            // aarch64 ioctl is 29, read 63; arm EABI ioctl 54, read 3.
+            (0xc000_00b7, 29, sti, DENY),
+            (0xc000_00b7, 29, linux, DENY),
+            (0xc000_00b7, 29, tcgets, ALLOW),
+            (0xc000_00b7, 63, sti, ALLOW),
+            (0x4000_0028, 54, sti, DENY),
+            (0x4000_0028, 54, linux, DENY),
+            (0x4000_0028, 54, tcgets, ALLOW),
+            (0x4000_0028, 3, sti, ALLOW),
+        ];
+        for (arch, nr, request, expected) in cases {
+            assert_eq!(
+                interpret(arch, nr, u64::from(request)),
+                expected,
+                "{arch:#x} {nr:#x} {request:#x}"
+            );
+        }
+        assert!(ABIS[0].1.contains(&(libc::SYS_ioctl as u32)));
+    }
+
     /// In a forked child: the kernel takes the program, and a pty that is
     /// the child's own controlling terminal still refuses TIOCSTI with EPERM
     /// (without the filter: success, or EIO under `legacy_tiocsti=0`).
@@ -262,5 +307,93 @@ mod tests {
             }
         }
         0
+    }
+
+    /// The i386 ABI from this 64-bit process (`int 0x80`) under the real
+    /// filter. Skipped where the kernel has no IA32 emulation.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_kernel_refuses_tiocsti_through_int_0x80() {
+        let mut p = policy();
+        let prog = sock_fprog {
+            len: p.len() as u16,
+            filter: p.as_mut_ptr(),
+        };
+        // SAFETY: the child makes raw syscalls only, then `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: raw syscalls on this child's own state.
+            unsafe { libc::_exit(i386_child(&prog)) }
+        }
+        let mut status = 0;
+        // SAFETY: valid out pointer.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGSEGV {
+            eprintln!("no IA32 emulation: int 0x80 step skipped");
+            return;
+        }
+        assert!(libc::WIFEXITED(status), "{status:#x}");
+        match libc::WEXITSTATUS(status) {
+            0 => {}
+            NO_IA32 => eprintln!("no IA32 emulation: int 0x80 step skipped"),
+            step => panic!("failed step {step}"),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const NO_IA32: i32 = 9;
+
+    /// 0, `NO_IA32`, or the number of the step that failed.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn i386_child(prog: &sock_fprog) -> i32 {
+        unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, prog) != 0
+            {
+                return 1;
+            }
+            // i386 getpid (20) passes the filter, and probes the ABI.
+            match int80(20, 0, 0) {
+                r if r == -libc::ENOSYS => return NO_IA32,
+                r if r <= 0 => return 2,
+                _ => {}
+            }
+            // ioctl (54) on fd -1: EBADF without the filter.
+            if int80(54, u32::MAX, TIOCSTI) != -libc::EPERM {
+                return 3;
+            }
+            if int80(54, u32::MAX, TIOCLINUX) != -libc::EPERM {
+                return 4;
+            }
+            if int80(54, u32::MAX, libc::TCGETS as u32) != -libc::EBADF {
+                return 5;
+            }
+        }
+        0
+    }
+
+    /// One i386 syscall: eax = `nr`, ebx = `a`, ecx = `b`, edx = 0.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn int80(nr: i32, a: u32, b: u32) -> i32 {
+        let ret: i32;
+        // SAFETY: rbx is LLVM's, so it is swapped around the trap; the
+        // kernel can zero r8-r11 on this path.
+        unsafe {
+            std::arch::asm!(
+                "xchg {a}, rbx",
+                "int 0x80",
+                "xchg {a}, rbx",
+                a = inout(reg) u64::from(a) => _,
+                inlateout("eax") nr => ret,
+                in("ecx") b,
+                in("edx") 0u32,
+                lateout("r8") _,
+                lateout("r9") _,
+                lateout("r10") _,
+                lateout("r11") _,
+            );
+        }
+        ret
     }
 }
