@@ -102,6 +102,8 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
 /// chains: every folder that holds a name of `host` or of a link target
 /// (`$HOME` and above for a linked `~/.iii`), and every folder of the
 /// target. A linked `~/.iii` (moved to another disk) is not refused.
+/// Review round 4: with `rules`, a link in a shared sticky folder also
+/// takes `link_owner_fault`.
 fn host_walk(
     host: &Path,
     nearest: &str,
@@ -175,6 +177,14 @@ fn resolve(
             links += 1;
             if links > MAX_LINKS {
                 return Err(resolve(name, &next_path, nix::errno::Errno::ELOOP));
+            }
+            if rules {
+                let m = dir
+                    .metadata()
+                    .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
+                if let Some(fault) = link_owner_fault(link_uid(&st), m.uid(), m.mode(), euid) {
+                    return Err(refused(name, &next_path, fault));
+                }
             }
             let target = PathBuf::from(
                 nix::fcntl::readlinkat(dir, part.as_os_str())
@@ -265,6 +275,9 @@ fn walk_euid() -> u32 {
 thread_local! {
     /// Tests only: the euid `host_walk` holds folders to on this thread.
     pub(crate) static WALK_EUID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests only: the owner `host_walk` sees on each link on this thread.
+    pub(crate) static LINK_UID: std::cell::Cell<Option<u32>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -927,6 +940,32 @@ fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxEr
         Some(fault) => Err(refused(name, path, fault)),
         None => Ok(()),
     }
+}
+
+/// Review round 4: the kernel's `protected_symlinks` rule, which macOS does
+/// not have. In a sticky folder that others can write (`/tmp`), another
+/// user can own a link and repoint it at any time, and the 3.6d rule passes
+/// that folder. Such a link is followed only when this user, root or the
+/// folder's owner owns it. A link in any other folder can be replaced only
+/// by one who can write the folder, which `host_fault` already holds.
+fn link_owner_fault(link_uid: u32, folder_uid: u32, folder_mode: u32, euid: u32) -> Option<String> {
+    let shared = folder_mode & 0o1002 == 0o1002;
+    if !shared || [euid, 0, folder_uid].contains(&link_uid) {
+        return None;
+    }
+    Some(format!(
+        "is reached through a link in a shared sticky folder that another user \
+         (uid {link_uid}) owns; use a path without that link"
+    ))
+}
+
+/// The owner of the link `st`; tests can set the one the walk sees.
+fn link_uid(st: &nix::sys::stat::FileStat) -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = LINK_UID.get() {
+        return uid;
+    }
+    st.st_uid
 }
 
 fn host_fault(uid: u32, mode: u32, euid: u32) -> Option<String> {
