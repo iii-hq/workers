@@ -439,6 +439,18 @@ class ControllerTests(unittest.TestCase):
         accept = (INFRA / 'accept.sh').read_text()
         self.assertIn('[[ $(uname -m) == x86_64 || -c /dev/fuse ]]', accept)
 
+    def test_the_verifier_can_list_the_unit_cgroup_tree(self):
+        # accept.sh runs under umask 077, and a cgroup v2 mkdir takes the umask:
+        # owner must be 0755 (root's, not chowned) for the drain check's walk.
+        accept = (INFRA / 'accept.sh').read_text()
+        line = next(l for l in accept.splitlines() if l.startswith('mkdir') and '"$cg/owner"' in l)
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run(['/bin/bash', '-euc', 'umask 077; cg=$1; ' + line.split(';')[0] + '; stat -c %a "$cg/owner"',
+                                'test', tmp], env={'PATH': os.defpath}, capture_output=True, text=True, timeout=5)
+        self.assertEqual((r.returncode, r.stdout), (0, '755\n'), r.stderr)
+        chown = next(l for l in accept.splitlines() if l.startswith('chown') and '$cg' in l)
+        self.assertEqual(chown, 'chown "$uid:$gid" "$cg" "$cg/cgroup.procs" "$cg/owner/cgroup.procs"')
+
     def test_each_lane_gets_the_host_folders_and_projects_of_its_mounts(self):
         # accept.sh: /srv/r7-tree and /srv/r7-outside for a host-folder lane, a
         # fresh /dev/shm for exact files, both for mixed; nothing for an unknown name.

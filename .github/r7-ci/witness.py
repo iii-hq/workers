@@ -70,6 +70,9 @@ BIG = {'x86_64': 1 << 30, 'aarch64': 256 << 20}  # big.bin: runner disk and time
 LINE = 512  # peer.c's LINE_SIZE
 LIVE = (b'v1', b'v2')  # tree-ro's live.txt before and after the host rewrites it in place
 DRAIN = 5  # seconds for the stopped run's processes to let go of the host files
+# mixed: group-writable grants on purpose (a umask 002 user); the product
+# admits them (owner the euid or root, no o+w without sticky).
+MIXED_RW_MODE, MIXED_B_MODE = 0o770, 0o660
 CMDLINE = 256  # bytes of an uninspectable process's escaped cmdline in the failure note
 CGROUP = '/sys/fs/cgroup'  # where the paths of /proc/<pid>/cgroup start
 PATH = re.compile(r'[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,7}')
@@ -513,6 +516,7 @@ class Trees:
     def build_mixed(self, _):
         self.nested(self.folder('ro'))
         rw = self.folder('rw')
+        os.fchmod(rw, MIXED_RW_MODE)
         for rel in ('top.txt', 'a/file-1', 'a/b/file-2'):
             self.put(rw, rel, secrets.token_bytes(64))
 
@@ -893,6 +897,7 @@ def trees_after(scenario, trees, label, seed, expected, step):
             require(view(host) == want, 'host tree differs from the peer view')
     else:
         require(trees.after('ro') == trees.before['ro'], 'host tree changed')
+        require(stat.S_IMODE(os.fstat(trees.dirs['rw']).st_mode) == MIXED_RW_MODE, 'host tree changed')
         host = trees.after('rw')
         clean(host)
         require(view(host) == expected, 'host tree differs from the peer view')
@@ -973,6 +978,8 @@ def verify(scenario, ctrl, placement, trees, until, *, mark=lambda _: None, step
         elif exact:
             a = create_file(stack, files, 'a', first)
             b = create_file(stack, files, 'b', second)
+            if folders:  # mixed
+                os.fchmod(b, MIXED_B_MODE)
             b_owner = owner(b)
             if not folders:
                 sibling = create_file(stack, files, 'sibling', guard_value)
