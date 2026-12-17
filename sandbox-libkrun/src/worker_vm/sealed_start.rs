@@ -740,6 +740,7 @@ impl WorkerVms {
                 image.as_deref(),
                 &scratch,
                 selected,
+                self.home.clone(),
             )
             .await?;
             process.check_start()?;

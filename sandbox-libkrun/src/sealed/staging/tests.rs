@@ -278,6 +278,7 @@ async fn local_build_keeps_current_source_private_and_the_installed_lower_intact
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .unwrap();
@@ -341,6 +342,7 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
         Some(&artifact),
         &run,
         SealBoundary::Jail,
+        None,
     )
     .await
     .unwrap();
@@ -389,6 +391,7 @@ async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() 
         Some(&artifact),
         &run,
         SealBoundary::Jail,
+        None,
     )
     .await
     .unwrap();
@@ -416,6 +419,7 @@ async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() 
             Some(&artifact),
             &run,
             SealBoundary::Jail,
+            None,
         )
         .await
         .err()
@@ -446,6 +450,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .err()
@@ -468,7 +473,8 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
             fixture_pin(&src, &run),
             Some(&artifact),
             &run,
-            SealBoundary::Vm
+            SealBoundary::Vm,
+            None
         )
         .await,
         Err(SandboxError::SourceRejected(_))
@@ -482,14 +488,23 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
                 fixture_pin(&src, &run),
                 Some(&artifact),
                 &run,
-                boundary
+                boundary,
+                None
             )
             .await,
             Err(SandboxError::BuildMismatch(_))
         ));
     }
     assert!(matches!(
-        prepare(&req, fixture_pin(&src, &run), None, &run, SealBoundary::Vm).await,
+        prepare(
+            &req,
+            fixture_pin(&src, &run),
+            None,
+            &run,
+            SealBoundary::Vm,
+            None
+        )
+        .await,
         Err(SandboxError::BuildMismatch(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
@@ -502,6 +517,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .unwrap();
@@ -520,7 +536,8 @@ fn a_cancelled_copy_returns_before_writing_the_next_chunk() {
 
 #[tokio::test]
 async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
-    // Do not change HOME or depend on the runner's cache, umask, or other tests.
+    // Do not depend on the runner's cache, umask, or other tests; HOME
+    // changes only under `TempHome`.
     let tmp = private_tmp();
     let home = tmp.path().join("service-home");
     super::linux::directory(&home).unwrap();
@@ -605,6 +622,15 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         fs::read(workload.workspace.unwrap().join("vendor/content")).unwrap(),
         b"vendored source"
     );
+    // Round 4: the start's own home, not `$HOME` now, which has no cache.
+    {
+        let _env = crate::cli::test_support::TempHome::new();
+        let own = home.join("own-run");
+        super::linux::directory(&own).unwrap();
+        let pin = fixture_pin(&src, &own);
+        let staged = prepare(&req, pin, None, &own, SealBoundary::Vm, Some(home.clone())).await;
+        assert!(staged.is_ok(), "{:?}", staged.err().map(|e| e.to_string()));
+    }
     fs::write(
         src.join("iii.worker.yaml"),
         [
