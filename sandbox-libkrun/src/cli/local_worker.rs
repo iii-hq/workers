@@ -2756,8 +2756,6 @@ printf '%s\n' IMAGE_WRITE >&2
         }
     }
 
-    /// In legacy mode the marker sits on the guest root: a planted symlink
-    /// must not be followed and a FIFO must not block the daemon.
     /// Round 4: with no copy found, a start names why the provision failed
     /// (a refused `~/.iii`), with no path, before the hint.
     #[tokio::test]
@@ -2790,6 +2788,8 @@ printf '%s\n' IMAGE_WRITE >&2
         );
     }
 
+    /// In legacy mode the marker sits on the guest root: a planted symlink
+    /// must not be followed and a FIFO must not block the daemon.
     #[test]
     fn prepared_marker_refuses_symlinks_and_fifos() {
         let temp = tempfile::tempdir().unwrap();
