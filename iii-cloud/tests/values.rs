@@ -968,6 +968,24 @@ async fn an_uncommitted_env_files_example_names_are_values_the_container_needs()
     assert!(w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
 }
 
+/// iii cloud takes an env file's example from the repository: an ignored `.env.example` beside a committed
+/// `.env.sample` is not it, so the sample's names are the ones asked for.
+#[tokio::test]
+async fn an_ignored_example_gives_way_to_the_committed_one_after_it() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    std::fs::write(w.ws.join(".gitignore"), ".env\n.env.example\n").unwrap();
+    std::fs::write(w.ws.join("api/.env.example"), "LOCAL_ONLY=\n").unwrap();
+    std::fs::write(w.ws.join("api/.env.sample"), "SAMPLE_KEY=\n").unwrap();
+    git(&w.ws, &["add", ".gitignore", "api/.env.sample"]);
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["SAMPLE_KEY"]);
+}
+
 /// A name the compose file reads through the `secrets` worker (`secret://NAME`, `env://NAME` in a container's
 /// `config_override` or `environment:`): iii cloud gives it to the environment's `secrets` worker, with the containers
 /// that name it as readers, so the values card asks for it and the agent may ask for one; the run here takes it from
@@ -1045,6 +1063,67 @@ async fn a_name_read_through_the_secrets_worker_is_a_value_for_its_vault_never_t
             .unwrap();
     assert_eq!(asked.local, Some(LocalOutcome::Skipped));
     assert_eq!(asked.local_skipped, Some(LocalSkip::Vault));
+}
+
+/// A value iii cloud refused falls back to the run's `.env` only for a name the run reads from there: a name read
+/// only through the `secrets` worker never lands on disk, neither on the refusal nor on the retry that iii cloud takes.
+#[tokio::test]
+async fn a_vault_only_value_never_falls_back_to_the_runs_env() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      KEY: secret://VAULT_KEY\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    Mock::given(method("PUT"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"message": "This API key can't call this route."})),
+        )
+        .mount(&w.server)
+        .await;
+    let value = "vault-only-value-0042";
+    let refused = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("VAULT_KEY".into()),
+            value: Some(value.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(refused.cloud, Some(CloudOutcome::Set), "{refused:?}");
+    assert_eq!(
+        (refused.local, refused.local_skipped),
+        (Some(LocalOutcome::Skipped), Some(LocalSkip::Vault))
+    );
+    let on_disk = || std::fs::read_to_string(w.ws.join("api/.env")).unwrap_or_default();
+    assert!(!on_disk().contains(value), "{}", on_disk());
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            request_id: refused.id,
+            value: Some(value.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (done.state, done.local, done.local_skipped),
+        (
+            SecretState::Set,
+            Some(LocalOutcome::Skipped),
+            Some(LocalSkip::Vault)
+        )
+    );
+    assert!(!on_disk().contains(value), "{}", on_disk());
 }
 
 fn ask_of(name: &str, mode: Option<SecretMode>) -> SecretAsk {

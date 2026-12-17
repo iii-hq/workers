@@ -319,7 +319,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     };
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
-    for u in m.reads() {
+    let reads = m.reads();
+    for u in reads.iter().cloned() {
         if skip(&u.name) {
             continue;
         }
@@ -512,11 +513,12 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
+    // A name read only through the `secrets` worker reaches the run from that worker's vault,
+    // never from the run's `.env`: the run needs nothing here for it. One read for every row.
+    let vault_only = crate::local::vault_only(&reads);
     for item in &mut items {
-        // A name read only through the `secrets` worker reaches the run from that worker's vault,
-        // never from the run's `.env`: the run needs nothing here for it.
         let applies = !item.containers.is_empty()
-            && !m.only_in_vault(&item.name)
+            && !vault_only.contains(&item.name)
             && (item.need == Need::Required
                 || (item.need == Need::Optional && in_cloud.contains(&item.name)));
         (item.here, item.here_file) = if !applies {

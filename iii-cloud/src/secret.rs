@@ -412,10 +412,12 @@ pub async fn write_value(
             )
             .any(|n| n == name)
     });
-    let wanted = match cloud_error {
-        None => run_needs,
-        Some(_) => local_fallback,
-    };
+    // A value of the vault never lands on disk: not even as the fallback of a write iii cloud refused.
+    let wanted = !vault_only
+        && match cloud_error {
+            None => run_needs,
+            Some(_) => local_fallback,
+        };
     // A value of several lines (a key file) is for iii cloud only: `.env` can't hold it.
     let skip_multiline = value.contains(['\n', '\r', '\0']);
     // Exit 1 is "not tracked" and 0 "tracked"; anything else (no repository, no git) is unknown,
@@ -443,10 +445,10 @@ pub async fn write_value(
         })
     };
     let skip = if !wanted {
-        Some(if cloud_error.is_some() {
-            LocalSkip::CloudFailed
-        } else if vault_only {
+        Some(if vault_only {
             LocalSkip::Vault
+        } else if cloud_error.is_some() {
+            LocalSkip::CloudFailed
         } else {
             LocalSkip::NotRead
         })

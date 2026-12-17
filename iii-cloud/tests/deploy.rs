@@ -2459,7 +2459,7 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
     let s = setup(plan(false)).await;
     std::fs::write(
         s.ws.join("worker-compose.yaml"),
-        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n",
+        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n      MAYBE_TOKEN: ${TOKEN:-}\n      MUST_TOKEN: ${TOKEN}\n",
     )
     .unwrap();
     // The plan flags one with an empty default; the cloud's own list has another.
@@ -2494,6 +2494,11 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
         "from the manifest"
     );
     assert_eq!(row("DB_PASS").map(|v| v.status), Some("missing".into()));
+    assert_eq!(
+        row("TOKEN").map(|v| v.status),
+        Some("missing".into()),
+        "an optional use first does not make a required name optional"
+    );
     assert!(row("REGION").is_none(), "a real default is a value already");
     assert!(
         row("SESSION_SECRET").is_some(),

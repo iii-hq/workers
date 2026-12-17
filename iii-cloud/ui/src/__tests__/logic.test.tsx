@@ -29,7 +29,7 @@ import {
   whoLine,
   workerError,
 } from '../model'
-import type { ChangeEvent, CloudDeployment, Deploy, Run, Status } from '../types'
+import type { ChangeEvent, Check, CloudDeployment, Deploy, Run, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
@@ -698,6 +698,18 @@ describe('the hub keeps what a page that is gone cannot', () => {
     // another check's run, not the shown one: left alone
     const other = { ...ended, id: 'run-other', check_id: 'chk-other' }
     expect(applyChange(s, ev(other)).check?.run?.id).toBe('run-old')
+  })
+
+  it("a new check does not inherit the shown check's values-changed flag; the same check keeps it", () => {
+    const shown = { ...base.check!, id: 'chk-1', checked_at: '2026-12-01T10:00:00.000Z' }
+    const s: Status = { ...base, check: shown, check_values_changed: true }
+    const ev = (c: Check) => ({ kind: 'check', id: c.id, terminal: true, summary: '', record: c }) as ChangeEvent
+    const next = applyChange(s, ev({ ...shown, id: 'chk-2', checked_at: '2026-12-01T10:05:00.000Z' }))
+    expect(next.check?.id).toBe('chk-2')
+    expect(next.check_values_changed).toBe(false)
+    expect(applyChange(s, ev({ ...shown, ready: true })).check_values_changed).toBe(true)
+    // An older check is not shown, so nothing changes.
+    expect(applyChange(s, ev({ ...shown, id: 'chk-0', checked_at: '2026-12-01T09:00:00.000Z' }))).toBe(s)
   })
 
   it("with iii cloud's list read and no current row, no deployment is named as serving", () => {

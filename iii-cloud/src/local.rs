@@ -427,17 +427,7 @@ impl Manifest {
             .flatten()
         {
             let Some(name) = key.as_str() else { continue };
-            // The cloud leaves the sandbox adapter out before it reads anything.
-            let adapter = container
-                .get("worker")
-                .and_then(Yaml::as_str)
-                .and_then(|w| w.strip_prefix("package://"))
-                .is_some_and(|r| {
-                    let (host, package) = r.rsplit_once('/').unwrap_or(("", r));
-                    (host.is_empty() || host == "api.workers.iii.dev")
-                        && package == "sandbox-libkrun"
-                });
-            if adapter {
+            if sandbox_adapter(container) {
                 continue;
             }
             match container.as_mapping() {
@@ -595,6 +585,8 @@ impl Manifest {
                 }
                 let found = ENV_EXAMPLES.iter().find_map(|suffix| {
                     let example = format!("{file}.{suffix}");
+                    // Only a committed example is the cloud's: an ignored one beside it is not.
+                    committed(&self.root, &example).then_some(())?;
                     let path = crate::values::inside(&self.root, Path::new(&example))?;
                     (std::fs::metadata(&path).ok()?.len() <= MAX_EXAMPLE).then_some(())?;
                     let text = String::from_utf8(std::fs::read(&path).ok()?).ok()?;
@@ -699,6 +691,9 @@ impl Manifest {
             .flatten()
         {
             let Some(name) = key.as_str() else { continue };
+            if sandbox_adapter(container) {
+                continue;
+            }
             let resource = parsed.iter().any(|(n, c)| {
                 n == name
                     && RESOURCE_PACKAGES
@@ -748,13 +743,34 @@ impl Manifest {
     /// Whether every use of `name` in the compose file is through the `secrets` worker: its value
     /// goes to that worker's vault, never to a container's environment or the run's `.env`.
     pub fn only_in_vault(&self, name: &str) -> bool {
-        let uses: Vec<VarUse> = self
-            .reads()
-            .into_iter()
-            .filter(|u| u.name == name)
-            .collect();
-        !uses.is_empty() && uses.iter().all(|u| u.vault.is_some())
+        vault_only(&self.reads()).contains(name)
     }
+}
+
+/// The names of `uses` (one [`Manifest::reads`]) that every use reads through the `secrets` worker
+/// ([`Manifest::only_in_vault`]), from one read for a whole list of names.
+pub fn vault_only(uses: &[VarUse]) -> std::collections::BTreeSet<String> {
+    uses.iter()
+        .filter(|u| {
+            uses.iter()
+                .filter(|o| o.name == u.name)
+                .all(|o| o.vault.is_some())
+        })
+        .map(|u| u.name.clone())
+        .collect()
+}
+
+/// The sandbox adapter (`package://sandbox-libkrun`, from the official registry): the cloud leaves
+/// it out before it reads anything, its `${NAME}` and `secret://NAME` alike.
+fn sandbox_adapter(container: &serde_yaml_ng::Value) -> bool {
+    container
+        .get("worker")
+        .and_then(serde_yaml_ng::Value::as_str)
+        .and_then(|w| w.strip_prefix("package://"))
+        .is_some_and(|r| {
+            let (host, package) = r.rsplit_once('/').unwrap_or(("", r));
+            (host.is_empty() || host == "api.workers.iii.dev") && package == "sandbox-libkrun"
+        })
 }
 
 /// The official registry's resource workers: iii cloud connects each to the resource it runs, so
@@ -1693,6 +1709,12 @@ mod tests {
             "    environment:\n",
             "      KEY: secret://DEEPKEY_SECRET_KEY\n",
             "      GH: secret://GH_TOKEN\n",
+            "  vm:\n",
+            "    worker: package://sandbox-libkrun\n",
+            "    environment: { KEY: secret://VM_KEY }\n",
+            "  vm2:\n",
+            "    worker: package://api.workers.iii.dev/sandbox-libkrun\n",
+            "    config_override: { key: env://VM_KEY }\n",
         ));
         let uses = m.vault_uses();
         let found: Vec<(&str, &str, &str, Option<u32>)> = uses
@@ -1739,6 +1761,13 @@ mod tests {
             "a resource's connection is iii cloud's to replace"
         );
         assert!(!m.only_in_vault("NOT_IN_THE_FILE"));
+        // The sandbox adapter is left out, as the cloud leaves it out before it reads anything.
+        assert!(!m.only_in_vault("VM_KEY"));
+        // One read classifies every name at once, as each `only_in_vault` does.
+        assert_eq!(
+            vault_only(&m.reads()).into_iter().collect::<Vec<_>>(),
+            ["API_TOKEN", "DEEPKEY_SECRET_KEY", "OTHER_DB", "SIGNING_KEY"]
+        );
     }
 
     #[test]

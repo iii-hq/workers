@@ -590,14 +590,19 @@ pub fn merged_variables(
             if rows.iter().any(|r| r.name == u.name) {
                 continue;
             }
-            let status = match u.default.as_deref() {
-                None => "missing",
-                Some("") => "empty_default",
+            // Every use of the name counts, as the run's and the cloud's required names do: one
+            // with no default makes it missing, whatever optional use came first.
+            let all = || uses.iter().filter(|x| x.name == u.name);
+            let status = if all().any(|x| x.default.is_none()) {
+                "missing"
+            } else if all().any(|x| x.default.as_deref() == Some("")) {
+                "empty_default"
+            } else {
                 // A real default is a value already: nothing for the person to give.
-                Some(_) => continue,
+                continue;
             };
             let mut required_by: Vec<String> = vec![];
-            for c in uses.iter().filter(|x| x.name == u.name) {
+            for c in all() {
                 if !required_by.contains(&c.container) {
                     required_by.push(c.container.clone());
                 }

@@ -111,7 +111,10 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const c = ev.record as Check
       const env = s.project?.environment?.id
       const current = !s.check || s.check.id === c.id || Date.parse(c.checked_at) >= Date.parse(s.check.checked_at)
-      return (!env || c.environment_id === env) && current ? { ...s, check: c } : s
+      if ((env && c.environment_id !== env) || !current) return s
+      // `check_values_changed` is the shown check's: another check starts clear until the next status says otherwise.
+      const valuesChanged = s.check?.id === c.id ? s.check_values_changed : false
+      return { ...s, check: c, check_values_changed: valuesChanged }
     }
     case 'run': {
       const r = ev.record as Run

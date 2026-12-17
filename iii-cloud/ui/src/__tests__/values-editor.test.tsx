@@ -741,6 +741,28 @@ describe('what the dialog does with a name', () => {
     expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).not.toContain('needed for the local run')
   })
 
+  it('a copy says the local run needs the value typed only when the run reads it from its .env', async () => {
+    const copy = { source: 'copy', environment_id: RC_PROD.id, environment: RC_PROD.name, preselect: false } as const
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('VAULT_KEY', {
+          need: 'required',
+          default: null,
+          here: 'not_needed',
+          vault: 'secret://VAULT_KEY',
+          suggestions: [copy],
+        }),
+        valueItem('RUN_KEY', { need: 'required', default: null, here: 'unset', suggestions: [copy] }),
+      ],
+    }
+    await editor(v)
+    await pick('VAULT_KEY', `copy:${RC_PROD.id}`)
+    await pick('RUN_KEY', `copy:${RC_PROD.id}`)
+    expect(rowOf('VAULT_KEY')?.textContent).not.toContain('the local run needs it typed')
+    expect(rowOf('RUN_KEY')?.textContent).toContain('iii cloud only; the local run needs it typed.')
+  })
+
   it('a name iii cloud could not read says so, is not preselected from a file, and writes nothing', async () => {
     const v = {
       ...rcValues,

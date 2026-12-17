@@ -142,6 +142,29 @@ async fn a_404_on_a_pushed_commit_is_commit_not_planned() {
     assert_eq!(c.plan.status, PlanStatus::CommitNotPlanned);
 }
 
+/// A value saved while iii cloud is asked for the plan may be missing from it: the check's time is from before the
+/// plan was asked for, so the value counts as saved after the check and Deploy waits for another one.
+#[tokio::test]
+async fn a_value_saved_while_the_plan_is_read_is_after_the_check() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready_with(&server, 200, std::time::Duration::from_millis(600)).await;
+    let save_meanwhile = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        h.ctx.store.update(|s| {
+            s.values_saved_at
+                .insert(ENV.to_string(), iii_cloud::ctx::now());
+        });
+    };
+    let (c, ()) = tokio::join!(check(&h.ctx, CheckRequest::default()), save_meanwhile);
+    let c = c.unwrap();
+    assert_eq!(c.plan.status, PlanStatus::Clean);
+    assert!(h.ctx.store.read(|s| s.values_changed_since(&c.id)));
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(status.check_values_changed);
+}
+
 #[tokio::test]
 async fn check_needs_a_selected_environment_and_a_credential() {
     let server = MockServer::start().await;
