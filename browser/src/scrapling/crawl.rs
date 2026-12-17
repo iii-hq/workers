@@ -9,6 +9,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -18,7 +19,7 @@ use url::Position;
 
 use crate::config::SecurityMode;
 use crate::scrapling::dom;
-use crate::scrapling::fetch::MAX_BODY_BYTES;
+use crate::scrapling::fetch::{MAX_BODY_BYTES, REDIRECT_REFUSED, RedirectCheck};
 use crate::scrapling::page::{PageData, serialize_page};
 use crate::scrapling::robots::{self, Robots};
 
@@ -470,6 +471,14 @@ fn origin_rules(
     ))
 }
 
+/// May a fetcher request this redirect target? Only when its origin's
+/// robots.txt was read and allows it; a URL that is not http(s) is not checked.
+fn hop_allowed(rules: &HashMap<String, Arc<Result<Robots, String>>>, url: &str) -> bool {
+    robots_target(url).is_none_or(|(robots_url, path)| {
+        matches!(rules.get(&robots_url).map(|r| &**r), Some(Ok(r)) if r.allowed(&path))
+    })
+}
+
 /// The longest prefix of at most `max_bytes` bytes that ends on a char
 /// boundary (spec rule 21).
 fn cut(text: &str, max_bytes: usize) -> &str {
@@ -490,7 +499,8 @@ pub struct CrawlOutcome {
     pub warnings: Vec<String>,
 }
 
-/// Walk the frontier. `fetch` does the I/O; `robots` does the robots.txt I/O,
+/// Walk the frontier. `fetch` does the I/O and, unless `ignore_robots`, gets a
+/// check to ask before it follows a redirect; `robots` does the robots.txt I/O,
 /// called at most once per origin (`Ok(None)`: the egress policy refused the
 /// host); `emit` receives every item (in completion order) for the crawl feed.
 /// None is allowed to abort the crawl: a failing page becomes an
@@ -505,7 +515,7 @@ pub async fn run<F, Fut, R, RFut, E>(
     mut emit: E,
 ) -> CrawlOutcome
 where
-    F: Fn(String) -> Fut,
+    F: Fn(String, Option<RedirectCheck>) -> Fut,
     Fut: std::future::Future<Output = Result<PageData, String>>,
     R: Fn(String) -> RFut,
     RFut: std::future::Future<Output = Result<Option<PageData>, String>>,
@@ -516,23 +526,28 @@ where
     let seed_hosts: Vec<String> = opts.start_urls.iter().filter_map(|u| host_of(u)).collect();
     let include_html = crate::scrapling::page::include_html(payload);
 
-    let mut frontier: VecDeque<(String, i64)> =
-        opts.start_urls.iter().map(|u| (u.clone(), 0)).collect();
+    // (URL checked against robots.txt, depth, URL fetched instead): the third is
+    // set when a fetcher stopped before that redirect target.
+    let mut frontier: VecDeque<(String, i64, Option<String>)> = opts
+        .start_urls
+        .iter()
+        .map(|u| (u.clone(), 0, None))
+        .collect();
     let mut seen: HashSet<String> = opts.start_urls.iter().cloned().collect();
     let mut items = Vec::new();
     let (mut crawled, mut errors, mut started, mut item_count) = (0usize, 0usize, 0usize, 0usize);
     // A robots.txt Crawl-delay raises these for the rest of the crawl (rule 18).
     let (mut concurrency, mut delay) = (opts.concurrency, opts.download_delay);
-    let mut rules: HashMap<String, Result<Robots, String>> = HashMap::new();
+    let mut rules: HashMap<String, Arc<Result<Robots, String>>> = HashMap::new();
     let (mut robots_skipped, mut warnings) = (Vec::new(), Vec::new());
-    let (mut skipped, mut capped, mut slowed) = (0usize, false, false);
+    let (mut skipped, mut capped, mut slowed) = (HashSet::new(), false, false);
     // A round ended, so the next page that starts waits `delay` first (rule 22).
     let mut round_ended = false;
 
     let mut pending = FuturesUnordered::new();
     loop {
         while pending.len() < concurrency && (started as i64) < opts.max_pages {
-            let Some((url, depth)) = frontier.pop_front() else {
+            let Some((url, depth, redirected_from)) = frontier.pop_front() else {
                 break;
             };
             if !opts.ignore_robots
@@ -540,7 +555,7 @@ where
             {
                 let read = rules.len();
                 let allowed = match rules.entry(robots_url.clone()) {
-                    Entry::Occupied(known) => known.get().as_ref().is_ok_and(|r| r.allowed(&path)),
+                    Entry::Occupied(known) => matches!(&**known.get(), Ok(r) if r.allowed(&path)),
                     Entry::Vacant(_) if read >= MAX_ROBOTS_ORIGINS => {
                         if !capped {
                             capped = true;
@@ -553,7 +568,7 @@ where
                     // Read a new origin only with no page in flight: awaiting here
                     // would stop the pages already started from being polled.
                     Entry::Vacant(_) if !pending.is_empty() => {
-                        frontier.push_front((url, depth));
+                        frontier.push_front((url, depth, redirected_from));
                         break;
                     }
                     Entry::Vacant(slot) => {
@@ -575,12 +590,12 @@ where
                             }
                             Err(warning) => warnings.push(warning.clone()),
                         }
-                        slot.insert(origin).as_ref().is_ok_and(|r| r.allowed(&path))
+                        matches!(&**slot.insert(Arc::new(origin)), Ok(r) if r.allowed(&path))
                     }
                 };
                 if !allowed {
-                    skipped += 1;
-                    if robots_skipped.len() < ROBOTS_SKIPPED_MAX {
+                    // Many pages can redirect to the same URL.
+                    if skipped.insert(url.clone()) && robots_skipped.len() < ROBOTS_SKIPPED_MAX {
                         robots_skipped.push(cut(&url, 500).to_string());
                     }
                     // A page can queue many disallowed URLs; let other tasks run.
@@ -591,8 +606,13 @@ where
             if std::mem::take(&mut round_ended) && !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
+            let url = redirected_from.unwrap_or(url);
             started += 1;
-            let fut = fetch(url.clone());
+            let check = (!opts.ignore_robots).then(|| {
+                let rules = rules.clone();
+                RedirectCheck(Arc::new(move |target: &str| hop_allowed(&rules, target)))
+            });
+            let fut = fetch(url.clone(), check);
             pending.push(async move { (url, depth, fut.await) });
         }
         let Some(first) = pending.next().await else {
@@ -607,6 +627,15 @@ where
             done.push(completed);
         }
         for (url, depth, result) in done {
+            if let Err(e) = &result
+                && let Some(target) = e.strip_prefix(REDIRECT_REFUSED)
+            {
+                // Check the target like a queued URL (reading its origin's
+                // robots.txt first if needed); if allowed, fetch `url` again.
+                started -= 1;
+                frontier.push_front((target.to_string(), depth, Some(url)));
+                continue;
+            }
             let item = match result {
                 Ok(page) => match serialize_page(&page, payload, include_html, body_budget) {
                     Ok(serialized) => {
@@ -619,7 +648,7 @@ where
                                     continue;
                                 }
                                 seen.insert(link.clone());
-                                frontier.push_back((link, depth + 1));
+                                frontier.push_back((link, depth + 1, None));
                             }
                         }
                         reduce_page(&url, serialized, include_html)
@@ -645,9 +674,10 @@ where
         }
         round_ended = true;
     }
-    if skipped > ROBOTS_SKIPPED_MAX {
+    if skipped.len() > ROBOTS_SKIPPED_MAX {
         warnings.push(format!(
-            "robots.txt skipped {skipped} URLs; robots_skipped lists the first {ROBOTS_SKIPPED_MAX}"
+            "robots.txt skipped {} URLs; robots_skipped lists the first {ROBOTS_SKIPPED_MAX}",
+            skipped.len()
         ));
     }
 
@@ -743,7 +773,7 @@ mod tests {
             o,
             payload,
             None,
-            |url| {
+            |url, _| {
                 order.borrow_mut().push(url.clone());
                 let found = site
                     .iter()
@@ -784,7 +814,7 @@ mod tests {
             o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 fetched.borrow_mut().push(url.clone());
                 let found = site
                     .iter()
@@ -873,7 +903,7 @@ mod tests {
             &o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 log.borrow_mut().push(format!("start:{url}"));
                 async move { Ok(page(&url, "")) }
             },
@@ -908,6 +938,222 @@ mod tests {
             "{log:?}"
         );
         assert!(www < at("start:https://www.e.com/3"), "{log:?}");
+    }
+
+    /// A canned site with redirects (from, to) that the fetcher follows the way
+    /// the real ones do: it asks the check before each hop. Returns the outcome,
+    /// every URL requested (hops included) and every robots URL read.
+    async fn run_redirects(
+        o: &CrawlOpts,
+        site: &[(&str, &str)],
+        redirects: &[(&str, &str)],
+        answers: &[(&str, Result<Option<PageData>, String>)],
+    ) -> (CrawlOutcome, Vec<String>, Vec<String>) {
+        let requested = RefCell::new(Vec::new());
+        let robots = RefCell::new(Vec::new());
+        let out = run(
+            o,
+            &json!({}),
+            None,
+            |url, check: Option<RedirectCheck>| {
+                let mut current = url;
+                let result = loop {
+                    requested.borrow_mut().push(current.clone());
+                    let Some((_, next)) = redirects.iter().find(|(from, _)| *from == current)
+                    else {
+                        break site
+                            .iter()
+                            .find(|(u, _)| *u == current)
+                            .map(|(u, h)| page(u, h))
+                            .ok_or_else(|| "404 not found".to_string());
+                    };
+                    if check.as_ref().is_some_and(|c| !(c.0)(next)) {
+                        break Err(format!("{REDIRECT_REFUSED}{next}"));
+                    }
+                    current = next.to_string();
+                };
+                std::future::ready(result)
+            },
+            |url| {
+                robots.borrow_mut().push(url.clone());
+                let answer = answers
+                    .iter()
+                    .find(|(u, _)| *u == url)
+                    .map_or(Ok(None), |(_, answer)| answer.clone());
+                std::future::ready(answer)
+            },
+            |_| Box::pin(async {}),
+        )
+        .await;
+        (out, requested.into_inner(), robots.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_disallowed_url_is_not_requested_and_is_listed() {
+        let o = opts(json!({"url": "https://e.com/", "max_pages": 2, "concurrency": 1}));
+        let site = [
+            (
+                "https://e.com/",
+                r#"<a href="/start">s</a><a href="/a">a</a>"#,
+            ),
+            ("https://e.com/a", ""),
+            ("https://e.com/private", ""),
+        ];
+        let redirects = [("https://e.com/start", "https://e.com/private")];
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /private\n"),
+        )];
+        let (out, requested, robots) = run_redirects(&o, &site, &redirects, &answers).await;
+        assert_eq!(
+            requested,
+            ["https://e.com/", "https://e.com/start", "https://e.com/a"]
+        );
+        assert_eq!(robots, ["https://e.com/robots.txt"]);
+        assert_eq!(out.robots_skipped, ["https://e.com/private"]);
+        // The page that redirected uses no max_pages slot and is no item.
+        assert_eq!((out.crawled, out.errors, out.stopped), (2, 0, "done"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_new_origin_reads_its_robots_txt_then_fetches_the_url_again() {
+        let o = opts(json!({"url": "https://e.com/", "max_depth": 0}));
+        let redirects = [("https://e.com/", "https://www.e.com/")];
+        let site = [("https://www.e.com/", "")];
+        let (out, requested, robots) = run_redirects(&o, &site, &redirects, &[]).await;
+        assert_eq!(
+            robots,
+            ["https://e.com/robots.txt", "https://www.e.com/robots.txt"]
+        );
+        assert_eq!(
+            requested,
+            ["https://e.com/", "https://e.com/", "https://www.e.com/"]
+        );
+        assert_eq!((out.crawled, out.errors), (1, 0));
+        assert_eq!(out.items[0]["url"], "https://e.com/");
+        assert!(out.robots_skipped.is_empty());
+
+        let disallow = [(
+            "https://www.e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /\n"),
+        )];
+        let (out, requested, _) = run_redirects(&o, &site, &redirects, &disallow).await;
+        assert_eq!(requested, ["https://e.com/"]);
+        assert_eq!(out.robots_skipped, ["https://www.e.com/"]);
+        assert_eq!(out.crawled, 0);
+    }
+
+    #[tokio::test]
+    async fn a_disallowed_url_reached_from_many_pages_is_listed_once() {
+        let o = opts(json!({"url": "https://e.com/"}));
+        let site = [(
+            "https://e.com/",
+            r#"<a href="/s1">1</a><a href="/s2">2</a><a href="/private">p</a>"#,
+        )];
+        let redirects = [
+            ("https://e.com/s1", "https://e.com/private"),
+            ("https://e.com/s2", "https://e.com/private"),
+        ];
+        let answers = [(
+            "https://e.com/robots.txt",
+            robots_txt(200, "User-agent: *\nDisallow: /private\n"),
+        )];
+        let (out, _, _) = run_redirects(&o, &site, &redirects, &answers).await;
+        assert_eq!(out.robots_skipped, ["https://e.com/private"]);
+        assert_eq!(out.crawled, 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_new_origin_waits_for_the_page_in_flight() {
+        // e.com/ is stopped before www.e.com/ while e.com/slow is still in flight.
+        let o = opts(json!({
+            "start_urls": ["https://e.com/", "https://e.com/slow"],
+            "concurrency": 2,
+            "max_depth": 0,
+        }));
+        let log = RefCell::new(Vec::new());
+        run(
+            &o,
+            &json!({}),
+            None,
+            |url, check: Option<RedirectCheck>| {
+                log.borrow_mut().push(format!("start:{url}"));
+                let refused =
+                    url == "https://e.com/" && check.is_some_and(|c| !(c.0)("https://www.e.com/"));
+                async move {
+                    if url.ends_with("/slow") {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    if refused {
+                        Err(format!("{REDIRECT_REFUSED}https://www.e.com/"))
+                    } else {
+                        Ok(page(&url, ""))
+                    }
+                }
+            },
+            |url| {
+                log.borrow_mut().push(format!("robots:{url}"));
+                no_robots(url)
+            },
+            |item| {
+                log.borrow_mut()
+                    .push(format!("emit:{}", item["url"].as_str().unwrap()));
+                Box::pin(async {})
+            },
+        )
+        .await;
+        assert_eq!(
+            log.into_inner(),
+            [
+                "robots:https://e.com/robots.txt",
+                "start:https://e.com/",
+                "start:https://e.com/slow",
+                "emit:https://e.com/slow",
+                "robots:https://www.e.com/robots.txt",
+                "start:https://e.com/",
+                "emit:https://e.com/",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_past_the_origin_cap_is_skipped() {
+        let start_urls: Vec<String> = (0..50).map(|i| format!("https://h{i}.com/")).collect();
+        let o = opts(json!({"start_urls": start_urls, "max_pages": 100, "max_depth": 0}));
+        let site: Vec<(String, String)> = (0..49)
+            .map(|i| (format!("https://h{i}.com/"), String::new()))
+            .collect();
+        let site: Vec<(&str, &str)> = site.iter().map(|(u, h)| (u.as_str(), h.as_str())).collect();
+        // h49 is the 50th origin read; its redirect needs a 51st.
+        let (out, _, robots) = run_redirects(
+            &o,
+            &site,
+            &[("https://h49.com/", "https://other.com/")],
+            &[],
+        )
+        .await;
+        assert_eq!(robots.len(), 50);
+        assert_eq!(out.crawled, 49);
+        assert_eq!(out.robots_skipped, ["https://other.com/"]);
+        assert_eq!(
+            out.warnings,
+            ["robots.txt was read for 50 origins; URLs on further origins were skipped"]
+        );
+    }
+
+    #[tokio::test]
+    async fn ignore_robots_lets_the_fetcher_follow_every_redirect() {
+        let o = opts(json!({"url": "https://e.com/", "ignore_robots": true}));
+        let (out, requested, robots) = run_redirects(
+            &o,
+            &[("https://e.com/private", "")],
+            &[("https://e.com/", "https://e.com/private")],
+            &[],
+        )
+        .await;
+        assert!(robots.is_empty());
+        assert_eq!(requested, ["https://e.com/", "https://e.com/private"]);
+        assert_eq!(out.crawled, 1);
     }
 
     #[tokio::test]
@@ -1057,7 +1303,7 @@ mod tests {
                 &o,
                 &json!({}),
                 None,
-                |url| {
+                |url, _| {
                     starts.borrow_mut().push(tokio::time::Instant::now());
                     async move { Ok(page(&url, "")) }
                 },
@@ -1506,7 +1752,7 @@ mod tests {
             &o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 asked.borrow_mut().push(url.clone());
                 let found = match url.as_str() {
                     "https://e.com/" => Some(page(&url, r#"<a href="/moved">m</a>"#)),
@@ -1551,7 +1797,7 @@ mod tests {
             &o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 let found = refs
                     .iter()
                     .find(|(u, _)| *u == url)
@@ -1612,7 +1858,7 @@ mod tests {
             &o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 let found = refs
                     .iter()
                     .find(|(u, _)| *u == url)
@@ -1690,7 +1936,7 @@ mod tests {
             &o,
             &payload,
             None,
-            |url| {
+            |url, _| {
                 *started.borrow_mut() += 1;
                 async move { Ok(page(&url, "")) }
             },
@@ -1831,7 +2077,7 @@ mod tests {
             &o,
             &json!({"include_links": true}),
             Some(crate::scrapling::page::SAFE_BODY_BUDGET),
-            |url| {
+            |url, _| {
                 let html = html.clone();
                 async move { Ok::<_, String>(page(&url, &html)) }
             },
@@ -1862,7 +2108,7 @@ mod tests {
             &o,
             &payload,
             Some(crate::scrapling::page::SAFE_BODY_BUDGET),
-            |url| async move {
+            |url, _| async move {
                 if url.ends_with("/b") {
                     Err("boom".to_string())
                 } else {
@@ -1897,7 +2143,7 @@ mod tests {
             &o,
             &json!({}),
             None,
-            |url| {
+            |url, _| {
                 events.borrow_mut().push(format!("start:{url}"));
                 async move { Ok(page(&url, "")) }
             },

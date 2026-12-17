@@ -474,23 +474,25 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
         &opts,
         payload,
         (mode == SecurityMode::Safe).then_some(page::SAFE_BODY_BUDGET),
-        |url| {
+        |url, redirect_check| {
             let cfg = cfg.clone();
             let policy = &policy;
             let stealth = opts.fetcher == "stealthy";
             let request = one_shot_payload(&cfg, &crawl::fetch_payload(payload, &url), false);
             async move {
                 if http {
-                    let options = HttpOptions::from_payload_for_mode(
+                    let mut options = HttpOptions::from_payload_for_mode(
                         &request,
                         match mode {
                             SecurityMode::Safe => HttpMode::Safe,
                             SecurityMode::Compat => HttpMode::Compat,
                         },
                     )?;
+                    options.redirect_check = redirect_check;
                     fetch::fetch_page(&url, &options, policy).await
                 } else {
                     let mut options = RawBrowserOptions::from_payload(&request)?;
+                    options.redirect_check = redirect_check;
                     options.clamp_durations(cfg.max_timeout_ms);
                     options.validate_policy(cfg.scrapling.security_mode)?;
                     let browser = RawBrowser::start(&cfg, &options, stealth, false).await?;
