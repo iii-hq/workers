@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -44,6 +47,10 @@ vi.mock('./Composer', () => ({
     return <textarea />
   },
 }))
+vi.mock('./MessageList', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MessageList: () => null,
+}))
 vi.mock('./ChatAside', () => ({
   CONTEXT_PANE_SHORTCUT: 'Mod+Alt+0',
   ChatAside: () => null,
@@ -69,12 +76,9 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
-function render(
-  conversation: Conversation = chat,
-  { backendId = 'mock', side }: { backendId?: string; side?: object } = {},
-) {
+function view(conversation: Conversation, backendId: string, side?: object) {
   const noop = vi.fn()
-  renderToStaticMarkup(
+  return (
     <TooltipProvider>
       <ChatView
         conversation={conversation}
@@ -89,8 +93,15 @@ function render(
         onCompactConversation={noop}
         side={side as React.ComponentProps<typeof ChatView>['side']}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   )
+}
+
+function render(
+  conversation: Conversation = chat,
+  { backendId = 'mock', side }: { backendId?: string; side?: object } = {},
+) {
+  renderToStaticMarkup(view(conversation, backendId, side))
   if (!composer.props) throw new Error('the composer did not mount')
   return composer.props
 }
@@ -176,6 +187,46 @@ describe("a send and the agent's options", () => {
           "the agent's option was not changed, so nothing was sent — unknown value",
       }),
     )
+  })
+
+  it('a_chat_that_moves_to_another_harness_meanwhile_keeps_the_message', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    setChatCapabilitiesForTests({ harnesses: true })
+    let answer!: () => void
+    withPending(
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+    )
+    const root = createRoot(document.createElement('div'))
+    const show = (harness: string) =>
+      act(async () => root.render(view({ ...chat, harness }, 'real')))
+    await show('acp-codex')
+    const sending = composer.props?.onSubmit({
+      text: 'Keep me',
+      attachments: [],
+    })
+    await show('acp-opencode')
+    await act(async () => {
+      answer()
+      await sending
+    })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledWith(
+      's_1',
+      expect.objectContaining({
+        tone: 'warn',
+        content: 'the chat moved to another harness, so nothing was sent.',
+      }),
+    )
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
   })
 
   it('hands the options to the composer', () => {

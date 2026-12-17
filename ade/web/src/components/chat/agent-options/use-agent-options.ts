@@ -25,6 +25,21 @@ export interface AgentOptionsHandle {
   reset(): void
 }
 
+type Refusal = { err: unknown } | null
+
+/**
+ * One chat's changes, sent one after another in the order they were made:
+ * also the ones made before the chat moved to another harness, so the last
+ * one wins. acp-client refuses one for a harness a started chat has left.
+ */
+interface Queue {
+  /** Settles with the last change: what refused the first of those still out, if any. */
+  tail: Promise<Refusal>
+}
+
+/** By session: a chat the person left and opened again goes on with its own. */
+const queues = new Map<string, Queue>()
+
 /** The connection to one chat's options on one harness; a new one when either changes. */
 interface Link {
   client: AgentOptionsClient
@@ -35,21 +50,23 @@ interface Link {
   floor: number | null
   /** The worker's last view, shown once no change is out. */
   confirmed: AgentOptionsView | null
-  /** The last change out: the next one waits for it. */
-  tail: Promise<unknown>
+  queue: Queue
   /** Changes not yet answered; while any is, the person's picks stay shown. */
   out: number
-  /** Every change since none was out: a send waits for all of them. */
-  batch: Promise<void>
+  /** The reads sent, and the newest one answered. */
+  reads: number
+  answered: number
 }
 
-/** Settles once no change is out, also one made while it waits. */
-async function drained(link: Link): Promise<void> {
-  let waited: Promise<void> | null = null
-  while (waited !== link.batch) {
-    waited = link.batch
-    await waited
+/** Settles once no change of the chat is out, also one made while it waits. */
+async function drained(queue: Queue): Promise<void> {
+  let waited: Queue['tail'] | null = null
+  let refusal: Refusal = null
+  while (waited !== queue.tail) {
+    waited = queue.tail
+    refusal = await waited
   }
+  if (refusal) throw refusal.err
 }
 
 function withValue(
@@ -90,8 +107,6 @@ export function useAgentOptions({
   const [pending, setPending] = useState<Promise<void> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const linkRef = useRef<Link | null>(null)
-  const shown = useRef({ sessionId, harness })
-  shown.current = { sessionId, harness }
 
   const take = useCallback((link: Link, raw: unknown) => {
     const next = parseAgentOptions(raw)
@@ -104,12 +119,18 @@ export function useAgentOptions({
 
   const read = useCallback(
     (link: Link) => {
+      const nth = ++link.reads
       link.client
         .call(`${link.harness}${AGENT_OPTIONS_SUFFIXES.get}`, {
           session_id: link.sessionId,
         })
         .then(
-          (raw) => take(link, raw),
+          (raw) => {
+            // Its rev may equal the one of a newer read that answered first.
+            if (nth < link.answered) return
+            link.answered = nth
+            take(link, raw)
+          },
           () => {
             // Keeps what it shows; the next reconnect reads again.
           },
@@ -134,6 +155,8 @@ export function useAgentOptions({
         return
       }
       if (!alive) return
+      const queue = queues.get(sessionId) ?? { tail: Promise.resolve(null) }
+      queues.set(sessionId, queue)
       const current: Link = {
         client: c,
         sessionId,
@@ -141,9 +164,10 @@ export function useAgentOptions({
         alive: true,
         floor: null,
         confirmed: null,
-        tail: Promise.resolve(),
+        queue,
         out: 0,
-        batch: Promise.resolve(),
+        reads: 0,
+        answered: 0,
       }
       link = current
       linkRef.current = current
@@ -197,18 +221,11 @@ export function useAgentOptions({
       const link = linkRef.current
       if (!link) return
       setError(null)
-      const run = link.tail
-        .catch(() => {})
-        .then(async () => {
-          // The chat moved to another harness while this waited: sent now, it
-          // would replace what the person picked there.
-          const now = shown.current
-          if (
-            now.sessionId === link.sessionId &&
-            now.harness &&
-            now.harness !== link.harness
-          )
-            return
+      const { queue } = link
+      const first = link.out++ === 0
+      queue.tail = queue.tail.then(async (before) => {
+        const refusal = first ? null : before
+        try {
           take(
             link,
             await link.client.call(`${link.harness}${functionSuffix}`, {
@@ -216,22 +233,22 @@ export function useAgentOptions({
               ...payload,
             }),
           )
-        })
-      link.tail = run
-      link.batch =
-        link.out++ > 0 ? Promise.all([link.batch, run]).then(() => {}) : run
-      const pending = drained(link)
-      pending.catch(() => {})
-      setPending(pending)
-      run
-        .catch((err: unknown) => {
+          return refusal
+        } catch (err) {
           if (link.alive) setError(errText(err))
-        })
-        .finally(() => {
-          if (--link.out > 0 || !link.alive) return
-          setPending(null)
-          if (link.confirmed) setView(link.confirmed)
-        })
+          return refusal ?? { err }
+        }
+      })
+      if (first) {
+        const pending = drained(queue)
+        pending.catch(() => {})
+        setPending(pending)
+      }
+      void queue.tail.then(() => {
+        if (--link.out > 0 || !link.alive) return
+        setPending(null)
+        if (link.confirmed) setView(link.confirmed)
+      })
     },
     [take],
   )

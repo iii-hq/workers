@@ -331,7 +331,15 @@ describe('useAgentOptions', () => {
     pending?.catch(() => {})
     answers[0].reject({ code: 'invocation_failed', message: 'plan refused' })
     await settle()
-    // Read with the second still out, after the first was refused: also fails.
+    // Said at once; the send waits for the second, still out.
+    expect(handle?.error).toBe('plan refused')
+    let settled = false
+    pending?.catch(() => {
+      settled = true
+    })
+    await settle()
+    expect(settled).toBe(false)
+    // Read after the first was refused: also fails.
     const later = handle?.pending
     later?.catch(() => {})
     answers[1].resolve(wire(3, 'auto'))
@@ -373,41 +381,70 @@ describe('useAgentOptions', () => {
     expect(sent).toBe('refused')
   })
 
-  it('a_queued_change_is_dropped_when_the_chat_moves_to_another_harness', async () => {
-    const first = deferred<unknown>()
+  it('changes_of_one_chat_go_out_in_order_also_across_harnesses', async () => {
+    const OTHER = 'acp-opencode::harness::options'
+    const [plan, build] = [deferred<unknown>(), deferred<unknown>()]
+    const codex = [plan.promise, Promise.reject(new Error('moved'))]
+    codex[1].catch(() => {})
     const fake = fakeClient({
       [GET]: () => wire(2),
-      [SET]: () => first.promise,
-      'acp-opencode::harness::options::get': () => wire(1, 'build'),
+      [SET]: () => codex.shift(),
+      [`${OTHER}::get`]: () => wire(1),
+      [`${OTHER}::set`]: () => build.promise,
     })
     const render = await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
     act(() => handle?.pick('mode', 'auto'))
-    await settle()
+    let sent = false
+    handle?.pending?.then(() => {
+      sent = true
+    })
     await render({ harness: 'acp-opencode' })
-    first.resolve(wire(3, 'plan'))
     await settle()
-    expect(fake.called(SET)).toHaveLength(1)
+    act(() => handle?.pick('mode', 'build'))
+    await settle()
+    const sets = () =>
+      fake.calls
+        .filter((call) => call.fn.endsWith('::set'))
+        .map((call) => (call.payload as { value: string }).value)
+    expect(sets()).toEqual(['plan'])
+    plan.resolve(wire(3, 'plan'))
+    await settle()
+    expect(sets()).toEqual(['plan', 'auto', 'build'])
+    // A message that waits runs in the harness the chat is in now: with its pick.
+    expect(sent).toBe(false)
+    build.resolve(wire(5, 'build'))
+    await settle()
+    expect(sent).toBe(true)
+    expect(handle?.error).toBeNull()
+    expect(handle?.pending).toBeNull()
     expect(modeOf()).toBe('build')
   })
 
-  it('a_queued_change_still_goes_out_when_the_person_opens_another_chat', async () => {
+  it('a_queued_change_goes_out_in_order_when_the_person_leaves_the_chat_and_returns', async () => {
     const first = deferred<unknown>()
+    const answers: unknown[] = [first.promise]
     const fake = fakeClient({
       [GET]: () => wire(2),
-      [SET]: () => first.promise,
+      [SET]: () => answers.shift() ?? wire(3),
     })
-    const render = await mount(fake.client)
+    await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
     act(() => handle?.pick('mode', 'auto'))
     await settle()
-    await render({ sessionId: 's2' })
+    act(() => root?.unmount())
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'default'))
+    await settle()
     first.resolve(wire(3, 'plan'))
     await settle()
-    expect(fake.called(SET)).toEqual([
-      { session_id: 's1', id: 'mode', value: 'plan' },
-      { session_id: 's1', id: 'mode', value: 'auto' },
-    ])
+    expect(fake.called(SET)).toEqual(
+      ['plan', 'auto', 'default'].map((value) => ({
+        session_id: 's1',
+        id: 'mode',
+        value,
+      })),
+    )
   })
 
   it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {
@@ -421,6 +458,19 @@ describe('useAgentOptions', () => {
     await settle()
     expect(modeOf()).toBe('default')
     expect(fake.called(GET)).toHaveLength(2)
+  })
+
+  it('an_older_read_that_answers_late_is_dropped', async () => {
+    const first = deferred<unknown>()
+    const answers: unknown[] = [first.promise, wire(0)]
+    const fake = fakeClient({ [GET]: () => answers.shift() })
+    const render = await mount(fake.client, { ready: false })
+    await render({ ready: true })
+    await settle()
+    expect(modeOf()).toBe('default')
+    first.resolve({ ...wire(0), options: [] })
+    await settle()
+    expect(modeOf()).toBe('default')
   })
 
   it('a_pick_the_agent_no_longer_offers_any_option_for_can_be_reset', async () => {

@@ -2561,6 +2561,7 @@ export function ChatView({
       // A message never runs in a mode other than the one just picked.
       const optionsChange = agentOptionsRef.current?.pending
       if (optionsChange) {
+        const harnessBefore = harnessSendRef.current.harness
         try {
           await optionsChange
         } catch (err) {
@@ -2570,6 +2571,18 @@ export function ChatView({
             makeSystemNotice(
               `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
               'error',
+            ),
+          )
+          return
+        }
+        // The rest of this send has the model of the harness it started in.
+        if (harnessSendRef.current.harness !== harnessBefore) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              'the chat moved to another harness, so nothing was sent.',
+              'warn',
             ),
           )
           return
