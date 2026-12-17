@@ -238,6 +238,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   any host root. With it set, a host root that does not exist or has a `.iii`
   part (the package cache) is skipped, and one under the project root is
   part of it. Unset, the one-root rule stays.
+- **Build-directory records of earlier sessions.** A sealed start with an
+  exact file or a write grant reads every VM's `build-dir` record, and a
+  record written under an earlier session's project token failed its MAC
+  check, so every such start failed with S216 (`cannot verify build
+  directory records`). A record that does not verify now still reserves its
+  folder: an exact file or a write grant in that folder is refused, and
+  nothing else. Only a record that cannot be read (not a regular file, over
+  64 KiB, not JSON) is S216. A recorded folder that no longer exists refuses
+  a start only when one of its write grants is at or above that path (S505,
+  naming the VM and the folder). A VM's own record is still trusted only
+  when it verifies.
+- **A failed sealed start names its first cause.** When a sealed start
+  failed and the stop after it failed too, the stop's text (for example
+  `sealed-stop/filtered-witness`) replaced the start's error. The error is
+  now `<first error>; then: <stop stage>`, with the first error's code.
+- **The jail and supplementary groups.** The jail launcher refuses a service
+  user with supplementary groups, so a jail start by a usual desktop or CI
+  user failed with only `sealed-stop/filtered-witness`. A jail start now
+  checks the adapter's groups before any pin or spawn, and refuses with S300
+  that names the groups and the remedy: run Compose as a dedicated service
+  user, or start it with `setpriv --reuid=<user> --regid=<group>
+  --clear-groups`.
 
 ## 0.5.3
 

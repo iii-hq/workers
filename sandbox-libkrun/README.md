@@ -143,6 +143,13 @@ process starts.
   directory. A build is refused when it writes in, at or above a live run's
   writable folder, and so is a `worker::start` whose `build_dir` is in, at
   or above one. A run's own build may write in its own writable folders.
+  Records of earlier sessions (another project token, or another project
+  that shares `~/.iii`) count too: they reserve their directory against the
+  run's exact files. Only a record that cannot be read is S216. A recorded
+  directory that no longer exists refuses a run only when a writable grant of
+  the run is at or above its path (S505; the message names the VM and the
+  directory as `<host root>/...` or `~/...`), and never refuses the VM that
+  recorded it.
   The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
   no path of the other run. The host log has the VM id of the live run or
