@@ -350,10 +350,11 @@ environment, two guards apply:
   its Compose directory. It must be the same folder, by device and inode, as
   one of `III_SANDBOX_HOST_ROOTS`; else every sealed start gets S501
   `III_SANDBOX_PROJECT_ROOT is not a host root`. The source of a sealed start
-  may be in any host root. With it set, a host root that does not exist (the
-  package cache before a pull) is skipped, and a host root at or under the
-  project root (a VM worker's folder) is part of the project root; the other
-  roots must not nest, and any other failure to open a root is S501. When it
+  may be in any host root. With it set, a host root that does not exist, or
+  that has a `.iii` part (the package cache in `~/.iii`), is skipped; a host
+  root under the project root (a VM worker's folder) is part of the project
+  root, and its own `.iii` state stays reserved; the other roots must not
+  nest, and any other failure to open a root is S501. When it
   is not set, a sealed start with mounts needs exactly one host root (S501
   `sealed mount is not a child of the trusted project root` otherwise).
 

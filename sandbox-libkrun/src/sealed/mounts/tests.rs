@@ -117,7 +117,8 @@ fn compose_roots_a_missing_root_is_skipped_and_a_nested_one_merged() {
     let project = Project::new();
     let label = &project.root.label;
     let worker = label.join("data");
-    let missing = label.parent().unwrap().join("no-such-packages");
+    let gone = tempfile::tempdir().unwrap();
+    let missing = gone.path().canonicalize().unwrap().join("no-such-packages");
     let id = |r: &ProjectMountRoot| identity(&r.dir).unwrap();
     for roots in [
         vec![label.clone(), missing.clone(), worker.clone()],
@@ -144,6 +145,64 @@ fn compose_roots_a_missing_root_is_skipped_and_a_nested_one_merged() {
     assert_eq!(
         ProjectMountRoot::for_source(&absent, &worker, false, None).err(),
         Some(MountError::Unavailable)
+    );
+}
+
+/// A merged worker root keeps its own state reserved: a `.iii` that is a
+/// symlink to another name refuses, as it does for the project root.
+#[test]
+fn compose_roots_a_merged_root_keeps_its_state_reserved() {
+    let project = Project::new();
+    let label = &project.root.label;
+    let worker = label.join("worker");
+    fs::create_dir_all(worker.join(".iii/compose/ns")).unwrap();
+    let roots = [label.clone(), worker.clone()];
+    let source = label.join("data");
+    let selected = ProjectMountRoot::for_source(&roots, &source, true, Some(label)).unwrap();
+    let id = |path: &Path| identity(&File::open(path).unwrap()).unwrap();
+    let merged: Vec<_> = selected
+        .merged_state()
+        .unwrap()
+        .iter()
+        .map(|f| identity(f).unwrap())
+        .collect();
+    for state in [".iii", ".iii/compose", ".iii/compose/ns"] {
+        assert!(merged.contains(&id(&worker.join(state))), "{state}");
+    }
+    let manager = Project::new();
+    selected.pin_source(&source, &manager.root.dir).unwrap();
+    // `.iii` a symlink to `real`: `real` would be the state under another name.
+    fs::rename(worker.join(".iii"), worker.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", worker.join(".iii")).unwrap();
+    let selected = ProjectMountRoot::for_source(&roots, &source, true, Some(label)).unwrap();
+    assert_eq!(
+        selected.merged_state().err(),
+        Some(MountError::StateUnavailable)
+    );
+    assert!(selected.pin_source(&source, &manager.root.dir).is_err());
+}
+
+/// A host root with a `.iii` part (Compose's package cache in `~/.iii`)
+/// holds no sealed source or mount: skipped when the project root is set.
+#[test]
+fn compose_roots_a_root_in_iii_state_is_skipped() {
+    let project = Project::new();
+    let label = &project.root.label;
+    let home = tempfile::tempdir().unwrap();
+    let packages = home
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".iii/compose/packages");
+    fs::create_dir_all(&packages).unwrap();
+    let roots = [label.clone(), packages];
+    let source = label.join("data");
+    assert!(ProjectMountRoot::for_source(&roots, &source, true, Some(label)).is_ok());
+    assert!(ProjectMountRoot::for_source(&roots, &source, false, Some(label)).is_ok());
+    // Unset: refused, as before.
+    assert_eq!(
+        ProjectMountRoot::for_source(&roots, &source, false, None).err(),
+        Some(MountError::OutsideRoot)
     );
 }
 

@@ -10,6 +10,9 @@ pub(crate) struct SourceRoots {
     selected: usize,
     /// The sealed mount authority: `project` when given, else the one root.
     mount: usize,
+    /// Roots under the project root: part of it, but their own state stays
+    /// reserved.
+    merged: Vec<File>,
     without_mounts: bool,
 }
 
@@ -18,10 +21,11 @@ impl ProjectMountRoot {
     /// `roots` by identity; it is the mount authority, and the source may be
     /// in any root. Without it, a run with mounts needs exactly one root.
     ///
-    /// With `project` only: a root that does not exist is skipped, and a
-    /// root under `project` is part of it (Compose sends the package cache,
-    /// often missing, and each VM worker's folder, often inside the
-    /// project). The other roots must still be disjoint.
+    /// With `project` only: a root that does not exist, or with a `.iii`
+    /// part (Compose's package cache in `~/.iii`), is skipped: it can hold
+    /// no sealed source or mount. A root under `project` is part of it (a VM
+    /// worker's folder), and its own state stays reserved. The other roots
+    /// must still be disjoint.
     pub(crate) fn for_source(
         roots: &[PathBuf],
         source: &Path,
@@ -38,7 +42,11 @@ impl ProjectMountRoot {
         let mut opened: Vec<Self> = Vec::new();
         let mut selected = None;
         let mut mount = None;
+        let mut merged = Vec::new();
         for label in roots {
+            if project.is_some() && label.components().any(in_state) {
+                continue;
+            }
             let root = match Self::open(label) {
                 Ok(root) => root,
                 Err(_) if project.is_some() && missing(label) => continue,
@@ -48,6 +56,7 @@ impl ProjectMountRoot {
                 && identity(&root.dir)? != project
                 && inside(&root.dir, project)?
             {
+                merged.push(root.dir);
                 continue;
             }
             for other in &opened {
@@ -69,14 +78,21 @@ impl ProjectMountRoot {
             roots: opened,
             selected,
             mount: mount.unwrap_or(selected),
+            merged,
             without_mounts: !has_mounts,
         })
     }
 }
 
-/// Only "not found": any other failure keeps the root and fails closed.
+/// Only "not found" of an absolute label: any other failure keeps the root
+/// and fails closed.
 fn missing(label: &Path) -> bool {
-    std::fs::symlink_metadata(label).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    label.is_absolute()
+        && std::fs::symlink_metadata(label).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn in_state(part: Component<'_>) -> bool {
+    matches!(part, Component::Normal(n) if is_compose_state(n.as_bytes()))
 }
 
 /// Whether `dir` is strictly below the folder `ancestor`.
@@ -129,6 +145,16 @@ impl SourceRoots {
         &self.roots[self.mount]
     }
 
+    /// The state of each root merged into the project root, for grants to
+    /// reserve: `PinnedMountSet` collects only the mount root's own.
+    pub(crate) fn merged_state(&self) -> Result<Vec<File>> {
+        let mut state = ReservedState::default();
+        for dir in &self.merged {
+            state.collect_project(dir)?;
+        }
+        Ok(state.hidden.into_values().collect())
+    }
+
     pub(crate) fn pin_source(&self, label: &Path, manager: &File) -> Result<PinnedSource> {
         let root = self.selected();
         let rel = label
@@ -139,6 +165,9 @@ impl SourceRoots {
             if i != self.selected {
                 state.collect_project(&other.dir)?;
             }
+        }
+        for dir in &self.merged {
+            state.collect_project(dir)?;
         }
         state.reserve(duplicate(manager)?)?;
         let parts: Vec<_> = rel.components().collect();

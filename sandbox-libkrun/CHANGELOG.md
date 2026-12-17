@@ -214,13 +214,14 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   mounts needed exactly one host root, and Compose sends two or more (its
   directory, the package cache and each VM worker's folder), so every such
   start failed with S501 (`sealed mount is not a child of the trusted project
-  root`). A package cache that did not exist, or a worker folder inside the
-  Compose directory, failed every sealed start too. `III_SANDBOX_PROJECT_ROOT`
+  root`). The package cache (missing, or present under `~/.iii`), or a
+  worker folder inside the Compose directory, failed every sealed start too. `III_SANDBOX_PROJECT_ROOT`
   now names the root that takes mounts; it must be one of
   `III_SANDBOX_HOST_ROOTS` by device and inode (else S501
   `III_SANDBOX_PROJECT_ROOT is not a host root`), and the source may be in any
-  host root. With it set, a host root that does not exist is skipped, and one
-  under the project root is part of it. Unset, the one-root rule stays.
+  host root. With it set, a host root that does not exist or has a `.iii`
+  part (the package cache) is skipped, and one under the project root is
+  part of it. Unset, the one-root rule stays.
 
 ## 0.5.3
 

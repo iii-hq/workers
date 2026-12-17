@@ -947,9 +947,11 @@ impl WorkerVms {
             .map_err(denied)?;
             return Ok((source, Pins::Exact(eligible)));
         }
+        let mut reserved = vec![state];
+        reserved.extend(roots.merged_state().map_err(denied)?);
         Ok((
             source,
-            Pins::Direct(grants.pin(root, &[state]).map_err(denied)?),
+            Pins::Direct(grants.pin(root, &reserved).map_err(denied)?),
         ))
     }
 
