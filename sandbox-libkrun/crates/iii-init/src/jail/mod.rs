@@ -5,14 +5,17 @@
 //! ```text
 //! __jail-boot ── exec ─> iii-jail run (A): unshare, one mapped id, TAP eth0
 //!                         │  ctl socket: "tap" + fd, then "ready"
-//!                         └─ fork ─> B, PID 1: overlay root, pivot_root,
-//!                                    drop capabilities, shell dispatcher
-//!                                    on the shell socket, reap children
+//!                         └─ fork ─> B, PID 1: new session, overlay root,
+//!                                    pivot_root, drop capabilities, syscall
+//!                                    filter, shell dispatcher on the shell
+//!                                    socket, reap children
 //! ```
 //!
 //! The jail has its own user, mount, network, PID, IPC and UTS namespaces.
 //! One id is mapped: the host user is uid 0 inside, a label only. There is no
-//! cgroup limit (`memory_mb` caps only the tmpfs mounts).
+//! cgroup limit (`memory_mb` caps only the tmpfs mounts). The syscall filter
+//! refuses only terminal input injection and console control
+//! ([`tty_filter`]); the host's terminal is no controlling tty here.
 
 pub mod build;
 pub mod install;
@@ -20,6 +23,7 @@ mod managed;
 pub mod net;
 pub mod root;
 pub mod sys;
+mod tty_filter;
 pub mod vmm_ns;
 
 use std::os::fd::{FromRawFd, RawFd};
@@ -230,6 +234,13 @@ fn run(args: &RunArgs) -> i32 {
 /// Process B: PID 1 of the jail. It never returns.
 fn init(args: &RunArgs) -> ! {
     set_pdeathsig();
+    // A new session: the adapter's terminal is no controlling tty here, and
+    // no command joins the adapter's session. Every exec mode makes its own
+    // (a process group, or a session on the jail's own pty).
+    // SAFETY: plain syscall; B is not a group leader.
+    if let Err(e) = check(unsafe { libc::setsid() }, "setsid") {
+        die(e)
+    }
     let name = "jail";
     // SAFETY: valid buffer.
     if let Err(e) = check(
@@ -273,6 +284,11 @@ fn init(args: &RunArgs) -> ! {
         "prctl(PR_SET_DUMPABLE)",
     ) {
         die(e)
+    }
+    // After `no_new_privs`, before the dispatcher's thread: every command
+    // inherits it.
+    if let Err(e) = tty_filter::install() {
+        die(sys::fail("install the jail's syscall filter", e))
     }
     let _ = send_msg(args.ctl_fd, b"ready");
     // SAFETY: closing an fd this process owns.
