@@ -346,19 +346,19 @@ fn run(
     };
     // Only trusted code writes this pipe: the launcher and PID 1. PID 1 is
     // not dumpable and gives the workload /dev/null (managed/mod.rs).
+    // No thread: keep the pipe open and copy what it holds after the reap.
+    // Closed, a write gets EPIPE (SIGPIPE is ignored) and `eprintln!` panics.
     let said = running.child.stderr.take().map(|pipe| {
+        let pipe = Arc::new(File::from(OwnedFd::from(pipe)));
         let (copied, said) = std::sync::mpsc::channel();
+        let reader = pipe.clone();
         let copy = std::thread::Builder::new()
             .name("jail-stderr".into())
             .spawn(move || {
-                let _ = copy_said(pipe, &mut io::stderr(), SAID_LIMIT);
+                let _ = copy_said(&*reader, &mut io::stderr(), SAID_LIMIT);
                 let _ = copied.send(());
             });
-        // No thread: the pipe closes, so a later launcher write fails, not blocks.
-        if let Err(e) = copy {
-            let _ = writeln!(io::stderr(), "iii jail: launcher stderr not copied: {e}");
-        }
-        said
+        copy.map(|_| said).map_err(|_| pipe)
     });
     ready
         .take()
@@ -366,8 +366,10 @@ fn run(
         .send(Ok(gate))
         .map_err(|_| io::Error::other("jail owner cancelled"))?;
     let status = running.child.wait();
-    if let Some(said) = said {
-        let _ = said.recv_timeout(SAID_WAIT);
+    match said {
+        Some(Ok(copied)) => drop(copied.recv_timeout(SAID_WAIT)),
+        Some(Err(kept)) => drop(copy_held(&kept, &mut io::stderr())),
+        None => (),
     }
     let cleanup = (|| {
         match (helpers, drain) {
@@ -404,6 +406,15 @@ fn run_end(
         Ok(()) => launcher,
         Err(e) => format!("{launcher}; then: {e}"),
     })
+}
+
+/// What a kept pipe holds now, never waiting for a writer.
+fn copy_held(pipe: &File, to: &mut impl Write) -> io::Result<()> {
+    nix::fcntl::fcntl(pipe, nix::fcntl::FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    match copy_said(pipe, to, SAID_LIMIT) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        result => result,
+    }
 }
 
 /// Copy at most `limit` bytes, then one truncation line; read on to EOF,
@@ -522,6 +533,16 @@ mod tests {
         let mut closed = [0u8; 0];
         copy_said(&mut rest, &mut &mut closed[..], 10_000).unwrap();
         assert!(rest.is_empty(), "read to EOF after a failed write");
+    }
+    /// A kept pipe gives what it holds while its writer is still open.
+    #[test]
+    fn a_kept_launcher_stderr_is_copied_without_waiting() {
+        let (read, mut write) = std::io::pipe().unwrap();
+        write.write_all(b"iii-jail: managed init: x\n").unwrap();
+        let mut out = Vec::new();
+        copy_held(&File::from(OwnedFd::from(read)), &mut out).unwrap();
+        assert_eq!(out, b"iii-jail: managed init: x\n");
+        drop(write);
     }
     fn slot(path: &str, read_only: bool) -> ExactSlot {
         ExactSlot {

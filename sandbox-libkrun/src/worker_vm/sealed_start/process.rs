@@ -572,22 +572,62 @@ pub(super) fn supervise_child(
 
 /// `first`, then the stop's stage. A failed start is refused already, and an
 /// unconfirmed stop keeps the run's slot reserved for reconciliation, so the
-/// first cause keeps its code.
-/// The first error keeps its variant and code. A free-text reason gets the
-/// stage; any other error stays as it is and the stage goes to the log.
+/// first error keeps its variant and code. A message that ends in free text
+/// gets the stage; any other stays as it is and the stage goes to the log.
+/// No wildcard: a new variant must choose.
 fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
     use SandboxError as E;
-    let then = |s: String| format!("{s}; then: {stage}");
+    let t = |s: String| format!("{s}; then: {stage}");
     match first {
-        E::BootFailed(s) => E::BootFailed(then(s)),
-        E::StateFolderRefused(s) => E::StateFolderRefused(then(s)),
-        E::BoundaryUnavailable(s) => E::BoundaryUnavailable(then(s)),
-        E::ResourceLimit(s) => E::ResourceLimit(then(s)),
-        E::SourceRejected(s) => E::SourceRejected(then(s)),
-        E::InvalidRequest(s) => E::InvalidRequest(then(s)),
-        E::PrepareFailed(s) => E::PrepareFailed(then(s)),
-        E::BuildFailed(s) => E::BuildFailed(then(s)),
-        other => {
+        E::InvalidRequest(s) => E::InvalidRequest(t(s)),
+        E::NotFound(s) => E::NotFound(t(s)),
+        E::AlreadyStopped(s) => E::AlreadyStopped(t(s)),
+        E::AutoInstallFailed { image, reason } => E::AutoInstallFailed {
+            image,
+            reason: t(reason),
+        },
+        E::BootFailed(s) => E::BootFailed(t(s)),
+        E::StateFolderRefused(s) => E::StateFolderRefused(t(s)),
+        E::BoundaryUnavailable(s) => E::BoundaryUnavailable(t(s)),
+        E::ResourceLimit(s) => E::ResourceLimit(t(s)),
+        E::SourceRejected(s) => E::SourceRejected(t(s)),
+        E::BuildDirRefused(s) => E::BuildDirRefused(t(s)),
+        E::ScopeRefused(s) => E::ScopeRefused(t(s)),
+        E::PrepareFailed(s) => E::PrepareFailed(t(s)),
+        E::BuildFailed(s) => E::BuildFailed(t(s)),
+        E::BuildMismatch(s) => E::BuildMismatch(t(s)),
+        E::FsInvalidRequest(s) => E::FsInvalidRequest(t(s)),
+        E::FsPermission(s) => E::FsPermission(t(s)),
+        E::FsIo(s) => E::FsIo(t(s)),
+        E::FsRegex(s) => E::FsRegex(t(s)),
+        E::FsChannelAborted(s) => E::FsChannelAborted(t(s)),
+        E::RunStepFailed {
+            step,
+            sandbox_id,
+            message,
+            inner_code,
+        } => E::RunStepFailed {
+            step,
+            sandbox_id,
+            message: t(message),
+            inner_code,
+        },
+        // An identifier inside the message, a path, or no text.
+        other @ (E::ConcurrentExec(_)
+        | E::VmNotFound(_)
+        | E::BuildInProgress(_)
+        | E::ImageNotInCatalog { .. }
+        | E::RootfsMissing { .. }
+        | E::ExecTimedOut { .. }
+        | E::StateBusy { .. }
+        | E::InstanceMismatch { .. }
+        | E::Unauthorized
+        | E::FsNotFound { .. }
+        | E::FsParentNotFound { .. }
+        | E::FsWrongType { .. }
+        | E::FsAlreadyExists { .. }
+        | E::FsNotEmpty { .. }
+        | E::FsUnsupported) => {
             tracing::warn!(error = %other, stage, "failed sealed start: stop unconfirmed");
             other
         }
@@ -1030,31 +1070,62 @@ mod tests {
             e.to_string(),
             "VM boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
         );
-        // Every kind keeps its variant and code; only a free-text reason
-        // gets the stage.
+        // Every kind keeps its variant and code; every message that ends
+        // in free text gets the stage.
+        use SandboxError as E;
         let stage = "sealed-stop/filtered-witness";
-        for (first, text) in [
-            (
-                SandboxError::SourceRejected("binary".into()),
-                format!("worker source rejected: binary; then: {stage}"),
-            ),
-            (
-                SandboxError::PrepareFailed("tar".into()),
-                format!("worker prepare failed: tar; then: {stage}"),
-            ),
-            (
-                SandboxError::StateBusy {
-                    vm_id: "v".into(),
-                    instance: 1,
-                },
-                "VM v is busy: instance 1 is preparing or running".into(),
-            ),
-            (
-                SandboxError::Unauthorized,
-                SandboxError::Unauthorized.to_string(),
-            ),
-        ] {
-            let code = first.code();
+        let x = || "x".to_string();
+        let free = [
+            E::InvalidRequest(x()),
+            E::NotFound(x()),
+            E::AlreadyStopped(x()),
+            E::AutoInstallFailed {
+                image: "i".into(),
+                reason: x(),
+            },
+            E::BootFailed(x()),
+            E::StateFolderRefused(x()),
+            E::BoundaryUnavailable(x()),
+            E::ResourceLimit(x()),
+            E::SourceRejected(x()),
+            E::BuildDirRefused(x()),
+            E::ScopeRefused(x()),
+            E::PrepareFailed(x()),
+            E::BuildFailed(x()),
+            E::BuildMismatch(x()),
+            E::FsInvalidRequest(x()),
+            E::FsPermission(x()),
+            E::FsIo(x()),
+            E::FsRegex(x()),
+            E::FsChannelAborted(x()),
+            E::RunStepFailed {
+                step: "exec".into(),
+                sandbox_id: "s".into(),
+                message: x(),
+                inner_code: crate::sandbox_daemon::errors::SandboxErrorCode::S216,
+            },
+        ];
+        for first in free {
+            let (code, text) = (first.code(), first.to_string());
+            let e = then_stopped(first, stage);
+            assert_eq!(
+                (e.code(), e.to_string()),
+                (code, format!("{text}; then: {stage}"))
+            );
+        }
+        let kept = [
+            E::ConcurrentExec(x()),
+            E::VmNotFound(x()),
+            E::BuildInProgress(x()),
+            E::StateBusy {
+                vm_id: "v".into(),
+                instance: 1,
+            },
+            E::FsNotFound { path: "/p".into() },
+            E::Unauthorized,
+        ];
+        for first in kept {
+            let (code, text) = (first.code(), first.to_string());
             let e = then_stopped(first, stage);
             assert_eq!((e.code(), e.to_string()), (code, text));
         }

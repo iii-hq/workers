@@ -312,6 +312,20 @@ fn nofile() -> libc::rlimit {
     limit
 }
 
+/// Only a jail host refuses for groups; a VM host never does.
+#[test]
+fn only_a_jail_host_refuses_for_groups() {
+    let blocking = || Some("the jail refuses the adapter's supplementary groups 4".into());
+    assert!(jail_groups(Some(SealBoundary::Vm), blocking).is_ok());
+    assert!(jail_groups(None, blocking).is_ok());
+    assert!(jail_groups(Some(SealBoundary::Jail), || None).is_ok());
+    let refused = jail_groups(Some(SealBoundary::Jail), blocking).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "VM boot failed: the jail refuses the adapter's supplementary groups 4"
+    );
+}
+
 /// The jail's group rule refuses before any admission, pin or selection
 /// (the jail README); without it the same start reaches admission.
 #[tokio::test]
@@ -321,6 +335,7 @@ async fn blocking_groups_refuse_a_jail_start_before_any_admission() {
     }
     use crate::cli::sealed_jail::groups::TEST_GROUPS;
     use crate::sealed::start_failure::StartCode;
+    *TEST_HOST.lock().unwrap() = Some(SealBoundary::Jail);
     let mut low = nofile();
     low.rlim_cur = low.rlim_max.min(512);
     // SAFETY: setrlimit reads one rlimit we own; this process runs one test.
