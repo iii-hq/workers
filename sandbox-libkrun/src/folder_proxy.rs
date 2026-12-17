@@ -92,6 +92,10 @@ pub(crate) fn run_inherited() -> io::Result<i32> {
         }
         Ok(UnixStream::from(OwnedFd::from(file)))
     };
+    // Every op sets the mode it creates; umask 0 lets mkdir give it, so no
+    // chmod drops the set-group-ID a directory inherits (`write::mkdir`).
+    // SAFETY: umask only sets this process's creation mask.
+    unsafe { libc::umask(0) };
     let result = take(0).and_then(|control| run(control, take(1)?));
     if let Err(e) = &result {
         let _ = writeln!(io::stderr(), "iii folder proxy: {e}");

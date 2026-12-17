@@ -273,7 +273,12 @@ pub(super) fn mkdir(t: &Tree, parent: u64, name: &[u8], mode: u32) -> Result<Rep
     };
     let undo = || undo_new(&dir, name, &st, libc::AT_REMOVEDIR);
     let inherited = st.mode & libc::S_ISGID;
-    chmod(fd.as_fd(), mode | inherited).inspect_err(|_| undo())?;
+    // A chmod by a user outside the directory's group clears its
+    // set-group-ID, so none when mkdir gave the mode (the proxy's umask is
+    // 0; a default ACL on the parent can still make one needed).
+    if st.mode & 0o7777 != mode | inherited {
+        chmod(fd.as_fd(), mode | inherited).inspect_err(|_| undo())?;
+    }
     let attr = t.remember(parent, name, &fd).inspect_err(|_| undo())?;
     Ok(Reply::Entry(attr))
 }
