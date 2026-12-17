@@ -368,6 +368,21 @@ describe('the sign-in terminal', () => {
     expect(inputs()).toEqual([{ owner: 'w1' }, { data: 'x', owner: 'w1' }])
   })
 
+  // Else a window that is gone takes the terminal from the one that is open.
+  it('what still waits when the window goes is typed, but takes nothing', async () => {
+    xterm.fit.proposal = { cols: 100, rows: 30 }
+    await render({ owner: 'w9' })
+    await type('a')
+    xterm.fit.proposal = { cols: 110, rows: 30 }
+    await type('b')
+    await act(async () => root?.unmount())
+    await answerInput()
+    expect(inputs()).toEqual([
+      { data: 'a', cols: 100, rows: 30, owner: 'w1' },
+      { data: 'b' },
+    ])
+  })
+
   // What is typed is never sent again: it may have arrived.
   it('sends a failed size again with the next key, not by itself', async () => {
     xterm.fit.proposal = { cols: 100, rows: 30 }

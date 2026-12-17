@@ -949,29 +949,30 @@ async fn the_window_that_asks_owns_the_terminal_to_the_end() {
     assert_eq!(owned.version, version + 1);
     assert_eq!((owned.cols, owned.rows), (Some(80), Some(24)));
 
-    // An owner and a size are one change.
+    // A window that asks later keeps it, though the size asked before comes after.
     input(None, Some((100, 30)), Some("b")).await.unwrap();
-    let both = newer(version + 1).await.unwrap();
-    assert_eq!(both.owner.as_deref(), Some("b"));
-    assert_eq!((both.cols, both.rows), (Some(100), Some(30)));
-    assert_eq!(both.version, version + 2);
+    let given = s.manager.sign_in_start("fake", Some("c".into())).await;
+    let given = given.unwrap();
+    assert_eq!(
+        (given.owner.as_deref(), given.cols, given.version),
+        (Some("c"), Some(80), version + 3)
+    );
+    let sized = newer(given.version).await.unwrap();
+    assert_eq!(sized.owner.as_deref(), Some("c"));
+    assert_eq!((sized.cols, sized.rows), (Some(100), Some(30)));
+    let version = sized.version;
 
     // The same owner again, and an input without one, change nothing.
-    input(None, None, Some("b")).await.unwrap();
+    input(None, None, Some("c")).await.unwrap();
     input(Some("x"), None, None).await.unwrap();
-    let same = newer(version + 2).await.unwrap();
-    assert_eq!(
-        (same.owner.as_deref(), same.version),
-        (Some("b"), version + 2)
-    );
+    let same = newer(version).await.unwrap();
+    assert_eq!((same.owner.as_deref(), same.version), (Some("c"), version));
 
     for wrong in ["", &"x".repeat(65)] {
         let refused = input(None, None, Some(wrong)).await.unwrap_err();
         assert_eq!(refused, "An owner is 1 to 64 bytes.");
     }
     input(None, None, Some(&"x".repeat(64))).await.unwrap();
-    // Seen before the cancel, which else may win.
-    newer(version + 2).await.unwrap();
     let end = s.manager.sign_in_cancel(id).await.unwrap();
     assert_eq!(end.state, Phase::Cancelled);
     assert_eq!(end.owner, Some("x".repeat(64)));

@@ -285,6 +285,9 @@ export default function AcpSignInTerminal({
       term.current = null
       type.current = () => {}
       sync.current = () => {}
+      // What was typed still goes out after the call in flight, and only that.
+      taking = false
+      size = null
     }
   }, [])
 
