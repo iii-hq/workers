@@ -54,6 +54,7 @@ Do not rely on `III_URL`: the iii app's terminal removes it, and a stray one poi
 ```bash
 # Find the engine that runs the database worker.
 NEED=database::listDatabases
+HERE=$(pwd -P)  # an engine whose compose project holds this folder is the one, when several answer
 probe() {  # prints ok, absent (the engine answers but runs no such function) or why it did not answer
   r=$(iii --no-update-check trigger "$NEED" --engine "$1" --timeout-ms "$2" </dev/null 2>&1 >/dev/null) && { echo ok; return; }
   case "$r" in (*function_not_found*) echo absent; return ;; esac
@@ -69,7 +70,6 @@ elif ! ps=$(iii --no-update-check ps --json </dev/null 2>&1) || ! rows=$(printf 
       | ((.ports // []) | if length == 0 then ["-"] else . end)[] | "\($p)\t\(.)\t\($c)"' 2>/dev/null); then
   echo "error: could not list the engines on this machine (iii ps --json): $(printf '%s\n' "$ps" | head -1 | cut -c1-160)"
 else
-  here=$(pwd -P)
   seen=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r pid port compose; do
       [ -n "$pid" ] || continue
       if [ "$port" = - ]; then r='its port is unknown'
@@ -81,8 +81,8 @@ else
   found=$(printf '%s\n' "$seen" | awk -F'\t' '$4 == "ok"')
   unsure=$(printf '%s\n' "$seen" | awk -F'\t' 'NF && $4 != "ok"')
   mine=$(printf '%s\n' "$found" | while IFS=$'\t' read -r pid port compose r; do
-    [ -n "$pid" ] && [ "$compose" != - ] || continue
-    case "$here/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
+    [ -n "$HERE" ] && [ -n "$pid" ] && [ "$compose" != - ] || continue
+    case "$HERE/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
   done)
   if [ -z "$found$unsure" ]; then
     echo "none: no engine on this machine answers $NEED"

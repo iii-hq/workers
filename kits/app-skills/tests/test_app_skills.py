@@ -16,9 +16,9 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1]
 SKILLS = KIT / "skills" / "claude-code"   # one Claude Code skill per folder (SHARED-SKILLS §1)
-SKILL_NAMES = ["iii-backend", "iii-storage", "iii-database", "iii-native-ui"]
+SKILL_NAMES = ["iii-backend", "iii-cloud-deploy", "iii-storage", "iii-database", "iii-native-ui"]
 # The skills that work with a running engine, and so find it first. iii-backend is a design guide: it runs nothing.
-ENGINE_SKILLS = ["iii-storage", "iii-database", "iii-native-ui"]
+ENGINE_SKILLS = ["iii-cloud-deploy", "iii-storage", "iii-database", "iii-native-ui"]
 SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 HAVE_TOOLS = all(shutil.which(tool) for tool in ("jq", "curl", "git"))
 
@@ -174,6 +174,64 @@ class SkillFileTests(unittest.TestCase):
         # A design guide: no block for the agent to run, so nothing for the discovery and shell checks to cover.
         self.assertEqual(blocks("iii-backend"), {})
 
+    def test_backend_says_how_to_be_ready_for_iii_cloud(self):
+        # A project built with 0.2.4 stopped on each of these at its first deploy.
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
+                       "`secret://NAME` the code resolves is written in the `config_override`",
+                       "environment's own `secrets` vault", "iii cloud replaces the whole connection", "IIICLOUD_URL"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, section)
+        self.assertNotIn("scripts.pre_run`, or", text)
+        self.assertIn("`iii-cloud-deploy`", text.split("\n## Related skills\n", 1)[1])
+
+    def test_cloud_deploy_description_triggers_on_putting_it_online(self):
+        description = frontmatter((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text())["description"]
+        for word in ("iii cloud", "first deploy", "hosting", "production", "public URL", "VPS", "iii-cloud worker",
+                     "GitHub", "keys", "never sees a secret"):
+            self.assertIn(word, description)
+
+    def test_cloud_deploy_never_calls_the_pages_own_functions(self):
+        # The person deploys, merges, and writes values and settings; the worker denies these to an agent of the
+        # harness, but `iii call` from Claude Code reaches them, so the skill must never run one.
+        page_only = ("iii-cloud::deploy", "iii-cloud::values::save", "iii-cloud::secret::provide",
+                     "iii-cloud::api::write", "iii-cloud::project::create", "iii-cloud::promote",
+                     "iii-cloud::auto::fill", "iii-cloud::auto::deploy")
+        for title, body in blocks("iii-cloud-deploy").items():
+            for function in page_only:
+                with self.subTest(block=title, function=function):
+                    self.assertNotRegex(body, re.escape(function) + r"(?![\w:-])")
+        rules = " ".join((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text().split("\n## Rules\n", 1)[1]
+                         .split("\n## ", 1)[0].split())
+        for needed in ("Never ask for a secret value in the chat", "never read a `.env`", "Never call them",
+                       "Always pass `--engine`", "never in the project's compose file"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, rules)
+
+    def test_cloud_deploy_passes_the_engine_on_every_call(self):
+        # Inside the project's folder `iii call` reaches the project's own engine: compose::add there would put the
+        # iii-cloud worker in the project's compose file.
+        for title, body in blocks("iii-cloud-deploy").items():
+            for line in body.splitlines():
+                if re.search(r"\biii --no-update-check (call|trigger)\b", line):
+                    with self.subTest(block=title, line=line.strip()):
+                        self.assertIn("--engine", line)
+
+    def test_only_the_data_skills_prefer_the_folders_own_engine(self):
+        # The project's engine is the right one for its files, data and screens, never for the iii-cloud worker,
+        # which lives on the user's own engine: installed on the project's, it would land in its compose file.
+        for skill in ENGINE_SKILLS:
+            here = re.findall(r"^HERE=(\S*)", next(body for title, body in blocks(skill).items()
+                                                  if title.startswith("Find the engine that runs the ")), re.M)
+            with self.subTest(skill=skill):
+                self.assertEqual(here, ["''" if skill == "iii-cloud-deploy" else "$(pwd"])
+
+    def test_cloud_deploy_names_only_commands_iii_has(self):
+        text = (SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text()
+        self.assertNotIn("iii compose lock", text)   # iii 0.28 has no such command: `iii compose build` writes it
+        self.assertIn("`iii compose build` in the project's folder writes it", text)
+
     def test_storage_description_triggers_on_handing_over_a_file(self):
         description = frontmatter((SKILLS / "iii-storage" / "SKILL.md").read_text())["description"]
         for word in ("send", "share", "upload", "hand over", "iii://storage/", "iii app", "terminal", "chat"):
@@ -218,7 +276,8 @@ class SkillFileTests(unittest.TestCase):
 
     def test_discovery_is_the_same_in_every_skill(self):
         # Every skill that works with an engine finds it the same way; only the function it probes (NEED) differs.
-        found = [re.sub(r"^NEED=.*$", "NEED=", body, flags=re.M)
+        # (and HERE, whether a compose project that holds the folder makes its engine the one).
+        found = [re.sub(r"^(NEED|HERE)=.*$", r"\1=", body, flags=re.M)
                  for skill in ENGINE_SKILLS for title, body in blocks(skill).items()
                  if title.startswith("Find the engine that runs the ")]
         self.assertEqual(len(found), len(ENGINE_SKILLS))
@@ -306,7 +365,7 @@ class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""
 
     # Home folders, and Portuguese words a copied personal setup would bring along. Addresses and ports are checked
-    # by pattern below (only 127.0.0.1 and iii's default port).
+    # by pattern below (only 127.0.0.1 and iii's default ports).
     FORBIDDEN = ["/home/", "/users/", "c:\\users", "arquivo", "pasta", "destino", "projeto", "geral", "chave",
                  "envio", "enviar", "conferência", "você", "não"]
 
@@ -326,7 +385,8 @@ class AgnosticTests(unittest.TestCase):
             text = path.read_text()
             with self.subTest(file=path.name):
                 self.assertEqual({ip for ip in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)} - {"127.0.0.1"}, set())
-                self.assertEqual(set(re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)", text)) - {"49134"}, set())
+                # iii's own defaults only: the engine's port and the http worker's.
+                self.assertEqual(set(re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)", text)) - {"49134", "3111"}, set())
 
 
 @unittest.skipUnless(HAVE_TOOLS, "needs jq, curl and git")
@@ -1340,6 +1400,156 @@ class NativeUiTests(FakeEngineCase):
             self.assertFalse((self.work / "w" / "vendor").exists())
 
 
+class CloudDeployTests(FakeEngineCase):
+    SKILL = "iii-cloud-deploy"
+    ENGINE = "ws://127.0.0.1:49134"
+    STATUS = {"connection": {"status": "connected", "teams": [{"slug": "demo"}]}}
+
+    def setUp(self):
+        super().setUp()
+        # The follow block waits 10 s between reads: no wait here.
+        sleep = self.tmp / "bin" / "sleep"
+        sleep.write_text("#!/bin/sh\nexit 0\n")
+        sleep.chmod(0o755)
+
+    def run_all(self, title, **values):
+        results = set()
+        for shell in SHELLS:
+            code, out = self.run_block(shell, title, **values)
+            self.assertEqual(code, 0, out)
+            results.add(out)
+        self.assertEqual(len(results), 1, f"the shells disagree: {results}")
+        return results.pop()
+
+    def cloud_calls(self, function):
+        out = []
+        for call in self.calls():
+            if call[:1] == ["call"] and function in call:
+                rest = call[call.index(function) + 1:]
+                out.append(json.loads(rest[rest.index("--json") + 1]) if "--json" in rest else None)
+        return out
+
+    def test_the_compose_project_of_the_folder_is_never_chosen_for_the_worker(self):
+        # Both the user's engine and the project's answer: the project's is never picked for holding the folder.
+        project = self.tmp / "project"
+        project.mkdir()
+        compose = str(project.resolve() / "worker-compose.yaml")
+        cloud = {"cloud": {"iii-cloud::status": self.STATUS}}
+        self.scenario({"49200": cloud, "49201": cloud}, [engine(10, 49200), engine(11, 49201, compose)])
+        for shell in SHELLS:
+            code, out = self.run_block(shell, "Find the engine that runs the iii-cloud worker.", cwd=project)
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith("ask: "), out)
+
+    RESOLVED = {"repository": "demo/app", "environments": [
+        {"id": "env-test", "name": "test", "production": False, "branch": "iii-cloud/test"},
+        {"id": "env-prod", "name": "production", "production": True, "branch": "main"}]}
+
+    def test_a_found_project_gets_a_separate_copy_of_the_environment_the_user_chose(self):
+        used = {"path": "/srv/demo", "workspace": {"mode": "worktree", "path": "/srv/demo-wt",
+                                                   "branch": "iii-cloud/ready-test"}}
+        self.scenario({"49134": {"cloud": {"iii-cloud::project::resolve": self.RESOLVED,
+                                           "iii-cloud::project::use": used}}})
+        out = self.run_all("Prepare your copy of an environment.", ENGINE=self.ENGINE, FOLDER="/srv/demo",
+                           ENVIRONMENT="test")
+        self.assertEqual(out, "your copy: /srv/demo-wt on iii-cloud/ready-test\n")
+        self.assertEqual(self.cloud_calls("iii-cloud::project::use")[-1],
+                         {"path": "/srv/demo", "environment_id": "env-test", "mode": "worktree"})
+
+    def test_an_environment_the_project_does_not_have_prepares_nothing(self):
+        self.scenario({"49134": {"cloud": {"iii-cloud::project::resolve": self.RESOLVED}}})
+        out = self.run_all("Prepare your copy of an environment.", ENGINE=self.ENGINE, FOLDER="/srv/demo",
+                           ENVIRONMENT="staging")
+        self.assertEqual(out, "no environment named staging: read the environments line of the find block again\n")
+        self.assertEqual(self.cloud_calls("iii-cloud::project::use"), [])
+
+    def test_a_refused_copy_says_why(self):
+        refusal = {"code": "invocation_failed", "message": "handler error: MERGE_CONFLICT", "stacktrace": None}
+        self.scenario({"49134": {"cloud": {"iii-cloud::project::resolve": self.RESOLVED,
+                                           "iii-cloud::project::use": {"error": refusal}}}})
+        out = self.run_all("Prepare your copy of an environment.", ENGINE=self.ENGINE, FOLDER="/srv/demo",
+                           ENVIRONMENT="test")
+        self.assertTrue(out.startswith("iii-cloud did not prepare the copy:\n"), out)
+        self.assertIn("MERGE_CONFLICT", out)
+
+    def test_a_replaced_deployment_is_followed_to_the_one_that_replaced_it(self):
+        watch = [{"number": 1, "status": "replaced", "replaced_by": "dep-2", "stages": []},
+                 {"number": 2, "status": "building", "stages": [{"name": "build", "status": "running"}]},
+                 {"number": 2, "status": "ready", "stages": [{"name": "build", "status": "done"}],
+                  "console_url": "https://cloud.example/d/2"}]
+        status = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-1", "commit": {"sha": "c2"}},
+                                                         {"id": "dep-0", "commit": {"sha": "c1"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": status, "iii-cloud::watch": watch}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        lines = [re.sub(r"^\d\d:\d\d:\d\d ", "", line) for line in out.splitlines()]
+        self.assertEqual(lines, ["#1 replaced | ", "replaced by a newer deployment: following it",
+                                 "#2 building | build:running", "#2 ready | build:done",
+                                 "console: https://cloud.example/d/2"])
+        self.assertEqual([c["deployment_id"] for c in self.cloud_calls("iii-cloud::watch")],
+                         ["dep-1", "dep-2", "dep-2"])
+
+    def test_the_deployment_followed_is_the_checked_commits_not_the_newest_listed(self):
+        # A refresh that failed keeps an older list: its first deployment is not the one the user just started.
+        stale = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-0", "commit": {"sha": "c1"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": stale,
+                                           "iii-cloud::watch": {"number": 1, "status": "ready", "stages": []}}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out, "no deployment of c2 yet: the user has not pressed Deploy, or it is not listed yet: "
+                              "run this block again in a minute\n")
+        self.assertEqual(self.cloud_calls("iii-cloud::watch"), [])
+        # Production: the commit given is followed, whatever the last check was.
+        prod = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-9", "commit": {"sha": "m1"}},
+                                                       {"id": "dep-8", "commit": {"sha": "c2"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": prod,
+                                           "iii-cloud::watch": {"number": 9, "status": "ready", "stages": []}}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE, COMMIT="m1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c["deployment_id"] for c in self.cloud_calls("iii-cloud::watch")], ["dep-9"])
+
+    def test_a_failed_status_is_said_not_read_as_no_deployment(self):
+        self.scenario({})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("iii-cloud::status failed: Error: Timed out waiting for the engine"), out)
+        self.assertNotIn("no deployment", out)
+
+    def test_the_secret_fallback_reads_the_compose_file_iii_cloud_uses(self):
+        text = " ".join((SKILLS / "iii-cloud-deploy" / "SKILL.md").read_text().split())
+        self.assertIn("grep -o 'secret://[A-Za-z_][A-Za-z0-9_.-]*' <that file>", text)   # DB.PASS, api-key
+        self.assertNotIn("secret://[A-Za-z0-9_]*' worker-compose.yaml", text)
+
+    def status_of(self, folder, project):
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": {"project": project}}}})
+        return self.run_all("Show the environment and your copy.", ENGINE=self.ENGINE, FOLDER=str(folder))
+
+    def test_the_status_names_the_copy_only_of_the_folders_project(self):
+        mine, other = self.tmp / "mine", self.tmp / "other"
+        for folder in (mine, other):
+            folder.mkdir()
+            subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        env = {"name": "test", "production": False, "url": "https://demo-test.example", "manifest": "worker-compose.yaml"}
+        project = {"path": str(other.resolve()), "environment": env,
+                   "workspace": {"path": "/srv/other-wt", "branch": "iii-cloud/ready-test"}}
+        self.assertEqual(self.status_of(mine, project),
+                         f"open: another project ({other.resolve()}), not {mine.resolve()}\n")
+        self.assertEqual(self.status_of(mine, None), f"open: another project (none), not {mine.resolve()}\n")
+        project["path"] = str(mine.resolve())
+        self.assertEqual(self.status_of(mine, project),
+                         "environment: test (production: false)\naddress: https://demo-test.example\n"
+                         "compose file: worker-compose.yaml\nyour copy: /srv/other-wt on iii-cloud/ready-test\n")
+
+    def test_a_deployment_replaced_by_nothing_known_stops(self):
+        status = {"check": {"commit": "c2"}, "deploys": [{"id": "dep-1", "commit": {"sha": "c2"}}]}
+        self.scenario({"49134": {"cloud": {"iii-cloud::status": status,
+                                           "iii-cloud::watch": {"number": 1, "status": "replaced", "stages": []}}}})
+        code, out = self.run_block(SHELLS[0], "Follow the deployment.", ENGINE=self.ENGINE)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.cloud_calls("iii-cloud::watch")), 1)
+        self.assertIn("#1 replaced | ", out)
+
+
 class NativeUiTemplateTests(unittest.TestCase):
     """The files the skill tells the agent to write: what can be checked without installing the SDK."""
 
@@ -1393,6 +1603,10 @@ class DatabaseTests027(Iii027Mixin, DatabaseTests):
 
 
 class NativeUiTests027(Iii027Mixin, NativeUiTests):
+    pass
+
+
+class CloudDeployTests027(Iii027Mixin, CloudDeployTests):
     pass
 
 
