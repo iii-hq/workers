@@ -746,7 +746,10 @@ them is refused (S300) only when a user other than the adapter's user or root
 owns it, or when others can write it without the sticky bit. Group write on those
 folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
-0755.
+0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
+there, while it was group-writable stays after the adapter makes the folder
+0700, and a start of that VM can follow it. A destroy never follows such a link.
+Remove such links.
 
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
