@@ -42,7 +42,11 @@ fn supported_efforts(model: &str) -> &'static [&'static str] {
     if id.contains("chat") {
         return &[];
     }
-    // gpt-5-pro / gpt-5.x-pro: high only.
+    // gpt-5.2-pro documents medium, high and xhigh (api/docs/models/gpt-5.2-pro).
+    if id.starts_with("gpt-5.2-pro") {
+        return &["medium", "high", "xhigh"];
+    }
+    // Other gpt-5-pro / gpt-5.x-pro: high only.
     if id.contains("pro") {
         return &["high"];
     }
@@ -182,6 +186,20 @@ mod tests {
             Some("low")
         );
         assert!(!can_disable("o3"));
+        // GPT-5.2 Pro takes medium, high and xhigh; other pro ids high only.
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Xhigh), "gpt-5.2-pro"),
+            Some("xhigh")
+        );
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Low), "gpt-5.2-pro"),
+            Some("medium")
+        );
+        assert!(!can_disable("gpt-5.2-pro"));
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Xhigh), "gpt-5.4-pro"),
+            Some("high")
+        );
     }
 
     #[test]

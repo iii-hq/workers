@@ -18,6 +18,9 @@ fn price(input: f64, output: f64) -> Pricing {
     }
 }
 
+/// Suffix of the healthcare configurations (`gpt-6.2-sol-healthcare`).
+const HEALTHCARE_SUFFIX: &str = "-healthcare";
+
 /// Known legacy families (pre-gpt-5 generations). With no capability data on
 /// the wire this has to be a name denylist, unlike provider-anthropic's
 /// capability-driven filter — kept permissive on purpose: an unrecognized
@@ -104,7 +107,8 @@ fn fast_card(base: &str) -> Option<Option<Pricing>> {
         | "gpt-6.1-terra-pro" | "gpt-6-luna-pro" | "gpt-6-sol-pro" | "gpt-5.6-sol-pro"
         | "gpt-5.6-terra-pro" | "gpt-5.6-luna-pro" => Some(None),
         // Healthcare configurations of GPT-6 price fast mode too.
-        "gpt-6.2-astra-healthcare"
+        "gpt-6.3-astra-healthcare"
+        | "gpt-6.2-astra-healthcare"
         | "gpt-6.2-sol-healthcare"
         | "gpt-6-astra-healthcare"
         | "gpt-6.1-sol-healthcare" => Some(None),
@@ -136,14 +140,20 @@ pub fn supports_fast(id: &str) -> bool {
 /// limits, conservative defaults otherwise. Tools and automatic caching are
 /// uniform across the chat families we admit; vision/thinking/xhigh stay
 /// unknown for unrecognized families (reasoning.rs id-patterns decide per
-/// request).
+/// request). Healthcare configurations have no model page of their own, so
+/// they take their base model's metadata, without its flat pricing.
 pub fn enrich(id: &str) -> Model {
     let base = base_id(id);
-    match family_meta(base) {
+    let healthcare_base = base.strip_suffix(HEALTHCARE_SUFFIX);
+    let model = healthcare_base.unwrap_or(base);
+    match family_meta(model) {
         Some((display, context_window, max_output_tokens, xhigh, pricing)) => Model {
             id: id.into(),
             provider: PROVIDER_ID.into(),
-            display_name: Some(display.into()),
+            display_name: Some(match healthcare_base {
+                Some(_) => format!("{display} (Healthcare)"),
+                None => display.into(),
+            }),
             context_window,
             max_output_tokens,
             input_limit: None,
@@ -156,12 +166,12 @@ pub fn enrich(id: &str) -> Model {
             supports_cache: Some(true),
             supports_structured_output: Some(true), // native json_schema mode
             thinking_budgets: None,                 // effort enum, not token budgets
-            pricing,
+            pricing: pricing.filter(|_| healthcare_base.is_none()),
             speeds: speed_tiers(id),
             speech: None,
         },
         None => {
-            let (context_window, max_output_tokens) = documented_limits(base);
+            let (context_window, max_output_tokens) = documented_limits(model);
             Model {
                 id: id.into(),
                 provider: PROVIDER_ID.into(),
@@ -187,15 +197,9 @@ pub fn enrich(id: &str) -> Model {
 }
 
 /// Context window and output ceiling from the model pages for an id without
-/// full family metadata; conservative defaults for unknown ids. Healthcare
-/// configurations have no page of their own and share their base model's
-/// limits.
+/// full family metadata; conservative defaults for unknown ids.
 fn documented_limits(base: &str) -> (u64, u64) {
-    let model = base.strip_suffix("-healthcare").unwrap_or(base);
-    if let Some((_, context_window, max_output_tokens, _, _)) = family_meta(model) {
-        return (context_window, max_output_tokens);
-    }
-    match model {
+    match base {
         "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.4" | "gpt-5.4-pro" => (1_050_000, 128_000),
         "gpt-5.2-pro" | "gpt-5.3-codex" | "gpt-5.4-mini" | "gpt-5.4-nano" => (400_000, 128_000),
         _ => (128_000, 16_384),
@@ -266,6 +270,7 @@ mod tests {
             "gpt-5.1-2025-11-13",
             "gpt-5-mini",
             "gpt-6.2-sol-healthcare",
+            "gpt-6.3-astra-healthcare",
             "gpt-6-astra-pro",
             "gpt-5.6-sol-pro",
         ] {
@@ -388,27 +393,45 @@ mod tests {
     }
 
     #[test]
-    fn enrich_gives_healthcare_configurations_their_base_model_limits() {
-        for id in [
-            "gpt-6-astra-healthcare",
-            "gpt-6-luna-healthcare",
-            "gpt-6.1-sol-healthcare",
-            "gpt-6.1-terra-healthcare",
-            "gpt-6.2-astra-healthcare",
-            "gpt-6.2-sol-healthcare",
-            "gpt-6.3-astra-healthcare",
+    fn enrich_gives_healthcare_configurations_their_base_model_metadata() {
+        for (id, display) in [
+            ("gpt-6-astra-healthcare", "GPT-6 Astra (Healthcare)"),
+            ("gpt-6-luna-healthcare", "GPT-6 Luna (Healthcare)"),
+            ("gpt-6.1-sol-healthcare", "GPT-6.1 Sol (Healthcare)"),
+            ("gpt-6.1-terra-healthcare", "GPT-6.1 Terra (Healthcare)"),
+            ("gpt-6.2-astra-healthcare", "GPT-6.2 Astra (Healthcare)"),
+            ("gpt-6.2-sol-healthcare", "GPT-6.2 Sol (Healthcare)"),
+            ("gpt-6.3-astra-healthcare", "GPT-6.3 Astra (Healthcare)"),
+            (
+                "gpt-6.3-astra-healthcare-2026-11-02",
+                "GPT-6.3 Astra (Healthcare)",
+            ),
         ] {
             let m = enrich(id);
+            assert_eq!(m.display_name.as_deref(), Some(display), "{id}");
             assert_eq!(m.context_window, 1_050_000, "{id}");
             assert_eq!(m.max_output_tokens, 128_000, "{id}");
+            assert_eq!(m.supports_thinking, Some(true), "{id}");
+            assert!(m.pricing.is_none(), "{id}: healthcare rates differ");
         }
+        // The off switch follows the base model: 6.1 Terra takes `none`.
+        assert_eq!(
+            enrich("gpt-6.1-terra-healthcare").supports_thinking_off,
+            Some(true)
+        );
+        assert_eq!(
+            enrich("gpt-6.3-astra-healthcare").supports_thinking_off,
+            Some(false)
+        );
     }
 
     #[test]
     fn enrich_applies_gpt_5_2_pro_limits_from_its_model_page() {
-        let m = enrich("gpt-5.2-pro");
-        assert_eq!(m.context_window, 400_000);
-        assert_eq!(m.max_output_tokens, 128_000);
+        for id in ["gpt-5.2-pro", "gpt-5.2-pro-2025-12-11"] {
+            let m = enrich(id);
+            assert_eq!(m.context_window, 400_000, "{id}");
+            assert_eq!(m.max_output_tokens, 128_000, "{id}");
+        }
     }
 
     #[test]
