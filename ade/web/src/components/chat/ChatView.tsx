@@ -248,7 +248,10 @@ import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
-import { useAgentOptions } from './agent-options/use-agent-options'
+import {
+  optionChanges,
+  useAgentOptions,
+} from './agent-options/use-agent-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -1121,8 +1124,6 @@ export function ChatView({
     running: streamingIndicator,
     ready: harness.state === 'ready',
   })
-  const agentOptionsRef = useRef(agentOptions)
-  agentOptionsRef.current = agentOptions
 
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:
@@ -2559,9 +2560,9 @@ export function ChatView({
       if (submitBlockedRef.current) return
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
-      const optionsChange = agentOptionsRef.current?.pending
+      const harnessBefore = harnessSendRef.current.harness
+      const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
-        const harnessBefore = harnessSendRef.current.harness
         try {
           await optionsChange
         } catch (err) {

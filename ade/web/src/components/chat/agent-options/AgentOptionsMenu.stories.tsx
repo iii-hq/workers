@@ -77,7 +77,6 @@ function useStoryOptions(
   const [view, setView] = useState(initial)
   return {
     view,
-    pending: null,
     error,
     refresh: () => {},
     pick: (id, value) =>

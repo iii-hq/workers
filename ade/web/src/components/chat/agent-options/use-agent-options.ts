@@ -17,28 +17,41 @@ export type AgentOptionsClient = Pick<
 
 export interface AgentOptionsHandle {
   view: AgentOptionsView
-  /** The changes still out, also those made until it settles; rejects when the worker refused any of them. */
-  pending: Promise<void> | null
   error: string | null
   refresh(): void
   pick(id: string, value: string | boolean): void
   reset(): void
 }
 
-type Refusal = { err: unknown } | null
+/** The first refusal of the changes still out, and the harness they are for. */
+type Refusal = { harness: string; err: unknown } | null
 
 /**
- * One chat's changes, sent one after another in the order they were made:
- * also the ones made before the chat moved to another harness, so the last
- * one wins. acp-client refuses one for a harness a started chat has left.
+ * The last change out of each chat, by session; none once it is answered. One
+ * goes out after another in the order the person made them, also when they
+ * left the chat and came back, or moved it to another harness meanwhile:
+ * the last one wins. acp-client refuses one for a harness a started chat has
+ * left.
  */
-interface Queue {
-  /** Settles with the last change: what refused the first of those still out, if any. */
-  tail: Promise<Refusal>
+const tails = new Map<string, Promise<Refusal>>()
+
+async function drained(sessionId: string, harness?: string): Promise<void> {
+  let refusal: Refusal = null
+  for (let tail = tails.get(sessionId); tail; tail = tails.get(sessionId))
+    refusal = await tail
+  if (refusal && refusal.harness === harness) throw refusal.err
 }
 
-/** By session: a chat the person left and opened again goes on with its own. */
-const queues = new Map<string, Queue>()
+/**
+ * Settles once no change of the chat is out, also one made meanwhile; rejects
+ * when one for `harness` was refused. Null with none out.
+ */
+export function optionChanges(
+  sessionId: string,
+  harness?: string,
+): Promise<void> | null {
+  return tails.has(sessionId) ? drained(sessionId, harness) : null
+}
 
 /** The connection to one chat's options on one harness; a new one when either changes. */
 interface Link {
@@ -50,23 +63,11 @@ interface Link {
   floor: number | null
   /** The worker's last view, shown once no change is out. */
   confirmed: AgentOptionsView | null
-  queue: Queue
   /** Changes not yet answered; while any is, the person's picks stay shown. */
   out: number
   /** The reads sent, and the newest one answered. */
   reads: number
   answered: number
-}
-
-/** Settles once no change of the chat is out, also one made while it waits. */
-async function drained(queue: Queue): Promise<void> {
-  let waited: Queue['tail'] | null = null
-  let refusal: Refusal = null
-  while (waited !== queue.tail) {
-    waited = queue.tail
-    refusal = await waited
-  }
-  if (refusal) throw refusal.err
 }
 
 function withValue(
@@ -104,7 +105,6 @@ export function useAgentOptions({
   client?: AgentOptionsClient
 }): AgentOptionsHandle | null {
   const [view, setView] = useState<AgentOptionsView | null>(null)
-  const [pending, setPending] = useState<Promise<void> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const linkRef = useRef<Link | null>(null)
 
@@ -141,11 +141,14 @@ export function useAgentOptions({
 
   useEffect(() => {
     setView(null)
-    setPending(null)
     setError(null)
     if (!sessionId || !harness) return
     let link: Link | null = null
     let alive = true
+    // One made before the person left the chat and came back.
+    optionChanges(sessionId, harness)?.catch((err: unknown) => {
+      if (alive) setError(errText(err))
+    })
     const cleanups: Array<() => void> = []
     void (async () => {
       let c: AgentOptionsClient
@@ -155,8 +158,6 @@ export function useAgentOptions({
         return
       }
       if (!alive) return
-      const queue = queues.get(sessionId) ?? { tail: Promise.resolve(null) }
-      queues.set(sessionId, queue)
       const current: Link = {
         client: c,
         sessionId,
@@ -164,7 +165,6 @@ export function useAgentOptions({
         alive: true,
         floor: null,
         confirmed: null,
-        queue,
         out: 0,
         reads: 0,
         answered: 0,
@@ -221,10 +221,10 @@ export function useAgentOptions({
       const link = linkRef.current
       if (!link) return
       setError(null)
-      const { queue } = link
-      const first = link.out++ === 0
-      queue.tail = queue.tail.then(async (before) => {
-        const refusal = first ? null : before
+      link.out++
+      const earlier = tails.get(link.sessionId) ?? Promise.resolve(null)
+      const tail = earlier.then(async (before): Promise<Refusal> => {
+        const refusal = before?.harness === link.harness ? before : null
         try {
           take(
             link,
@@ -236,17 +236,13 @@ export function useAgentOptions({
           return refusal
         } catch (err) {
           if (link.alive) setError(errText(err))
-          return refusal ?? { err }
+          return refusal ?? { harness: link.harness, err }
         }
       })
-      if (first) {
-        const pending = drained(queue)
-        pending.catch(() => {})
-        setPending(pending)
-      }
-      void queue.tail.then(() => {
+      tails.set(link.sessionId, tail)
+      void tail.then(() => {
+        if (tails.get(link.sessionId) === tail) tails.delete(link.sessionId)
         if (--link.out > 0 || !link.alive) return
-        setPending(null)
         if (link.confirmed) setView(link.confirmed)
       })
     },
@@ -282,8 +278,8 @@ export function useAgentOptions({
   return useMemo(
     () =>
       harness && view && (view.options.length > 0 || view.chosen)
-        ? { view, pending, error, refresh, pick, reset }
+        ? { view, error, refresh, pick, reset }
         : null,
-    [harness, view, pending, error, refresh, pick, reset],
+    [harness, view, error, refresh, pick, reset],
   )
 }

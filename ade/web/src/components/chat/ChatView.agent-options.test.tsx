@@ -15,7 +15,7 @@ import type { Conversation } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import type { ComposerSubmitPayload } from './Composer'
 
-// The hook has its own tests; here only what a send does with its `pending`.
+// The hook has its own tests; here only what a send does with the changes out.
 const hook = vi.hoisted(() => ({
   args: [] as Array<{
     sessionId: string | null
@@ -23,12 +23,14 @@ const hook = vi.hoisted(() => ({
     running: boolean
   }>,
   handle: null as AgentOptionsHandle | null,
+  changes: null as Promise<void> | null,
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
     hook.args.push(args)
     return hook.handle
   },
+  optionChanges: () => hook.changes,
 }))
 const ctx = vi.hoisted(() => ({ value: null as unknown }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
@@ -107,9 +109,9 @@ function render(
 }
 
 function withPending(pending: Promise<void> | null) {
+  hook.changes = pending
   hook.handle = {
     view: { rev: 1, options: [], chosen: true, asks: true, autoAllow: false },
-    pending,
     error: null,
     refresh: vi.fn(),
     pick: vi.fn(),
@@ -120,6 +122,7 @@ function withPending(pending: Promise<void> | null) {
 beforeEach(() => {
   hook.args = []
   hook.handle = null
+  hook.changes = null
   composer.props = null
   stream.mockClear()
   appended.mockClear()

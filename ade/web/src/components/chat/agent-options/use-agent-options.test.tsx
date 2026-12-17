@@ -7,6 +7,7 @@ import {
   AGENT_OPTIONS_HANDLER,
   type AgentOptionsClient,
   type AgentOptionsHandle,
+  optionChanges,
   useAgentOptions,
 } from './use-agent-options'
 
@@ -205,16 +206,16 @@ describe('useAgentOptions', () => {
     await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
     expect(modeOf()).toBe('plan')
-    expect(handle?.pending).toBeInstanceOf(Promise)
+    expect(optionChanges('s1', 'acp-codex')).toBeInstanceOf(Promise)
     await settle()
     expect(fake.called(SET)).toEqual([
       { session_id: 's1', id: 'mode', value: 'plan' },
     ])
-    const pending = handle?.pending
+    const pending = optionChanges('s1', 'acp-codex')
     answer.resolve(wire(3, 'plan'))
     await settle()
     await expect(pending).resolves.toBeUndefined()
-    expect(handle?.pending).toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
     expect(handle?.view.rev).toBe(3)
     expect(modeOf()).toBe('plan')
     expect(handle?.error).toBeNull()
@@ -231,14 +232,15 @@ describe('useAgentOptions', () => {
     const before = handle?.view
     act(() => handle?.pick('mode', 'yolo'))
     expect(modeOf()).toBe('yolo')
-    const pending = handle?.pending
+    const pending = optionChanges('s1', 'acp-codex')
+    pending?.catch(() => {})
     await settle()
     await expect(pending).rejects.toMatchObject({
       message: 'unknown value: yolo',
     })
     expect(handle?.error).toBe('unknown value: yolo')
     expect(handle?.view).toEqual(before)
-    expect(handle?.pending).toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
     // The next pick clears what the last one said.
     act(() => handle?.pick('mode', 'plan'))
     expect(handle?.error).toBeNull()
@@ -265,10 +267,10 @@ describe('useAgentOptions', () => {
       { session_id: 's1', id: 'mode', value: 'auto' },
     ])
     // A send waits for the last change out.
-    expect(handle?.pending).not.toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).not.toBeNull()
     answers[1].resolve(wire(4, 'auto'))
     await settle()
-    expect(handle?.pending).toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
     expect(handle?.view.rev).toBe(4)
     expect(modeOf()).toBe('auto')
   })
@@ -327,7 +329,7 @@ describe('useAgentOptions', () => {
     await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
     act(() => handle?.pick('mode', 'auto'))
-    const pending = handle?.pending
+    const pending = optionChanges('s1', 'acp-codex')
     pending?.catch(() => {})
     answers[0].reject({ code: 'invocation_failed', message: 'plan refused' })
     await settle()
@@ -340,13 +342,13 @@ describe('useAgentOptions', () => {
     await settle()
     expect(settled).toBe(false)
     // Read after the first was refused: also fails.
-    const later = handle?.pending
+    const later = optionChanges('s1', 'acp-codex')
     later?.catch(() => {})
     answers[1].resolve(wire(3, 'auto'))
     await settle()
     await expect(pending).rejects.toMatchObject({ message: 'plan refused' })
     await expect(later).rejects.toMatchObject({ message: 'plan refused' })
-    expect(handle?.pending).toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
     // It stays until the next pick.
     expect(handle?.error).toBe('plan refused')
     act(() => handle?.reset())
@@ -364,7 +366,7 @@ describe('useAgentOptions', () => {
     await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
     let sent = ''
-    handle?.pending?.then(
+    optionChanges('s1', 'acp-codex')?.then(
       () => {
         sent = 'yes'
       },
@@ -396,7 +398,7 @@ describe('useAgentOptions', () => {
     act(() => handle?.pick('mode', 'plan'))
     act(() => handle?.pick('mode', 'auto'))
     let sent = false
-    handle?.pending?.then(() => {
+    optionChanges('s1', 'acp-codex')?.then(() => {
       sent = true
     })
     await render({ harness: 'acp-opencode' })
@@ -417,7 +419,7 @@ describe('useAgentOptions', () => {
     await settle()
     expect(sent).toBe(true)
     expect(handle?.error).toBeNull()
-    expect(handle?.pending).toBeNull()
+    expect(optionChanges('s1', 'acp-codex')).toBeNull()
     expect(modeOf()).toBe('build')
   })
 
@@ -434,6 +436,8 @@ describe('useAgentOptions', () => {
     await settle()
     act(() => root?.unmount())
     await mount(fake.client)
+    // A message sent now waits too.
+    expect(optionChanges('s1', 'acp-codex')).not.toBeNull()
     act(() => handle?.pick('mode', 'default'))
     await settle()
     first.resolve(wire(3, 'plan'))
@@ -445,6 +449,27 @@ describe('useAgentOptions', () => {
         value,
       })),
     )
+  })
+
+  it('a_change_refused_after_the_person_came_back_is_told', async () => {
+    const answer = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answer.promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => root?.unmount())
+    await mount(fake.client)
+    const waiting = optionChanges('s1', 'acp-codex')
+    waiting?.catch(() => {})
+    // A message in the harness the chat moved to is not held back by it.
+    const elsewhere = optionChanges('s1', 'iii')
+    answer.reject({ code: 'invocation_failed', message: 'no plan' })
+    await settle()
+    await expect(waiting).rejects.toMatchObject({ message: 'no plan' })
+    await expect(elsewhere).resolves.toBeUndefined()
+    expect(handle?.error).toBe('no plan')
   })
 
   it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {

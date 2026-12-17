@@ -41,7 +41,6 @@ const opencode: AgentOptionsView = {
 function handle(view: AgentOptionsView = opencode): AgentOptionsHandle {
   return {
     view,
-    pending: null,
     error: null,
     refresh: vi.fn(),
     pick: vi.fn(),
