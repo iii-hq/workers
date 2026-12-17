@@ -285,27 +285,7 @@ async fn a_grant_inside_the_pinned_package_is_refused_by_identity() {
 /// description, and the lock stays held until that child's exec. Under load
 /// that window outlived the drop.
 fn alone(name: &str) -> bool {
-    const CASE: &str = "PRIVATE_FOLDERS_CASE";
-    if std::env::var(CASE).as_deref() == Ok(name) {
-        return true;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .env(CASE, name)
-        .args([
-            "--exact",
-            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    false
+    crate::cli::test_support::alone(&format!("{}::{name}", module_path!()))
 }
 
 #[tokio::test]

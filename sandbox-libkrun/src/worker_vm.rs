@@ -6398,6 +6398,13 @@ mod tests {
     /// top folder the umask left 0775 or 0777.
     #[test]
     fn a_started_root_is_kept_by_the_next_start_under_any_umask() {
+        // The umask is the whole process's: no other test may run meanwhile.
+        if !crate::cli::test_support::alone(&format!(
+            "{}::a_started_root_is_kept_by_the_next_start_under_any_umask",
+            module_path!()
+        )) {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         struct Umask(libc::mode_t);
         impl Drop for Umask {
