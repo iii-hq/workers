@@ -837,7 +837,8 @@ fn spawn_pipe_session(
 
 /// A pty pair as `openpty(3)` makes it, but both ends are close-on-exec
 /// from the start: a command spawned by another session meanwhile does
-/// not inherit them.
+/// not inherit them. The master gives its own slave (`TIOCGPTPEER`); only a
+/// kernel before 4.13 opens the slave by path.
 fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     let fail = |r: libc::c_int| {
@@ -850,19 +851,48 @@ fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
     // SAFETY: plain syscalls; each new fd is owned at once.
     let master = unsafe { OwnedFd::from_raw_fd(fail(libc::open(c"/dev/ptmx".as_ptr(), flags))?) };
     let (mut unlock, mut n): (libc::c_int, libc::c_uint) = (0, 0);
-    // SAFETY: valid pointers to locals.
+    // SAFETY: as above, and valid pointers to locals.
     unsafe {
         fail(libc::ioctl(
             master.as_raw_fd(),
             libc::TIOCSPTLCK,
             &mut unlock,
         ))?;
+        match fail(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER, flags)) {
+            Ok(slave) => return Ok((master, OwnedFd::from_raw_fd(slave))),
+            Err(e) if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTTY)) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
         fail(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut n))?;
     }
-    let path = std::ffi::CString::new(format!("/dev/pts/{n}")).expect("no NUL");
-    // SAFETY: as above.
-    let slave = unsafe { OwnedFd::from_raw_fd(fail(libc::open(path.as_ptr(), flags))?) };
-    Ok((master, slave))
+    Ok((master, open_slave(Path::new("/dev/pts"), n)?))
+}
+
+/// `dir/n`, opened as `open_pty` opens a slave, if it is a pty slave
+/// device (majors 136 to 143) with minor `n`.
+fn open_slave(dir: &Path, n: libc::c_uint) -> std::io::Result<OwnedFd> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let path = dir.join(n.to_string());
+    // std adds O_CLOEXEC.
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&path)?;
+    let md = f.metadata()?;
+    let dev = md.rdev();
+    if !md.file_type().is_char_device()
+        || !(136..=143).contains(&libc::major(dev))
+        || libc::minor(dev) != n
+    {
+        return Err(std::io::Error::other(format!(
+            "{} is not pty slave {n}",
+            path.display()
+        )));
+    }
+    Ok(f.into())
 }
 
 /// Spawn a child attached to a freshly-allocated PTY. The slave side
@@ -1553,6 +1583,33 @@ mod tests {
             output_str.contains("hi"),
             "expected 'hi' in PTY output, got: {output_str:?}"
         );
+    }
+
+    /// The pty's ends are one pair, and the path fallback opens only the
+    /// pty slave it names.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn open_pty_gives_the_masters_own_slave() {
+        let (master, slave) = open_pty().unwrap();
+        let (mut master, mut slave) = (File::from(master), File::from(slave));
+        slave.write_all(b"x\n").unwrap();
+        let mut got = [0u8; 1];
+        master.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"x");
+
+        let mut n: libc::c_uint = 0;
+        // SAFETY: valid out pointer.
+        assert_eq!(
+            unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut n) },
+            0
+        );
+        assert!(open_slave(Path::new("/dev/pts"), n).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(n.to_string()), "").unwrap();
+        assert!(open_slave(dir.path(), n).is_err(), "a regular file");
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/dev/null", dir.path().join(n.to_string())).unwrap();
+        assert!(open_slave(dir.path(), n).is_err(), "another device");
     }
 
     /// A live TTY session's pty is close-on-exec: a command started while
