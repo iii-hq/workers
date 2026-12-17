@@ -168,9 +168,20 @@ if [[ $scenario == "$groups_lane" ]]; then
   find "$r" -xdev -type f -perm /6000 ! -path "$r/usr/bin/newgidmap" -exec chmod a-s {} +
   [[ $(find "$r" -xdev -type f -perm /6000) == "$r/usr/bin/newgidmap" ]]
   # Printed facts, not inference: the package, the range and the helper.
-  chroot "$r" /usr/bin/dpkg -s uidmap | sed 's/^/R7 groups lane: /'
-  grep '^r7accept:' "$r/etc/subgid" | sed 's/^/R7 groups lane: subgid /'
-  printf 'R7 groups lane: r7extra gid %s; /usr/bin/newgidmap %s\n' "$(chroot "$r" getent group r7extra | cut -d: -f3)" "$(stat -c '%U:%G %a' "$r/usr/bin/newgidmap")"
+  # Each is read into a variable first, so a failed read stops the job.
+  # shellcheck disable=SC2016 # a dpkg-query format, not a shell expansion
+  uidmap_state=$(chroot "$r" /usr/bin/dpkg-query -W -f='${db:Status-Abbrev}' uidmap)
+  [[ $uidmap_state == 'ii ' ]]
+  uidmap_status=$(chroot "$r" /usr/bin/dpkg -s uidmap)
+  subgid_line=$(grep '^r7accept:' "$r/etc/subgid")
+  [[ $subgid_line =~ ^r7accept:[1-9][0-9]*:65536$ ]]
+  extra_gid=$(chroot "$r" getent group r7extra | cut -d: -f3)
+  [[ $extra_gid =~ ^[1-9][0-9]*$ ]]
+  helper_mode=$(stat -c '%U:%G %a' "$r/usr/bin/newgidmap")
+  [[ $helper_mode == 'root:root 4755' ]]
+  printf '%s\n' "$uidmap_status" | sed 's/^/R7 groups lane: /'
+  printf 'R7 groups lane: subgid %s\n' "$subgid_line"
+  printf 'R7 groups lane: r7extra gid %s; /usr/bin/newgidmap %s\n' "$extra_gid" "$helper_mode"
 else
   find "$r" -xdev -type f -perm /6000 -exec chmod a-s {} +
 fi
