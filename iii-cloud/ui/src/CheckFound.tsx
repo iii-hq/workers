@@ -58,6 +58,7 @@ export function CheckFound({
   picked,
   onPick,
   empty,
+  progress,
   peek,
 }: {
   /** Every finding. */
@@ -73,6 +74,7 @@ export function CheckFound({
   onPick: (id: string) => void
   /** What the list says with nothing to list. */
   empty: string
+  progress?: ReactNode
   /** What opens under a row: the code around it, how to fix it, its actions. */
   peek: (id: string) => ReactNode
 }) {
@@ -223,9 +225,10 @@ export function CheckFound({
               </div>
             )
           })
-        ) : (
+        ) : rows.length || !progress ? (
           <p className="iii-cloud-cs-foot iii-cloud-cs-none">{rows.length ? 'Nothing matches.' : empty}</p>
-        )}
+        ) : null}
+        {progress}
       </div>
     </cl.Panel>
   )

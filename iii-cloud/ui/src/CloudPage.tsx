@@ -147,7 +147,7 @@ export function CloudPage({
   const overStart = !!status && route?.at === 'setup' && !setupSignedOut(status) && !!setupCancel(route, status)
   const notes = (
     <>
-      {status ? <LaunchNote check={status.check?.id} /> : null}
+      {status ? <LaunchNote host={host} check={status.check?.id} /> : null}
       {status ? <ChatDidntStart host={host} status={status} /> : null}
       {status?.reset && route?.at !== 'start' && !overStart ? (
         <div className="iii-cloud-body">
@@ -221,7 +221,7 @@ export function CloudPage({
     // A project's places share its frame: the header, the scope tabs, the environments' deployments.
     return (
       <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
-        <WithMiniChat host={host} status={status} go={go} narrow={narrow}>
+        <WithMiniChat host={host} status={status} go={go} route={route} narrow={narrow}>
           <ProjectShell
             host={host}
             status={status}

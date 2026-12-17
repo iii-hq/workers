@@ -65,6 +65,11 @@ fn issues_become_problems_with_the_iii_code_and_the_owner_table() {
     // Ids are stable across checks.
     assert_eq!(first.id, plan_problems(&plan_fixture()["plan"])[0].id);
     assert_eq!(first.id.len(), 40);
+    let mut moved = plan_fixture()["plan"].clone();
+    moved["issues"][0]["location"]["line"] = json!(36);
+    assert_eq!(first.id, plan_problems(&moved)[0].id);
+    moved["issues"][0]["location"]["path"] = json!("containers.jobs.worker");
+    assert_ne!(first.id, plan_problems(&moved)[0].id);
 }
 
 #[test]
@@ -1179,6 +1184,22 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
             p.detail
         );
     }
+}
+
+/// A `|` inside a cell splits the row: the worker read only the text after the last one as the fix.
+#[test]
+fn no_table_row_of_the_codes_has_a_pipe_inside_a_cell() {
+    let text = include_str!("../skills/plan-codes.md");
+    for line in text.lines().filter(|l| l.starts_with("| `")) {
+        let cells = line.trim().trim_matches('|').split('|').count();
+        assert!(cells == 3 || cells == 5, "{cells} cells: {line}");
+    }
+    let fix = iii_cloud::problems::fix_for("LITERAL_CREDENTIAL", false).unwrap();
+    assert!(
+        fix.starts_with("Edit the file at the issue's line"),
+        "{fix}"
+    );
+    assert!(fix.contains("Never put the value in a tool input"), "{fix}");
 }
 
 #[test]

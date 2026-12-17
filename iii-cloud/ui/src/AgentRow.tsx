@@ -126,7 +126,7 @@ export function AgentControls({
 }
 
 /** How the last hand-off reached a chat: delivered to the agent's chat, or an error that is never silent. */
-export function LaunchNote({ check }: { check?: string | null }) {
+export function LaunchNote({ host, check }: { host: Host; check?: string | null }) {
   const raw = useLaunch()
   // What it says is about the check it was pressed for: a newer check (or another environment's) shows nothing.
   const launch =
@@ -168,6 +168,34 @@ export function LaunchNote({ check }: { check?: string | null }) {
             <Button size="sm" variant="ghost" onClick={clearRefusal}>
               Dismiss
             </Button>
+          }
+        />
+      </div>
+    )
+  }
+  if (launch?.kind === 'model') {
+    const open = host.chat?.openDraft
+    return (
+      <div className="iii-cloud-body">
+        <Notice
+          variant="info"
+          headline="Pick a model for your agent"
+          detail="Your agent answers in a chat this page starts on the model of your latest chat, and there is none yet. Open a chat, pick its model and send it anything, then ask again. Nothing was sent."
+          action={
+            <span className="iii-cloud-cs-acts-row">
+              {open ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void open({ text: '', title: 'Your agent' }, { show: true })}
+                >
+                  Open a chat
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={launch.retry}>
+                Ask again
+              </Button>
+            </span>
           }
         />
       </div>

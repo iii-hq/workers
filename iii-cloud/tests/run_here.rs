@@ -57,7 +57,9 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
         std::env::var("III_ENGINE_BIN").expect("III_ENGINE_BIN is the private iii 0.27.0");
     let before = listeners();
     let server = MockServer::start().await;
-    let h = connected(&server, "worker-compose.yaml").await;
+    let mut h = connected(&server, "worker-compose.yaml").await;
+    // Real workers need the full startup window, not the fixture's 10 ms per second.
+    Arc::get_mut(&mut h.ctx).unwrap().tick = None;
     *h.ctx.cfg.write().await = Arc::new(Config {
         cloud_url: server.uri(),
         iii_bin,

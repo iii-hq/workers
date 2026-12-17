@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
   PageBody,
 } from '@iii-dev/console-ui'
+import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
@@ -198,6 +199,7 @@ export function ProjectShell({
   notes?: ReactNode
   children: ReactNode
 }) {
+  const { ref: measureHeader, narrow: compact } = useContainerNarrow({ below: 1160 })
   const [feeds, setFeeds] = useState<Record<string, Feed>>({})
   const { busy, call } = useActions(host)
   const onRead = useCallback((id: string, c: Feed) => setFeeds((f) => ({ ...f, [id]: c })), [])
@@ -446,7 +448,7 @@ export function ProjectShell({
   )
   const switchers = !envScope ? (
     teamMenu
-  ) : narrow ? (
+  ) : narrow || compact ? (
     phoneMenu
   ) : (
     <>
@@ -529,7 +531,7 @@ export function ProjectShell({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          {narrow && consoleUrl ? (
+          {(narrow || compact) && consoleUrl ? (
             <DropdownMenuItem onSelect={() => window.open(consoleUrl, '_blank', 'noopener,noreferrer')}>
               <ExternalLink aria-hidden />
               Open in iii cloud
@@ -653,12 +655,13 @@ export function ProjectShell({
         <cl.ReportCounts.Provider value={report}>
           <InShell.Provider value>
             <cl.CloudHeader
+              measure={measureHeader}
               narrow={narrow}
               held={held}
               onHome={() => go({ at: 'start' })}
               switchers={switchers}
               find={<cl.Find items={findItems} />}
-              open={openLink}
+              open={compact ? null : openLink}
               bell={bell}
               account={account}
               onClose={onClose}

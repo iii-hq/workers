@@ -22,6 +22,8 @@ export type Status = {
   check_stale?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
+  /** The scoped findings at the start of this fix, even after the agent checks again. */
+  check_baseline?: (BriefProblem & { id: string })[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
   problems?: WorkerError[]
   secrets: SecretRequest[] // open first, then the latest 20 resolved
@@ -505,9 +507,35 @@ export type AgentRun = {
   path?: string
   /** The iii cloud project the hand-off is for (in `Status.agents`). */
   cloud_project_id?: string | null
+  /** What the person authorized now: a question (`ask`, `investigate`) pauses a fix until they say to go on. */
+  intent?: Intent
+  /** Where the person was when they last talked to it (never the log lines). */
+  context?: ChatContext | null
 }
 
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
+/** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker
+    enforces it (the turn's function policy, its own checks and continues), never the prompt. */
+export type Intent = 'ask' | 'investigate' | 'fix'
+export type ChatPlace = 'overview' | 'check' | 'deployment' | 'logs' | 'settings' | 'secrets'
+/** Where the person is when they talk to the agent: references the worker resolves from its own records, never a value. */
+export type ChatContext = {
+  place: ChatPlace
+  check_id?: string
+  /** A problem of that check (`Problem.id`), or `local_run`. */
+  problem_id?: string
+  stage?: string
+  deployment_id?: string
+  worker?: string
+  since?: string
+  until?: string
+  /** Log lines the person selected: sent once, quoted, cut and redacted by the worker; never kept. */
+  excerpt?: string[]
+  /** Settings: the setting. Secrets & variables: the name. */
+  name?: string
+}
+
+/** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
+export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
@@ -852,17 +880,22 @@ export type Proposal = {
 export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
 
 /** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
-export type FeedAsk = {
-  question_id: string
+export type FeedQuestion = {
+  /** Its answer names it (`AskAnswer.header`). */
+  header?: string
   question: string
   choices: { label: string; description?: string; recommended: boolean }[]
-  /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
-  answerable: boolean
-  /** The ask's other questions, read-only: an ask with more than one question is answered in the chat. */
-  more?: { question: string; choices: { label: string; description?: string; recommended: boolean }[] }[]
+  /** Takes several picks. */
+  multi_select?: boolean
 }
+/** An open ask: its first question, then the others, answered together (`iii-cloud::agent::answer` `answers`). */
+export type FeedAsk = FeedQuestion & { question_id: string; more?: FeedQuestion[] }
+/** One question's answer: one pick, several picks, own words, or skipped. */
+export type AskAnswer = { header: string; choice?: string; choices?: string[]; other?: string; skipped?: boolean }
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
+/** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
+export type AgentSent = { session_id: string; intent?: Intent }
 
 // ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
 // Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,

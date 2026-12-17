@@ -10,7 +10,7 @@ import { CheckStage, deployLockReason, retryPayload } from '../CheckStage'
 import { findings } from '../findings'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, deployFixer, failedDeploy, planHeld31, pr, problems, ready } from '../fixtures/base'
-import { found, passed, rcFixing, rcFixingHere, rcVariables } from '../fixtures/check'
+import { found, passed, rcFixing, rcFixingHere, rcVariables, rights } from '../fixtures/check'
 import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
@@ -39,7 +39,7 @@ function Live({
   const { status } = useStatus(props.host, { refresh: false })
   return status ? (
     <WithMiniChat host={props.host} status={status} go={props.go}>
-      <LaunchNote check={status.check?.id} />
+      <LaunchNote host={props.host} check={status.check?.id} />
       <CheckStage {...props} status={status} narrow={narrow} />
     </WithMiniChat>
   ) : null
@@ -177,6 +177,9 @@ describe('the title counts the problems, and the list holds them', () => {
     statuses,
   )('%s: N problems before dev, as many rows as the list holds, yours first, each with who fixes it', async (_name, status) => {
     await stage(status)
+    // More than five problems: the group shows five, and "Show more" holds the rest.
+    const more = [...el.querySelectorAll('button')].find((b) => /^Show \d+ more problems?$/.test(b.textContent ?? ''))
+    if (more) await click(more)
     const t = title() ?? ''
     const rows = problemRows()
     const n = Number(/^(\d+) problems? before/.exec(t)?.[1] ?? 0)
@@ -1674,6 +1677,33 @@ describe('the check follows the canvas', () => {
       expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ from_page: true })
     })
 
+    it('a value saved in iii cloud but not in the local .env says so, and the check still runs again', async () => {
+      const missing = {
+        ...rcVariables[0],
+        id: 'p-stripe',
+        code: 'SECRET_MISSING',
+        source: 'cloud_plan' as const,
+        severity: 'block' as const,
+        owner: 'person' as const,
+        title: 'STRIPE_SECRET_KEY has no value',
+      }
+      const items = [valueItem('STRIPE_SECRET_KEY', { need: 'required', default: null, containers: ['billing'] })]
+      const h = await stage(
+        { ...quiet, check: { ...quiet.check!, problems: [missing] } },
+        {
+          'iii-cloud::values': answer(items),
+          'iii-cloud::values::save': {
+            results: [{ name: 'STRIPE_SECRET_KEY', ok: true, error: { code: 'LOCAL_NOT_SAVED', message: 'tracked' } }],
+          },
+        },
+      )
+      await type(card()?.querySelector('input[type=password]') ?? null, 'sk_live_x')
+      await click(btn('Save'))
+      await flush()
+      expect(text()).toContain("Saved in iii cloud. The .env of the local run couldn't be written")
+      expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+    })
+
     it('a mixed check lists the other problems unchanged', async () => {
       const others = base.check!.problems.filter((p) => !rcVariables.some((v) => v.id === p.id))
       await stage({ ...base, check: { ...base.check!, problems: [...others, ...rcVariables] } })
@@ -2351,7 +2381,7 @@ describe("the run's last lines", () => {
 
   it('an agent that works still says it works', async () => {
     await stage({ ...rcFixing, agent: { ...rcFixing.agent!, state: 'working' as const } })
-    expect(region('Your agent')?.textContent).toMatch(/Working· \d+ minRead the check/)
+    expect(region('Your agent')?.textContent).toMatch(/Working· \d+ min(About Overview)?Read the check/)
   })
 })
 
@@ -3504,7 +3534,7 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
     expect(el.querySelector('[role=tablist]')).toBeNull()
     const ask = btn('Ask your agent to fix it')
     expect(ask?.getAttribute('data-variant')).toBe('secondary')
-    expect(ask?.parentElement?.textContent).toContain("fix in the repo · deploying doesn't wait for it")
+    expect(ask?.parentElement?.textContent).toContain('fix in the repo · Deploy waits for it')
   })
 
   it('the fix in words, plainly: every command in Mono and as its own copyable row, above the button', async () => {
@@ -3855,5 +3885,46 @@ describe('your agent doing it for you', () => {
     await stage({ ...s, agent: { ...s.agent!, state: 'starting', session_id: null, draft: true } })
     expect(region('Your agent')?.className).toContain('iii-cloud-cs-agent')
     expect(el.querySelector('.iii-cloud-mini')).toBeNull()
+  })
+})
+
+describe('what the page does not promise, or hide', () => {
+  const ended = (record: object) =>
+    ({ kind: 'check', id: 'chk-d1', terminal: true, summary: '', record }) as ChangeEvent
+
+  it('auto_fix starts for a failed run that only run.error names (no problem for it)', async () => {
+    const h = await stage({ ...B('deploy-checking'), auto_fix: true }, marker)
+    const error = {
+      stage: 'release' as const,
+      code: 'RELEASE_FAILED',
+      message: 'db:migrate exited with 1.',
+      owner: 'agent' as const,
+    }
+    await fire(h, ended({ ...found, problems: [], run: { ...found.run!, error } }))
+    await flush()
+    expect(handoffs(h)).toHaveLength(1)
+    expect(handoffs(h)[0]).toMatchObject({ payload: { kind: 'ready', check_id: 'chk-d1' } })
+  })
+
+  it('a filter left from a long list does not hide the blocker once the list is short', async () => {
+    const h = await stageLive({ ...rcFixing, handoff_brief: null })
+    await click([...el.querySelectorAll('.cl-ftab')].find((t) => t.textContent?.startsWith('Notes')))
+    expect(foundRows()).toHaveLength(1)
+    const keep = ['ENGINE_SECTION_IGNORED', 'BUN_NO_LOCK', 'LOCAL_CONFIG_NOT_SET', 'RELEASE_IN_CI']
+    await h.show({
+      ...rcFixing,
+      handoff_brief: null,
+      check: { ...rcFixing.check!, problems: rcFixing.check!.problems.filter((p) => keep.includes(p.code)) },
+    })
+    expect(foundRows().length).toBeLessThan(6)
+    expect(foundRows().some((r) => r.textContent?.includes('BUN_NO_LOCK'))).toBe(true)
+  })
+
+  it('a row that does not lock Deploy says deploying does not wait for it', async () => {
+    const note = { ...rights, code: 'LOCAL_ENGINE_VERSION', severity: 'block' as const }
+    await stage({ ...B('deploy-passed'), check: { ...passed, ready: false, problems: [note] }, handoff_brief: null })
+    const ask = btn('Ask your agent to fix it')
+    expect(ask?.parentElement?.textContent).toContain("deploying doesn't wait for it")
+    expect(ask?.parentElement?.textContent).not.toContain('Deploy waits for it')
   })
 })

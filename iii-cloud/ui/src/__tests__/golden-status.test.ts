@@ -10,6 +10,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   check: true,
   check_stale: true,
   checks: true,
+  check_baseline: true,
   problems: true,
   secrets: true,
   variables: true,

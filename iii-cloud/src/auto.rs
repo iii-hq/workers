@@ -34,6 +34,8 @@ async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Se
             "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
         ));
     }
+    // The person paused it with a question: its powers wait until they say to go on.
+    crate::handoff::authorized(ctx, Some(&h.id))?;
     // Stopped by the person, or quiet for 30 minutes after it ended: its powers end with it.
     if h.agent.state == AgentPhase::Stopped || crate::handoff::retired(ctx, &h) {
         return Err(CloudError::new(
