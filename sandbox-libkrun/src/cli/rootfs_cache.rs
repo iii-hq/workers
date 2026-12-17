@@ -49,6 +49,12 @@ pub(crate) fn strict(uid: u32, mode: u32) -> bool {
 /// of another user, or one others can write, is refused: what they put in
 /// it would stay.
 pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
+    private_folder(root, "the image cache folder `~/.iii/cache`")
+}
+
+/// [`private_cache_root`] for any own folder of the adapter's under `~/.iii`;
+/// `shown` names it in a refusal, with no host path.
+pub(crate) fn private_folder(root: &Path, shown: &str) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -61,7 +67,7 @@ pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
     let refuse = |why: String| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("the image cache folder `~/.iii/cache` {why}"),
+            format!("{shown} {why}"),
         ))
     };
     if m.uid() != euid() {
@@ -76,10 +82,7 @@ pub(crate) fn private_cache_root(root: &Path) -> io::Result<()> {
     }
     if m.mode() & 0o020 != 0 {
         dir.set_permissions(Permissions::from_mode(0o700))?;
-        tracing::warn!(
-            folder = "image cache folder",
-            "set a group-writable folder to 0700"
-        );
+        tracing::warn!(folder = shown, "set a group-writable folder to 0700");
     }
     Ok(())
 }

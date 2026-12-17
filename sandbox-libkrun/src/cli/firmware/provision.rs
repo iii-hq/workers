@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use super::constants::{LIBKRUNFW_VERSION, libkrunfw_filename};
-use super::resolve::{resolve_init_binary, resolve_libkrunfw_dir};
+use super::resolve::{LIB_DIR, lib_dir_fault, resolve_init_binary, resolve_libkrunfw_dir};
 use super::symlinks;
 
 /// Ensure libkrunfw is available.
@@ -17,6 +17,11 @@ use super::symlinks;
 ///
 /// A copy in `~/.iii/lib/` that differs from the embedded bytes (another build's
 /// firmware; the macOS name carries no version) is replaced by the embedded one.
+///
+/// Rev 3.6f: `~/.iii/lib` is this user's: a group-writable one is set to
+/// 0700 with a warning; one of another user, or writable by others, is
+/// refused. A copy there that is not strict ([`lib_dir_fault`]) is never
+/// loaded: the embedded bytes replace it, or the start is refused.
 ///
 /// Fails closed when neither has it; nothing is downloaded.
 pub async fn ensure_libkrunfw() -> anyhow::Result<PathBuf> {
@@ -30,8 +35,18 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
 
     let home_lib = dirs::home_dir().map(|h| h.join(".iii").join("lib"));
     let filename = libkrunfw_filename();
+    let private = |dir: &std::path::Path| crate::cli::rootfs_cache::private_folder(dir, LIB_DIR);
 
-    if let Some(dir) = resolve_libkrunfw_dir() {
+    if let Some(lib) = home_lib.as_deref().filter(|d| d.symlink_metadata().is_ok()) {
+        private(lib)?;
+    }
+    // Rev 3.6f: a copy there that is not strict; the resolution chain skips it.
+    let lax = home_lib
+        .as_deref()
+        .filter(|d| d.join(&filename).symlink_metadata().is_ok())
+        .and_then(lib_dir_fault);
+
+    if let Some(dir) = resolve_libkrunfw_dir().filter(|_| lax.is_none() || bytes.is_empty()) {
         let ours = !bytes.is_empty() && Some(&dir) == home_lib.as_ref();
         if !ours || tokio::fs::read(dir.join(&filename)).await.ok().as_deref() == Some(bytes) {
             tracing::debug!(dir = %dir.display(), "libkrunfw found via resolution chain");
@@ -42,7 +57,7 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
 
     if !bytes.is_empty() {
         let lib_dir = home_lib.ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
-        tokio::fs::create_dir_all(&lib_dir).await?;
+        private(&lib_dir)?;
 
         let dest = lib_dir.join(&filename);
         // Write aside, then rename: a running VM keeps the old inode, and macOS kills a
@@ -50,17 +65,28 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
         let tmp = lib_dir.join(format!(".{filename}.{}", std::process::id()));
 
         tracing::info!("extracting embedded libkrunfw to {}", dest.display());
-        tokio::fs::write(&tmp, bytes).await?;
-
-        #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let _ = std::fs::remove_file(&tmp);
+            // 0600 from its creation, under any umask: a crash leaves no
+            // entry that the group could write.
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(bytes)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
         }
         tokio::fs::rename(&tmp, &dest).await?;
 
         #[cfg(unix)]
         symlinks::create_libkrunfw_symlinks(&lib_dir);
+
+        if let Some(fault) = lib_dir_fault(&lib_dir) {
+            anyhow::bail!("{LIB_DIR} {fault}");
+        }
 
         tracing::debug!(
             version = LIBKRUNFW_VERSION,
@@ -71,6 +97,9 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
         return Ok(lib_dir);
     }
 
+    if let Some(fault) = lax {
+        anyhow::bail!("{LIB_DIR} {fault}; libkrunfw is not embedded in this build to replace it");
+    }
     anyhow::bail!(
         "libkrunfw is not embedded in this build and was not found locally; \
          rebuild with --features embed-libkrunfw"
@@ -136,6 +165,27 @@ mod tests {
         out
     }
 
+    /// `~/.iii/lib` as the adapter makes it, under any umask.
+    fn lib_dir() -> std::path::PathBuf {
+        let lib = dirs::home_dir().unwrap().join(".iii").join("lib");
+        crate::cli::rootfs_cache::private_folder(&lib, LIB_DIR).unwrap();
+        lib
+    }
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    fn chmod(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -150,10 +200,10 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let _g = lock_home();
         with_clean_env(|| {
-            let lib = dirs::home_dir().unwrap().join(".iii").join("lib");
-            std::fs::create_dir_all(&lib).unwrap();
+            let lib = lib_dir();
             let file = lib.join(libkrunfw_filename());
             std::fs::write(&file, b"old firmware").unwrap();
+            chmod(&file, 0o755);
 
             assert_eq!(
                 block_on(ensure_libkrunfw_from(b"new firmware")).unwrap(),
@@ -175,9 +225,9 @@ mod tests {
         let _g = lock_home();
         with_clean_env(|| {
             // Seeded, so a system-wide libkrunfw cannot satisfy the lookup instead.
-            let lib = dirs::home_dir().unwrap().join(".iii").join("lib");
-            std::fs::create_dir_all(&lib).unwrap();
+            let lib = lib_dir();
             std::fs::write(lib.join(libkrunfw_filename()), b"old firmware").unwrap();
+            chmod(&lib.join(libkrunfw_filename()), 0o755);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)
                 .enable_all()
@@ -203,6 +253,89 @@ mod tests {
                 .collect();
             assert!(leftovers.is_empty(), "{leftovers:?}");
         });
+    }
+
+    /// Rev 3.6f: a group-writable `~/.iii/lib` is set to 0700 and kept; a
+    /// copy in it that the group or others can write is never loaded but
+    /// replaced from the embedded bytes, 0755; one that others can write
+    /// with no embedded bytes is refused, unless the system has its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_lib_copy_that_others_could_write_is_never_loaded() {
+        use std::os::unix::fs::MetadataExt;
+        let _g = lock_home();
+        with_clean_env(|| {
+            let lib = lib_dir();
+            let file = lib.join(libkrunfw_filename());
+            std::fs::write(&file, b"new firmware").unwrap();
+            chmod(&file, 0o755);
+            chmod(&lib, 0o775);
+            let ino = std::fs::metadata(&file).unwrap().ino();
+            assert_eq!(
+                block_on(ensure_libkrunfw_from(b"new firmware")).unwrap(),
+                lib
+            );
+            assert_eq!(mode(&lib), 0o700);
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().ino(),
+                ino,
+                "a strict copy loads"
+            );
+            for lax in [0o775, 0o757] {
+                chmod(&file, lax);
+                assert_ne!(resolve_libkrunfw_dir(), Some(lib.clone()), "{lax:o}");
+                assert_eq!(
+                    block_on(ensure_libkrunfw_from(b"new firmware")).unwrap(),
+                    lib
+                );
+                assert_ne!(std::fs::metadata(&file).unwrap().ino(), ino, "{lax:o}");
+                assert_eq!(mode(&file), 0o755);
+            }
+            chmod(&file, 0o757);
+            let system = resolve_libkrunfw_dir().is_some();
+            let refused = block_on(ensure_libkrunfw_from(b""));
+            if !system {
+                let text = refused.unwrap_err().to_string();
+                assert!(
+                    text.starts_with("the firmware folder `~/.iii/lib` holds `")
+                        && text.ends_with("not embedded in this build to replace it"),
+                    "{text}"
+                );
+            }
+        });
+    }
+
+    /// Rev 3.6f: a `~/.iii/lib` that others can write, or of another user, is
+    /// refused with a text that names no host path, and is left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_lib_folder_of_others_is_refused() {
+        let _g = lock_home();
+        with_clean_env(|| {
+            let lib = lib_dir();
+            chmod(&lib, 0o777);
+            let text = block_on(ensure_libkrunfw_from(b"new firmware"))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                text,
+                "the firmware folder `~/.iii/lib` is writable by others; check its \
+                 contents, then chmod o-w"
+            );
+            assert_eq!(mode(&lib), 0o777);
+            assert!(std::fs::read_dir(&lib).unwrap().next().is_none());
+        });
+        if unsafe { libc::geteuid() } != 0 {
+            let text = crate::cli::rootfs_cache::private_folder(std::path::Path::new("/"), LIB_DIR)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                text.starts_with(
+                    "the firmware folder `~/.iii/lib` is owned by another user (uid 0)"
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[cfg(not(has_libkrunfw))]

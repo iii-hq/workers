@@ -2,7 +2,8 @@
 //!
 //! libkrunfw is looked up in order at:
 //! 1. `III_LIBKRUNFW_PATH` (a file, loaded as named, or a directory)
-//! 2. `~/.iii/lib/` (where the embedded copy is extracted)
+//! 2. `~/.iii/lib/` (where the embedded copy is extracted), only when it and
+//!    every entry in it are this user's alone to write (Rev 3.6f)
 //! 3. System paths (`/usr/lib`, `/usr/local/lib`, Homebrew on macOS)
 //!
 //! An on-disk iii-init is only taken from `III_INIT_PATH`.
@@ -29,9 +30,55 @@ pub fn resolve_libkrunfw_dir() -> Option<PathBuf> {
     resolve_libkrunfw_file()?.parent().map(Path::to_path_buf)
 }
 
+/// `~/.iii/lib` in refusals: never a host path.
+pub(crate) const LIB_DIR: &str = "the firmware folder `~/.iii/lib`";
+
+/// Rev 3.6f: why `dir`, the firmware folder, is not used, or `None` when it
+/// may be (or is missing). It must be a folder of this user with no group or
+/// other write, and so must every entry in it (a link: this user's). The
+/// `__vm-boot` child loads libkrunfw from it, with it first in its library
+/// search path: who can write an entry chooses code that child runs.
+pub(crate) fn lib_dir_fault(dir: &Path) -> Option<String> {
+    use crate::cli::rootfs_cache::strict;
+    use std::os::unix::fs::MetadataExt;
+    let m = match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        m => m,
+    };
+    if !m
+        .as_ref()
+        .is_ok_and(|m| m.is_dir() && strict(m.uid(), m.mode()))
+    {
+        return Some("is not a folder that only this user can write".into());
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Some("cannot be read".into());
+    };
+    for entry in entries {
+        let Ok((name, m)) = entry.and_then(|e| Ok((e.file_name(), e.metadata()?))) else {
+            return Some("cannot be read".into());
+        };
+        if !entry_strict(m.uid(), m.mode(), m.file_type().is_symlink()) {
+            return Some(format!(
+                "holds `{}`, which another user owns or the group or others can write; \
+                 remove it",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    None
+}
+
+/// An entry of the firmware folder: this user's, with no group or other
+/// write; a link's mode means nothing.
+fn entry_strict(uid: u32, mode: u32, link: bool) -> bool {
+    crate::cli::rootfs_cache::strict(uid, if link { 0 } else { mode })
+}
+
 /// Resolve the libkrunfw file to load.
 ///
-/// Checks (in order): env var override, `~/.iii/lib/`, system paths.
+/// Checks (in order): env var override, `~/.iii/lib/` (only when
+/// [`lib_dir_fault`] finds none), system paths.
 /// Returns `None` if the library is not found in any location.
 pub fn resolve_libkrunfw_file() -> Option<PathBuf> {
     let filename = libkrunfw_filename();
@@ -86,6 +133,7 @@ fn resolve_file_with_paths(
 
     // 2. ~/.iii/lib/, then 3. system paths
     lib_dir
+        .filter(|dir| lib_dir_fault(dir).is_none())
         .into_iter()
         .chain(system_paths.iter().copied())
         .map(|dir| dir.join(filename))
@@ -162,6 +210,52 @@ mod tests {
             &filename,
         );
         assert_eq!(result, Some(env.path().join(&filename)));
+    }
+
+    /// Rev 3.6f: `~/.iii/lib` is skipped when it, or an entry in it, is not
+    /// this user's alone to write: the chain goes on to the system paths.
+    #[test]
+    fn a_lib_folder_that_others_could_write_is_skipped() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let chmod = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        let filename = libkrunfw_filename();
+        let tmp = TempDir::new().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::DirBuilder::new().mode(0o700).create(&lib).unwrap();
+        let file = lib.join(&filename);
+        std::fs::write(&file, b"fake").unwrap();
+        chmod(&file, 0o755).unwrap();
+        std::os::unix::fs::symlink(&filename, lib.join("libkrunfw.so")).unwrap();
+        let found = || resolve_file_with_paths(None, Some(&lib), &[], &filename);
+        assert_eq!(lib_dir_fault(&lib), None);
+        assert_eq!(found(), Some(file.clone()));
+        for (path, lax, strict) in [
+            (&lib, 0o770, 0o700),
+            (&file, 0o775, 0o755),
+            (&file, 0o757, 0o755),
+        ] {
+            chmod(path, lax).unwrap();
+            assert!(lib_dir_fault(&lib).is_some(), "{lax:o}");
+            assert_eq!(found(), None, "{lax:o}");
+            chmod(path, strict).unwrap();
+        }
+        let stray = lib.join("libc.so.6");
+        std::fs::write(&stray, b"planted").unwrap();
+        chmod(&stray, 0o666).unwrap();
+        let fault = lib_dir_fault(&lib).unwrap();
+        assert!(fault.starts_with("holds `libc.so.6`"), "{fault}");
+        std::fs::remove_file(&stray).unwrap();
+        // A link at `~/.iii/lib` itself is not followed.
+        let linked = tmp.path().join("linked");
+        std::os::unix::fs::symlink(&lib, &linked).unwrap();
+        assert!(lib_dir_fault(&linked).is_some());
+        assert_eq!(lib_dir_fault(&tmp.path().join("missing")), None);
+        // Another user's entry; a link's own mode means nothing.
+        let me = unsafe { libc::geteuid() };
+        assert!(!entry_strict(me.wrapping_add(1), 0o100755, false));
+        assert!(!entry_strict(me.wrapping_add(1), 0o120777, true));
+        assert!(entry_strict(me, 0o120777, true));
+        assert!(entry_strict(me, 0o100755, false));
     }
 
     #[test]
