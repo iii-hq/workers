@@ -205,6 +205,18 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   refuse the TIOCSTI and TIOCLINUX ioctls (EPERM). A command can no longer
   inject input into the adapter's terminal (the bubblewrap CVE-2017-5226
   class).
+- **A worker VM's state folder is proven before it is used.** A start, a
+  destroy, `worker::prepare`, a build and a sealed start open the VM folder
+  by descriptor and check each entry the adapter keeps there (`root`, the
+  data disk, the control files, the logs): a link, another owner, more than
+  one link or the wrong type is S300 (`VM <vm_id>: ... check and remove it`).
+  No step follows a link planted in the folder. The folder is set to 0700
+  and the data disk to 0600; a control file the group or others could read
+  or write is made again at 0600, and such a log is rotated to
+  `console.log.1` at 0600 with no line lost. A `root` that others, or a
+  group with other members, can write is moved aside once to
+  `root.replaced`; one that only your private group can write is kept and
+  set to 0755. Every new `root` gets an explicit mode under any umask.
 
 ### Fixed
 
@@ -219,11 +231,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   directory, the package cache and each VM worker's folder), so every such
   start failed with S501 (`sealed mount is not a child of the trusted project
   root`). The package cache (missing, or present under `~/.iii`), or a
-  worker folder inside the Compose directory, failed every sealed start too. `III_SANDBOX_PROJECT_ROOT`
-  now names the root that takes mounts; it must be one of
-  `III_SANDBOX_HOST_ROOTS` by device and inode (else S501
-  `III_SANDBOX_PROJECT_ROOT is not a host root`), and the source may be in any
-  host root. With it set, a host root that does not exist or has a `.iii`
+  worker folder inside the Compose directory, failed every sealed start too.
+  `III_SANDBOX_PROJECT_ROOT` now names the root that takes mounts; it must be
+  one of `III_SANDBOX_HOST_ROOTS` by device and inode (else S501
+  `III_SANDBOX_PROJECT_ROOT is not a host root`), and the source may be in
+  any host root. With it set, a host root that does not exist or has a `.iii`
   part (the package cache) is skipped, and one under the project root is
   part of it. Unset, the one-root rule stays.
 

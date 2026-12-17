@@ -765,13 +765,23 @@ folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
 there, while it was group-writable stays after the adapter makes the folder
-0700. A destroy removes or moves nothing through such a symbolic link: it
-removes the link, or keeps it under its data name, never its target. Every start
-refuses a symbolic link at the VM folder, and a start with `build` also one at
-its `build-mode` and its data disk (S300; the text names the folder or the VM
-file). Other planted entries can still be followed: a symbolic link at the VM's
-`root`, a hard link at its data disk, and a symbolic link at the VM folder when
-`worker::prepare` writes the VM's `state_key`. Remove such links.
+0700, but the adapter never follows it. A start, a destroy, `worker::prepare`,
+a build and a sealed start first prove the VM folder by its descriptor: the
+folder itself and each entry the adapter keeps in it (`root`, the data disk,
+`state.json`, `state_key`, `build-mode`, `build-dir`, the logs) must be a
+folder or a regular file of the adapter's user with one link, else S300
+(`VM <vm_id>: ... check and remove it`). The adapter then sets the VM folder
+to 0700 and the data disk to 0600, makes a small control file that the group
+or others can read or write again at 0600, and rotates such a log to
+`console.log.1` at 0600 (no line is lost; a descriptor opened before keeps
+the old file, which gets no new lines). A `root` that others can write, or
+that a group with other members can write, is moved aside once to
+`root.replaced` (a destroy removes it); a `root` that only your own private
+group can write is kept and set to 0755. A destroy removes or keeps a link,
+never its target. On a host where your primary group has other members, a
+file descriptor that a member opened on a worker's data disk before this
+version can still read and change it, and so can run code in that guest.
+Destroy the worker to end this.
 
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
