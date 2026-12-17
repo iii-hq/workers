@@ -1,0 +1,231 @@
+// Copyright Motia LLC and/or licensed to Motia LLC under one or more
+// contributor license agreements. Licensed under the Elastic License 2.0.
+
+//! The engine adds `_caller_worker_id` to the input of every call a worker
+//! makes, so Compose's calls of `worker::*` carry it. Every handler decodes
+//! its input as `Payload<T>`; the strict requests must take the stamp and
+//! still refuse any other unknown field.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use futures::{SinkExt, StreamExt};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+use super::errors::{ENGINE_CALLER_FIELD, Payload, SandboxError};
+use super::{InitOptions, SandboxConfig, SandboxRegistry, register_all};
+use crate::wire::*;
+
+const WIRE_EXAMPLES: &str = include_str!("../../tests/fixtures/wire_examples.json");
+const WORKER_SEAL: &str = include_str!("../../tests/fixtures/worker_seal.json");
+
+fn fixture(source: &str, name: &str) -> Value {
+    let all: Value = serde_json::from_str(source).unwrap();
+    all.get(name)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn with(mut body: Value, field: &str) -> Value {
+    body.as_object_mut()
+        .unwrap()
+        .insert(field.into(), json!("6f1c2a5e-6d1b-4c1e-9a5f-2b1d7f0e9c3a"));
+    body
+}
+
+/// The request, written back, or the error payload a handler answers for
+/// `body`, decoded the way the SDK hands it to the handler.
+fn decode<T: DeserializeOwned + Serialize>(body: Value) -> Result<Value, Value> {
+    serde_json::from_value::<Payload<T>>(body)
+        .expect("any JSON reaches the handler")
+        .decode()
+        .map(|req| serde_json::to_value(req).unwrap())
+        .map_err(|e| e.0.to_payload())
+}
+
+type Decode = fn(Value) -> Result<Value, Value>;
+
+/// Each `worker::*` operation and `adapter::info`, with the contract's example.
+fn worker_requests() -> Vec<(&'static str, Value, Decode)> {
+    let ex = |name| fixture(WIRE_EXAMPLES, name);
+    vec![
+        (
+            WORKER_START_SEALED,
+            fixture(WORKER_SEAL, "start"),
+            decode::<WorkerStartSealedRequest>,
+        ),
+        (
+            WORKER_SEAL_EVENTS,
+            fixture(WORKER_SEAL, "events_request"),
+            decode::<WorkerSealEventsRequest>,
+        ),
+        (
+            WORKER_STATUS,
+            ex("WorkerStatusRequest"),
+            decode::<WorkerStatusRequest>,
+        ),
+        (
+            WORKER_STOP,
+            ex("WorkerStopRequest"),
+            decode::<WorkerStopRequest>,
+        ),
+        (
+            WORKER_START,
+            ex("WorkerStartRequest"),
+            decode::<WorkerStartRequest>,
+        ),
+        (
+            WORKER_PREPARE,
+            ex("WorkerPrepareRequest"),
+            decode::<WorkerPrepareRequest>,
+        ),
+        (
+            WORKER_BUILD,
+            ex("WorkerBuildRequest"),
+            decode::<WorkerBuildRequest>,
+        ),
+        (
+            WORKER_LOGS,
+            ex("WorkerLogsRequest"),
+            decode::<WorkerLogsRequest>,
+        ),
+        (
+            WORKER_DESTROY,
+            ex("WorkerDestroyRequest"),
+            decode::<WorkerDestroyRequest>,
+        ),
+        (
+            "adapter::info",
+            ex("AdapterInfoRequest"),
+            decode::<AdapterInfoRequest>,
+        ),
+    ]
+}
+
+fn assert_s001_unknown(answer: Result<Value, Value>, field: &str, what: &str) {
+    let payload = answer.expect_err(what);
+    assert_eq!(payload["code"], "S001", "{what}: {payload}");
+    let message = payload["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("unknown field `{field}`")),
+        "{what}: {message}"
+    );
+}
+
+#[test]
+fn every_worker_request_decodes_with_the_engine_caller_stamp() {
+    for (op, body, decode) in worker_requests() {
+        let stamped = with(body.clone(), ENGINE_CALLER_FIELD);
+        assert_eq!(
+            decode(stamped),
+            Ok(body),
+            "{op}: the stamp is dropped, nothing else"
+        );
+    }
+}
+
+#[test]
+fn strict_requests_still_refuse_any_other_unknown_field() {
+    let strict = [WORKER_START_SEALED, WORKER_SEAL_EVENTS];
+    for (op, body, decode) in worker_requests() {
+        if !strict.contains(&op) {
+            continue;
+        }
+        assert_s001_unknown(decode(with(body.clone(), "_other")), "_other", op);
+        let both = with(with(body.clone(), ENGINE_CALLER_FIELD), "_other");
+        assert_s001_unknown(decode(both), "_other", op);
+        // The engine stamps the top level only; a nested one is a client's field.
+        let mut nested = body;
+        let inner = if op == WORKER_START_SEALED {
+            "seal"
+        } else {
+            "run"
+        };
+        nested[inner] = with(nested[inner].take(), ENGINE_CALLER_FIELD);
+        assert_s001_unknown(decode(nested), ENGINE_CALLER_FIELD, op);
+    }
+}
+
+/// Through the SDK's dispatch, as Compose's calls arrive: a stamped call
+/// reaches the handler (its wrong token is the refusal), an `_other` field
+/// is still S001.
+#[tokio::test]
+async fn sealed_calls_through_the_engine_reach_the_handler() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let iii = iii_sdk::register_worker(
+        &format!("ws://{}", listener.local_addr().unwrap()),
+        InitOptions::default(),
+    );
+    register_all(
+        &iii,
+        Arc::new(SandboxConfig::default()),
+        Arc::new(SandboxRegistry::default()),
+    );
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let registered = r#"{"type":"workerregistered","worker_id":"t"}"#;
+    ws.send(Message::Text(registered.into())).await.unwrap();
+
+    let refused = SandboxError::Unauthorized.code().as_str();
+    let mut calls = BTreeMap::new();
+    for (op, body, _) in worker_requests() {
+        if ![
+            WORKER_START_SEALED,
+            WORKER_SEAL_EVENTS,
+            WORKER_STATUS,
+            WORKER_STOP,
+        ]
+        .contains(&op)
+        {
+            continue;
+        }
+        let mut body = body;
+        body["auth"] = json!("not-the-token");
+        calls.insert(
+            uuid::Uuid::new_v4(),
+            (op, with(body.clone(), ENGINE_CALLER_FIELD), refused),
+        );
+        if [WORKER_START_SEALED, WORKER_SEAL_EVENTS].contains(&op) {
+            calls.insert(uuid::Uuid::new_v4(), (op, with(body, "_other"), "S001"));
+        }
+    }
+    for (id, (op, data, _)) in &calls {
+        let frame = json!({
+            "type": "invokefunction",
+            "invocation_id": id,
+            "function_id": format!("sandbox-libkrun::{op}"),
+            "data": data,
+        });
+        ws.send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    let mut answers = BTreeMap::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while answers.len() < calls.len() {
+            let Message::Text(text) = ws.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "invocationresult" {
+                let id: uuid::Uuid =
+                    serde_json::from_value(frame["invocation_id"].clone()).unwrap();
+                answers.insert(id, frame);
+            }
+        }
+    })
+    .await
+    .expect("every call is answered");
+
+    for (id, (op, data, code)) in &calls {
+        let message = answers[id]["error"]["message"].as_str().unwrap_or_default();
+        let payload: Value = message
+            .find('{')
+            .and_then(|at| serde_json::from_str(&message[at..]).ok())
+            .unwrap_or_else(|| panic!("{op}: {}", answers[id]));
+        assert_eq!(payload["code"], *code, "{op} {data}: {payload}");
+    }
+}
