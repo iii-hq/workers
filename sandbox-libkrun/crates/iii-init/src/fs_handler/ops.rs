@@ -39,8 +39,9 @@ pub(super) fn entry_from_metadata(name: String, _path: &Path, md: &std::fs::Meta
     }
 }
 
-/// Opens a host-named file to read. `O_NOCTTY`: PID 1 leads a session
-/// without a controlling tty, and a tty named here must not become one.
+/// Opens a host-named file to read. `O_NOCTTY`: in the jail, PID 1 leads a
+/// session without a controlling tty, and a tty named here must not become
+/// one (the VM's PID 1 leads no session, so it gets none either way).
 pub(super) fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .read(true)
