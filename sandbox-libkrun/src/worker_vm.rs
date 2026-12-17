@@ -6418,8 +6418,9 @@ mod tests {
             }
         }
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        for mask in [0o002, 0o000] {
-            let _prior = Umask(unsafe { libc::umask(mask) });
+        // `mode_t` is a u16 on macOS.
+        for mask in [0o002_u32, 0o000] {
+            let _prior = Umask(unsafe { libc::umask(mask as libc::mode_t) });
             let t = state_dir::private_tempdir();
             let vms = vms(t.path(), Some("t"), vec![]);
             let base_rootfs = t.path().join("base");

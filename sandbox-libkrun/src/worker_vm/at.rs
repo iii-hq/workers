@@ -186,7 +186,14 @@ pub(super) fn fresh_file(dir: &File, name: &str, mode: u32) -> io::Result<File> 
     }
     let flags =
         OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    Ok(openat(dir, name, flags, Mode::from_bits_truncate(mode))?.into())
+    // `mode_t` is a u16 on macOS; `mode` holds permission bits only.
+    Ok(openat(
+        dir,
+        name,
+        flags,
+        Mode::from_bits_truncate(mode as libc::mode_t),
+    )?
+    .into())
 }
 
 /// Replaces `name` in `dir` with a 0600 file of `data`: written to
