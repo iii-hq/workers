@@ -389,7 +389,11 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Review H1: an overlay `root` that group could write, with a planted
+/// A group lookup that finds a shared group.
+#[cfg(target_os = "linux")]
+const SHARED: fn(u32) -> bool = |_| false;
+
+/// Review H1: an overlay `root` that a shared group could write, with a planted
 /// folder, moves aside whole; the new `root` (0755) holds only the data
 /// disk, the same inode and bytes, at 0600. The next lax one takes the next
 /// free name.
@@ -407,7 +411,9 @@ fn a_lax_root_is_replaced_and_its_disk_carried() {
     chmod(&vm.join("root/upper.ext4"), 0o664);
     let disk = std::fs::metadata(vm.join("root/upper.ext4")).unwrap().ino();
     let dir = vm_dir_proven(&state, &base, "v").unwrap();
-    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    let note = root_proven_with(&dir, &base, "v", &SHARED)
+        .unwrap()
+        .unwrap();
     assert!(
         note.contains("`~/.iii/sandbox/workers/<vm_id>/root.replaced`")
             && note.ends_with("with its data disk"),
@@ -431,7 +437,7 @@ fn a_lax_root_is_replaced_and_its_disk_carried() {
     assert_eq!(std::fs::metadata(&upper).unwrap().ino(), disk);
 }
 
-/// Review H1: a legacy clone `root` that group could write stays aside
+/// Review H1: a legacy clone `root` that a shared group could write stays aside
 /// whole, and an empty `root` takes its place for a new clone. A disk with
 /// two names is not carried: it stays aside too, and the note says so.
 #[cfg(target_os = "linux")]
@@ -449,7 +455,9 @@ fn a_lax_legacy_root_stays_aside() {
     std::fs::hard_link(vm.join("root/upper.ext4"), home.join("second")).unwrap();
     chmod(&vm.join("root"), 0o775);
     let dir = vm_dir_proven(&state, &base, "v").unwrap();
-    let note = root_proven(&dir, &base, "v").unwrap().unwrap();
+    let note = root_proven_with(&dir, &base, "v", &SHARED)
+        .unwrap()
+        .unwrap();
     assert!(note.contains("stays there"), "{note}");
     assert!(names(&vm.join("root")).is_empty());
     assert_eq!(mode(&vm.join("root")), 0o755);
@@ -562,4 +570,86 @@ fn a_fix_never_undoes_a_writer() {
         .filter(|n| n.ends_with(".private"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Review H1 amendment: a `root` with group write of this user's private
+/// group stays, set to 0755, the same folder; of a shared group, or after a
+/// failed lookup, it moves aside. Other write always moves it aside.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_private_group_root_stays_and_others_move_aside() {
+    let (_t, home) = home();
+    let (root, base) = layout(&home);
+    let state = ensure(&root, &base).unwrap();
+    let vm = base.join("v");
+    let made = vm.join("root");
+    let failed = |gid| {
+        private_group_of(
+            gid,
+            &Account {
+                euid: gid,
+                egid: gid,
+                user: None,
+                group: Some(("u".into(), vec![])),
+            },
+        )
+    };
+    type Lookup<'a> = &'a dyn Fn(u32) -> bool;
+    let cases: [(u32, Lookup, bool); 5] = [
+        (0o775, &|_| true, true),
+        (0o775, &SHARED, false),
+        (0o775, &failed, false),
+        (0o757, &|_| true, false),
+        (0o777, &|_| true, false),
+    ];
+    for (i, (m, private, kept)) in cases.into_iter().enumerate() {
+        std::fs::create_dir_all(made.join("bin")).unwrap();
+        std::fs::write(made.join("bin/sh"), "sh").unwrap();
+        chmod(&made, m);
+        let ino = std::fs::metadata(&made).unwrap().ino();
+        let dir = vm_dir_proven(&state, &base, "v").unwrap();
+        let note = root_proven_with(&dir, &base, "v", private).unwrap();
+        assert_eq!(note.is_none(), kept, "case {i}: {note:?}");
+        assert_eq!(mode(&made), 0o755, "case {i}");
+        let same = std::fs::metadata(&made).unwrap().ino() == ino;
+        assert_eq!(same, kept, "case {i}");
+        assert_eq!(made.join("bin/sh").is_file(), kept, "case {i}");
+    }
+    let replaced: Vec<_> = names(&vm)
+        .into_iter()
+        .filter(|n| n.starts_with("root.replaced"))
+        .collect();
+    assert_eq!(replaced.len(), 4, "{replaced:?}");
+}
+
+/// Review H1 amendment: a private group is the effective group, with the
+/// user's number and name, and no other member; a failed lookup is not one.
+#[test]
+fn a_private_group_is_the_users_own() {
+    let account = |euid, egid, user: Option<&str>, group: Option<(&str, &[&str])>| Account {
+        euid,
+        egid,
+        user: user.map(Into::into),
+        group: group.map(|(n, m)| (n.into(), m.iter().map(|m| m.to_string()).collect())),
+    };
+    let ok = account(1000, 1000, Some("u"), Some(("u", &[])));
+    assert!(private_group_of(1000, &ok));
+    assert!(private_group_of(
+        1000,
+        &account(1000, 1000, Some("u"), Some(("u", &["u"])))
+    ));
+    for (gid, a) in [
+        (
+            1000,
+            account(1000, 1000, Some("u"), Some(("u", &["u", "other"]))),
+        ),
+        (1000, account(1000, 1000, Some("u"), Some(("staff", &[])))),
+        (1000, account(1001, 1000, Some("u"), Some(("u", &[])))),
+        (1000, account(1000, 1001, Some("u"), Some(("u", &[])))),
+        (1001, ok),
+        (1000, account(1000, 1000, None, Some(("u", &[])))),
+        (1000, account(1000, 1000, Some("u"), None)),
+    ] {
+        assert!(!private_group_of(gid, &a), "{gid}");
+    }
 }

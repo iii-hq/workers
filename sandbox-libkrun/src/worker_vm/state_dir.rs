@@ -182,34 +182,55 @@ pub(super) fn overlay_upper_proven(vm: &File, shown: &Path, id: &str) -> Result<
 }
 
 /// Review H1: the guest's `root/` in the proven `vm`, before a start uses it.
-/// A missing one is made 0755 (the guest's `/`) under any umask. One that group or
-/// others could write is not used again (`replace_root`). A kept one holds
-/// only entries of this user at its top level; nothing deeper is read.
+/// A missing one is made 0755 (the guest's `/`) under any umask. One that
+/// others could write, or a group other than this user's private group, is
+/// not used again (`replace_root`). A kept one holds only entries of this
+/// user at its top level; nothing deeper is read.
 /// Returns, for a replaced `root`, the line that says where it went.
 pub(super) fn root_proven(
     vm: &File,
     shown: &Path,
     id: &str,
 ) -> Result<Option<String>, SandboxError> {
+    root_proven_with(vm, shown, id, &private_group)
+}
+
+/// `root_proven`, with `private` telling whether a group id is this user's
+/// private group (tests give their own).
+fn root_proven_with(
+    vm: &File,
+    shown: &Path,
+    id: &str,
+    private: &dyn Fn(u32) -> bool,
+) -> Result<Option<String>, SandboxError> {
     use nix::sys::stat::fstatat;
     let path = shown.join(id).join("root");
     let who = format!("VM {id}:");
-    let st = match fstatat(vm, "root", nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
-        Err(nix::errno::Errno::ENOENT) => {
+    let root = match super::at::folder(vm, "root".as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return match super::at::new_folder(vm, "root", 0o755) {
                 Ok(_) => Ok(None),
                 Err(e) => Err(io(&who, &path, "cannot be created", e)),
             };
         }
-        Err(e) => return Err(io(&who, &path, "cannot be read", e.into())),
-        Ok(st) => st,
+        root => root.map_err(|e| io(&who, &path, "cannot be opened", e))?,
     };
     // `vm_dir_proven` checked the type and the owner.
-    if st.st_mode & 0o022 != 0 {
+    let st =
+        nix::sys::stat::fstat(&root).map_err(|e| io(&who, &path, "cannot be read", e.into()))?;
+    #[allow(clippy::useless_conversion)]
+    let mode = u32::from(st.st_mode) & 0o7777;
+    if mode & 0o002 != 0 || (mode & 0o020 != 0 && !private(st.st_gid)) {
         return replace_root(vm, shown, id).map(Some);
     }
-    let root = super::at::folder(vm, "root".as_ref())
-        .map_err(|e| io(&who, &path, "cannot be opened", e))?;
+    // Group write of this user's private group (USERGROUPS_ENAB, umask 002):
+    // no other user is in it, so `root` stays. Once it is 0755, the kernel
+    // refuses a create through a descriptor opened before too.
+    if mode & 0o020 != 0 {
+        root.set_permissions(Permissions::from_mode(mode & !0o022))
+            .map_err(|e| io(&who, &path, "cannot be made private", e))?;
+        tracing::warn!(vm_id = id, "{who} set off the group write of `root`");
+    }
     let names = super::at::names(&root).map_err(|e| io(&who, &path, "cannot be read", e))?;
     let euid = unsafe { libc::geteuid() };
     for name in names {
@@ -232,6 +253,45 @@ pub(super) fn root_proven(
         }
     }
     Ok(None)
+}
+
+/// What `private_group` reads of the account database.
+struct Account {
+    euid: u32,
+    egid: u32,
+    /// The name of `euid`; `None` when the lookup failed.
+    user: Option<String>,
+    /// The name and members of the group asked for; `None` when the lookup failed.
+    group: Option<(String, Vec<String>)>,
+}
+
+/// Whether `gid` is this user's private group: the effective group, with
+/// the user's number and name, and no member but the user. A failed lookup
+/// is not private.
+fn private_group(gid: u32) -> bool {
+    use nix::unistd::{Gid, Group, Uid, User};
+    let euid = unsafe { libc::geteuid() };
+    let account = Account {
+        euid,
+        egid: unsafe { libc::getegid() },
+        // `getpwuid_r` and `getgrgid_r`: no static buffer.
+        user: User::from_uid(Uid::from_raw(euid))
+            .ok()
+            .flatten()
+            .map(|u| u.name),
+        group: Group::from_gid(Gid::from_raw(gid))
+            .ok()
+            .flatten()
+            .map(|g| (g.name, g.mem)),
+    };
+    private_group_of(gid, &account)
+}
+
+fn private_group_of(gid: u32, account: &Account) -> bool {
+    let (Some(user), Some((group, members))) = (&account.user, &account.group) else {
+        return false;
+    };
+    gid == account.egid && gid == account.euid && group == user && members.iter().all(|m| m == user)
 }
 
 /// A `root` that group or others could write, and so could hold entries of
