@@ -883,8 +883,13 @@ impl WorkerVms {
         _process: &Process,
     ) -> Result<(PinnedSource, Pins), SandboxError> {
         let denied = |e: MountError| SandboxError::SourceRejected(e.to_string());
-        let roots =
-            ProjectMountRoot::for_source(&self.roots, source, has_mounts).map_err(denied)?;
+        let roots = ProjectMountRoot::for_source(
+            &self.roots,
+            source,
+            has_mounts,
+            self.project_root.as_deref(),
+        )
+        .map_err(denied)?;
         super::state_dir::private_dirs(&self.base).map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let state = File::open(base).map_err(boot_error)?;
@@ -892,7 +897,7 @@ impl WorkerVms {
         if let Some(managed) = managed {
             return Ok((source, managed));
         }
-        let root = roots.selected();
+        let root = roots.mount_root();
         #[cfg(target_os = "linux")]
         let (files, authority) = {
             _process.mark_start(crate::sealed::start_failure::StartCode::FileGrant);
@@ -910,6 +915,7 @@ impl WorkerVms {
             let exact_root = self
                 .exact_root
                 .as_deref()
+                .or(self.project_root.as_deref())
                 .or(self.roots.first().map(PathBuf::as_path))
                 .ok_or_else(|| denied(MountError::OutsideRoot))?;
             let root = ProjectMountRoot::open(exact_root).map_err(denied)?;

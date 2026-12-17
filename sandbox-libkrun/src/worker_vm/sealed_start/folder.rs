@@ -105,7 +105,10 @@ impl Refusal {
             Self::NotADirectory => "is not a directory",
             Self::NotAFile => "is not a regular file",
             Self::Linked => "has more than one name (a hard link)",
-            Self::OutsideRoots => "is outside the host roots (III_SANDBOX_HOST_ROOTS)",
+            Self::OutsideRoots => {
+                "is outside the host roots (III_SANDBOX_HOST_ROOTS), or outside \
+                 III_SANDBOX_PROJECT_ROOT when it is set"
+            }
             Self::Unavailable => "cannot be opened",
         }
     }
@@ -477,12 +480,13 @@ impl WorkerVms {
         Ok(self)
     }
 
-    /// The exact project is the one host root.
+    /// The exact project is `III_SANDBOX_PROJECT_ROOT` when it is set, else
+    /// the one host root.
     pub(crate) fn with_exact_project(self, project: File) -> io::Result<Self> {
-        let [root] = self.roots.as_slice() else {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let root = match (&self.project_root, self.roots.as_slice()) {
+            (Some(root), _) | (None, [root]) => root.clone(),
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
-        let root = root.clone();
         self.place_exact(project, &root)
     }
 
@@ -531,8 +535,19 @@ impl WorkerVms {
             reserved.push((identity(project).map_err(boot_error)?, path));
         }
         let (reserved, reserved_paths) = reserved.into_iter().unzip();
+        let mut roots: Vec<_> = self.roots.iter().filter_map(|root| dir(root)).collect();
+        // Only the project root takes mounts when it is set; it must be a
+        // host root (by identity).
+        if let Some(project) = &self.project_root {
+            let project = dir(project)
+                .filter(|id| roots.contains(id))
+                .ok_or_else(|| {
+                    SandboxError::SourceRejected(MountError::ProjectRootNotHostRoot.to_string())
+                })?;
+            roots = vec![project];
+        }
         Ok(FolderPolicy {
-            roots: self.roots.iter().filter_map(|root| dir(root)).collect(),
+            roots,
             reserved,
             reserved_paths,
         })

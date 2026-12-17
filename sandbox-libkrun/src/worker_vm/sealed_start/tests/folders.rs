@@ -63,6 +63,75 @@ async fn source_pin_and_file_pin_failures_have_distinct_hints() {
     }
 }
 
+/// `III_SANDBOX_PROJECT_ROOT`: Compose sends the project and its package
+/// cache (two or more roots). The source is in the package root; the exact
+/// file is in the project root.
+#[tokio::test]
+async fn the_project_root_admits_mounts_among_many_roots() {
+    let f = Fixture::new();
+    let cache = mount_claims::fixture::area();
+    let packages = cache.path().canonicalize().unwrap();
+    let pkg = packages.join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::copy(
+        f.root.join("src/iii.worker.yaml"),
+        pkg.join("iii.worker.yaml"),
+    )
+    .unwrap();
+    std::fs::write(packages.join("p"), b"package file").unwrap();
+    let state = mount_claims::fixture::area();
+    let roots = vec![f.root.clone(), packages.clone()];
+    let manager = |project: Option<PathBuf>| {
+        WorkerVms::new(
+            state.path().join("manager"),
+            Some(TOKEN.into()),
+            roots.clone(),
+        )
+        .with_project_root(project)
+    };
+    let file = |path: PathBuf| SealMount {
+        host_path: path.to_str().unwrap().into(),
+        guest_path: "/grant".into(),
+        kind: SealMountKind::File,
+        read_only: true,
+    };
+    let process = Process::new().0;
+    let admit = async |m: &WorkerVms, grant: PathBuf| {
+        let mounts = [file(grant)];
+        m.pin_grants(
+            BootFileGrants::check(&mounts, MountAuthority::Project).unwrap(),
+            &pkg,
+            true,
+            None,
+            &process,
+        )
+        .await
+        .map(|(_, pins)| matches!(pins, Pins::Exact(_)))
+    };
+    let refused = |result: Result<bool, SandboxError>, why: &str| match result {
+        Err(SandboxError::SourceRejected(m)) => assert!(m.contains(why), "{m}"),
+        other => panic!(
+            "expected S501 ({why}), got {:?}",
+            other.map_err(|e| e.to_string())
+        ),
+    };
+    let with_project = manager(Some(f.root.clone()));
+    assert!(admit(&with_project, f.root.join("a")).await.unwrap());
+    refused(
+        admit(&with_project, packages.join("p")).await,
+        "III_SANDBOX_PROJECT_ROOT when it is set",
+    );
+    refused(
+        admit(&manager(Some(f.root.join("src"))), f.root.join("a")).await,
+        "III_SANDBOX_PROJECT_ROOT is not a host root",
+    );
+    // Unset: two roots and a mount are refused, as before.
+    refused(
+        admit(&manager(None), f.root.join("a")).await,
+        "not a child of the trusted project root",
+    );
+}
+
 /// Runs the test `name` of this module alone in a fresh copy of this test
 /// binary, with the same environment. `true` in that copy.
 ///

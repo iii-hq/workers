@@ -138,6 +138,9 @@ pub struct WorkerVmState {
     state_root: PathBuf,
     token: Option<String>,
     roots: Vec<PathBuf>,
+    /// `III_SANDBOX_PROJECT_ROOT`: the one host root that sealed mounts may
+    /// be under. `None`: a sealed run with mounts needs exactly one root.
+    project_root: Option<PathBuf>,
     /// Keyed by `vm_id`. An exited VM stays, so `status` can report it.
     slots: Mutex<HashMap<String, Slot>>,
     preparations: Mutex<HashMap<String, (u64, Arc<sealed_start::Process>)>>,
@@ -230,6 +233,7 @@ impl WorkerVms {
                 base,
                 token,
                 roots,
+                project_root: None,
                 slots: Mutex::default(),
                 preparations: Mutex::default(),
                 shutting_down: AtomicBool::new(false),
@@ -260,7 +264,16 @@ impl WorkerVms {
                     .collect()
             })
             .unwrap_or_default();
-        Self::in_home(&home, token, roots)
+        let project = std::env::var_os("III_SANDBOX_PROJECT_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        Self::in_home(&home, token, roots).with_project_root(project)
+    }
+
+    /// The sealed mount authority (`III_SANDBOX_PROJECT_ROOT`).
+    pub(crate) fn with_project_root(mut self, project: Option<PathBuf>) -> Self {
+        self.project_root = project;
+        self
     }
 
     /// The adapter state in `<home>/.iii/sandbox/workers`; its own folders

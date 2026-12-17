@@ -99,6 +99,41 @@ fn a_host_root_is_matched_by_identity_not_spelling() {
     assert_eq!(admit(&alias.join("a"), &policy), Err(Refusal::OutsideRoots));
 }
 
+/// `III_SANDBOX_PROJECT_ROOT`: folders and managed exact files only under
+/// the project root, which must be a host root by identity.
+#[test]
+fn only_the_project_root_takes_folders_when_it_is_set() {
+    let h = host();
+    let packages = h.root.parent().unwrap().join("packages");
+    std::fs::create_dir_all(packages.join("pkg/data")).unwrap();
+    let roots = vec![h.root.clone(), packages.clone()];
+    let vms = || WorkerVms::new(h.root.join("base"), None, roots.clone());
+    // Unset: every host root, as before (the source check needs one root).
+    let policy = vms().folder_policy().unwrap();
+    assert!(admit(&packages.join("pkg/data"), &policy).is_ok());
+    let vms = vms().with_project_root(Some(h.root.clone()));
+    let policy = vms.folder_policy().unwrap();
+    assert!(admit(&h.root.join("a/b"), &policy).is_ok());
+    assert_eq!(
+        admit(&packages.join("pkg/data"), &policy),
+        Err(Refusal::OutsideRoots)
+    );
+    let text = Refusal::OutsideRoots.error("/x").to_string();
+    assert!(text.contains("III_SANDBOX_PROJECT_ROOT"), "{text}");
+    // A folder that is not a host root.
+    for project in [h.root.join("a"), h.root.join("absent")] {
+        let vms = WorkerVms::new(h.root.join("base"), None, roots.clone())
+            .with_project_root(Some(project));
+        let Err(error) = vms.folder_policy() else {
+            panic!("a project root that is not a host root was used")
+        };
+        assert_eq!(
+            error.to_string(),
+            "worker source rejected: III_SANDBOX_PROJECT_ROOT is not a host root"
+        );
+    }
+}
+
 /// Rev 3.3: no existence oracle. Until the walk is under a host root, every
 /// failure is `OutsideRoots`; under it, each failure keeps its reason.
 #[test]

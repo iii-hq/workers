@@ -35,7 +35,7 @@ fn admission_invariant_snapshot_reads_the_selected_directory() {
 fn fixture_pin(src: &Path, manager: &Path) -> crate::sealed::mounts::PinnedSource {
     let src = src.canonicalize().unwrap();
     let roots = [src.parent().unwrap().to_owned()];
-    crate::sealed::mounts::ProjectMountRoot::for_source(&roots, &src, false)
+    crate::sealed::mounts::ProjectMountRoot::for_source(&roots, &src, false, None)
         .unwrap()
         .pin_source(&src, &File::open(manager).unwrap())
         .unwrap()
@@ -58,7 +58,7 @@ fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
     fs::write(pkg.join(".iii/private"), b"exclude").unwrap();
     let manager = File::open(manager).unwrap();
     let roots = [project.clone()];
-    let no_grants = ProjectMountRoot::for_source(&roots, &pkg, false).unwrap();
+    let no_grants = ProjectMountRoot::for_source(&roots, &pkg, false, None).unwrap();
     for forbidden in [&iii, &workers, &iii.join("other"), &pkg.join(".iii")] {
         assert!(no_grants.pin_source(forbidden, &manager).is_err());
     }
@@ -66,7 +66,7 @@ fn compose_package_snapshot_is_leaf_only_and_keeps_its_object() {
     std::os::unix::fs::symlink(&pkg, &alias).unwrap();
     assert!(no_grants.pin_source(&alias, &manager).is_err());
     assert!(
-        ProjectMountRoot::for_source(&roots, &pkg, true)
+        ProjectMountRoot::for_source(&roots, &pkg, true, None)
             .unwrap()
             .pin_source(&pkg, &manager)
             .is_err()
@@ -95,7 +95,7 @@ fn snapshot_rejects_reserved_directory_identity_from_a_non_selected_root() {
     fs::write(ns.join("marker"), b"synthetic reserved").unwrap();
     let manager = tmp.join("manager");
     fs::create_dir(&manager).unwrap();
-    let roots = ProjectMountRoot::for_source(&[a, b], &source, false).unwrap();
+    let roots = ProjectMountRoot::for_source(&[a, b], &source, false, None).unwrap();
     let selected = roots
         .pin_source(&source, &File::open(manager).unwrap())
         .unwrap();

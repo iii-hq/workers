@@ -44,6 +44,8 @@ pub(crate) enum MountError {
     IneligiblePlacement,
     #[error("sealed mount is not a child of the trusted project root")]
     OutsideRoot,
+    #[error("III_SANDBOX_PROJECT_ROOT is not a host root")]
+    ProjectRootNotHostRoot,
     #[error("sealed mount would expose reserved host state")]
     Reserved,
     #[error("cannot establish the reserved host state policy")]

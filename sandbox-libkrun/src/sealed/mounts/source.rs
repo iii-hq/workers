@@ -8,36 +8,85 @@ use super::*;
 pub(crate) struct SourceRoots {
     roots: Vec<ProjectMountRoot>,
     selected: usize,
+    /// The sealed mount authority: `project` when given, else the one root.
+    mount: usize,
     without_mounts: bool,
 }
 
 impl ProjectMountRoot {
+    /// `project` (`III_SANDBOX_PROJECT_ROOT`), when set, must be one of
+    /// `roots` by identity; it is the mount authority, and the source may be
+    /// in any root. Without it, a run with mounts needs exactly one root.
+    ///
+    /// With `project` only: a root that does not exist is skipped, and a
+    /// root under `project` is part of it (Compose sends the package cache,
+    /// often missing, and each VM worker's folder, often inside the
+    /// project). The other roots must still be disjoint.
     pub(crate) fn for_source(
         roots: &[PathBuf],
         source: &Path,
         has_mounts: bool,
+        project: Option<&Path>,
     ) -> Result<SourceRoots> {
-        if has_mounts && roots.len() != 1 {
+        if has_mounts && project.is_none() && roots.len() != 1 {
             return Err(MountError::OutsideRoot);
         }
+        let project = project
+            .map(|p| Self::open(p).and_then(|r| identity(&r.dir)))
+            .transpose()
+            .map_err(|_| MountError::ProjectRootNotHostRoot)?;
         let mut opened: Vec<Self> = Vec::new();
         let mut selected = None;
+        let mut mount = None;
         for label in roots {
-            let root = Self::open(label)?;
+            let root = match Self::open(label) {
+                Ok(root) => root,
+                Err(_) if project.is_some() && missing(label) => continue,
+                Err(e) => return Err(e),
+            };
+            if let Some(project) = project
+                && identity(&root.dir)? != project
+                && inside(&root.dir, project)?
+            {
+                continue;
+            }
             for other in &opened {
                 require_disjoint(&root.dir, &other.dir)?;
             }
             if source.starts_with(label) && selected.replace(opened.len()).is_some() {
                 return Err(MountError::OutsideRoot);
             }
+            if project.is_some() && project == Some(identity(&root.dir)?) {
+                mount = Some(opened.len());
+            }
             opened.push(root);
         }
+        if project.is_some() && mount.is_none() {
+            return Err(MountError::ProjectRootNotHostRoot);
+        }
+        let selected = selected.ok_or(MountError::OutsideRoot)?;
         Ok(SourceRoots {
             roots: opened,
-            selected: selected.ok_or(MountError::OutsideRoot)?,
+            selected,
+            mount: mount.unwrap_or(selected),
             without_mounts: !has_mounts,
         })
     }
+}
+
+/// Only "not found": any other failure keeps the root and fails closed.
+fn missing(label: &Path) -> bool {
+    std::fs::symlink_metadata(label).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether `dir` is strictly below the folder `ancestor`.
+fn inside(dir: &File, ancestor: ObjectIdentity) -> Result<bool> {
+    let mut found = false;
+    walk_up(dir, |id| {
+        found = id == ancestor;
+        Ok(!found)
+    })?;
+    Ok(found)
 }
 
 fn child(parent: &File, name: &Path) -> Result<File> {
@@ -73,6 +122,11 @@ pub(crate) struct PinnedSource {
 impl SourceRoots {
     pub(crate) fn selected(&self) -> &ProjectMountRoot {
         &self.roots[self.selected]
+    }
+
+    /// The root that every sealed mount must be under.
+    pub(crate) fn mount_root(&self) -> &ProjectMountRoot {
+        &self.roots[self.mount]
     }
 
     pub(crate) fn pin_source(&self, label: &Path, manager: &File) -> Result<PinnedSource> {

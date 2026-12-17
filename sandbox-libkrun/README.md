@@ -99,8 +99,9 @@ needs project authority (a scoped caller gets S505, `ScopeRefused`). A run
 the host cannot serve (too few descriptors) is a typed refusal before any
 process starts.
 
-- **Folders.** A folder is any existing directory inside
-  `III_SANDBOX_HOST_ROOTS`, the whole tree. One folder proxy per run
+- **Folders.** A folder is any existing directory inside the project root
+  (`III_SANDBOX_PROJECT_ROOT`, else the one host root; see
+  [Worker VMs](#worker-vms)), the whole tree. One folder proxy per run
   (`__folder-proxy`) serves every folder over one private stream and keeps
   nothing in memory: each operation opens the real path again beneath the
   pinned root, with no symlinks, mount crossings or magic links. Symlinks,
@@ -344,6 +345,17 @@ environment, two guards apply:
   (`.iii/workers`, `.iii`, `.iii/compose`), and nothing below it. Nor does a
   folder of the default package cache, `~/.iii/compose/packages`: Compose
   copies a package into `.iii/workers/<container>` and sends that.
+- **Project root.** `III_SANDBOX_PROJECT_ROOT` names the one host root that
+  sealed mounts (folders and exact files) may be under: Compose sets it to
+  its Compose directory. It must be the same folder, by device and inode, as
+  one of `III_SANDBOX_HOST_ROOTS`; else every sealed start gets S501
+  `III_SANDBOX_PROJECT_ROOT is not a host root`. The source of a sealed start
+  may be in any host root. With it set, a host root that does not exist (the
+  package cache before a pull) is skipped, and a host root at or under the
+  project root (a VM worker's folder) is part of the project root; the other
+  roots must not nest, and any other failure to open a root is S501. When it
+  is not set, a sealed start with mounts needs exactly one host root (S501
+  `sealed mount is not a child of the trusted project root` otherwise).
 
 Compose also sets `III_DISABLE_TRACE_PAYLOADS=1` on the adapter, and every
 `worker::*` function is registered `observable: false`, so at the engine's default
