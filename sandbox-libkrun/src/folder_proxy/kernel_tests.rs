@@ -376,8 +376,9 @@ fn kernel_a_read_only_folder_shows_the_host_mode_and_writes_get_erofs() {
 #[test]
 #[ignore]
 fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
-    // SAFETY: plain id queries.
-    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: plain id queries; umask sets this process's creation mask (a
+    // known one for the permission bits below; the proxy runs here too).
+    let (me, umask) = unsafe { ((libc::geteuid(), libc::getegid()), libc::umask(0o022)) };
     let dir = tempfile::tempdir().unwrap();
     let (rw, mnt) = (dir.path().join("rw"), dir.path().join("mnt"));
     fs::create_dir(&rw).unwrap();
@@ -446,11 +447,13 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
     assert_eq!(host("shared"), 0o2775);
     // A new directory inherits g+s from the host; an asked one is not set.
     fs::create_dir(top.join("shared/sub")).unwrap();
-    assert_ne!(host("shared/sub") & 0o2000, 0);
+    assert_eq!(host("shared/sub"), 0o2755);
+    // The guest's vfs_mkdir strips an asked S_ISGID before MKDIR, so this
+    // passes without the proxy's mask too (the unit test covers the mask).
     std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o2755)
         .create(top.join("asked"))
         .unwrap();
-    assert_eq!(host("asked") & 0o7000, 0);
+    assert_eq!(host("asked"), 0o755);
     assert_eq!(chmod("shared", 0o755), None);
     assert_eq!(host("shared"), 0o755);
     assert_eq!(chmod("shared", 0o2755), Some(libc::EPERM));
@@ -467,10 +470,12 @@ fn kernel_set_id_bits_are_kept_or_cleared_never_added() {
         .mode(0o4755)
         .open(top.join("new"))
         .unwrap();
-    assert_eq!(host("new") & 0o7000, 0);
+    assert_eq!(host("new"), 0o755);
 
     mount.unmount();
     kernel.join().unwrap().unwrap();
     drop(manager);
     served.join().unwrap().unwrap();
+    // SAFETY: as above.
+    unsafe { libc::umask(umask) };
 }
