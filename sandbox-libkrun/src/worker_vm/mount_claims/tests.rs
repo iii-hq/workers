@@ -596,6 +596,7 @@ fn adapter_state_limits_are_typed() {
     for i in 0..128 {
         let marker = Marker::create(
             &vms.base,
+            None,
             Record::new(vm_id(&format!("k{i}")), Some(0), Some(vec![])),
             vec![],
             false,
@@ -623,9 +624,10 @@ fn adapter_state_limits_are_typed() {
     );
 }
 
-/// Under umask 002, the folders the adapter makes for a build output have
-/// no group or other write, so a build next to a sealed write is not
-/// refused. In its own process: the umask is process-wide.
+/// The folders the adapter makes for a build output are 0755 under umask
+/// 002 and 000, and 0700 under 077: never writable by others, so a build
+/// next to a sealed write is not refused. In its own process: the umask is
+/// process-wide.
 #[cfg(target_os = "linux")]
 #[test]
 fn build_output_folders_are_trusted_under_any_umask() {
@@ -633,21 +635,25 @@ fn build_output_folders_are_trusted_under_any_umask() {
     if !forked("build_output_folders_are_trusted_under_any_umask") {
         return;
     }
-    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
     let (_t, root) = root();
     let vms = manager(&root);
     let file = root.join("f");
     private(&file);
     let seal = reserve(&vms, &root, "seal", &file).unwrap();
-    let out = root.join("new/out");
-    let (_, writer) = vms
-        .claim_build_output("project", "build", &out, out.to_str().unwrap(), &[])
-        .unwrap();
-    for dir in [root.join("new"), out] {
-        let mode = std::fs::metadata(&dir).unwrap().mode() & 0o7777;
-        assert_eq!(mode, 0o755, "{}", dir.display());
+    for (umask, expected) in [(0o002, 0o755), (0o000, 0o755), (0o077, 0o700)] {
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(umask));
+        let new = root.join(format!("new-{umask:03o}"));
+        let out = new.join("out");
+        let (_, writer) = vms
+            .claim_build_output("project", "build", &out, out.to_str().unwrap(), &[])
+            .unwrap();
+        for dir in [new, out] {
+            let mode = std::fs::metadata(&dir).unwrap().mode() & 0o7777;
+            assert_eq!(mode, expected, "umask {umask:03o}: {}", dir.display());
+        }
+        drop(writer);
     }
-    drop((writer, seal));
+    drop(seal);
 }
 
 /// Rev 3.6d, under umask 002 with a fresh home: a writable sealed
@@ -696,6 +702,75 @@ fn a_fresh_home_under_umask_002_gets_private_adapter_folders() {
     drop(seal);
 }
 
+/// L1: faults of the adapter's own state are not grant refusals: S216 for a
+/// damaged ledger, S300 for the rest, never the BuildDirRefused a sealed
+/// start reports as S501.
+#[cfg(target_os = "linux")]
+#[test]
+fn adapter_state_faults_are_not_grant_refusals() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let vms = manager(&root);
+    let seals = vms.base.join(".sealed-write-claims-v1");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&seals)
+        .unwrap();
+    std::fs::set_permissions(&seals, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::FsIo(m) if m == "untrusted mount ledger directory"),
+        "{e}"
+    );
+    std::fs::remove_dir(&seals).unwrap();
+    let legacy = vms.base.join(".sealed-write-reservation");
+    std::fs::write(&legacy, b"").unwrap();
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::BootFailed(m)
+            if m == "legacy sealed reservation requires reconciliation"),
+        "{e}"
+    );
+    std::fs::remove_file(&legacy).unwrap();
+    vms.shutting_down.store(true, Ordering::Release);
+    let e = reserve(&vms, &root, "a", &file).err().unwrap();
+    assert!(
+        matches!(&e, SandboxError::BootFailed(m) if m == "manager is shutting down"),
+        "{e}"
+    );
+}
+
+/// A shutdown while a reservation runs its audits (here: waits for
+/// `claims`) refuses it under the final `slots`, and frees its key: the
+/// shutdown stops only the preparations it found.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shutdown_during_the_audits_refuses_the_reservation() {
+    let (_t, root) = root();
+    let file = root.join("f");
+    private(&file);
+    let vms = manager(&root);
+    let id = vm_id("late");
+    std::thread::scope(|s| {
+        let claims = vms.claims.lock().unwrap();
+        let run = s.spawn(|| reserve(&vms, &root, "late", &file).map(drop));
+        while !vms.slots().contains_key(&id) {
+            std::thread::yield_now();
+        }
+        vms.shutting_down.store(true, Ordering::Release);
+        drop(claims);
+        let e = run.join().unwrap().unwrap_err();
+        assert!(
+            matches!(&e, SandboxError::BootFailed(m) if m == "manager is shutting down"),
+            "{e}"
+        );
+    });
+    assert!(!vms.slots().contains_key(&id));
+    assert!(ledger::seals(&vms.base).unwrap().is_empty());
+}
+
 /// Rev 3.6d: builds take the same state folder. One under a folder others
 /// can write without the sticky bit is refused with the state folder's own
 /// error, not S501, for a build as for a sealed write.
@@ -708,13 +783,11 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     private(&file);
     let open = root.join("open");
     fixture::directory(&open);
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let vms = WorkerVms::in_home(&open, Some("project".into()), vec![root.clone()]);
-    let expected = format!(
-        "adapter state folder refused: {} (above the adapter state folder) is writable by \
-         others without the sticky bit; run chmod o-w on it",
-        open.display()
-    );
+    let held = reserve(&vms, &root, "held", &file).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let expected = "adapter state folder refused: a folder above `~/.iii` is writable by others \
+                    without the sticky bit; check its contents, then chmod o-w";
     let refused = build(&vms, "project", "b", &root.join("out"))
         .err()
         .unwrap();
@@ -723,6 +796,18 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
     let refused = reserve(&vms, &root, "seal", &file).err().unwrap();
     assert!(matches!(refused, SandboxError::StateFolderRefused(_)));
     assert_eq!(refused.to_string(), expected);
+    // Review L7: a release and a destroy never fail on the host folder rule.
+    held.marker().release().unwrap();
+    drop(held);
+    let destroy = |key: &str| {
+        vms.destroy(crate::worker_vm::WorkerDestroyRequest {
+            auth: "project".into(),
+            state_key: key.into(),
+            prune: true,
+        })
+    };
+    destroy("held").unwrap();
+    destroy("other").unwrap();
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
@@ -730,6 +815,13 @@ fn an_open_folder_above_the_state_refuses_builds_and_seals() {
 /// with `pad` spaces, as a manager would store it.
 #[cfg(target_os = "linux")]
 fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
+    let witness = r#"{"label":"/x","chain":[{"dev":1,"ino":2,"mount":3}]}"#;
+    stored_record_with(base, vm, witness, scopes, pad);
+}
+
+/// As `stored_record`, with `witness` as each scope; returns the size.
+#[cfg(target_os = "linux")]
+fn stored_record_with(base: &Path, vm: &str, witness: &str, scopes: usize, pad: usize) -> usize {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = base.join(".sealed-write-claims-v1");
     std::fs::DirBuilder::new()
@@ -737,7 +829,6 @@ fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
         .recursive(true)
         .create(&dir)
         .unwrap();
-    let witness = r#"{"label":"/x","chain":[{"dev":1,"ino":2,"mount":3}]}"#;
     let text = format!(
         r#"{{"version":1,"vm":"{vm}","generation":"{}","start":1,"scopes":[{}]}}{}"#,
         uuid::Uuid::new_v4(),
@@ -752,11 +843,13 @@ fn stored_record(base: &Path, vm: &str, scopes: usize, pad: usize) {
         .unwrap()
         .write_all(text.as_bytes())
         .unwrap();
+    text.len()
 }
 
 /// A record is read by its own count and size, not by this manager's
-/// descriptor limit: 100 scopes read under a hard `RLIMIT_NOFILE` of 64. A
-/// record larger than its count allows is refused.
+/// descriptor limit: 100 scopes read under a hard `RLIMIT_NOFILE` of 64,
+/// also when the record is bigger than this manager's own ceiling. A record
+/// larger than its count allows is refused.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
@@ -779,10 +872,19 @@ fn a_record_is_bounded_by_its_count_not_this_managers_limit() {
         records.into_iter().next().unwrap().scopes().unwrap().len(),
         100
     );
+    // Bigger than this manager's ceiling, within its own count's: read.
+    let row = format!(r#"{{"dev":{m},"ino":{m},"mount":{m}}}"#, m = u64::MAX);
+    let chain = vec![row.as_str(); 2048].join(",");
+    let long = format!(r#"{{"label":"/{}","chain":[{chain}]}}"#, "x".repeat(4000));
+    let size = stored_record_with(&base, &"c".repeat(32), &long, 100, 0);
+    assert!(size > ledger::ceiling_for(scope_limit()), "{size}");
+    assert!(size <= ledger::ceiling_for(100), "{size}");
+    let records = ledger::seals(&base).unwrap();
+    assert_eq!(records.len(), 2);
     stored_record(&base, &"b".repeat(32), 0, 200 * 1024);
     let refused = ledger::seals(&base).err().unwrap();
     assert!(
-        matches!(&refused, SandboxError::BuildDirRefused(m)
+        matches!(&refused, SandboxError::FsIo(m)
             if m == "mount claim record larger than its count"),
         "{refused}"
     );
@@ -808,7 +910,7 @@ fn a_scope_outside_this_managers_roots_is_refused_without_its_path() {
         .unwrap();
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m)
-            if m == "a recorded writable scope is no longer under the host roots"),
+            if m == "a recorded writable scope is not under this adapter's host roots"),
         "{refused}"
     );
     assert!(!refused.to_string().contains(root.to_str().unwrap()));

@@ -427,10 +427,13 @@ impl Witness {
     }
 
     /// Rev 3.6d: the adapter state folder, which `lock_build_dirs` proved
-    /// private (`state_dir`) before this walk.
-    pub(super) fn state(path: &Path) -> Result<Self, SandboxError> {
+    /// private (`state_dir`) and holds open as `proven`. The walk must end
+    /// at that folder (review L4): a link on `path` names another one.
+    pub(super) fn state(path: &Path, proven: &File) -> Result<Self, SandboxError> {
         let (w, fd) = Self::walk(path, false)?;
-        if !fd.metadata().map_err(state_io)?.is_dir() {
+        if !fd.metadata().map_err(state_io)?.is_dir()
+            || w.chain.last() != Some(&identity(proven.as_fd())?)
+        {
             return Err(unknown());
         }
         Ok(w)
@@ -470,7 +473,7 @@ impl Witness {
         } else {
             // Another run's label: its admission error would name its path.
             vms.admit(&self.label).map_err(|_| {
-                refused("a recorded writable scope is no longer under the host roots")
+                refused("a recorded writable scope is not under this adapter's host roots")
             })? == self.label
         };
         if !admitted {
@@ -735,6 +738,22 @@ mod trust_tests {
         ] {
             assert!(fault(owner, mode, me, above), "{owner} {mode:o} {above}");
         }
+    }
+
+    /// Review L4: the control witness names the folder that was proven and
+    /// locked, not one a path resolves to later.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_state_witness_must_end_at_the_proven_folder() {
+        use super::Witness;
+        let t = crate::worker_vm::state_dir::private_tempdir();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let a = a.canonicalize().unwrap();
+        let proven = std::fs::File::open(&a).unwrap();
+        assert!(Witness::state(&a, &proven).is_ok());
+        assert!(Witness::state(&b.canonicalize().unwrap(), &proven).is_err());
     }
 }
 

@@ -22,7 +22,7 @@ pub(super) const WITNESS_ROW: usize = 64 + 6 * libc::PATH_MAX as usize + index::
 fn ceiling() -> usize {
     ceiling_for(scope_limit())
 }
-fn ceiling_for(scopes: usize) -> usize {
+pub(super) fn ceiling_for(scopes: usize) -> usize {
     scopes.saturating_mul(WITNESS_ROW).saturating_add(FIXED)
 }
 
@@ -101,7 +101,7 @@ impl Record {
         {
             Ok(&self.roots)
         } else {
-            Err(refused("unproved or oversized writable folder roots"))
+            Err(refused("invalid writable folder roots"))
         }
     }
     fn path(&self, base: &Path) -> PathBuf {
@@ -114,7 +114,7 @@ impl Record {
     pub(super) fn scopes(self) -> Result<Vec<Witness>, SandboxError> {
         self.scopes
             .filter(|s| self.start.is_some() || !s.is_empty())
-            .ok_or_else(|| refused("unproved or oversized writer footprint"))
+            .ok_or_else(|| refused("unproved writer footprint"))
     }
 }
 
@@ -138,7 +138,7 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
     {
-        return Err(refused("untrusted mount claim record"));
+        return Err(damaged("untrusted mount claim record"));
     }
     // Never past the checked length: a file that grew is refused below.
     let mut data = Vec::new();
@@ -146,7 +146,7 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
         .read_to_end(&mut data)
         .map_err(state_io)?;
     if data.len() as u64 != m.len() {
-        return Err(refused("changed mount claim record"));
+        return Err(damaged("changed mount claim record"));
     }
     Ok((m, data))
 }
@@ -154,16 +154,16 @@ fn bytes(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), SandboxError> {
 fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
     let (_, b) = bytes(path)?;
     let r: Record = serde_json::from_slice(&b)
-        .map_err(|_| refused("unrecognized or incomplete mount claim"))?;
+        .map_err(|_| damaged("unrecognized or incomplete mount claim"))?;
     if !r.fits(b.len()) {
-        return Err(refused("mount claim record larger than its count"));
+        return Err(damaged("mount claim record larger than its count"));
     }
     if r.version != 1
         || r.vm.len() != 32
         || !r.vm.bytes().all(|c| c.is_ascii_hexdigit())
         || r.path(base) != path
     {
-        return Err(refused(
+        return Err(damaged(
             "mount claim does not match its generation or location",
         ));
     }
@@ -172,7 +172,9 @@ fn read(base: &Path, path: &Path) -> Result<Record, SandboxError> {
 
 pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     if exists(&base.join(OLD_SEAL))? {
-        return Err(refused("legacy sealed reservation requires reconciliation"));
+        return Err(state_fault(
+            "legacy sealed reservation requires reconciliation",
+        ));
     }
     let dir = base.join(SEALS);
     if !exists(&dir)? {
@@ -180,7 +182,7 @@ pub(super) fn seals(base: &Path) -> Result<Vec<Record>, SandboxError> {
     }
     let m = std::fs::symlink_metadata(&dir).map_err(state_io)?;
     if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
-        return Err(refused("untrusted mount ledger directory"));
+        return Err(damaged("untrusted mount ledger directory"));
     }
     let mut records = vec![];
     for item in std::fs::read_dir(dir).map_err(state_io)? {
@@ -220,6 +222,10 @@ pub(super) fn writers(base: &Path) -> Result<Vec<Record>, SandboxError> {
 #[derive(Debug)]
 pub(in crate::worker_vm) struct Marker {
     base: PathBuf,
+    /// Its own open of the state folder `lock_build_dirs` proved, for the
+    /// release lock (review L4, L7): no path walk, so no host rule and no
+    /// link. `None` where the folder cannot be locked.
+    dir: Option<File>,
     path: PathBuf,
     file: File,
     data: Vec<u8>,
@@ -233,11 +239,16 @@ impl Marker {
     // may leave a partial record; no other generation is allowed to discard that evidence.
     pub(super) fn create(
         base: &Path,
+        lock: Option<&File>,
         mut record: Record,
         pins: Vec<std::os::fd::OwnedFd>,
         allow_unknown: bool,
     ) -> Result<Self, SandboxError> {
         let path = record.path(base);
+        let dir = lock
+            .map(crate::worker_vm::state_dir::reopen)
+            .transpose()
+            .map_err(state_io)?;
         let sealed = record.start.is_some();
         if sealed {
             match std::fs::DirBuilder::new()
@@ -252,13 +263,14 @@ impl Marker {
             }
         }
         let mut data =
-            serde_json::to_vec(&record).map_err(|_| refused("invalid mount ledger entry"))?;
+            serde_json::to_vec(&record).map_err(|_| state_fault("invalid mount ledger entry"))?;
         if data.len() > ceiling() {
             if !allow_unknown {
                 return Err(refused("mount ledger entry exceeds limit"));
             }
             record.scopes = None;
-            data = serde_json::to_vec(&record).map_err(|_| refused("invalid writer generation"))?;
+            data = serde_json::to_vec(&record)
+                .map_err(|_| state_fault("invalid writer generation"))?;
         }
         let mut file = OpenOptions::new()
             .write(true)
@@ -278,6 +290,7 @@ impl Marker {
         }
         Ok(Self {
             base: base.into(),
+            dir,
             path,
             file,
             data,
@@ -299,7 +312,12 @@ impl Marker {
         self.unlink.store(false, Ordering::Release);
     }
     pub(in crate::worker_vm) fn release(&self) -> Result<(), SandboxError> {
-        let lock = lock_dir(&self.base).map_err(SandboxError::FsIo)?;
+        // Review L6: the flock wait leaves the runtime worker (`blocking`), in
+        // async callers and in `Drop` alike.
+        let lock = crate::worker_vm::blocking(|| match &self.dir {
+            Some(dir) => lock_dir(crate::worker_vm::state_dir::reopen(dir).map_err(state_io)?),
+            None => Ok(None),
+        })?;
         if self.path.parent() != Some(self.base.as_path()) && lock.is_none() {
             return Err(refused("cannot lock sealed generation for release"));
         }
@@ -393,6 +411,11 @@ pub(super) fn has_room(records: &[Record]) -> bool {
 }
 
 /// `RECORD_LIMIT` reached, for `what`.
+/// A damaged or foreign ledger file: the adapter's state, not a grant (S216).
+fn damaged(reason: &str) -> SandboxError {
+    SandboxError::FsIo(reason.to_owned())
+}
+
 pub(super) fn full(what: &str) -> SandboxError {
     state_limit(what, "RECORD_LIMIT", RECORD_LIMIT)
 }

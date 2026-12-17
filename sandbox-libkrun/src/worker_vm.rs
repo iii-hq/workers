@@ -885,22 +885,25 @@ impl WorkerVms {
             }
         }
         // Serialize the key check with sealed admission across manager processes. A failed
-        // close leaves the key reserved, even after this adapter restarts.
-        let generation_lock = self.lock_build_dirs()?;
-        if writable.is_some() && generation_lock.is_none() {
-            return Err(SandboxError::BootFailed(
-                "sealed generation lock unavailable".into(),
-            ));
-        }
-        mount_claims::launch_key(&self.base, &id, writable)?;
-        let instance = match (writable, slots.get(&id)) {
-            (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
-            _ => self.next_instance(&id)?,
-        };
-        let (console, lifeline, mut child) =
-            spawn(&dir, state_key, instance, cmd).map_err(|e| {
+        // close leaves the key reserved, even after this adapter restarts. The flock wait
+        // leaves the runtime worker (review L6).
+        let (generation_lock, instance, (console, lifeline, mut child)) = blocking(|| {
+            let generation_lock = self.lock_build_dirs()?;
+            if writable.is_some() && generation_lock.is_none() {
+                return Err(SandboxError::BootFailed(
+                    "sealed generation lock unavailable".into(),
+                ));
+            }
+            mount_claims::launch_key(&self.base, &id, writable)?;
+            let instance = match (writable, slots.get(&id)) {
+                (Some(_), Some(Slot::Preparing(instance, ..))) => *instance,
+                _ => self.next_instance(&id)?,
+            };
+            let spawned = spawn(&dir, state_key, instance, cmd).map_err(|e| {
                 SandboxError::BootFailed(format!("cannot launch VM in {}: {e}", dir.display()))
             })?;
+            Ok((generation_lock, instance, spawned))
+        })?;
         drop(generation_lock);
         let console = Arc::new(Mutex::new(Console {
             dir,
@@ -1130,7 +1133,7 @@ impl WorkerVms {
         let dir = self.base.join(&id);
         // The marker, not the lock, keeps a `start` out of a half-removed dir:
         // a legacy rootfs clone takes seconds to remove.
-        let (prev, last, generation_lock) = {
+        let (prev, last) = {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
             // The build writes in `<vm_id>/`, so it must end first.
@@ -1140,14 +1143,26 @@ impl WorkerVms {
             let instance = slots.get(&id).map_or(0, Slot::instance);
             // A daemon restarted since the last boot knows it only from disk.
             let last = instance.max(stored_instance(&dir).unwrap_or(0));
-            // A seal owned by another manager also protects its private run state.
-            let lock = self.lock_build_dirs()?;
+            (slots.insert(id.clone(), Slot::Destroying(instance)), last)
+        };
+        // A seal owned by another manager also protects its private run state.
+        // The marker keeps this process's starts out, so the flock wait does
+        // not hold `slots` (review L6). Like a release, the lock does not
+        // apply the host folder rules (review L7).
+        let generation_lock = match blocking(|| {
+            let lock = lock_dir(state_dir::reach(&self.state_root, &self.base)?)?;
             mount_claims::launch_key(&self.base, &id, None)?;
-            (
-                slots.insert(id.clone(), Slot::Destroying(instance)),
-                last,
-                lock,
-            )
+            Ok(lock)
+        }) {
+            Ok(lock) => lock,
+            Err(e) => {
+                let mut slots = self.slots();
+                match prev {
+                    Some(prev) => slots.insert(id, prev),
+                    None => slots.remove(&id),
+                };
+                return Err(e);
+            }
         };
         let removed = if req.prune {
             std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
@@ -2770,28 +2785,28 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 }
 
 impl WorkerVmState {
-    /// The flock on the adapter state folder, after `state_dir::ensure`
-    /// proves it private (Rev 3.6d).
+    /// The flock on the adapter state folder that `state_dir::ensure` proved
+    /// private (Rev 3.6d), on the descriptor of that proof.
     fn lock_build_dirs(&self) -> Result<Option<File>, SandboxError> {
-        state_dir::ensure(&self.state_root, &self.base)?;
-        lock_dir(&self.base).map_err(SandboxError::FsIo)
+        lock_dir(state_dir::ensure(&self.state_root, &self.base)?)
     }
 }
 
-/// The flock alone: a release must not fail on a later host change.
-fn lock_dir(base: &Path) -> Result<Option<File>, String> {
+/// The flock on `dir`, a proven adapter state folder. Each call needs its own
+/// open of the folder: an flock belongs to the open, not to the descriptor.
+fn lock_dir(dir: File) -> Result<Option<File>, SandboxError> {
     static WARNED: AtomicBool = AtomicBool::new(false);
-    state_dir::private_dirs(base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let dir = File::open(base).map_err(|e| format!("open {}: {e}", base.display()))?;
     match dir.lock() {
         Ok(()) => Ok(Some(dir)),
         Err(e) if lock_unsupported(&e) => {
             if !WARNED.swap(true, Ordering::SeqCst) {
-                tracing::warn!(dir = %base.display(), error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
+                tracing::warn!(error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
             }
             Ok(None)
         }
-        Err(e) => Err(format!("lock {}: {e}", base.display())),
+        Err(e) => Err(SandboxError::FsIo(format!(
+            "the adapter state folder cannot be locked ({e})"
+        ))),
     }
 }
 
@@ -3364,13 +3379,48 @@ mod tests {
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         // A file where the base dir was: ENOTDIR, which root cannot bypass.
+        // The walk proves the folder before it makes one: a refusal (S300).
         let base = t.join("workers");
         std::fs::rename(&base, t.join("moved")).unwrap();
         std::fs::write(&base, "").unwrap();
 
-        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S216");
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S300");
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert_eq!(status.exit_code, Some(7), "{status:?}");
+    }
+
+    /// Review L6: a destroy waits for the state folder lock without `slots`,
+    /// so the runtime's other users of `slots` do not wait with it.
+    #[test]
+    fn a_destroy_waits_for_the_lock_without_holding_slots() {
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        std::thread::scope(|s| {
+            // Inside the scope: a failed assert drops it, so the destroy ends.
+            let held = state_dir::ensure(&vms.state_root, &vms.base).unwrap();
+            held.lock().unwrap();
+            let run = s.spawn(|| vms.destroy(destroy_req("t", "k")));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(slots) = vms.slots.try_lock()
+                    && matches!(slots.get(&id), Some(Slot::Destroying(_)))
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "destroy held `slots` while it waited for the lock"
+                );
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(vms.slots.try_lock().is_ok());
+            assert!(!run.is_finished());
+            drop(held);
+            assert!(!run.join().unwrap().unwrap().destroyed);
+        });
+        assert!(!vms.slots().contains_key(&id));
     }
 
     /// `remove_dir_all` stops at the first entry it cannot remove, possibly
@@ -3447,7 +3497,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let t = t.path();
         let dir = t.join("workers").join(vm_id("k"));
-        std::fs::create_dir_all(&dir).unwrap();
+        state_dir::private_dirs(&dir).unwrap();
         std::fs::write(t.join("target"), "keep").unwrap();
         std::os::unix::fs::symlink(t.join("target"), dir.join("console.log")).unwrap();
 
@@ -5376,6 +5426,8 @@ mod tests {
     /// disks kept beside it, and its runtime state.
     fn vm_with_data(t: &Path, vms: &WorkerVms, key: &str) -> PathBuf {
         let vm = t.join("workers").join(vm_id(key));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         std::fs::create_dir_all(vm.join("root/opt/iii")).unwrap();
         std::fs::create_dir_all(vm.join("root.pre-build/bin")).unwrap();
         std::fs::create_dir_all(vm.join("build-1-2/root")).unwrap();

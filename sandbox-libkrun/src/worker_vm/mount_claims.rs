@@ -65,6 +65,11 @@ pub(super) fn state_limit(what: &str, name: &str, value: usize) -> SandboxError 
 fn refused(reason: &str) -> SandboxError {
     SandboxError::BuildDirRefused(reason.to_owned())
 }
+/// A fault of the adapter's own state, never of a run's grants: S300, so a
+/// sealed start does not report it as S501.
+pub(super) fn state_fault(reason: &str) -> SandboxError {
+    SandboxError::BootFailed(reason.to_owned())
+}
 /// Rev 3.6: the object at the end of `chain` (named by `named`) is in, at or
 /// above one of `roots`; not in one through a `.iii` name.
 fn holds_or_within(roots: &[FolderRoot], chain: &[index::Id], named: &Path) -> bool {
@@ -352,7 +357,7 @@ impl WorkerVms {
         let mut seals = Exclusions::new();
         for record in ledger::seals(&self.base)? {
             if lock.is_none() {
-                return Err(refused("cross-process exclusion unavailable"));
+                return Err(state_fault("cross-process exclusion unavailable"));
             }
             let mine = record.vm == vm_id(key);
             if mine && own.is_none() {
@@ -423,6 +428,7 @@ impl WorkerVms {
         };
         let marker = Marker::create(
             &self.base,
+            lock.as_ref(),
             Record::new(vm_id(key), None, scopes),
             vec![],
             seals.held.is_empty(),
@@ -485,7 +491,7 @@ impl WorkerVms {
         let (start, floor, mut placeholder) = {
             let mut slots = self.slots();
             if self.shutting_down.load(Ordering::Acquire) {
-                return Err(refused("manager is shutting down"));
+                return Err(state_fault("manager is shutting down"));
             }
             refuse_busy(&vm, slots.get(&vm))?;
             let start = self.starts.fetch_add(1, Ordering::SeqCst);
@@ -507,7 +513,7 @@ impl WorkerVms {
         let _guard = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         let lock = self
             .lock_build_dirs()?
-            .ok_or_else(|| refused("sealed writes require cross-process directory locks"))?;
+            .ok_or_else(|| state_fault("sealed writes require cross-process directory locks"))?;
         if self.builds().contains(&vm) {
             return Err(SandboxError::BuildInProgress(vm.clone()));
         }
@@ -520,6 +526,7 @@ impl WorkerVms {
         let control = if writes {
             Some(Witness::state(
                 &self.base.canonicalize().map_err(state_io)?,
+                &lock,
             )?)
         } else {
             None
@@ -631,10 +638,10 @@ impl WorkerVms {
         super::state_dir::private_dirs(&counter).map_err(state_io)?;
         let next = stored_instance(&counter)?
             .checked_add(1)
-            .ok_or_else(|| refused("sealed instance exhausted"))?
+            .ok_or_else(|| state_fault("sealed instance exhausted"))?
             .max(floor);
-        let instance =
-            std::num::NonZeroU64::new(next).ok_or_else(|| refused("invalid sealed instance"))?;
+        let instance = std::num::NonZeroU64::new(next)
+            .ok_or_else(|| state_fault("invalid sealed instance"))?;
         store_instance(&counter, next)
             .and_then(|()| sync_dir(&counter))
             .and_then(|()| sync_dir(&self.base))
@@ -647,12 +654,19 @@ impl WorkerVms {
             .map_err(state_io)?;
         let marker = Marker::create(
             &self.base,
+            Some(&lock),
             Record::new(vm.clone(), Some(start), Some(batch.held)).with_roots(roots.to_vec()),
             pins,
             false,
         )?;
         drop(lock);
         let mut slots = self.slots();
+        // `WorkerVms::drop` may have run since the key was reserved: it
+        // stops only the preparations it finds under `slots`.
+        if self.shutting_down.load(Ordering::Acquire) {
+            drop(slots);
+            return Err(state_fault("manager is shutting down"));
+        }
         if let Some(process) = process {
             self.preparations
                 .lock()

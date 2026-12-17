@@ -180,6 +180,13 @@ async fn a_folder_is_admitted_before_selection() {
         mounts.extend((0..files).map(|j| file(&f, j, true)));
         let (error, selected) = refused(&vms, &f, mounts, SealBoundary::Vm).await;
         assert!(matches!(error, SandboxError::SourceRejected(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "worker source rejected: folder grant at host path {} does not exist",
+                f.root.join("notes/1").display()
+            )
+        );
         assert_eq!(selected, 0);
     }
 }
