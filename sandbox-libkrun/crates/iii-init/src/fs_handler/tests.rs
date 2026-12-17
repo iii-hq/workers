@@ -1970,3 +1970,40 @@ fn a_refused_chown_keeps_the_file_without_set_id_bits() {
     );
     assert!(ops::mode_after_chown(Err(err(libc::EIO)), 0o6755).is_err());
 }
+
+/// sed refuses a result larger than its limit, before it is built: an empty
+/// match with a long replacement, a literal one, and an expansion of `$0`.
+/// The file stays as it was.
+#[test]
+fn sed_refuses_a_result_larger_than_its_limit() {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", &"a".repeat(1000));
+    let path = dir.path().join("f");
+    let long = "b".repeat(1 << 20);
+    let dollars = "$0".repeat(40_000);
+    let cases: [(&str, &str, bool, bool); 4] = [
+        ("", &long, true, false),
+        ("a", &long, false, false),
+        ("A", &long, false, true),
+        ("a+", &dollars, true, false),
+    ];
+    for (pattern, replacement, regex, ignore_case) in cases {
+        let Ok(FsResult::Sed { results, .. }) = ops::sed(
+            vec![path.to_string_lossy().into()],
+            None,
+            false,
+            vec![],
+            vec![],
+            pattern.into(),
+            replacement.into(),
+            regex,
+            false,
+            ignore_case,
+        ) else {
+            panic!("sed failed");
+        };
+        assert!(!results[0].success, "{pattern:?}");
+        assert!(results[0].error.as_deref().unwrap().contains("larger than"));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a".repeat(1000));
+}
