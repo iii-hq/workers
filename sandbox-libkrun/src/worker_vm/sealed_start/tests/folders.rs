@@ -118,6 +118,7 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
             BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
             &source,
             !mounts.is_empty(),
+            None,
             &process,
         )
         .await
