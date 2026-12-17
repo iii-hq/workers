@@ -602,14 +602,21 @@ impl WorkerVms {
         };
         #[cfg(not(target_os = "linux"))]
         let roots = vec![];
-        let reservation = self.reserve_sealed_generation(
-            &req.auth,
-            &req.state_key,
-            evidence,
-            &labels,
-            &roots,
-            Some(process.clone()),
-        )?;
+        // A refused write reservation is about the run's grants, not a
+        // build directory: S501 with the same reason.
+        let reservation = self
+            .reserve_sealed_generation(
+                &req.auth,
+                &req.state_key,
+                evidence,
+                &labels,
+                &roots,
+                Some(process.clone()),
+            )
+            .map_err(|e| match e {
+                SandboxError::BuildDirRefused(reason) => SandboxError::SourceRejected(reason),
+                e => e,
+            })?;
         let finished = unallocated.take().expect("single preparation owner");
         reservation.marker().retain();
         let run = SealRun {

@@ -646,3 +646,30 @@ fn build_output_folders_are_trusted_under_any_umask() {
     }
     drop((writer, seal));
 }
+
+/// Another manager's recorded scope that this manager's roots do not admit:
+/// the refusal names no path of the other run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scope_outside_this_managers_roots_is_refused_without_its_path() {
+    let (_t, root) = root();
+    fixture::directory(root.join("a"));
+    fixture::directory(root.join("other"));
+    let vms = manager(&root);
+    let held = reserve(&vms, &root, "first", &root.join("a")).unwrap();
+    let other = WorkerVms::new(
+        root.join("control"),
+        Some("project".into()),
+        vec![root.join("other")],
+    );
+    let refused = build(&other, "project", "b", &root.join("other/out"))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&refused, SandboxError::BuildDirRefused(m)
+            if m == "a recorded writable scope is no longer under the host roots"),
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains(root.to_str().unwrap()));
+    drop(held);
+}

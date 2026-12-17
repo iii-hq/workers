@@ -445,6 +445,8 @@ impl WorkerVms {
         if writes || !roots.is_empty() {
             self.authorize(auth, None)?;
         }
+        // `/a//b/` and `/a/b` are one label: `locate` proves the plain form.
+        let labels: Vec<PathBuf> = labels.iter().map(|l| l.components().collect()).collect();
         if mounts.mounts().len() != labels.len()
             || labels.len().saturating_add(roots.len()) > scope_limit()
             || !roots.iter().all(FolderRoot::valid)
@@ -478,7 +480,7 @@ impl WorkerVms {
         } else {
             None
         };
-        for (pin, path) in mounts.mounts().iter().zip(labels) {
+        for (pin, path) in mounts.mounts().iter().zip(&labels) {
             if pin.mode == GrantMode::ReadOnly {
                 continue;
             }

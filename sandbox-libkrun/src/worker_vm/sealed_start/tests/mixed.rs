@@ -67,8 +67,10 @@ async fn mixed_admission_matrix() {
     }
     let vms = f.manager();
     let placement = |_| {
-        SandboxError::BuildDirRefused(
-            "cannot prove a controlled, alias-free directory topology".into(),
+        SandboxError::SourceRejected(
+            "a writable scope or a folder above it is owned by another user, \
+             is writable by group or others, or is a link or special file"
+                .into(),
         )
         .to_string()
     };

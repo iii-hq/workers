@@ -1346,3 +1346,14 @@ fn a_live_overlap_logs_the_live_vm_on_the_host() {
     );
     assert!(!log.contains(p.host.to_str().unwrap()), "{log}");
 }
+
+/// A label with `//` or `/./` parts is the same label: the reservation
+/// proves its plain form.
+#[test]
+fn a_label_with_empty_parts_reserves_by_its_plain_form() {
+    let p = placed();
+    let file = p.roots.join("notes").join("h");
+    owner_only(&file);
+    let spelled = PathBuf::from(format!("{}//notes/./h", p.roots.display()));
+    drop(run(&p, "a", &[(&spelled, false)], &[]).unwrap());
+}
