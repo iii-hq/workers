@@ -208,6 +208,27 @@ fn a_sticky_home_of_this_user_passes_with_a_shared_group() {
     }
 }
 
+/// Review G2: a `~/.iii` that resolves to `/`, by an absolute link or by a
+/// relative one up past `/`, is refused with no path, not a panic.
+#[test]
+fn a_home_iii_that_resolves_to_the_root_is_refused() {
+    let t = private_tempdir();
+    let home = t.path().join("home");
+    private_dirs(&home).unwrap();
+    let iii = home.join(".iii");
+    let up = PathBuf::from("..").join("../".repeat(home.components().count()));
+    for target in [PathBuf::from("/"), up] {
+        let _ = std::fs::remove_file(&iii);
+        std::os::unix::fs::symlink(&target, &iii).unwrap();
+        let out = home_folders(&iii).map(drop).map_err(|e| e.to_string());
+        assert_eq!(
+            out,
+            Err("`~/.iii` is the root folder `/`".into()),
+            "{target:?}"
+        );
+    }
+}
+
 /// Review F2: when `~/.iii` is a link, the folder that holds the resolved
 /// `~/.iii` and each folder that holds a link on its chain also take
 /// `group_rule`: one of a shared group that can write there could rename

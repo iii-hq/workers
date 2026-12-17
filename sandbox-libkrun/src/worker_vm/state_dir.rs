@@ -329,9 +329,16 @@ pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
         let todo = VecDeque::from([dot_iii.to_owned()]);
         walk.go(todo, "`~/.iii`", above, true, true, Some(&mut holders))?;
         let iii_dir = walk.held.pop().expect("`~/.iii` was entered");
+        // Review G2: a `~/.iii` that resolves to `/` has no folder that holds it.
+        let Some(parent_dir) = walk.held.last() else {
+            return Err(refused(
+                "`~/.iii`",
+                &walk.path,
+                "is the root folder `/`".into(),
+            ));
+        };
         group_rule(&iii_dir, &walk.path, "`~/.iii`", "run `chmod g-w ~/.iii`")?;
         let parent = walk.path.parent().unwrap_or(Path::new("/"));
-        let parent_dir = walk.held.last().expect("`/` stays");
         for (dir, path) in std::iter::once((parent_dir, parent))
             .chain(holders.iter().map(|(dir, path)| (dir, path.as_path())))
         {
