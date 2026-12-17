@@ -320,9 +320,9 @@ fn refusal_line(printed: &str) -> String {
 /// `harness.claude_args`: a start that failed as before, saying what to do
 /// with them, or, for a warning never accepted, to turn the Chat's setting
 /// on (which accepts it for the person: the worker never does for the
-/// arguments alone); never to run anything in a terminal. Neither (kept
-/// from what Claude Code ran with, for a turn that did not say): a start
-/// that failed, saying so.
+/// arguments alone); never to run anything in a terminal. Neither (a
+/// resume with no flag of a session its daemon saved with the flag, for a
+/// turn that did not say): a start that failed, saying so.
 pub fn refusal_error(
     printed: &str,
     asked: bool,
@@ -342,7 +342,7 @@ pub fn refusal_error(
     }
     if !in_args(claude_args) {
         return EnsureError::Failed(format!(
-            "Claude Code refused {FLAG}, which it ran with before (the turn did not say whether to skip permission prompts): {said} {WHAT_TO_DO}"
+            "Claude Code refused {FLAG}, which its daemon kept from its last start (the turn did not say whether to skip permission prompts): {said} {WHAT_TO_DO}"
         ));
     }
     let fix = if said.contains("requires accepting") || bypass_warning(printed).is_some() {
@@ -389,14 +389,6 @@ pub fn accept_warning(config_dir: &Path) -> Result<bool, String> {
         "{} kept changing while it was written",
         path.display()
     ))
-}
-
-/// Whether the Claude Code folder `config_dir` holds the acceptance of the
-/// Bypass Permissions warning ([`ACCEPTED_KEY`] true in its
-/// `settings.json`): `claude --bg` takes the flag there without asking.
-pub fn warning_accepted(config_dir: &Path) -> bool {
-    let path = crate::cli::rules::settings_target(&config_dir.join("settings.json"));
-    std::fs::read(path).is_ok_and(|bytes| matches!(with_accepted(Some(&bytes)), Ok(None)))
 }
 
 /// A settings file's bytes (`None`: no file) with [`ACCEPTED_KEY`] true;
@@ -794,11 +786,15 @@ mod tests {
         ] {
             assert!(!reason.contains(word), "{word}: {reason}");
         }
-        // Kept from what Claude Code ran with, for a turn that did not say:
-        // neither the Chat's refusal nor harness.claude_args'.
+        // A resume with no flag of a session its daemon saved with the
+        // flag, for a turn that did not say: neither the Chat's refusal nor
+        // harness.claude_args'.
         let (refused, reason) = refused_message(refusal_error(printed, false, &[]));
         assert!(!refused);
-        assert!(reason.contains("which it ran with before"), "{reason}");
+        assert!(
+            reason.contains("which its daemon kept from its last start"),
+            "{reason}"
+        );
         assert!(!reason.contains("claude_args"), "{reason}");
         // As root, accepting changes nothing.
         let root = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
@@ -1353,13 +1349,16 @@ esac
         w.stop();
     }
 
-    // Prevents: a turn of an older harness (no setting in it) dropping the
-    // flag its conversation's Claude Code ran with, and recording it off,
-    // when Claude Code starts again with every flag (its daemon no longer
-    // lists the session): the setting is kept, as the model and effort are.
-    // A turn that turns it off still does (PR #2313 review).
+    // Prevents: a start the worker builds with the bypass flag that nothing
+    // configured now asks for: a turn of an older harness (no setting in it)
+    // after the person turned the setting off where that harness cannot
+    // say, or after the operator removed the flag from `harness.claude_args`,
+    // starting Claude Code with every flag again from what an earlier start
+    // recorded, or from bypass a transcript showed. Only the turn's own
+    // setting and `harness.claude_args` give the flag; a resume with no flag
+    // keeps what the daemon saved (PR #2313 review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_turn_that_does_not_say_keeps_the_flag_its_session_ran_with() {
+    async fn a_turn_that_does_not_say_starts_with_the_flag_only_as_configured_now() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let cwd = work(&root);
@@ -1376,39 +1375,54 @@ esac
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
         w.end_turn("c1", "completed", json!({}), false).await;
-        let skip_recorded = || w.with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions));
-        // Each time Claude Code ended, and its daemon no longer lists it.
-        for (turn_id, skip, started, recorded) in [
+        let recorded = || {
+            w.with("c1", |s| {
+                s.launch.as_ref().map(|l| (l.skip_permissions, l.skip_seen))
+            })
+            .flatten()
+        };
+        // Each time Claude Code ended: its daemon lists it ended (a resume
+        // with no flag, its saved options), or no longer lists it (every
+        // flag, as configured now). The record says it ran without
+        // questions, as its start recorded it or as its transcript showed.
+        for (turn_id, listed, record, started, after) in [
             (
                 "t2",
-                None,
-                format!(
-                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
-                ),
-                Some(true),
+                true,
+                (Some(true), None),
+                format!("--bg --resume {UUID}"),
+                (Some(true), None),
             ),
             (
                 "t3",
-                Some(false),
+                false,
+                (Some(true), None),
                 format!("--bg --resume {UUID} --settings {settings}"),
-                Some(false),
+                (Some(false), None),
             ),
             (
                 "t4",
-                None,
+                false,
+                (None, Some(true)),
                 format!("--bg --resume {UUID} --settings {settings}"),
-                Some(false),
+                (Some(false), None),
             ),
         ] {
+            w.with("c1", |s| {
+                let launch = s.launch.as_mut().unwrap();
+                (launch.skip_permissions, launch.skip_seen) = record;
+            });
             w.set_pane("c1", None);
             std::fs::write(out.join("stopped"), "").unwrap();
-            std::fs::write(out.join("removed"), "").unwrap();
+            if !listed {
+                std::fs::write(out.join("removed"), "").unwrap();
+            }
             let n = lines(&starts).len();
-            w.on_turn(turn(turn_id, &cwd, turn_id, skip)).await;
+            w.on_turn(turn(turn_id, &cwd, turn_id, None)).await;
             eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
             assert_eq!(lines(&starts).last(), Some(&started), "{turn_id}");
             eventually("the message", || file(&typed).contains(turn_id)).await;
-            assert_eq!(skip_recorded(), Some(recorded), "{turn_id}");
+            assert_eq!(recorded(), Some(after), "{turn_id}");
             w.end_turn("c1", "completed", json!({}), false).await;
         }
         w.stop();
@@ -1519,52 +1533,6 @@ esac
         assert!(file(&out.join("typed")).is_empty());
         // Nothing written to the person's settings for a flag they set.
         assert!(!root.join("claude-config/settings.json").exists());
-        w.stop();
-    }
-
-    // Prevents: the flag a turn that does not say keeps passed where
-    // Claude Code's warning is not accepted (another account's folder, a
-    // settings file put back): with nobody's consent to accept it, Claude
-    // Code refuses it, and every later turn fails the same way. It starts
-    // without the flag, as such a turn did before (PR #2313 review).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_kept_flag_goes_only_where_its_warning_is_accepted() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let cwd = work(&root);
-        let w = fake_worker(&root, &[]);
-        let out = root.join("out");
-        let (starts, typed) = (out.join("starts"), out.join("typed"));
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
-        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
-        eventually("the first message", || file(&typed).contains("first")).await;
-        let transcript = root
-            .join("claude-config/projects")
-            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
-            .join(format!("{UUID}.jsonl"));
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "{}\n").unwrap();
-        w.end_turn("c1", "completed", json!({}), false).await;
-        // The folder's acceptance is gone; Claude Code refuses the flag
-        // there until it is accepted again.
-        let accepted = root.join("claude-config/settings.json");
-        assert!(warning_accepted(&root.join("claude-config")));
-        std::fs::remove_file(&accepted).unwrap();
-        std::fs::write(out.join("refuse"), "").unwrap();
-        w.set_pane("c1", None);
-        std::fs::write(out.join("stopped"), "").unwrap();
-        std::fs::write(out.join("removed"), "").unwrap();
-        w.on_turn(turn("t2", &cwd, "second", None)).await;
-        eventually("the second message", || file(&typed).contains("second")).await;
-        assert_eq!(
-            lines(&starts).last(),
-            Some(&format!("--bg --resume {UUID} --settings {settings}"))
-        );
-        assert_eq!(
-            w.with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions)),
-            Some(Some(false))
-        );
-        assert!(!accepted.exists());
         w.stop();
     }
 

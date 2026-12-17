@@ -492,19 +492,16 @@ impl Worker {
         // folder's sign-in changed under it keeps the one it read at start.
         let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
         // The person asked for it in the Chat (never for an agent's
-        // sub-agent): the only consent the worker acts on for them (Claude
-        // Code's warning accepted, the refusal told as theirs).
-        let asked = want.skip_permissions == Some(true) && !delegated;
-        // A turn that does not say (an older harness) keeps the flag the
-        // conversation's Claude Code ran with, as it keeps its model and
-        // effort, in a start with every flag too; never as a consent, so
-        // only where Claude Code takes the flag as it is (below).
-        let mut skipping = asked
-            || (want.skip_permissions.is_none()
-                && crate::cli::skip::runs_skipping(launch.as_ref(), delegated));
+        // sub-agent). The flag on any start this builds comes only from what
+        // is configured now, this and `harness.claude_args`, never from what
+        // an earlier start recorded or a transcript showed; and this is the
+        // only consent the worker acts on for the person (Claude Code's
+        // warning accepted, the refusal told as theirs). A turn that does
+        // not say (an older harness) asks nothing.
+        let skipping = want.skip_permissions == Some(true) && !delegated;
         // What the turn wants of the flag, for what shows before the prompt.
         let expect = crate::cli::skip::Expect {
-            asked,
+            asked: skipping,
             flag: skipping || (!delegated && crate::cli::skip::in_args(claude_args)),
         };
         // Restarting (for another folder, model, effort, setup or skip
@@ -685,23 +682,7 @@ impl Worker {
         if delegated && let Some(why) = crate::cli::delegated::folder_refusal(Path::new(&cwd)) {
             return Err(EnsureError::Failed(why));
         }
-        if skipping && !asked {
-            // Kept from what Claude Code ran with: where its warning is not
-            // accepted in the folder it starts in (a move to another
-            // account's), or something refuses the flag there, it starts
-            // without it, as such a turn did before; nothing is accepted for
-            // anyone.
-            let target = self.config.on(wanted.as_deref());
-            let why = crate::cli::skip::refusal(&target, Path::new(&cwd)).or_else(|| {
-                (!crate::cli::skip::warning_accepted(&target.config_dir))
-                    .then(|| "its Bypass Permissions warning is not accepted in that folder".into())
-            });
-            if let Some(why) = why {
-                tracing::info!(session = %id, %why, "the turn does not say whether to skip permission prompts, and Claude Code would not take the flag it ran with as it is: it starts without");
-                skipping = false;
-            }
-        }
-        if asked {
+        if skipping {
             // Where Claude Code would not run without questions, the turn
             // fails before anything of the running session stops.
             let target = self.config.on(wanted.as_deref());
@@ -983,7 +964,7 @@ impl Worker {
                 if skip_now && crate::cli::skip::refused_text(&printed) {
                     return Err(crate::cli::skip::refusal_error(
                         &printed,
-                        asked,
+                        skipping,
                         claude_args,
                     ));
                 }
@@ -1096,7 +1077,7 @@ impl Worker {
             .await
             .map_err(EnsureError::Failed)?;
         let expect = crate::cli::skip::Expect {
-            asked,
+            asked: skipping,
             flag: skip_now,
         };
         self.wait_ready(id, &pane, expect, asking.as_deref())
@@ -2221,8 +2202,9 @@ impl Worker {
                     turn.sign_in_label = Some(label.clone());
                 }
                 // A turn with no Chat setting of its own (typed in the
-                // terminal) asks nothing: what Claude Code ran with is kept,
-                // never taken for the person's consent.
+                // terminal) asks nothing, as any turn that does not say: the
+                // flag comes from what is configured now, and nothing is
+                // taken for the person's consent.
                 let want = turn.want.clone().unwrap_or_default();
                 let entry = turn.entry.clone().filter(|_| s.unsent.is_some());
                 s.failure = None;

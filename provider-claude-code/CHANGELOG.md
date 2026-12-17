@@ -20,14 +20,15 @@
   whose payload says `skip_permissions: {on: true}` runs the conversation's
   Claude Code with `--dangerously-skip-permissions`, after `--settings` and
   `harness.claude_args` (never twice; a flag in `claude_args` applies
-  whatever the turn says; no key, from an older harness, keeps the flag
-  the conversation's Claude Code ran with, as a turn with no model keeps
-  its model, even when Claude Code starts again with every flag, where its
-  warning is accepted already and nothing refuses it (elsewhere it starts
-  without, as before); no key is never a consent: no warning accepted, no
-  setting written, so a flag from `harness.claude_args` alone never leads
-  to either, and a turn typed in Claude Code's terminal that runs again
-  after a sign-in error no longer takes the recorded flag for one).
+  whatever the turn says). The flag comes only from what is configured
+  now, and consent only from the Chat's setting: a start the worker builds
+  gets the flag from the turn's `on: true` or `claude_args`, never from an
+  earlier start's record or a transcript, and the warning is accepted only
+  for `on: true`. A turn without the key (an older harness, or a prompt
+  typed in Claude Code's terminal that runs again after a sign-in error,
+  which no longer takes the recorded flag for an `on: true`) asks nothing:
+  a start with every flag gets the flag from `claude_args` only, and a
+  resume with no flag keeps what the daemon saved from the last start.
   An agent's sub-agent never gets it. The session saves what it started with
   (`launch.skip_permissions` in `sessions.json`, absent in older files); a
   turn that types into Claude Code and wants the other value restarts it at

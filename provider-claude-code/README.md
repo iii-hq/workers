@@ -398,13 +398,20 @@ people run it in a terminal: it edits files, runs commands and uses tools
 without asking (claude-code-skip-permissions). The harness worker resolves
 the setting for each turn (the conversation's project when it is set to Skip
 or Ask, else the global switch on the Claude Code screen) and names it in the
-turn, `skip_permissions {on, source}`; a turn without that key (an older
-harness) changes nothing: Claude Code keeps the flag it ran with, also when
-it starts again with every flag (as a turn with no model keeps the model),
-but only where its warning is accepted already and nothing refuses the
-flag (elsewhere it starts without it, as before). Such a turn is nobody's
-consent: the worker accepts no warning for it and writes no setting, so a
-flag that only `harness.claude_args` add never leads to either.
+turn, `skip_permissions {on, source}`.
+
+**The rule: the flag comes only from what is configured now, and consent
+only from the Chat's setting.** On any start the worker builds, the flag is
+there when the turn says `on: true` or `harness.claude_args` hold it, never
+because an earlier start recorded it or a transcript showed bypass mode.
+Only the turn's `on: true` is the person's consent: for it the worker
+accepts Claude Code's Bypass Permissions warning (below), never for
+`claude_args` alone nor for a turn without the key. A turn without the key
+(an older harness, or a prompt typed in Claude Code's terminal that runs
+again after a sign-in error) asks nothing: a start with every flag gets the
+flag from `claude_args` only, and records what it started with; a resume
+with no flag, while the daemon still holds the session, keeps what the
+daemon saved from its last start, the flag included, as Claude Code does.
 
 - **The flag.** A conversation whose turn says `on: true` starts Claude Code
   with `--dangerously-skip-permissions` after `--settings <file>` and
@@ -433,8 +440,8 @@ flag that only `harness.claude_args` add never leads to either.
   or the daemon lost it), as the launch's lookup reads it: the one
   `claude agents --json --all` that already says whether the session runs
   (no other call, no other wait). A row about it that lookup cannot read
-  changes nothing (it resumes as before), and a lookup that fails fails
-  the turn, as before. A restart on its sign-in reads it too, from its
+  says nothing: a session whose start fits resumes with no flag, as in
+  0.9.1, and a lookup that fails fails the turn, as in 0.9.1. A restart on its sign-in reads it too, from its
   one listing (with ended sessions, within its wait): a row there that
   may be the session's, of a running process, that cannot be read holds
   the restart, as before; an unreadable row of one that ended holds

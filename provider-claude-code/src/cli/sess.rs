@@ -690,14 +690,15 @@ mod tests {
                 })
                 .collect()
         };
-        // One a daemon holds: resumed with no flag, by every such turn.
-        if LAUNCH_VERSION == at_1c3e03b06::LAUNCH_VERSION {
-            assert!(
-                resumes_with_no_flag(&read_there(&launch))
-                    .iter()
-                    .all(|plain| *plain)
-            );
-        }
+        // One a daemon holds: resumed with no flag, by every such turn (the
+        // record is the same version as theirs: a new LAUNCH_VERSION, which
+        // they restart every session for, needs this test seen again).
+        const _: () = assert!(LAUNCH_VERSION == at_1c3e03b06::LAUNCH_VERSION);
+        assert!(
+            resumes_with_no_flag(&read_there(&launch))
+                .iter()
+                .all(|plain| *plain)
+        );
         launch.forget();
         assert!(launch.forgotten());
         let bytes = serde_json::to_vec(&launch).unwrap();

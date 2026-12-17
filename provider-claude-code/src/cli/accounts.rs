@@ -4603,8 +4603,8 @@ esac
     // daemon no longer lists the session at all (the person ran `claude
     // rm`, or the daemon lost it), resuming it with no flag: no daemon
     // keeps its options, and Claude Code would run without the worker's
-    // settings. One its daemon lists ended resumes as it was (PR #2313
-    // review).
+    // settings and its permission flag. One its daemon lists ended resumes
+    // as it was (PR #2313 review).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restart_of_a_session_its_daemon_no_longer_lists_starts_with_every_flag() {
         for (ended_listed, flagged) in [(true, false), (false, true)] {
@@ -4612,11 +4612,16 @@ esac
             live.w
                 .stream_on
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            live.refused_on(
-                pinned_turn(&live, "t1", "Fix the login page."),
-                "Fix the login page.",
-            )
-            .await;
+            // The turn turns Skip permission prompts on: its start records
+            // the flag.
+            let mut t1 = pinned_turn(&live, "t1", "Fix the login page.");
+            t1["skip_permissions"] = json!({ "on": true, "source": "project" });
+            live.refused_on(t1, "Fix the login page.").await;
+            assert_eq!(
+                live.w
+                    .with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions)),
+                Some(Some(true))
+            );
             let uuid = live
                 .w
                 .with("c1", |s| s.claude_session_id.clone())
@@ -4647,6 +4652,7 @@ esac
                     last.starts_with(&format!("--bg --resume {uuid} --settings ")),
                     "{last}"
                 );
+                assert!(last.ends_with(" --dangerously-skip-permissions"), "{last}");
             } else {
                 assert_eq!(last, format!("--bg --resume {uuid}"));
             }
