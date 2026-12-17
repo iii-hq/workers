@@ -126,7 +126,10 @@ embeds `(order_tag, sort_key, session_id)` and is **bound to the order it was
 issued for** (`session/invalid_cursor` on mismatch); ties break by id so
 pagination is gapless under identical timestamps. The messages cursor is the
 last returned entry id, resolved against the (filtered) active path. Limits
-clamp to `[1, max_list_limit]`, default `default_list_limit`.
+clamp to `[1, max_list_limit]`, default `default_list_limit`. A first page's
+`start_at` is resolved on the unfiltered path over the entry summaries (custom
+type and id are in the index), then the page opens at the first filtered entry
+at or after it; only that page's bodies are read.
 
 ## 4. Concurrency and determinism
 

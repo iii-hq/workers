@@ -291,7 +291,18 @@ pub fn build(
                 notice_message(&custom.data)
             }
             (None, Some(custom)) if custom.custom_type == MESSAGE_ORDER => {
-                orders.extend(MessageOrder::from_data(&custom.data));
+                // An order moves messages logged before it (the harness
+                // writes it after them). Ids it names further down the path
+                // are left alone, so a read that starts after the order
+                // never needs it (crate::context_path).
+                orders.extend(
+                    MessageOrder::from_data(&custom.data)
+                        .filter(|order| logged_at.contains_key(&order.after))
+                        .map(|mut order| {
+                            order.moved.retain(|id| logged_at.contains_key(id));
+                            order
+                        }),
+                );
                 None
             }
             _ => None,
