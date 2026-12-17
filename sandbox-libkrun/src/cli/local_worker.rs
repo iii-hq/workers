@@ -114,16 +114,23 @@ static BUILD_COPY: LazyLock<String> =
 /// what it excludes, so tar takes no `--exclude` (busybox's tar has none).
 static JAIL_BUILD_COPY: LazyLock<String> = LazyLock::new(|| tar_copy("", BUILD_MANIFEST));
 
+/// A sealed run's copy-in: its `$SRC` is the private snapshot, which already
+/// left out what [`RUN_COPY`] and [`INSTALL_COPY`] exclude, so tar takes no
+/// `--exclude` (busybox's tar has none).
+#[cfg(target_os = "linux")]
+static SEALED_COPY: LazyLock<String> = LazyLock::new(|| tar_copy("", RUN_MANIFEST));
+
 /// Guest-only fragment for copying a private local snapshot into the image's
 /// writable workspace. The caller sets SRC, WS and IIISTATE; no live share,
 /// watcher or mount privilege is required by this fragment.
 #[cfg(target_os = "linux")]
 pub(crate) fn sealed_local_copy(built: bool) -> (&'static str, &'static str) {
-    if built {
-        (&RUN_CLEANUP, &RUN_COPY)
+    let cleanup = if built {
+        &RUN_CLEANUP
     } else {
-        (&INSTALL_CLEANUP, &INSTALL_COPY)
-    }
+        &INSTALL_CLEANUP
+    };
+    (cleanup, &SEALED_COPY)
 }
 
 /// Re-sync deletions: tar -x only adds and overwrites, and `/workspace` keeps
