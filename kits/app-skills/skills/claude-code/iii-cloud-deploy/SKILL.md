@@ -301,6 +301,10 @@ says.
 - `person` problems: explain each one in one sentence with your recommendation, and ask once for all of them.
 - Warnings that a managed resource replaces a local one (`STORAGE_LOCAL_REPLACED`, `QUEUE_SEMANTICS_CHANGED`,
   `STORAGE_DEFAULT_REPLACED`) are expected: tell the user in one line what changes on iii cloud.
+- A database connection the plan **creates** in an environment that already has one for the same local database
+  (a second login, such as a migrations role, added after the first deploy) is a new, empty database. Tell the user
+  to pick **Attach database** on that connection's row of the plan, the existing database and an owner credential,
+  before they deploy: the plan then says **Reuses**.
 - `LOCAL_ENGINE_VERSION` concerns only the run on this machine (step 6): the deploy needs iii cloud's plan only.
 - `LOCK_MISSING`: lock the versions (`iii compose build` in the project's folder writes it, or the lock iii cloud reports) and
   commit `worker-compose.lock`.
