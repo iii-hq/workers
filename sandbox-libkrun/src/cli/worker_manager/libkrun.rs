@@ -449,6 +449,8 @@ mod tests {
 
     #[test]
     fn test_libkrun_available_returns_bool() {
+        // It looks in `~/.iii/lib`: never the runner's.
+        let _home = crate::cli::test_support::TempHome::new();
         let result = libkrun_available();
         let _ = result;
     }

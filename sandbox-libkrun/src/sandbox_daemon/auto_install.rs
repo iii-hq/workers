@@ -55,6 +55,8 @@ mod tests {
 
     #[tokio::test]
     async fn returns_s102_on_invalid_image_ref() {
+        // `ensure_rootfs` takes its lock in `~/.iii/cache`: never the runner's.
+        let _home = crate::cli::test_support::TempHome::new();
         let err = auto_install_image("__autoinstall-test", "::not a real ref::", |_| {})
             .await
             .unwrap_err();
