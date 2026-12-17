@@ -263,7 +263,10 @@ fn policy() -> Vec<Ins> {
         | CLONE_PARENT_SETTID
         | CLONE_CHILD_SETTID
         | CLONE_CHILD_CLEARTID
-        | CLONE_VFORK;
+        | CLONE_VFORK
+        // musl's pthread_create sets it. Legacy clone() ignores it: its only
+        // use is EINVAL with CLONE_PIDFD (refused here), and clone3 is ENOSYS.
+        | CLONE_DETACHED;
     p.extend([
         eq(SYS_clone as u32, 0, 4),
         load(16),
@@ -421,12 +424,50 @@ mod tests {
         }
     }
 
-    /// The policy on real host programs: bash starts (glibc's getpgrp on
-    /// x86_64) and CPython opens its script (FIOCLEX). A missing program is
-    /// skipped.
+    /// The thread flags of glibc (after clone3's ENOSYS) and musl pass; other
+    /// flags, and CLONE_DETACHED with CLONE_PIDFD, stay out.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
-    fn bash_and_a_python_script_run_under_the_policy() {
+    fn libc_thread_clones_pass_and_other_clone_flags_do_not() {
+        use libc::*;
+        #[cfg(target_arch = "x86_64")]
+        let arch = 0xc000003e;
+        #[cfg(target_arch = "aarch64")]
+        let arch = 0xc00000b7;
+        let p = policy();
+        let clone = |flags: c_int| run(&p, arch, SYS_clone as u32, [flags as u32, 0, 0]);
+        let deny = SECCOMP_RET_ERRNO | EPERM as u32;
+        let glibc = CLONE_VM
+            | CLONE_FS
+            | CLONE_FILES
+            | CLONE_SIGHAND
+            | CLONE_THREAD
+            | CLONE_SYSVSEM
+            | CLONE_SETTLS
+            | CLONE_PARENT_SETTID
+            | CLONE_CHILD_CLEARTID;
+        let musl = glibc | CLONE_DETACHED;
+        assert_eq!(clone(glibc), SECCOMP_RET_ALLOW);
+        assert_eq!(clone(musl), SECCOMP_RET_ALLOW);
+        for other in [CLONE_PIDFD, CLONE_NEWUSER, CLONE_NEWNS, CLONE_PTRACE] {
+            assert_eq!(clone(musl | other), deny);
+            assert_eq!(clone(glibc | other), deny);
+        }
+    }
+
+    /// A thread starts and joins. The test below runs it again under the
+    /// policy; in the musl lane this test binary is static musl.
+    #[test]
+    fn a_thread_starts_and_joins() {
+        assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
+    }
+
+    /// The policy on real programs: bash starts (glibc's getpgrp on x86_64),
+    /// CPython opens its script (FIOCLEX), and this test binary starts a
+    /// thread (musl's CLONE_DETACHED). A missing program is skipped.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn real_programs_run_under_the_policy() {
         use std::ffi::OsStr;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Output, Stdio};
@@ -480,6 +521,16 @@ mod tests {
             assert!(o.status.success(), "python3: {}", said(&o));
             assert_eq!(std::fs::read_to_string(&out).unwrap(), "1");
         }
+        let me = std::env::current_exe().unwrap();
+        let name = "jail::managed::security::tests::a_thread_starts_and_joins";
+        let args = [
+            name.as_ref(),
+            "--exact".as_ref(),
+            "--test-threads=1".as_ref(),
+        ];
+        let o = run(me.to_str().unwrap(), &args).expect("this test binary");
+        assert!(o.status.success(), "thread: {}", said(&o));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"));
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
