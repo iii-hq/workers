@@ -1583,6 +1583,30 @@ fn a_failed_command_that_printed_no_error_is_silent() {
 }
 
 #[test]
+fn diagnostic_lines_keep_each_workers_early_cause_in_the_same_budget() {
+    use iii_cloud::error::diagnostic_lines;
+    let mut lines: Vec<(Option<String>, String)> = (1..=391)
+        .map(|n| (Some(format!("worker-{}", n % 24)), format!("line {n}")))
+        .collect();
+    lines[54] = (
+        Some("auth".into()),
+        "[auth] SQLSTATE 42P01: relation accounts does not exist".into(),
+    );
+    lines[205] = (
+        Some("web".into()),
+        "[web] RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters".into(),
+    );
+    let selected = diagnostic_lines(&lines, 40);
+    assert_eq!(selected.len(), 40);
+    assert!(
+        selected[0].contains("EXAMPLE_SESSION_SECRET"),
+        "{selected:?}"
+    );
+    assert!(selected[1].contains("42P01"), "{selected:?}");
+    assert_eq!(selected.last().map(String::as_str), Some("line 1"));
+}
+
+#[test]
 fn passwords_in_urls_are_hidden() {
     use iii_cloud::run::redact_urls;
     assert_eq!(

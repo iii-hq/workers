@@ -134,8 +134,10 @@ These come from the checks on this machine. All block, except where noted. Ready
 ## Local run failures
 
 A failed `check {run: true}` has `run.error {stage, code, message}` and `run.log_tail`
-(the last 40 lines of the run's log; after a compose or workers failure it also holds
-the compose output). Read the stage, then the log, then fix. The stages, in order:
+(up to 40 diagnostic lines; for a workers failure it preserves error-shaped lines
+from each named worker, then the newest lines, and also holds compose output).
+Read every named worker's cause; use `check::read` for the whole redacted log when
+one is absent. Read the stage, then the log, then fix. The stages, in order:
 `install`, `build`, `release`, `compose_up`, `workers`, `routes`, `healthcheck`.
 The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 `ROUTE_OUTSIDE_HTTP_GROUP` and `HEALTHCHECK_FAILED`; here they are read from the run.

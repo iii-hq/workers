@@ -40,7 +40,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   replaced with `${NAME}`: it opens a request on the page, and you only see
   whether it was saved.
 - An empty string is a value. Before you write `${NAME:-}`, read how the app parses that name: if it is parsed as a number or a boolean, or validated, the app starts with `""` and exits. Give it the app's own default (`${NAME:-8}`, `${NAME:-false}`), or leave the variable out of the compose file; keep `${NAME:-}` only for a name the app reads as an optional string.
-- `run.log_tail` is the last 40 lines of a run; the whole redacted log of a run comes from `iii-cloud::check::read` (`{id, log: {from_line, lines}}`, 400 lines a call); a file the worker kept of a run's changes (`run.restored` / `run.moved`) from `{id, left: "<path>"}` (a value there that came from a variable reads `[redacted:NAME]`). `run.log_path` is for the person's screen: do not read paths yourself. Never change a command to print the environment (`env`, `printenv`, `set`) or to write a connection string or a secret to a file or the log; never leave debug commits in the branch.
+- `run.log_tail` holds up to 40 redacted diagnostic lines. For a workers failure it preserves the oldest and newest error-shaped line from each named worker, then the newest lines; it is evidence, not the whole log. The whole redacted log of a run comes from `iii-cloud::check::read` (`{id, log: {from_line, lines}}`, 400 lines a call). Read it when the cause is absent or several failures may be related. A file the worker kept of a run's changes (`run.restored` / `run.moved`) comes from `{id, left: "<path>"}` (a value there that came from a variable reads `[redacted:NAME]`). `run.log_path` is for the person's screen: do not read paths yourself. Never change a command to print the environment (`env`, `printenv`, `set`) or to write a connection string or a secret to a file or the log; never leave debug commits in the branch.
 - Stage your changes by file (`git add <file>`, a file, never a folder): never `git add -A`, `git add .` or `git commit -a`; the local run's data is not yours to commit.
 - Never print or store a token or an API key.
 - A literal credential (`LITERAL_CREDENTIAL`) is visible in the file. Replace the value by its line number, so it never enters a tool input: `sed -i.bak -E '<N>s#^([[:space:]-]*<KEY>[:=][[:space:]]*).*#\1${NAME}#' <file> && rm <file>.bak` (`N` is the problem's `line`, `<KEY>` the key on it; it changes nothing if the line moved), then check the line now reads `${NAME}` and the file still parses. Never repeat the value in chat, a commit message or a pull request body.
@@ -136,6 +136,9 @@ Say what the data says, with times and numbers; never guess a cause the logs
 don't show. Give times in the person's local time (the machine's time zone),
 not UTC. A route that answers `BROWSER_SESSION_ONLY` is the console's only: say
 so, with the console link, and don't call it again.
+The brief keeps at most 40 diagnostic lines across workers. If it names more
+than one failure, address each one. If a worker stopped and its cause is still
+absent, query `E/logs` for that deployment and worker before proposing a fix.
 
 **"It's down" or "it errors".** In this order, and stop when one explains it:
 

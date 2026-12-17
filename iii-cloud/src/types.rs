@@ -1046,7 +1046,7 @@ pub struct RunFailure {
     pub stage: StageName,
     pub code: String,
     pub message: String,
-    /// The run's last lines, oldest first, redacted.
+    /// Up to 40 diagnostic lines, oldest first and redacted.
     pub log_tail: Vec<String>,
 }
 
@@ -1108,7 +1108,7 @@ pub struct DeployFailure {
     /// Plain, per code: "The release command failed: `pnpm migrate`".
     pub title: String,
     pub hint: String,
-    /// The last ~40 lines of the failing stage's log, oldest first, redacted.
+    /// Up to 40 diagnostic lines from the failing stage, oldest first and redacted.
     pub log_tail: Vec<String>,
     /// The log shows an exit status but no error text.
     #[serde(default)]
@@ -1741,7 +1741,7 @@ pub struct Run {
     /// when it ended (at most 500).
     #[serde(default)]
     pub moved: Vec<String>,
-    /// The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).
+    /// The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).
     #[serde(default)]
     pub log_path: Option<String>,
     /// The copies under this run's `left/` were written with the run's secret values replaced.

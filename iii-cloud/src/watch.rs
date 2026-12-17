@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::check::selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now, short};
-use crate::error::{CloudError, Res};
+use crate::error::{CloudError, Res, diagnostic_lines};
 use crate::types::*;
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -600,7 +600,7 @@ async fn release_command(ctx: &Ctx, team: &str, env: &str) -> Option<String> {
     manifest.cloud_release().map(|r| r.command)
 }
 
-/// The failing stage's last lines, oldest first, cut and redacted.
+/// The failing stage's diagnostic lines, oldest first, cut and redacted.
 async fn stage_log(
     ctx: &Ctx,
     team: &str,
@@ -615,18 +615,29 @@ async fn stage_log(
     }
     let body = ctx.call(&req).await.unwrap_or(Value::Null);
     let secrets = crate::handoff::env_values(ctx);
-    let mut lines: Vec<String> = body
+    let lines: Vec<(Option<String>, String)> = body
         .get("lines")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .take(40)
-        .filter_map(|l| s(l, "message"))
-        .map(|l| crate::run::redact(&crate::run::redact_urls(&l), &secrets))
-        .map(|l| crate::error::cut(&l, 300))
+        .filter_map(|line| {
+            let worker = s(line, "worker");
+            let line_source = s(line, "source");
+            let origin = worker.clone().or_else(|| line_source.clone());
+            let message = s(line, "message")?;
+            let label = worker.as_deref().or_else(|| {
+                if source.is_none() {
+                    line_source.as_deref()
+                } else {
+                    None
+                }
+            });
+            let shown = label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
+            let redacted = crate::run::redact(&crate::run::redact_urls(&shown), &secrets);
+            Some((origin, crate::error::cut(&redacted, 300)))
+        })
         .collect();
-    lines.reverse();
-    lines
+    diagnostic_lines(&lines, 40)
 }
 
 /// What failed, in plain words, with the failing stage's log.

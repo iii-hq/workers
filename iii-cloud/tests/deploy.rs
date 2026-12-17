@@ -1124,6 +1124,67 @@ async fn a_failed_deploy_brings_the_stage_the_code_and_the_last_lines() {
 }
 
 #[tokio::test]
+async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let mut failed = deployment(DEP_ID, "abc1234", "failed", "manual");
+    failed["error"] = json!({"stage": "workers", "worker": "web", "code": "WORKER_EXITED", "hint": "Worker stopped.", "action": null});
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(failed))
+        .mount(&s.server)
+        .await;
+    // Newest first, as the cloud sends them. Both causes precede the old 40-line tail.
+    let mut lines: Vec<Value> = (1..=391)
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    lines[54] = json!({"source": "worker", "worker": "auth", "message": "SQLSTATE 42P01: relation accounts does not exist"});
+    lines[205] = json!({"source": "worker", "worker": "web", "message": "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters"});
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"lines": lines, "next_cursor": null})),
+        )
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/health$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"status": "down", "engine": "ready", "workers": []})),
+        )
+        .mount(&s.server)
+        .await;
+    let failure = watch(
+        &s.h.ctx,
+        WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DEP_ID.into()),
+        },
+    )
+    .await
+    .unwrap()
+    .failure
+    .unwrap();
+    assert_eq!(failure.log_tail.len(), 40);
+    assert!(
+        failure.log_tail[0].contains("[web] RuntimeError: EXAMPLE_SESSION_SECRET"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert!(
+        failure.log_tail[1].contains("[auth] SQLSTATE 42P01"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert_eq!(
+        failure.log_tail.last().map(String::as_str),
+        Some("[worker-1] line 1")
+    );
+}
+
+#[tokio::test]
 async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
