@@ -418,7 +418,13 @@ impl WorkerVms {
         }
         .map_err(|e| SandboxError::BootFailed(with_notes(e, &notes)))?;
         let started = self
-            .launch(&req.state_key, built.command, built.env_stdin, Some(start))
+            .launch(
+                &req.state_key,
+                built.command,
+                built.env_stdin,
+                Some(start),
+                overlay && req.build.is_none(),
+            )
             .map_err(|e| match e {
                 SandboxError::BootFailed(e) => SandboxError::BootFailed(with_notes(e, &notes)),
                 e => e,
@@ -862,14 +868,17 @@ impl WorkerVms {
     /// Spawn `cmd` as the next instance of `state_key`'s VM, its output pumped
     /// into `console.log`, and write `env_stdin` (the `--env-stdin` frame) to
     /// its stdin. `start` names the `start` call whose reservation this fills.
+    /// `root_disk`: an overlay start with no build, whose data disk is
+    /// `root/upper.ext4`.
     pub(crate) fn launch(
         &self,
         state_key: &str,
         cmd: Command,
         env_stdin: Vec<u8>,
         start: Option<u64>,
+        root_disk: bool,
     ) -> Result<WorkerStartResponse, SandboxError> {
-        self.launch_inner(state_key, cmd, env_stdin, start, None)
+        self.launch_inner(state_key, cmd, env_stdin, start, None, root_disk)
     }
 
     fn launch_inner(
@@ -879,13 +888,14 @@ impl WorkerVms {
         env_stdin: Vec<u8>,
         start: Option<u64>,
         writable: Option<Marker>,
+        root_disk: bool,
     ) -> Result<WorkerStartResponse, SandboxError> {
         let SpawnedVm {
             vm,
             mut child,
             lifeline,
             pumps,
-        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None)?;
+        } = self.spawn_instance(state_key, cmd, start, writable.as_ref(), None, root_disk)?;
         let writable = writable.map(Marker::spawned);
         let stdin = child.stdin.take();
         tokio::spawn(async move {
@@ -919,6 +929,7 @@ impl WorkerVms {
         start: Option<u64>,
         writable: Option<&Marker>,
         sealed: Option<Arc<sealed_start::Process>>,
+        root_disk: bool,
     ) -> Result<SpawnedVm, SandboxError> {
         let id = vm_id(state_key);
         let dir = self.base.join(&id);
@@ -972,6 +983,10 @@ impl WorkerVms {
             mount_claims::launch_key(&self.base, &id, writable)?;
             // Rev 3.6h: `<vm_id>` proven and locked down.
             let vm = state_dir::vm_dir_proven(&base, &self.base, &id)?;
+            // Review L4: and the data disk the VM boots, again under the flock.
+            if root_disk {
+                state_dir::overlay_upper_proven(&vm, &self.base, &id)?;
+            }
             // Review M3: another adapter process on this state folder may have
             // booted the key since `stored` was read; under the flock it shows.
             let reread = read_instance(&vm).map_err(|e| {
@@ -3487,7 +3502,7 @@ mod tests {
 
             // A known VM: without the token, a stale instance is S505, not S503.
             let known = vms
-                .launch("k", sh("exit 0"), Vec::new(), None)
+                .launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .vm_id;
             assert_eq!(
@@ -3512,7 +3527,7 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let started = vms
-            .launch("k", sh("echo hi; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo hi; sleep 30"), Vec::new(), None, false)
             .unwrap();
         let id = started.vm_id;
         assert_eq!((id.as_str(), started.instance), (vm_id("k").as_str(), 1));
@@ -3531,6 +3546,38 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// Review L4: an overlay start with no build checks its data disk
+    /// `root/upper.ext4` again under the flock: a link put there after the
+    /// start's checks boots nothing; a disk with a lax mode is set to 0600.
+    #[tokio::test]
+    async fn the_launch_checks_the_root_disk_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = state_dir::private_tempdir();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let root = vms.base.join(vm_id("k")).join("root");
+        state_dir::private_dirs(&root).unwrap();
+        let outside = t.path().join("outside");
+        std::fs::write(&outside, "disk").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("upper.ext4")).unwrap();
+        let refused = vms.launch("k", sh("exit 0"), Vec::new(), None, true);
+        assert_eq!(code(refused), "S300");
+        assert!(vms.slots().get(&vm_id("k")).is_none());
+        std::fs::remove_file(root.join("upper.ext4")).unwrap();
+        std::fs::write(root.join("upper.ext4"), "disk").unwrap();
+        std::fs::set_permissions(
+            root.join("upper.ext4"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let id = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, true)
+            .unwrap()
+            .vm_id;
+        let disk = std::fs::metadata(root.join("upper.ext4")).unwrap();
+        assert_eq!(disk.permissions().mode() & 0o7777, 0o600);
+        wait_ended(&vms, &id, 1).await;
+    }
+
     /// A stop delayed past a destroy and a new boot must not reach that boot,
     /// even when the destroying daemon never booted the VM itself.
     #[tokio::test]
@@ -3538,7 +3585,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let first = vms(t.path(), Some("t"), vec![]);
         let id = first
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&first, &id, 1).await;
@@ -3547,7 +3594,9 @@ mod tests {
         let vms = vms(t.path(), Some("t"), vec![]);
         assert!(vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
         assert!(!t.path().join("workers").join(&id).exists());
-        let again = vms.launch("k", sh("sleep 30"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
         assert_eq!(code(vms.stop(stop_req("t", &id, 1, 0)).await), "S503");
         vms.stop(stop_req("t", &id, 2, 0)).await.unwrap();
@@ -3559,7 +3608,7 @@ mod tests {
         let t = t.path();
         let first = vms(t, Some("t"), vec![]);
         let id = first
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         first.stop(stop_req("t", &id, 1, 0)).await.unwrap();
@@ -3567,7 +3616,7 @@ mod tests {
 
         let vms = vms(t, Some("t"), vec![]);
         assert_eq!(
-            vms.launch("k", sh("exit 0"), Vec::new(), None)
+            vms.launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .instance,
             2
@@ -3586,6 +3635,7 @@ mod tests {
                 sh("trap '' TERM; echo ready; sleep 30"),
                 Vec::new(),
                 None,
+                false,
             )
             .unwrap()
             .vm_id;
@@ -3605,11 +3655,13 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
 
-        let busy = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap_err();
+        let busy = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap_err();
         assert_eq!(busy.code().as_str(), "S502");
         assert_eq!(
             busy.to_payload()["fix"],
@@ -3633,7 +3685,7 @@ mod tests {
         vms.slots().insert(id.clone(), Slot::Preparing(1, 7, false));
         let build = Unreserve(&vms, &id, 7);
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
 
@@ -3643,20 +3695,22 @@ mod tests {
         assert!(early.is_err(), "stop returned while the build still ran");
         // Meanwhile neither a retry nor a destroy touches the state.
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
         assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S502");
 
         // The cancelled build ends without a VM.
-        let cancelled = vms.launch("k", sh("sleep 30"), Vec::new(), Some(7));
+        let cancelled = vms.launch("k", sh("sleep 30"), Vec::new(), Some(7), false);
         assert_eq!(code(cancelled), "S300");
         drop(build);
         let stopped = stop.await.unwrap();
         assert!(matches!(stopped.state, State::Stopped), "{stopped:?}");
         assert_eq!(stopped.instance, 1);
 
-        let retried = vms.launch("k", sh("sleep 30"), Vec::new(), None).unwrap();
+        let retried = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(retried.instance, 1);
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
@@ -3670,7 +3724,7 @@ mod tests {
         vms.slots().insert(id.clone(), Slot::Destroying(1));
 
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S502"
         );
         assert_eq!(code(vms.start(start_req("t", "k", local(t))).await), "S502");
@@ -3770,7 +3824,7 @@ mod tests {
         let run = vms.clone();
         std::thread::spawn(move || {
             let _ = done.send(
-                run.launch("k", sh("exit 0"), Vec::new(), None)
+                run.launch("k", sh("exit 0"), Vec::new(), None, false)
                     .map(|_| ())
                     .map_err(|e| e.to_string()),
             );
@@ -3831,7 +3885,7 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 7"), Vec::new(), None)
+            .launch("k", sh("exit 7"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -3899,7 +3953,7 @@ mod tests {
                         .build()
                         .unwrap();
                     rt.block_on(async {
-                        vms.launch("k", sh("exit 0"), Vec::new(), None)
+                        vms.launch("k", sh("exit 0"), Vec::new(), None, false)
                             .map(|r| r.instance)
                     })
                 });
@@ -3952,7 +4006,7 @@ mod tests {
                 .build()
                 .unwrap();
             rt.block_on(async {
-                vms.launch("k", sh("exit 0"), Vec::new(), None)
+                vms.launch("k", sh("exit 0"), Vec::new(), None, false)
                     .map(|r| r.instance)
             })
         };
@@ -3988,7 +4042,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4004,7 +4058,9 @@ mod tests {
             std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::remove_dir_all(&stuck).unwrap();
         }
-        let again = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
     }
 
@@ -4026,7 +4082,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 7"), Vec::new(), None)
+            .launch("k", sh("exit 7"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let status = wait_ended(&vms, &id, 1).await;
@@ -4060,7 +4116,7 @@ mod tests {
 
         let vms = vms(t, Some("t"), vec![]);
         assert_eq!(
-            code(vms.launch("k", sh("echo pwned"), Vec::new(), None)),
+            code(vms.launch("k", sh("echo pwned"), Vec::new(), None, false)),
             "S300"
         );
         assert_eq!(std::fs::read_to_string(t.join("target")).unwrap(), "keep");
@@ -4086,7 +4142,9 @@ mod tests {
         ] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         }
-        let started = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        let started = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(started.instance, 4);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&dir), 0o700);
@@ -4103,7 +4161,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4114,7 +4172,9 @@ mod tests {
         // A temp file left by a crash mid-write must not block the next boot.
         std::fs::write(dir.join("state.json.tmp"), r#"{"inst"#).unwrap();
 
-        let again = vms.launch("k", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
         assert_eq!(read_instance(&File::open(&dir).unwrap()).unwrap(), 2);
         let old: StateFile = serde_json::from_reader(old).unwrap();
@@ -4133,6 +4193,7 @@ mod tests {
                 sh(r#"yes "$(printf %01000d 0)" | head -n 11000"#),
                 Vec::new(),
                 None,
+                false,
             )
             .unwrap()
             .vm_id;
@@ -4524,7 +4585,13 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; sleep 0.3; echo b >&2"), Vec::new(), None)
+            .launch(
+                "k",
+                sh("echo a; sleep 0.3; echo b >&2"),
+                Vec::new(),
+                None,
+                false,
+            )
             .unwrap()
             .vm_id;
 
@@ -4541,7 +4608,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a"), Vec::new(), None)
+            .launch("k", sh("echo a"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let status = wait_ended(&vms, &id, 1).await;
@@ -4563,7 +4630,7 @@ mod tests {
         let frame = iii_supervisor::env_channel::encode_frame(&env).unwrap();
         // Drops the 4-byte length prefix; ends only at EOF, so the pipe was closed.
         let id = vms
-            .launch("k", sh("tail -c +5; echo"), frame, None)
+            .launch("k", sh("tail -c +5; echo"), frame, None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4576,7 +4643,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.path().join("workers").join(&id), "b").await;
@@ -4595,7 +4662,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("echo a; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.path().join("workers").join(&id), "a").await;
@@ -4617,11 +4684,11 @@ mod tests {
         let vms = Arc::new(vms(t, Some("t"), vec![t.into()]));
         let iii = IIIClient::new("ws://127.0.0.1:9");
         let mine = vms
-            .launch("mine", sh("sleep 30"), Vec::new(), None)
+            .launch("mine", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let other = vms
-            .launch("other", sh("sleep 30"), Vec::new(), None)
+            .launch("other", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let token = scoped_auth_token("t", "mine");
@@ -4666,7 +4733,7 @@ mod tests {
         for token in [None, Some("")] {
             let vms = vms(t.path(), token, vec![t.path().into()]);
             let id = vms
-                .launch("k", sh("exit 0"), Vec::new(), None)
+                .launch("k", sh("exit 0"), Vec::new(), None, false)
                 .unwrap()
                 .vm_id;
             let forged = scoped_auth_token("", "k");
@@ -4708,7 +4775,7 @@ mod tests {
         let t = state_dir::private_tempdir();
         let vms = vms(t.path(), Some("t"), vec![]);
         let id = vms
-            .launch("k", sh("exit 0"), Vec::new(), None)
+            .launch("k", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
@@ -4805,7 +4872,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
@@ -4830,7 +4897,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
@@ -4853,7 +4920,7 @@ mod tests {
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let (cmd, go) = gated(t, "echo old", "new");
-        let id = vms.launch("k", cmd, Vec::new(), None).unwrap().vm_id;
+        let id = vms.launch("k", cmd, Vec::new(), None, false).unwrap().vm_id;
         let dir = t.join("workers").join(&id);
         wait_record(&dir, "old").await;
         let old = pumped(&vms, &logs_req("t", &id, false)).await;
@@ -4885,7 +4952,7 @@ mod tests {
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let (cmd, go) = gated(t, ":", "first");
-        let id = vms.launch("k", cmd, Vec::new(), None).unwrap().vm_id;
+        let id = vms.launch("k", cmd, Vec::new(), None, false).unwrap().vm_id;
 
         let mut req = logs_req("t", &id, true);
         req.from_end = true;
@@ -4917,7 +4984,7 @@ mod tests {
         let vms = Arc::new(vms(t, Some("t"), vec![]));
         let (iii, mut frames, _) = channel_engine().await;
         let id = vms
-            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None)
+            .launch("k", sh("echo a; echo b; sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_record(&t.join("workers").join(&id), "b").await;
@@ -4932,7 +4999,10 @@ mod tests {
     fn leased(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
         let mut vms = vms(t, Some("t"), vec![]);
         vms.lease_grace = grace;
-        let id = vms.launch("k", sh(script), Vec::new(), None).unwrap().vm_id;
+        let id = vms
+            .launch("k", sh(script), Vec::new(), None, false)
+            .unwrap()
+            .vm_id;
         vms.arm_lease(&id);
         (Arc::new(vms), id)
     }
@@ -5050,7 +5120,7 @@ mod tests {
         vms.lease_grace = Duration::from_millis(100);
         let vms = Arc::new(vms);
         let id = vms
-            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .launch("k", sh("sleep 30"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         let (iii, mut frames, reader_left) = channel_engine().await;
@@ -5097,7 +5167,7 @@ mod tests {
         let link = vms.base.join(vm_id("k"));
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         assert_eq!(
-            code(vms.launch("k", sh("exit 0"), Vec::new(), None)),
+            code(vms.launch("k", sh("exit 0"), Vec::new(), None, false)),
             "S300"
         );
         assert_eq!(at::tests::listing(&outside), before);
@@ -6341,14 +6411,16 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let id = vms
-            .launch("empty", sh("exit 0"), Vec::new(), None)
+            .launch("empty", sh("exit 0"), Vec::new(), None, false)
             .unwrap()
             .vm_id;
         wait_ended(&vms, &id, 1).await;
         assert!(vms.destroy(keep_req("t", "empty")).unwrap().destroyed);
         assert!(!t.join("workers").join(&id).exists());
         // The same key boots on, as after a destroy with prune.
-        let again = vms.launch("empty", sh("exit 0"), Vec::new(), None).unwrap();
+        let again = vms
+            .launch("empty", sh("exit 0"), Vec::new(), None, false)
+            .unwrap();
         assert_eq!(again.instance, 2);
         wait_ended(&vms, &again.vm_id, 2).await;
 
@@ -6604,7 +6676,9 @@ mod tests {
             vm.join("root").display(),
             disk.display()
         );
-        let started = vms.launch("k", sh(&script), Vec::new(), None).unwrap();
+        let started = vms
+            .launch("k", sh(&script), Vec::new(), None, false)
+            .unwrap();
         wait_ended(&vms, &started.vm_id, started.instance).await;
         assert!(disk.is_file());
 

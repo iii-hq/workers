@@ -704,7 +704,7 @@ async fn failure_and_cancellation_reap_before_reuse_and_replay_is_rejected() {
         let ended_vm = booted("k", restarted.slot(&new.vm_id).unwrap()).unwrap();
         assert!(ended_vm.console.lock().unwrap().file.is_none());
         let ordinary = restarted
-            .launch("k", Command::new("/bin/true"), Vec::new(), None)
+            .launch("k", Command::new("/bin/true"), Vec::new(), None, false)
             .unwrap();
         let not_a_seal = SealRun {
             instance: ordinary.instance.try_into().unwrap(),

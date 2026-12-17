@@ -665,7 +665,7 @@ fn a_sealed_reservation_follows_a_boot_of_another_adapter() {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "exit 0"]);
         let ordinary = rt
-            .block_on(async { b.launch("k", cmd, Vec::new(), None) })
+            .block_on(async { b.launch("k", cmd, Vec::new(), None, false) })
             .unwrap()
             .instance;
         drop(held);
