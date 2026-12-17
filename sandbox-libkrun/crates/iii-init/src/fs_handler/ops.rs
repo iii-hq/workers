@@ -306,42 +306,121 @@ pub(super) fn looks_binary(path: &Path) -> bool {
     buf[..n].contains(&0)
 }
 
-/// `line` with each match of `re` replaced (only the first with
-/// `first_only`), and the count. With `expand`, `$N` and `$name` in
-/// `replacement` name groups; else it is literal. `None` when the result
-/// would pass `budget` bytes: each expansion is bounded before it is made.
-fn replace_line(
+/// A sed replacement, read once by the rules of `Captures::expand`
+/// (regex-automata's `interpolate::string`): `$$` is a `$`; `$name` takes
+/// the longest run of `[0-9A-Za-z_]`, and `${name}` all up to the `}`; a
+/// name that is a number is a group index; any other `$` stays text. So the
+/// size of each expansion is known before it is made.
+pub(super) struct Template {
+    raw: String,
+    expand: bool,
+    /// The bytes that are text, `$$` counted as one.
+    text: usize,
+    /// The group of each reference that names one.
+    groups: Vec<usize>,
+}
+
+impl Template {
+    /// `raw` as it is: literal mode.
+    pub(super) fn literal(raw: &str) -> Self {
+        Template {
+            raw: raw.to_string(),
+            expand: false,
+            text: raw.len(),
+            groups: Vec::new(),
+        }
+    }
+
+    /// `raw` with references to the groups of `re`.
+    pub(super) fn parse(raw: &str, re: &regex::Regex) -> Self {
+        let names: std::collections::HashMap<&str, usize> = re
+            .capture_names()
+            .enumerate()
+            .filter_map(|(i, name)| Some((name?, i)))
+            .collect();
+        let (mut text, mut groups) = (0, Vec::new());
+        let mut rest = raw.as_bytes();
+        while let Some(i) = rest.iter().position(|&b| b == b'$') {
+            text += i;
+            rest = &rest[i..];
+            if rest.get(1) == Some(&b'$') {
+                text += 1;
+                rest = &rest[2..];
+                continue;
+            }
+            match reference(rest) {
+                Some((name, end)) => {
+                    groups.extend(match name.parse::<usize>() {
+                        Ok(index) => Some(index),
+                        Err(_) => names.get(name).copied(),
+                    });
+                    rest = &rest[end..];
+                }
+                None => {
+                    text += 1;
+                    rest = &rest[1..];
+                }
+            }
+        }
+        Template {
+            raw: raw.to_string(),
+            expand: true,
+            text: text + rest.len(),
+            groups,
+        }
+    }
+
+    /// The exact size of the expansion for `caps`.
+    pub(super) fn size(&self, caps: &regex::Captures) -> usize {
+        self.groups.iter().fold(self.text, |n, &g| {
+            n.saturating_add(caps.get(g).map_or(0, |m| m.len()))
+        })
+    }
+
+    fn write(&self, caps: &regex::Captures, out: &mut String) {
+        if self.expand {
+            caps.expand(&self.raw, out);
+        } else {
+            out.push_str(&self.raw);
+        }
+    }
+}
+
+/// The reference that starts `rep` (at its `$`): the name and where it ends.
+fn reference(rep: &[u8]) -> Option<(&str, usize)> {
+    if rep.len() <= 1 {
+        return None;
+    }
+    if rep[1] == b'{' {
+        let close = 2 + rep[2..].iter().position(|&b| b == b'}')?;
+        return Some((std::str::from_utf8(&rep[2..close]).ok()?, close + 1));
+    }
+    let end = 1 + rep[1..]
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
+    (end > 1).then(|| (std::str::from_utf8(&rep[1..end]).expect("ASCII"), end))
+}
+
+/// `line` with each match of `re` replaced by `template` (only the first
+/// with `first_only`), and the count; `None` when the result would pass
+/// `budget` bytes. Each expansion is sized before it is made.
+pub(super) fn replace_line(
     re: &regex::Regex,
     line: &str,
-    replacement: &str,
-    expand: bool,
+    template: &Template,
     first_only: bool,
     budget: usize,
 ) -> Option<(String, u64)> {
-    let dollars = if expand {
-        replacement.matches('$').count()
-    } else {
-        0
-    };
     let mut out = String::new();
     let (mut last, mut n) = (0, 0u64);
     for caps in re.captures_iter(line) {
         let whole = caps.get(0).expect("group 0 is the match");
         out.push_str(&line[last..whole.start()]);
-        // Each `$` adds at most the widest group.
-        let widest = caps.iter().flatten().map(|g| g.len()).max().unwrap_or(0);
-        let most = out
-            .len()
-            .saturating_add(replacement.len())
-            .saturating_add(dollars.saturating_mul(widest));
-        if most > budget {
+        if out.len().saturating_add(template.size(&caps)) > budget {
             return None;
         }
-        if expand {
-            caps.expand(replacement, &mut out);
-        } else {
-            out.push_str(replacement);
-        }
+        template.write(&caps, &mut out);
         last = whole.end();
         n += 1;
         if first_only {
@@ -352,45 +431,21 @@ fn replace_line(
     (out.len() <= budget).then_some((out, n))
 }
 
-/// Literal per-line replace. Returns `(new_line, replacement_count)`, or
-/// `None` when the result would pass `budget` bytes.
-///
-/// When `case_insensitive` is true we delegate to the regex engine with
-/// `(?i)` and an escaped pattern. Hand-rolling case-fold over UTF-8 is
-/// unsound: `to_lowercase()` is not byte-length preserving (e.g.
-/// `'İ'` U+0130 → `"i\u{0307}"`, 2→3 bytes), so a parallel
-/// haystack/line index walk panics or mismatches on the first
-/// length-changing codepoint. The case-sensitive path stays a hand-
-/// rolled byte search — no regex compile cost on the common path.
+/// Case-sensitive literal replace: a byte search, with no regex to build.
+/// Returns `(new_line, replacement_count)`, or `None` when the result would
+/// pass `budget` bytes.
 fn literal_replace_line(
     line: &str,
     needle: &str,
-    case_insensitive: bool,
     replacement: &str,
     first_only: bool,
     budget: usize,
 ) -> Option<(String, u64)> {
-    let unchanged = || (line.len() <= budget).then(|| (line.to_string(), 0));
     if line.is_empty() || needle.is_empty() {
-        return unchanged();
+        return (line.len() <= budget).then(|| (line.to_string(), 0));
     }
-    if case_insensitive {
-        // `(?i)` + literal-escaped needle gives correct Unicode case
-        // folding without re-implementing it. The replacement is not
-        // expanded, so `$` in it stays literal.
-        let escaped_needle = regex::escape(needle);
-        let pattern = format!("(?i){escaped_needle}");
-        return match regex::Regex::new(&pattern) {
-            Ok(re) => replace_line(&re, line, replacement, false, first_only, budget),
-            // An invalid pattern shouldn't be reachable (escape() always
-            // produces a valid regex); fall back to no-op so we never
-            // panic on otherwise-good input.
-            Err(_) => unchanged(),
-        };
-    }
-
-    // Case-sensitive byte search. Same-byte-length needle and haystack
-    // (both `line`), so the byte walk is sound.
+    // Same-byte-length needle and haystack (both `line`), so the byte walk
+    // is sound.
     let mut out = String::with_capacity(line.len().min(budget));
     let mut n = 0u64;
     let mut i = 0usize;
@@ -1039,7 +1094,12 @@ pub fn sed(
         }
     };
 
-    // Compile the matcher once; a bad pattern aborts the whole call.
+    // Compile the matcher and read the replacement once; a bad pattern
+    // aborts the whole call. A case-insensitive literal goes through the
+    // regex engine with `(?i)` and the escaped pattern: hand-rolling case
+    // fold over UTF-8 is unsound, since `to_lowercase()` does not keep byte
+    // lengths (`'İ'` U+0130 becomes `"i\u{0307}"`, 2 bytes to 3). A
+    // case-sensitive literal stays a byte search.
     let matcher: Option<regex::Regex> = if regex_mode {
         Some(
             regex::RegexBuilder::new(&pattern)
@@ -1049,11 +1109,20 @@ pub fn sed(
         )
     } else if pattern.is_empty() {
         return Err(FsError::new("S210", "pattern is empty"));
+    } else if ignore_case {
+        Some(
+            regex::RegexBuilder::new(&regex::escape(&pattern))
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| FsError::new("S217", format!("bad pattern: {e}")))?,
+        )
     } else {
         None
     };
-
-    let case_fold = ignore_case && !regex_mode;
+    let template = match &matcher {
+        Some(re) if regex_mode => Template::parse(&replacement, re),
+        _ => Template::literal(&replacement),
+    };
 
     let mut results: Vec<FsSedFileResult> = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
@@ -1090,15 +1159,8 @@ pub fn sed(
                 .unwrap_or(full_line);
             let budget = (SED_MAX_BYTES as usize).saturating_sub(output.len());
             let replaced = match &matcher {
-                Some(re) => replace_line(re, line, &replacement, true, first_only, budget),
-                None => literal_replace_line(
-                    line,
-                    &pattern,
-                    case_fold,
-                    &replacement,
-                    first_only,
-                    budget,
-                ),
+                Some(re) => replace_line(re, line, &template, first_only, budget),
+                None => literal_replace_line(line, &pattern, &replacement, first_only, budget),
             };
             let Some((new_line, n)) = replaced else {
                 too_large = true;

@@ -2007,3 +2007,122 @@ fn sed_refuses_a_result_larger_than_its_limit() {
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "a".repeat(1000));
 }
+
+/// Runs sed on a file of `text`; the file's text after it.
+fn sed_text(text: &str, pattern: &str, replacement: &str, first_only: bool) -> String {
+    let dir = tmpdir();
+    write_file(dir.path(), "f", text);
+    let path = dir.path().join("f");
+    let res = ops::sed(
+        vec![path.to_string_lossy().into()],
+        None,
+        false,
+        vec![],
+        vec![],
+        pattern.into(),
+        replacement.into(),
+        true,
+        first_only,
+        false,
+    );
+    let Ok(FsResult::Sed { results, .. }) = res else {
+        panic!("sed failed: {res:?}");
+    };
+    assert!(results[0].success, "{:?}", results[0].error);
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// sed gives what `Regex::replace_all` and `replacen` give, line by line.
+#[test]
+fn sed_replaces_as_the_regex_crate_does() {
+    let cases = [
+        ("(a)(b)", "$1a"),
+        ("(a)(b)", "${1}a"),
+        ("(a)(b)", "[$2$1]"),
+        ("b", "$$"),
+        ("(a)", "$9"),
+        ("(?P<w>[a-z]+)", "<$w>"),
+        ("(?P<w>[a-z]+)", "<${w}_>"),
+        ("(?P<w>[a-z]+)", "<$w_>"),
+        ("a*", "-"),
+        ("x*", "-"),
+        ("é+", "[$0]"),
+        ("(a)", "${1"),
+        ("(a)", "a$"),
+        ("(a)", "$ {1} $-"),
+    ];
+    let text = "ab ab baaac\ncafé éé abc\n\nxyz";
+    for (pattern, replacement) in cases {
+        let re = regex::Regex::new(pattern).unwrap();
+        for first_only in [false, true] {
+            let want: String = text
+                .split_inclusive('\n')
+                .map(|full| {
+                    let line = full.strip_suffix('\n').unwrap_or(full);
+                    let done = match first_only {
+                        true => re.replacen(line, 1, replacement),
+                        false => re.replace_all(line, replacement),
+                    };
+                    done.into_owned() + &full[line.len()..]
+                })
+                .collect();
+            let got = sed_text(text, pattern, replacement, first_only);
+            assert_eq!(
+                got, want,
+                "{pattern:?} {replacement:?} first_only={first_only}"
+            );
+        }
+    }
+}
+
+/// The size of each expansion is exact, for any template: it is compared
+/// with `Captures::expand` on generated templates.
+#[test]
+fn a_templates_size_is_its_expansion() {
+    let alphabet = [
+        '$', '{', '}', '0', '1', '2', '9', 'a', 'w', '_', 'x', 'é', ' ',
+    ];
+    let regexes = [r"(?P<w>a)(b)?(c*)", r"abc", r"(?P<a1>a)(?P<_x>b)(c)"];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for pattern in regexes {
+        let re = regex::Regex::new(pattern).unwrap();
+        let caps = re.captures("zabcc").unwrap();
+        for _ in 0..20_000 {
+            let len = (next() % 12) as usize;
+            let raw: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let mut expanded = String::new();
+            caps.expand(&raw, &mut expanded);
+            let template = ops::Template::parse(&raw, &re);
+            assert_eq!(template.size(&caps), expanded.len(), "{pattern:?} {raw:?}");
+        }
+    }
+}
+
+/// A result of exactly `SED_MAX_BYTES` is in the limit.
+#[test]
+fn sed_accepts_a_result_of_exactly_its_limit() {
+    let max = ops::SED_MAX_BYTES as usize;
+    let text = "a".repeat(max - 3) + "\nab";
+    let got = sed_text(&text, "b", "$$", false);
+    assert_eq!(got.len(), max);
+    assert!(got.ends_with("\na$"));
+}
+
+/// The expansion size holds when it is the whole budget: one byte less is
+/// refused (a 17 MiB line through `(.)(.*)` -> `$2$1`, made small).
+#[test]
+fn replace_line_takes_an_expansion_of_exactly_its_budget() {
+    let re = regex::Regex::new("(.)(.*)").unwrap();
+    let template = ops::Template::parse("$2$1", &re);
+    let got = ops::replace_line(&re, "abcdef", &template, false, 6);
+    assert_eq!(got, Some(("bcdefa".to_string(), 1)));
+    assert_eq!(ops::replace_line(&re, "abcdef", &template, false, 5), None);
+}
