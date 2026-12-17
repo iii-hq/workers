@@ -160,14 +160,7 @@ fn test_vm_boot_platform() {
         .arg("1")
         .arg("--ram")
         .arg("256");
-
-    // Set library path for libkrun resolution
-    let lib_path_var = if cfg!(target_os = "macos") {
-        "DYLD_LIBRARY_PATH"
-    } else {
-        "LD_LIBRARY_PATH"
-    };
-    cmd.env(lib_path_var, lib_paths.join(":"));
+    // No library search path: `__vm-boot` loads libkrunfw by its full path.
 
     let output = cmd
         .output()

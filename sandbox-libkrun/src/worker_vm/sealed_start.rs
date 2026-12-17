@@ -773,6 +773,7 @@ impl WorkerVms {
                 image.as_deref(),
                 &scratch,
                 selected,
+                self.home.clone(),
             )
             .await?;
             process.check_start()?;
@@ -992,13 +993,16 @@ impl WorkerVms {
                 .or(self.roots.first().map(PathBuf::as_path))
                 .ok_or_else(|| denied(MountError::OutsideRoot))?;
             let root = ProjectMountRoot::open(exact_root).map_err(denied)?;
-            let home = dirs::home_dir().ok_or_else(|| denied(MountError::StateUnavailable))?;
-            let mut other = vec![File::open(&home).map_err(boot_error)?];
-            for path in [home.join(".iii"), home.join(".iii/cache")] {
-                match File::open(path) {
-                    Ok(fd) => other.push(fd),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(boot_error(e)),
+            let mut other = Vec::new();
+            // `None` only in test constructors: `from_env` always sets it.
+            if let Some(home) = self.home.as_ref() {
+                other.push(File::open(home).map_err(boot_error)?);
+                for path in [home.join(".iii"), home.join(".iii/cache")] {
+                    match File::open(path) {
+                        Ok(fd) => other.push(fd),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        Err(e) => return Err(boot_error(e)),
+                    }
                 }
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;

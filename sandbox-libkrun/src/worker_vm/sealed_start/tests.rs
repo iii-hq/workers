@@ -208,11 +208,20 @@ impl Fixture {
         Self { tmp, root }
     }
     fn manager(&self) -> Arc<WorkerVms> {
-        Arc::new(WorkerVms::new(
+        Arc::new(self.vms())
+    }
+    /// The manager; in an `isolated` child, with that child's synthetic
+    /// home, whose image cache the staging reads (round 4: never `$HOME`).
+    fn vms(&self) -> WorkerVms {
+        let vms = WorkerVms::new(
             self.root.join("manager"),
             Some(TOKEN.into()),
             vec![self.root.clone()],
-        ))
+        );
+        match std::env::var_os("PRIVATE_MANAGER_CASE").and(std::env::var_os("HOME")) {
+            Some(home) => vms.with_home(home.into()),
+            None => vms,
+        }
     }
     fn req(
         &self,
@@ -1236,11 +1245,7 @@ async fn a_project_token_sealed_run_is_leased() {
     }
     tokio::time::timeout(LIMIT, async {
         let f = Fixture::new();
-        let mut vms = WorkerVms::new(
-            f.root.join("manager"),
-            Some(TOKEN.into()),
-            vec![f.root.clone()],
-        );
+        let mut vms = f.vms();
         vms.lease_grace = Duration::from_secs(1);
         let vms = Arc::new(vms);
         let listener = f.listener("gate");

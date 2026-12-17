@@ -22,12 +22,15 @@ mod snapshot;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
+/// `home`: the home whose `.iii` is the adapter's own state
+/// (`WorkerVms::home`); its image cache is the one a sealed start boots on.
 pub(crate) async fn prepare(
     request: &WorkerStartSealedRequest,
     source_dir: super::mounts::PinnedSource,
     admitted_build: Option<&Path>,
     scratch: &Path,
     selected: SealBoundary,
+    home: Option<std::path::PathBuf>,
 ) -> Result<Workload, SandboxError> {
     #[cfg(target_os = "linux")]
     {
@@ -37,13 +40,13 @@ pub(crate) async fn prepare(
             admitted_build,
             scratch,
             selected,
-            dirs::home_dir,
+            move || home,
         )
         .await
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (request, source_dir, admitted_build, scratch, selected);
+        let _ = (request, source_dir, admitted_build, scratch, selected, home);
         Err(SandboxError::BoundaryUnavailable(
             "private sealed staging requires Linux".into(),
         ))

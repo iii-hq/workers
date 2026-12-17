@@ -67,6 +67,32 @@ fn a_host_folder_may_be_group_writable_but_not_foreign_or_open_to_others() {
     }
 }
 
+/// Round 4: `home_folders`, the one walk of the 3.6d rule, by real folders:
+/// group write and a sticky `~/.iii` pass; write by others without the
+/// sticky bit, or another owner above, refuse with no path.
+#[test]
+fn home_folders_hold_home_iii_to_the_host_rule() {
+    let t = private_tempdir();
+    let iii = t.path().join(".iii");
+    private_dirs(&iii).unwrap();
+    for (mode, ok) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+        std::fs::set_permissions(&iii, Permissions::from_mode(mode)).unwrap();
+        assert_eq!(home_folders(&iii).is_ok(), ok, "{mode:o}");
+    }
+    let me = unsafe { libc::geteuid() };
+    if me != 0 {
+        WALK_EUID.set(Some(me + 1));
+        let foreign = home_folders(&iii);
+        WALK_EUID.set(None);
+        let text = foreign.unwrap_err().to_string();
+        assert!(
+            text.starts_with("a folder above `~/.iii` is owned by another user"),
+            "{text}"
+        );
+        assert!(!text.contains(t.path().to_str().unwrap()), "{text}");
+    }
+}
+
 /// A group-writable `~/.iii` passes; the adapter's own folders that were
 /// 0775 or 0770 end 0700, and a missing one is made 0700.
 #[cfg(target_os = "linux")]

@@ -12,6 +12,9 @@ mod mount_claims;
 mod sealed_start;
 mod state_dir;
 use mount_claims::Marker;
+#[cfg(test)]
+pub(crate) use state_dir::WALK_EUID;
+pub(crate) use state_dir::{home_folders, host_folders};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -136,6 +139,10 @@ pub struct WorkerVmState {
     /// Per-VM state lives in `<base>/<vm_id>/`: the control files, and the VM's
     /// writable share `root/`, which a uid-0 guest controls.
     base: PathBuf,
+    /// The home whose `.iii` is the adapter's own state, set by
+    /// [`WorkerVms::from_env`]: its image cache (sealed starts boot on it),
+    /// its firmware and `base` ([`MountGuard`]).
+    home: Option<PathBuf>,
     /// The adapter's top own folder: `base` or a folder above it, kept
     /// private with it (`state_dir`).
     state_root: PathBuf,
@@ -234,6 +241,7 @@ impl WorkerVms {
             state: Arc::new(WorkerVmState {
                 state_root: base.clone(),
                 base,
+                home: None,
                 token,
                 roots,
                 project_root: None,
@@ -273,6 +281,13 @@ impl WorkerVms {
         Self::in_home(&home, token, roots).with_project_root(project)
     }
 
+    /// Sets the home whose `.iii` is the adapter's own state, which no mount
+    /// may show ([`MountGuard`]).
+    pub fn with_home(mut self, home: PathBuf) -> Self {
+        self.home = Some(home);
+        self
+    }
+
     /// The sealed mount authority (`III_SANDBOX_PROJECT_ROOT`).
     pub(crate) fn with_project_root(mut self, project: Option<PathBuf>) -> Self {
         self.project_root = project;
@@ -282,7 +297,8 @@ impl WorkerVms {
     /// The adapter state in `<home>/.iii/sandbox/workers`; its own folders
     /// start at `<home>/.iii/sandbox`.
     pub(crate) fn in_home(home: &Path, token: Option<String>, roots: Vec<PathBuf>) -> Self {
-        let mut vms = Self::new(home.join(".iii/sandbox/workers"), token, roots);
+        let mut vms = Self::new(home.join(".iii/sandbox/workers"), token, roots)
+            .with_home(home.to_path_buf());
         vms.state_root = home.join(".iii/sandbox");
         vms
     }

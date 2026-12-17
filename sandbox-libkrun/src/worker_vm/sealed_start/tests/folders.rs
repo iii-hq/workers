@@ -363,6 +363,59 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     assert!(admit(&manager).await.is_ok());
 }
 
+/// Round 4: the placement route holds the adapter's own home (`with_home`),
+/// not `$HOME` now. A home on the placement's device is refused; `new`
+/// holds no home, so a `$HOME` there changes nothing.
+#[tokio::test]
+async fn the_placement_route_holds_the_home_of_the_adapter() {
+    if !alone("the_placement_route_holds_the_home_of_the_adapter") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let private = |dir: &str| {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(dir)
+            .unwrap()
+    };
+    let (state, shm) = (private("/tmp"), private("/dev/shm"));
+    let base = state.path().join("manager");
+    mount_claims::fixture::directory(&base);
+    let on_placement = shm.path().canonicalize().unwrap();
+    let process = Process::new().0;
+    let admit = async |home: Option<&Path>| {
+        let mut manager = WorkerVms::new(base.clone(), Some(TOKEN.into()), vec![f.root.clone()]);
+        if let Some(home) = home {
+            manager = manager.with_home(home.to_path_buf());
+        }
+        let manager = manager
+            .with_exact_project(File::open(&f.root).unwrap())
+            .unwrap();
+        let req = f.req("notes", Some(("a", false)), false);
+        let mounts = &req.seal.mounts;
+        manager
+            .pin_grants(
+                BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
+                &f.root.join("src"),
+                true,
+                None,
+                &process,
+            )
+            .await
+            .map(drop)
+    };
+    let env = crate::cli::test_support::TempHome::new();
+    let refused = admit(Some(&on_placement)).await.unwrap_err();
+    assert_eq!(refused.code().as_str(), "S501", "{refused}");
+    // SAFETY: `TempHome` holds TEST_HOME_LOCK and restores HOME on drop.
+    unsafe { std::env::set_var("HOME", &on_placement) };
+    admit(Some(state.path())).await.unwrap();
+    admit(None).await.unwrap();
+    drop(env);
+}
+
 /// Review C14: the build directory records of earlier sessions (Compose
 /// mints a token per session) still reserve their folders, and never fail
 /// the start: with such records (a folder gone, or under a file) a file

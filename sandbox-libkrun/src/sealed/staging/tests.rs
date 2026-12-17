@@ -278,6 +278,7 @@ async fn local_build_keeps_current_source_private_and_the_installed_lower_intact
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .unwrap();
@@ -341,6 +342,7 @@ async fn built_binary_materializes_only_the_verified_image_for_jail() {
         Some(&artifact),
         &run,
         SealBoundary::Jail,
+        None,
     )
     .await
     .unwrap();
@@ -389,6 +391,7 @@ async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() 
         Some(&artifact),
         &run,
         SealBoundary::Jail,
+        None,
     )
     .await
     .unwrap();
@@ -416,6 +419,7 @@ async fn a_jail_lowers_a_build_owned_by_the_adapter_and_refuses_another_owner() 
             Some(&artifact),
             &run,
             SealBoundary::Jail,
+            None,
         )
         .await
         .err()
@@ -446,6 +450,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .err()
@@ -468,7 +473,8 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
             fixture_pin(&src, &run),
             Some(&artifact),
             &run,
-            SealBoundary::Vm
+            SealBoundary::Vm,
+            None
         )
         .await,
         Err(SandboxError::SourceRejected(_))
@@ -482,14 +488,23 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
                 fixture_pin(&src, &run),
                 Some(&artifact),
                 &run,
-                boundary
+                boundary,
+                None
             )
             .await,
             Err(SandboxError::BuildMismatch(_))
         ));
     }
     assert!(matches!(
-        prepare(&req, fixture_pin(&src, &run), None, &run, SealBoundary::Vm).await,
+        prepare(
+            &req,
+            fixture_pin(&src, &run),
+            None,
+            &run,
+            SealBoundary::Vm,
+            None
+        )
+        .await,
         Err(SandboxError::BuildMismatch(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
@@ -502,6 +517,7 @@ async fn rejects_unknown_sources_mismatched_packages_and_builds_without_leaving_
         Some(&artifact),
         &run,
         SealBoundary::Vm,
+        None,
     )
     .await
     .unwrap();
@@ -520,8 +536,9 @@ fn a_cancelled_copy_returns_before_writing_the_next_chunk() {
 
 #[tokio::test]
 async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
-    // Do not change HOME or depend on the runner's cache, umask, or other tests.
-    let tmp = tempfile::tempdir().unwrap();
+    // Do not depend on the runner's cache, umask, or other tests; HOME
+    // changes only under `TempHome`.
+    let tmp = private_tmp();
     let home = tmp.path().join("service-home");
     super::linux::directory(&home).unwrap();
     let (src, run) = dirs(&home);
@@ -564,17 +581,32 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         .write_all(digest.as_bytes())
         .unwrap();
     let (file, build) = image(&home, &[]);
-    fs::rename(file, cache.join(format!("{slug}.erofs"))).unwrap();
+    let erofs = cache.join(format!("{slug}.erofs"));
+    fs::rename(file, &erofs).unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let chmod = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
 
-    // Even a complete warm cache is not trusted with a group-writable witness.
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o660)).unwrap();
+    // Rev 3.6f: even a complete warm cache is not trusted with a witness
+    // that others can write.
+    chmod(&sidecar, 0o666);
     assert!(matches!(
         unbuilt(&req, &run).await,
         Err(SandboxError::BoundaryUnavailable(_))
     ));
     assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(mode(&sidecar), 0o666);
+    // The layout an older adapter left under umask 002: a sealed start
+    // cannot pull again, so it sets the group-writable entries private (the
+    // shared-group known limit) and starts.
+    chmod(&cache, 0o770);
+    chmod(&cache.join(&slug), 0o775);
+    for file in [&sidecar, &erofs] {
+        chmod(file, 0o664);
+    }
     let workload = unbuilt(&req, &run).await.unwrap();
+    assert_eq!(mode(&cache), 0o700);
+    assert_eq!(mode(&cache.join(&slug)), 0o755);
+    assert_eq!((mode(&sidecar), mode(&erofs)), (0o600, 0o600));
     let Lower::Erofs(lower) = &workload.lower else {
         panic!("wrong lower")
     };
@@ -590,6 +622,15 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
         fs::read(workload.workspace.unwrap().join("vendor/content")).unwrap(),
         b"vendored source"
     );
+    // Round 4: the start's own home, not `$HOME` now, which has no cache.
+    {
+        let _env = crate::cli::test_support::TempHome::new();
+        let own = home.join("own-run");
+        super::linux::directory(&own).unwrap();
+        let pin = fixture_pin(&src, &own);
+        let staged = prepare(&req, pin, None, &own, SealBoundary::Vm, Some(home.clone())).await;
+        assert!(staged.is_ok(), "{:?}", staged.err().map(|e| e.to_string()));
+    }
     fs::write(
         src.join("iii.worker.yaml"),
         [
@@ -610,6 +651,15 @@ async fn unbuilt_source_uses_only_the_provisioned_local_cache() {
     exercise_source_copy(&bundle, &home);
     let command = workload.argv.join(" ");
     assert!(command.contains("setup-fixture") && command.contains("install-fixture"));
+}
+
+/// A temporary folder 0700 under any umask: a home in it takes the host
+/// rule (`home_folders`), which refuses a folder above that others can write.
+fn private_tmp() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
 }
 
 /// A warm local cache of `reference` under `home`, as the provisioner leaves it.
@@ -653,7 +703,7 @@ fn tree(root: &Path) -> Vec<String> {
 async fn a_sealed_local_worker_copies_in_with_busybox() {
     let reference = "docker.io/library/fixture:local";
     for built in [true, false] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_tmp();
         let t = tmp.path().canonicalize().unwrap();
         // The paths go into the script as they are.
         let plain = t.to_str().unwrap();
@@ -943,4 +993,42 @@ fn allow_list_cannot_override_url_engine_url_or_worker_name() {
     assert_eq!(env["III_URL"], gateway);
     assert_eq!(env["III_ENGINE_URL"], gateway);
     assert_eq!(env["III_WORKER_NAME"], "orders");
+}
+
+/// Rev 3.6d, round 4: the sealed cache holds `~/.iii` and every folder above
+/// it to the host rule (`home_folders`): group write and a sticky folder
+/// pass; write by others without the sticky bit, or another owner, refuse.
+#[test]
+fn the_sealed_cache_holds_home_iii_to_the_host_rule() {
+    let tmp = private_tmp();
+    let home = tmp.path().join("home");
+    super::linux::directory(&home).unwrap();
+    let reference = "docker.io/library/fixture:local";
+    warm_cache(&home, reference);
+    let cached = || super::artifact::cached(&home, "node", Some(reference)).is_ok();
+    let iii = home.join(".iii");
+    for (mode, found) in [(0o775, true), (0o777, false), (0o1777, true), (0o700, true)] {
+        fs::set_permissions(&iii, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(cached(), found, "{mode:o}");
+    }
+    let me = super::linux::effective_uid();
+    if me != 0 {
+        crate::worker_vm::WALK_EUID.set(Some(me + 1));
+        let foreign = cached();
+        crate::worker_vm::WALK_EUID.set(None);
+        assert!(!foreign);
+    }
+}
+
+/// Rev 3.6f: a cache entry of another user is refused, never set private.
+#[test]
+fn a_cache_entry_of_another_user_is_refused() {
+    if super::linux::effective_uid() == 0 {
+        return;
+    }
+    let mode = || fs::metadata("/").unwrap().permissions().mode();
+    let before = mode();
+    let root = File::open("/").unwrap();
+    assert!(!super::artifact::cache_entry(&root, "rootfs folder", 0o700));
+    assert_eq!(mode(), before);
 }

@@ -484,7 +484,9 @@ pub fn ensure_base_erofs(base_dir: &Path) -> Result<PathBuf, String> {
     // and reuses the image the previous holder just built.
     let _build_lock = lock_build(&out)?;
 
-    let stale = match (fs::metadata(&out), fs::metadata(base_dir)) {
+    // Rev 3.6f: an image that is not a `strict` regular file is a miss.
+    let stale = match (fs::symlink_metadata(&out), fs::metadata(base_dir)) {
+        (Ok(o), _) if !o.is_file() || !crate::cli::rootfs_cache::strict(o.uid(), o.mode()) => true,
         (Ok(o), Ok(b)) => match (o.modified(), b.modified()) {
             (Ok(om), Ok(bm)) => om < bm,
             _ => false,
@@ -513,9 +515,14 @@ pub fn ensure_base_erofs(base_dir: &Path) -> Result<PathBuf, String> {
             EROFS_BUILD_SEQ.fetch_add(1, Ordering::Relaxed),
         ));
         let _ = fs::remove_file(&tmp);
-        build_erofs(base_dir, &tmp).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })?;
+        build_erofs(base_dir, &tmp)
+            .and_then(|()| {
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("make erofs {} private: {e}", tmp.display()))
+            })
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })?;
         fs::rename(&tmp, &out).map_err(|e| format!("finalize erofs {}: {e}", out.display()))?;
     }
     Ok(out)
