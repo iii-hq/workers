@@ -118,26 +118,34 @@ pub(super) fn gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| missing(&e))
 }
 
-/// Review C14: whether one of `mine`, a run's writable folder roots, is at or
-/// above `path`, which does not exist: by the identity chain of its nearest
-/// folder that exists, and the parts below it. An exact file is never above
-/// a folder. A chain that cannot be read counts as at or above (fail closed).
+/// Review C14: which grant of the run a build that makes `path` again (it
+/// does not exist) would write in or over: one of `mine`, the run's writable
+/// folder roots, at or above `path`, by the identity chain of its nearest
+/// folder that exists and the parts below it; or (round 2) one of `files`,
+/// the run's writable exact files, as a part of `path` that is now a file.
+/// A chain that cannot be read counts as a folder when `closed` (fail
+/// closed), else as none.
 #[cfg(target_os = "linux")]
-fn under_a_root(mine: &index::RootSet, path: &Path) -> bool {
+fn under_a_grant(
+    mine: &index::RootSet,
+    files: &index::Held,
+    path: &Path,
+    closed: bool,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let unread = closed.then_some(IN_A_FOLDER);
     // The nearest folder that exists: past missing parts and a part that is
     // now a file.
     let mut existing = path;
     loop {
         match std::fs::metadata(existing) {
             Ok(m) if m.is_dir() => break,
+            Ok(m) if files.leaf(m.dev(), m.ino()) => return Some("over a writable file"),
             Ok(_) => (),
             Err(e) if missing(&e) => (),
-            Err(_) => return true,
+            Err(_) => return unread,
         }
-        let Some(parent) = existing.parent() else {
-            return true;
-        };
-        existing = parent;
+        existing = existing.parent()?;
     }
     let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
     let Some((existing, lineage)) = existing
@@ -145,20 +153,48 @@ fn under_a_root(mine: &index::RootSet, path: &Path) -> bool {
         .ok()
         .and_then(|e| FolderRoot::at(&e).map(|l| (e, l)))
     else {
-        return true;
+        return unread;
     };
     let chain = lineage.chain();
     mine.holds(&chain[index::hidden_depth(chain, &existing, rest)..])
+        .then_some(IN_A_FOLDER)
+}
+
+#[cfg(target_os = "linux")]
+const IN_A_FOLDER: &str = "in a writable folder";
+
+#[cfg(not(target_os = "linux"))]
+fn under_a_grant(
+    _mine: &index::RootSet,
+    _files: &index::Held,
+    _path: &Path,
+    _closed: bool,
+) -> Option<&'static str> {
+    Some("in a writable folder")
+}
+
+/// Review C14 round 2: the folder an unproven record names, by its identity
+/// chain only: no owner, mode or mount rule, as it is a hint and no proof.
+/// Links above the name are followed, not one at the name. `None` when no
+/// folder is at the name (a link, a FIFO, a file: ENOTDIR, ELOOP), or its
+/// chain cannot be read.
+#[cfg(target_os = "linux")]
+fn hinted_folder(path: &Path) -> Option<FolderRoot> {
+    use nix::fcntl::{OFlag, open};
+    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let dir = open(path, flags, nix::sys::stat::Mode::empty()).ok()?;
+    FolderRoot::of(&File::from(dir)).ok()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn under_a_root(_mine: &index::RootSet, _path: &Path) -> bool {
-    true
+fn hinted_folder(_path: &Path) -> Option<FolderRoot> {
+    None
 }
 
 /// Review C14: a recorded build directory that does not exist, named in a
-/// host root or in `~`. The host path goes to the log only (review L7).
-fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf]) -> SandboxError {
+/// host root or in `~`, and `what` of the run it would be made in or over.
+/// The host path goes to the log only (review L7).
+fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf], what: &str) -> SandboxError {
     let named = roots
         .iter()
         .find_map(|root| dir.strip_prefix(root).ok())
@@ -170,19 +206,20 @@ fn missing_build_dir(vm: &str, dir: &Path, roots: &[PathBuf]) -> SandboxError {
         .unwrap_or_else(|| "outside the host roots".into());
     let text = format!(
         "the build directory {named} of VM {vm}, recorded in \
-         `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, does not exist and is in a writable \
-         folder of this run; destroy VM {vm}, or delete that record, to grant that folder"
+         `~/.iii/sandbox/workers/{vm}/{BUILD_DIR_RECORD}`, does not exist and is {what} of \
+         this run; destroy VM {vm}, or delete that record, to grant it"
     );
     tracing::warn!(dir = %dir.display(), "{text}");
     refused(&text)
 }
 
-/// Review C14: a refusal for the build directory that VM `vm` recorded, with
-/// no proof of this session: it names the VM.
-fn of_record(vm: &str, e: SandboxError) -> SandboxError {
+/// Review C14: a refusal for the build directory that VM `vm` recorded: it
+/// names the VM.
+pub(super) fn of_record(vm: &str, e: SandboxError) -> SandboxError {
     let named = |m: String| format!("{m} (the build directory that VM {vm} recorded)");
     match e {
         SandboxError::BuildDirRefused(m) => SandboxError::BuildDirRefused(named(m)),
+        SandboxError::SourceRejected(m) => SandboxError::SourceRejected(named(m)),
         SandboxError::BootFailed(m) => SandboxError::BootFailed(named(m)),
         SandboxError::FsIo(m) => SandboxError::FsIo(named(m)),
         e => e,
@@ -730,29 +767,64 @@ impl WorkerVms {
             Vec::new()
         };
         for (id, dir, proven) in records {
+            // Round 2: a name that is not absolute names no folder.
+            if !dir.is_absolute() {
+                continue;
+            }
+            if !gone(&dir) {
+                if !writes {
+                    continue;
+                }
+                let removed = if proven {
+                    #[cfg(test)]
+                    if let Some(hook) = tests::BEFORE_WITNESS.with(|h| h.borrow_mut().take()) {
+                        hook();
+                    }
+                    match Witness::directory(&dir) {
+                        Ok(w) => {
+                            batch.compare(&w, false)?;
+                            batch.audit(self, &w)?;
+                            false
+                        }
+                        Err(_) if gone(&dir) => true,
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    // Round 2: maybe another project's, so a hint only: by
+                    // identity, the run's writable files and its folder may
+                    // not hold each other. No owner, mode, device, mount or
+                    // tree rule; no folder at the name holds none.
+                    match hinted_folder(&dir) {
+                        Some(folder) => {
+                            let meets =
+                                |w: &Witness| folder.holds(w.chain()) || folder.within(w.chain());
+                            if batch.held.iter().any(meets) {
+                                return Err(of_record(
+                                    &id,
+                                    refused(
+                                        "writable scopes refer to the same object or overlapping subtrees",
+                                    ),
+                                ));
+                            }
+                            false
+                        }
+                        None => gone(&dir),
+                    }
+                };
+                if !removed {
+                    continue;
+                }
+            }
             // A folder that is gone holds nothing now, but a build makes it
             // again by its path: a writable folder of this run at or above
-            // that path is refused. The run's own build directory may be in
-            // it.
-            if gone(&dir) {
-                if id != vm && under_a_root(&mine, &dir) {
-                    return Err(missing_build_dir(&id, &dir, &self.roots));
-                }
-                continue;
+            // that path, or a writable file of it that is now a part of that
+            // path, is refused. The run's own build directory may be in its
+            // folders. An unproven record refuses only by identity.
+            let own = id == vm;
+            let mine = if own { &RootSet::of(&[]) } else { &mine };
+            if let Some(what) = under_a_grant(mine, &batch.index, &dir, proven && !own) {
+                return Err(missing_build_dir(&id, &dir, &self.roots, what));
             }
-            if !writes {
-                continue;
-            }
-            if proven {
-                let w = Witness::directory(&dir)?;
-                batch.compare(&w, false)?;
-                batch.audit(self, &w)?;
-                continue;
-            }
-            // Not proven: maybe another project's, so its tree is not
-            // audited; only the run's writable files are kept out of it.
-            let w = Witness::directory(&dir).map_err(|e| of_record(&id, e))?;
-            batch.compare(&w, false).map_err(|e| of_record(&id, e))?;
         }
         // One durable high-water mark outside prunable VM state: even a destroy plus
         // daemon restart cannot re-bind a replayed seal_id to an earlier run tuple.

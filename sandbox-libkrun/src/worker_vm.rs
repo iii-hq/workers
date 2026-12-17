@@ -3035,17 +3035,15 @@ fn recorded_build_dirs(state: &File, token: &str) -> Result<Vec<(String, PathBuf
 /// its VM and whether `token` proves its record. A record of an earlier
 /// session (Compose mints a token per session) or a forged one still
 /// reserves its directory: a reservation only refuses more. A record that
-/// cannot be read, or an unproven one that names no absolute path, is S216:
-/// no directory is known.
+/// cannot be read is S216: no directory is known. An unproven one that
+/// names no absolute path is a hint of nothing (round 2): it is left out.
 fn reserved_build_dirs(
     state: &File,
     token: &str,
 ) -> Result<Vec<(String, PathBuf, bool)>, SandboxError> {
-    let dirs = build_dir_records(state, token, true)?;
-    if dirs
-        .iter()
-        .any(|(_, dir, proven)| !proven && !dir.is_absolute())
-    {
+    let mut dirs = build_dir_records(state, token, true)?;
+    dirs.retain(|(_, dir, proven)| *proven || dir.is_absolute());
+    if dirs.iter().any(|(_, dir, _)| !dir.is_absolute()) {
         return Err(SandboxError::FsIo(
             "cannot verify build directory records".into(),
         ));
