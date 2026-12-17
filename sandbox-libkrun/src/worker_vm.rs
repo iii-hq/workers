@@ -5916,6 +5916,8 @@ mod tests {
         let t = t.path();
         let vms = vms(t, Some("t"), vec![t.into()]);
         let vm = t.join("workers").join(vm_id("legacy"));
+        // The adapter's folders as it makes them, under any umask.
+        state_dir::private_dirs(&vm).unwrap();
         let clone = |body: &str| {
             std::fs::create_dir_all(vm.join("root/bin")).unwrap();
             std::fs::write(vm.join("root/bin/data"), body).unwrap();
