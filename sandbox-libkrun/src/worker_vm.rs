@@ -5464,16 +5464,38 @@ mod tests {
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
 
-    /// A VM left to its lease, with `grace`.
-    fn leased(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
+    /// A VM with a lease of `grace` that `arm_lease` has not armed yet.
+    fn launched(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
         let mut vms = vms(t, Some("t"), vec![]);
         vms.lease_grace = grace;
         let id = vms
             .launch("k", sh(script), Vec::new(), None, false)
             .unwrap()
             .vm_id;
-        vms.arm_lease(&id);
         (Arc::new(vms), id)
+    }
+
+    /// A VM left to its lease, with `grace`.
+    fn leased(t: &Path, script: &str, grace: Duration) -> (Arc<WorkerVms>, String) {
+        let (vms, id) = launched(t, script, grace);
+        vms.arm_lease(&id);
+        (vms, id)
+    }
+
+    fn booted_vm(vms: &WorkerVms, id: &str) -> Arc<Vm> {
+        let Some(Slot::Booted(vm)) = vms.slots().get(id).cloned() else {
+            panic!("{id} is not booted");
+        };
+        vm
+    }
+
+    /// Waits until `n` streams follow `vm`.
+    async fn followed_by(vm: &Vm, n: usize) {
+        let mut followers = vm.followers.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), followers.wait_for(|f| *f == n))
+            .await
+            .expect("the followers did not reach their count")
+            .unwrap();
     }
 
     /// Follows the VM, sinking records without fail, for `held`.
@@ -5492,15 +5514,19 @@ mod tests {
         assert_eq!(status.signal, Some(15), "{status:?}");
     }
 
-    /// A guest that ignores SIGTERM cannot outlive its lease.
+    /// A guest that ignores SIGTERM cannot outlive its lease. The lease is
+    /// armed once the guest is `ready`: a grace that ended before the `trap`
+    /// ran would stop it with SIGTERM.
     #[tokio::test]
     async fn a_lease_kills_a_vm_that_ignores_its_stop() {
         let t = state_dir::private_tempdir();
-        let (vms, id) = leased(
+        let (vms, id) = launched(
             t.path(),
             "trap '' TERM; echo ready; sleep 60",
             Duration::from_millis(200),
         );
+        wait_record(&t.path().join("workers").join(&id), "ready").await;
+        vms.arm_lease(&id);
         let status = wait_ended_within(&vms, &id, LEASE_STOP_GRACE + Duration::from_secs(10)).await;
         assert!(matches!(status.state, State::Stopped), "{status:?}");
         assert_eq!(status.signal, Some(9), "{status:?}");
@@ -5566,9 +5592,15 @@ mod tests {
     #[tokio::test]
     async fn a_quiet_follower_whose_reader_left_counts_as_gone() {
         let t = state_dir::private_tempdir();
-        let (vms, id) = leased(t.path(), "sleep 30", Duration::from_millis(900));
+        let (vms, id) = launched(t.path(), "sleep 30", Duration::from_millis(900));
+        let vm = booted_vm(&vms, &id);
+        // Held until the stream follows: the grace cannot end during the setup.
+        let held = Follower::new(vm.clone());
+        vms.arm_lease(&id);
         let (iii, mut frames, reader_left) = channel_engine().await;
         vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
+        followed_by(&vm, 2).await;
+        drop(held);
 
         // Connected, and past the grace: the probes reach a live reader.
         next_frame(&mut frames).await;
@@ -5604,14 +5636,19 @@ mod tests {
         vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
     }
 
-    /// An exit that needed no lease reads as the guest's own.
+    /// An exit that needed no lease reads as the guest's own. The lease is
+    /// armed once the exit is seen, as a start arms it for a guest that
+    /// exits at once: a grace that ended before a slow exit would stop it.
     #[tokio::test]
     async fn a_lease_leaves_an_exited_vm_alone() {
         let t = state_dir::private_tempdir();
-        let (vms, id) = leased(t.path(), "exit 3", Duration::from_millis(100));
+        let grace = Duration::from_millis(100);
+        let (vms, id) = launched(t.path(), "exit 3", grace);
         let status = wait_ended(&vms, &id, 1).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(matches!(status.state, State::Exited), "{status:?}");
+        vms.arm_lease(&id);
+        // Well past the grace: a lease that stops an exited VM has done so.
+        tokio::time::sleep(grace * 10).await;
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert!(matches!(status.state, State::Exited), "{status:?}");
         assert_eq!(status.exit_code, Some(3), "{status:?}");
