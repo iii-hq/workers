@@ -69,31 +69,9 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
     let own = base
         .strip_prefix(host)
         .map_err(|_| refused(names.state, base, "is not under the adapter root".into()))?;
-    // The host's folders: the rule follows links there.
     private_dirs(host).map_err(|e| io(names.nearest, host, "cannot be created", e))?;
-    let host = host
-        .canonicalize()
-        .map_err(|e| io(names.nearest, host, "cannot be resolved", e))?;
+    let (mut dir, mut path) = host_walk(host, names.nearest, names.above, rules)?;
     let euid = unsafe { libc::geteuid() };
-    let levels = host.components().count();
-    let mut path = PathBuf::from("/");
-    let mut dir = None;
-    for (i, c) in host.components().enumerate() {
-        if i > 0 {
-            path.push(c);
-        }
-        let name = if i + 1 == levels {
-            names.nearest
-        } else {
-            names.above
-        };
-        let next = enter(dir.as_ref().map(|d| (d, c.as_os_str())), name, &path, HOST)?;
-        if rules {
-            above(&next, name, &path, euid)?;
-        }
-        dir = Some(next);
-    }
-    let mut dir = dir.expect("`/` is a component");
     let depth = own.components().count();
     for (i, c) in own.components().enumerate() {
         let name = if i + 1 == depth {
@@ -110,6 +88,197 @@ fn walk(root: &Path, base: &Path, rules: bool) -> Result<File, SandboxError> {
         own_rules(&dir, name, &path, euid, rules)?;
     }
     Ok(dir)
+}
+
+/// Rev 3.6d: the host's folders, `/` down to `host`, each opened from its
+/// parent's descriptor and, with `rules`, held by this user or root and not
+/// writable by others unless sticky (`above`). The one walk of that rule:
+/// the adapter state folder, the image cache, the sealed image cache and
+/// `~/.iii/lib` take it. `nearest` names `host` in a refusal, `above_name`
+/// the others. Returns `host` opened, and its resolved path.
+///
+/// Review round 2: `host` is resolved one name at a time, and each link is
+/// read from the proven folder that holds it. So the rule holds both
+/// chains: every folder that holds a name of `host` or of a link target
+/// (`$HOME` and above for a linked `~/.iii`), and every folder of the
+/// target. A linked `~/.iii` (moved to another disk) is not refused.
+/// Review round 4: with `rules`, a link in a shared sticky folder also
+/// takes `link_owner_fault`.
+fn host_walk(
+    host: &Path,
+    nearest: &str,
+    above_name: &str,
+    rules: bool,
+) -> Result<(File, PathBuf), SandboxError> {
+    match resolve(host, nearest, above_name, rules, true)? {
+        (Leaf::Folder(dir), path) => Ok((dir, path)),
+        (Leaf::Name(_), path) => Err(refused(nearest, &path, "is not a directory".into())),
+    }
+}
+
+/// Where `resolve` ends.
+enum Leaf {
+    /// The last folder, opened from its proven parent.
+    Folder(File),
+    /// With `folder` false: the last name, not a link, stat'd from the
+    /// proven folder that holds it.
+    Name(nix::sys::stat::FileStat),
+}
+
+/// The walk of `host_walk`. With `folder` false, the last name may be any
+/// file: once it is no link, it is stat'd from its holder and not entered.
+fn resolve(
+    host: &Path,
+    nearest: &str,
+    above_name: &str,
+    rules: bool,
+    folder: bool,
+) -> Result<(Leaf, PathBuf), SandboxError> {
+    use nix::sys::stat::{SFlag, fstatat};
+    use std::collections::VecDeque;
+    // The kernel's own limit on links in one path.
+    const MAX_LINKS: u32 = 40;
+    let resolve =
+        |name, path: &Path, e: nix::errno::Errno| io(name, path, "cannot be resolved", e.into());
+    let start = match host.is_absolute() {
+        true => host.to_path_buf(),
+        false => std::env::current_dir()
+            .map_err(|e| io(nearest, host, "cannot be resolved", e))?
+            .join(host),
+    };
+    let euid = walk_euid();
+    let mut todo: VecDeque<_> = parts(&start).collect();
+    let mut path = PathBuf::from("/");
+    let name = if todo.is_empty() { nearest } else { above_name };
+    let root = enter(None, name, &path, HOST)?;
+    if rules {
+        above(&root, name, &path, euid)?;
+    }
+    let mut held = vec![root];
+    let mut links = 0;
+    while let Some(part) = todo.pop_front() {
+        if part == ".." {
+            if held.len() > 1 {
+                held.pop();
+                path.pop();
+            }
+            continue;
+        }
+        let dir = held.last().expect("`/` stays");
+        let next_path = path.join(&part);
+        let name = if todo.is_empty() { nearest } else { above_name };
+        let st = fstatat(
+            dir,
+            part.as_os_str(),
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        )
+        .map_err(|e| resolve(name, &next_path, e))?;
+        if SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK {
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(resolve(name, &next_path, nix::errno::Errno::ELOOP));
+            }
+            if rules {
+                let m = dir
+                    .metadata()
+                    .map_err(|e| refused(name, &path, format!("cannot be read ({e})")))?;
+                if let Some(fault) = link_owner_fault(link_uid(&st), m.uid(), m.mode(), euid) {
+                    return Err(refused(name, &next_path, fault));
+                }
+            }
+            let target = PathBuf::from(
+                nix::fcntl::readlinkat(dir, part.as_os_str())
+                    .map_err(|e| resolve(name, &next_path, e))?,
+            );
+            if target.is_absolute() {
+                held.truncate(1);
+                path = PathBuf::from("/");
+            }
+            let target: Vec<_> = parts(&target).collect();
+            for part in target.into_iter().rev() {
+                todo.push_front(part);
+            }
+            continue;
+        }
+        if !folder && todo.is_empty() {
+            return Ok((Leaf::Name(st), next_path));
+        }
+        let next = enter(Some((dir, &part)), name, &next_path, HOST)?;
+        if rules {
+            above(&next, name, &next_path, euid)?;
+        }
+        path = next_path;
+        held.push(next);
+    }
+    Ok((Leaf::Folder(held.pop().expect("`/` stays")), path))
+}
+
+/// Round 4 review: the file `path` names, by the walk of `host_walk`: every
+/// folder that holds a name of `path` or of a link target takes the 3.6d
+/// rule, and the last name, once no link, is stat'd from the proven folder
+/// that holds it. `nearest` names that file in an error, `above` the
+/// folders; the text names no path.
+pub(crate) fn host_file(
+    path: &Path,
+    nearest: &str,
+    above: &str,
+) -> Result<nix::sys::stat::FileStat, SandboxError> {
+    match resolve(path, nearest, above, true, false)? {
+        (Leaf::Name(st), _) => Ok(st),
+        (Leaf::Folder(dir), shown) => {
+            nix::sys::stat::fstat(&dir).map_err(|e| io(nearest, &shown, "cannot be read", e.into()))
+        }
+    }
+}
+
+/// The names of `path` to resolve: `..` kept, `/` and `.` dropped.
+fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
+    path.components().filter_map(|c| match c {
+        Component::Normal(part) => Some(part.to_owned()),
+        Component::ParentDir => Some("..".into()),
+        Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+    })
+}
+
+/// Round 4: the 3.6d rule for `~/.iii` (`iii`, which exists) and every
+/// folder above it, `$HOME` among them, for the image cache, the sealed
+/// image cache and `~/.iii/lib`. The error text names no path.
+pub(crate) fn home_folders(iii: &Path) -> std::io::Result<File> {
+    host_folders(iii, "`~/.iii`", "a folder above `~/.iii`")
+}
+
+/// Round 4: the 3.6d rule for `dir` (which exists) and every folder above
+/// it; `nearest` and `above` name them in the error text, which names no
+/// path.
+fn host_folders(dir: &Path, nearest: &str, above: &str) -> std::io::Result<File> {
+    host_walk(dir, nearest, above, true)
+        .map(|(dir, _)| dir)
+        .map_err(|e| match e {
+            SandboxError::StateFolderRefused(m) => {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)
+            }
+            SandboxError::FsIo(m) => std::io::Error::other(m),
+            e => std::io::Error::other(e.to_string()),
+        })
+}
+
+/// The euid the host rule holds folders to; a test may name another.
+fn walk_euid() -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = WALK_EUID.get() {
+        return uid;
+    }
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the euid `host_walk` holds folders to on this thread.
+    pub(crate) static WALK_EUID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests only: the owner `host_walk` sees on each link on this thread.
+    pub(crate) static LINK_UID: std::cell::Cell<Option<u32>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// How `refused` names `<vm_id>`.
@@ -230,8 +399,11 @@ fn root_proven_with(
         return replace_root(vm, shown, id, overlay).map(Some);
     }
     // Group write of this user's private group (USERGROUPS_ENAB, umask 002):
-    // no other user is in it, so `root` stays. Once it is 0755, the kernel
-    // refuses a create through a descriptor opened before too.
+    // no other user is in it, so `root` stays. An older adapter made only
+    // this top folder 0775 there: `cp -a` keeps the image's modes below it,
+    // so a deeper plant needs a group-writable subfolder, and the check of
+    // the top-level owners below covers this folder. Once it is 0755, the
+    // kernel refuses a create through a descriptor opened before too.
     if mode & 0o020 != 0 {
         root.set_permissions(Permissions::from_mode(mode & !0o022))
             .map_err(|e| io(&who, &path, "cannot be made private", e))?;
@@ -272,8 +444,9 @@ struct Account {
 }
 
 /// Whether `gid` is this user's private group: the effective group, with
-/// the user's number and name, and no member but the user. A failed lookup
-/// is not private.
+/// the user's number and name, no member but the user, and the primary
+/// group of no other account (review M1: `gr_mem` never lists those). Any
+/// failed lookup is not private. It runs only for a lax `root/`.
 fn private_group(gid: u32) -> bool {
     use nix::unistd::{Gid, Group, Uid, User};
     let euid = unsafe { libc::geteuid() };
@@ -290,14 +463,75 @@ fn private_group(gid: u32) -> bool {
             .flatten()
             .map(|g| (g.name, g.mem)),
     };
-    private_group_of(gid, &account)
+    private_group_of(gid, &account, || others_primary(gid, euid))
 }
 
-fn private_group_of(gid: u32, account: &Account) -> bool {
+/// `others_primary`: whether another account has `gid` as its primary
+/// group, `None` when that cannot be told. It is asked last, so the scan
+/// of every account runs only for a group that passes the rest.
+fn private_group_of(
+    gid: u32,
+    account: &Account,
+    others_primary: impl FnOnce() -> Option<bool>,
+) -> bool {
     let (Some(user), Some((group, members))) = (&account.user, &account.group) else {
         return false;
     };
-    gid == account.egid && gid == account.euid && group == user && members.iter().all(|m| m == user)
+    gid == account.egid
+        && gid == account.euid
+        && group == user
+        && members.iter().all(|m| m == user)
+        && others_primary() == Some(false)
+}
+
+/// Whether an account other than `euid` has `gid` as its primary group:
+/// every passwd entry, through `getpwent_r`. `None` on any error.
+///
+/// Residual: with NSS enumeration off (sssd's default), only local
+/// accounts are seen; the rule that the group's name is the user's still
+/// applies to the others.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn others_primary(gid: u32, euid: u32) -> Option<bool> {
+    // The enumeration cursor is one for the whole process.
+    static CURSOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = CURSOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut buf: Vec<libc::c_char> = vec![0; 4096];
+    let mut found = Some(false);
+    // SAFETY: the cursor is held; each entry is read into `pwd` and `buf`,
+    // which outlive the call, and only its numbers are read.
+    unsafe { libc::setpwent() };
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut entry: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe { libc::getpwent_r(&mut pwd, buf.as_mut_ptr(), buf.len(), &mut entry) };
+        if rc == libc::ERANGE && buf.len() < 1 << 20 {
+            // The same entry again, into a larger buffer.
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if entry.is_null() {
+            // The end of the entries, or an error.
+            if rc != 0 && rc != libc::ENOENT {
+                found = None;
+            }
+            break;
+        }
+        if pwd.pw_gid == gid && pwd.pw_uid != euid {
+            found = Some(true);
+            break;
+        }
+    }
+    unsafe { libc::endpwent() };
+    found
+}
+
+/// Not glibc: no `getpwent_r`, so no group is private. On macOS a user's
+/// primary group is the shared `staff`.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn others_primary(_gid: u32, _euid: u32) -> Option<bool> {
+    None
 }
 
 /// A `root` that group or others could write, and so could hold entries of
@@ -508,7 +742,10 @@ fn check_entry(
             Ok(false) => return Ok(false),
             done => done.map(drop),
         },
-        Entry::Log => rotated(dir, name),
+        Entry::Log => match rotated(dir, name) {
+            Ok(false) => return Ok(false),
+            done => done.map(drop),
+        },
         Entry::Guest => return Ok(true),
     };
     fixed.map_err(|e| bad(format!("cannot be made private ({e})")))?;
@@ -573,9 +810,24 @@ fn remade(dir: &File, name: &str, bound: u64) -> std::io::Result<bool> {
 /// empty 0600 `console.log` (O_EXCL) takes its name. No byte is copied or
 /// lost. A descriptor opened before writes only the rotated file, which the
 /// adapter never writes again.
-fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
-    use nix::fcntl::{OFlag, openat, renameat};
+///
+/// Review M2: as `remade`, this runs without the flock. Only the file that
+/// was opened is moved: when `name` is another file now (a proof that
+/// raced, or a new instance's log), `false` says to check again. A writer
+/// between that check and the rename is a known window.
+fn rotated(dir: &File, name: &str) -> std::io::Result<bool> {
+    use nix::fcntl::{AtFlags, OFlag, openat, renameat};
     let file = super::at::regular_file(dir, name.as_ref())?;
+    let read = nix::sys::stat::fstat(&file)?;
+    #[cfg(test)]
+    if let Some(writer) = tests::BEFORE_SWAP.with(|h| h.borrow_mut().take()) {
+        writer();
+    }
+    let same = nix::sys::stat::fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .is_ok_and(|now| now.st_dev == read.st_dev && now.st_ino == read.st_ino);
+    if !same {
+        return Ok(false);
+    }
     renameat(dir, name, dir, super::CONSOLE_LOG_OLD)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     let flags =
@@ -590,7 +842,8 @@ fn rotated(dir: &File, name: &str) -> std::io::Result<()> {
         Ok(_) | Err(nix::errno::Errno::EEXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    dir.sync_all()
+    dir.sync_all()?;
+    Ok(true)
 }
 
 /// An adapter folder: this user's, not writable by others. With `fix`, it is
@@ -687,6 +940,32 @@ fn above(dir: &File, name: &str, path: &Path, euid: u32) -> Result<(), SandboxEr
         Some(fault) => Err(refused(name, path, fault)),
         None => Ok(()),
     }
+}
+
+/// Review round 4: the kernel's `protected_symlinks` rule, which macOS does
+/// not have. In a sticky folder that others can write (`/tmp`), another
+/// user can own a link and repoint it at any time, and the 3.6d rule passes
+/// that folder. Such a link is followed only when this user, root or the
+/// folder's owner owns it. A link in any other folder can be replaced only
+/// by one who can write the folder, which `host_fault` already holds.
+fn link_owner_fault(link_uid: u32, folder_uid: u32, folder_mode: u32, euid: u32) -> Option<String> {
+    let shared = folder_mode & 0o1002 == 0o1002;
+    if !shared || [euid, 0, folder_uid].contains(&link_uid) {
+        return None;
+    }
+    Some(format!(
+        "is reached through a link in a shared sticky folder that another user \
+         (uid {link_uid}) owns; use a path without that link"
+    ))
+}
+
+/// The owner of the link `st`; tests can set the one the walk sees.
+fn link_uid(st: &nix::sys::stat::FileStat) -> u32 {
+    #[cfg(test)]
+    if let Some(uid) = LINK_UID.get() {
+        return uid;
+    }
+    st.st_uid
 }
 
 fn host_fault(uid: u32, mode: u32, euid: u32) -> Option<String> {

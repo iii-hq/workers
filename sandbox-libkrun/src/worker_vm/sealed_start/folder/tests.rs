@@ -180,6 +180,37 @@ fn the_policy_makes_nothing_through_a_linked_state_folder() {
     );
 }
 
+/// Round 4: the policy reserves the `.iii` of the home the adapter was made
+/// with (`in_home`), not the one of `$HOME` now; `new` reserves no `.iii`.
+#[test]
+fn the_policy_reserves_the_iii_of_its_own_home() {
+    let t = crate::worker_vm::state_dir::private_tempdir();
+    let home = t.path().canonicalize().unwrap().join("home");
+    crate::worker_vm::state_dir::private_dirs(&home.join(".iii")).unwrap();
+    // A root apart from both homes: a root's own `.iii` is reserved too.
+    let project = t.path().canonicalize().unwrap().join("project");
+    crate::worker_vm::state_dir::private_dirs(&project).unwrap();
+    let _env = crate::cli::test_support::TempHome::new();
+    let now = dirs::home_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join(".iii");
+    crate::worker_vm::state_dir::private_dirs(&now).unwrap();
+    let reserved = WorkerVms::in_home(&home, None, vec![project.clone()])
+        .folder_policy()
+        .unwrap()
+        .reserved;
+    assert!(reserved.contains(&id(&home.join(".iii"))));
+    assert!(!reserved.contains(&id(&now)));
+    let reserved = WorkerVms::new(home.join("base"), None, vec![project])
+        .folder_policy()
+        .unwrap()
+        .reserved;
+    assert!(!reserved.contains(&id(&home.join(".iii"))));
+    assert!(!reserved.contains(&id(&now)));
+}
+
 #[test]
 fn the_policy_reserves_the_adapter_base_and_the_exact_project() {
     let h = host();

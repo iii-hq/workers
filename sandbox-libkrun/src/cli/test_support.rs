@@ -42,6 +42,69 @@ pub(crate) fn lock_home() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Runs the test `path` (`module_path!()` and its name) alone in a new
+/// process of this test binary, for a test that changes process state: the
+/// umask, or a lock held by the process. In that process it is `true`: run
+/// the body. In the caller it is `false`, once the child passed.
+pub(crate) fn alone(path: &str) -> bool {
+    const CASE: &str = "III_TEST_ALONE_CASE";
+    let name = path.split_once("::").map_or(path, |(_, name)| name);
+    if std::env::var(CASE).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CASE, name)
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+/// A private temporary `HOME` (0700) for the life of the guard, which also
+/// holds [`TEST_HOME_LOCK`]: a test that runs code under `~/.iii` never
+/// reads or writes the runner's own. The prior `HOME` comes back on drop.
+pub(crate) struct TempHome {
+    _dir: tempfile::TempDir,
+    prior: Option<std::ffi::OsString>,
+    // Dropped last: `HOME` is back before another test takes the lock.
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl TempHome {
+    pub(crate) fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = lock_home();
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let prior = std::env::var_os("HOME");
+        // SAFETY: TEST_HOME_LOCK, held, serializes every HOME change.
+        unsafe { std::env::set_var("HOME", dir.path()) };
+        Self {
+            _dir: dir,
+            prior,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`; the lock is still held.
+        match self.prior.take() {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+    }
+}
+
 /// A `fusermount3` mount for a kernel test. Drop stops and reaps the server
 /// process, then unmounts lazily if the test did not, so a failed assertion
 /// never leaves a mount over a temporary directory that is being removed.

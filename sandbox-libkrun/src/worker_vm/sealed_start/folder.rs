@@ -557,7 +557,8 @@ impl WorkerVms {
         let id = state.metadata().map_err(boot_error)?;
         let base = self.base.canonicalize().map_err(boot_error)?;
         let mut reserved = vec![((id.dev(), id.ino()), base)];
-        let home = dirs::home_dir().map(|home| home.join(".iii"));
+        // `None` only in test constructors: `from_env` always sets it.
+        let home = self.home.as_ref().map(|home| home.join(".iii"));
         reserved.extend(
             home.and_then(|iii| iii.canonicalize().ok())
                 .and_then(|iii| Some((dir(&iii)?, iii))),

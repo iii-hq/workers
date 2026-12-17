@@ -38,7 +38,13 @@ fn seed_base() -> Result<PathBuf> {
         .context("no busybox-static on this host")?;
     let root = crate::cli::rootfs_cache::canonical_path(OFFLINE_BASE);
     let bin = root.join("bin");
+    // Rev 3.6f: strict cache entries, as a pull leaves them, under any umask.
+    crate::cli::rootfs_cache::private_cache_root(root.parent().context("no cache folder")?)?;
     std::fs::create_dir_all(&bin)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755))?;
+    }
     for dir in ["etc", "tmp", "workspace"] {
         std::fs::create_dir_all(root.join(dir))?;
     }

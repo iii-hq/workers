@@ -36,7 +36,7 @@ pub fn clone_root(base: &std::path::Path, dest: &std::path::Path) -> Result<(), 
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     clone_rootfs(base, dest)?;
     let mode = std::fs::metadata(base)
-        .map_err(|e| format!("cannot read {}: {e}", base.display()))?
+        .map_err(|e| format!("cannot read the base rootfs: {e}"))?
         .permissions()
         .mode()
         & 0o7777
@@ -46,7 +46,7 @@ pub fn clone_root(base: &std::path::Path, dest: &std::path::Path) -> Result<(), 
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(dest)
         .and_then(|top| top.set_permissions(std::fs::Permissions::from_mode(mode)))
-        .map_err(|e| format!("cannot set the mode of {}: {e}", dest.display()))
+        .map_err(|e| format!("cannot set the mode of the VM root: {e}"))
 }
 
 #[cfg(test)]

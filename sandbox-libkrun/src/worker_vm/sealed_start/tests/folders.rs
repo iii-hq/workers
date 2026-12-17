@@ -285,27 +285,7 @@ async fn a_grant_inside_the_pinned_package_is_refused_by_identity() {
 /// description, and the lock stays held until that child's exec. Under load
 /// that window outlived the drop.
 fn alone(name: &str) -> bool {
-    const CASE: &str = "PRIVATE_FOLDERS_CASE";
-    if std::env::var(CASE).as_deref() == Ok(name) {
-        return true;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .env(CASE, name)
-        .args([
-            "--exact",
-            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    false
+    crate::cli::test_support::alone(&format!("{}::{name}", module_path!()))
 }
 
 #[tokio::test]
@@ -381,6 +361,162 @@ async fn manager_control_exact_pins_used_once_and_placement_lock_retained() {
     drop(reservation);
     // The drop releases the lock at once: no other test forks in this process.
     assert!(admit(&manager).await.is_ok());
+}
+
+/// Round 4: the placement route holds the adapter's own home (`with_home`),
+/// not `$HOME` now. A home on the placement's device is refused; `new`
+/// holds no home, so a `$HOME` there changes nothing.
+#[tokio::test]
+async fn the_placement_route_holds_the_home_of_the_adapter() {
+    if !alone("the_placement_route_holds_the_home_of_the_adapter") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let private = |dir: &str| {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(dir)
+            .unwrap()
+    };
+    let (state, shm) = (private("/tmp"), private("/dev/shm"));
+    let base = state.path().join("manager");
+    mount_claims::fixture::directory(&base);
+    let on_placement = shm.path().canonicalize().unwrap();
+    let process = Process::new().0;
+    let admit = async |home: Option<&Path>| {
+        let mut manager = WorkerVms::new(base.clone(), Some(TOKEN.into()), vec![f.root.clone()]);
+        if let Some(home) = home {
+            manager = manager.with_home(home.to_path_buf());
+        }
+        let manager = manager
+            .with_exact_project(File::open(&f.root).unwrap())
+            .unwrap();
+        let req = f.req("notes", Some(("a", false)), false);
+        let mounts = &req.seal.mounts;
+        manager
+            .pin_grants(
+                BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
+                &f.root.join("src"),
+                true,
+                None,
+                &process,
+            )
+            .await
+            .map(drop)
+    };
+    let env = crate::cli::test_support::TempHome::new();
+    let refused = admit(Some(&on_placement)).await.unwrap_err();
+    assert_eq!(refused.code().as_str(), "S501", "{refused}");
+    // SAFETY: `TempHome` holds TEST_HOME_LOCK and restores HOME on drop.
+    unsafe { std::env::set_var("HOME", &on_placement) };
+    admit(Some(state.path())).await.unwrap();
+    admit(None).await.unwrap();
+    drop(env);
+}
+
+/// Review C14: the build directory records of earlier sessions (Compose
+/// mints a token per session) still reserve their folders, and never fail
+/// the start: with such records (a folder gone, or under a file) a file
+/// outside them is admitted. Round 2: an unproven record that holds the
+/// placement, or is it, refuses by identity; one on the placement's device
+/// apart from it does not, and a proven one there does. Each refusal names
+/// the VM. A name that is a FIFO or a link holds no file: no wait, no
+/// refusal. A record that cannot be read names no folder: S216.
+#[tokio::test]
+async fn records_of_earlier_sessions_reserve_their_folders() {
+    if !alone("records_of_earlier_sessions_reserve_their_folders") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let state = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = state.path().join("manager");
+    mount_claims::fixture::directory(&base);
+    let record_with = |key: &str, dir: &Path, token: &str| {
+        let vm = base.join(vm_id(key));
+        crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
+        crate::worker_vm::store_build_dir(&File::open(&vm).unwrap(), key, dir, token).unwrap();
+    };
+    let record = |key: &str, dir: &Path| record_with(key, dir, &format!("{key}-session"));
+    // Build folders on the state's device, as a project's are: apart from
+    // the placement.
+    let builds = state.path().join("builds");
+    for (key, dir) in [("old-1", "one"), ("old-2", "two"), ("old-3", "gone")] {
+        record(key, &builds.join(dir));
+    }
+    mount_claims::fixture::directory(builds.join("one"));
+    mount_claims::fixture::directory(builds.join("two"));
+    // A part above a recorded folder that is now a file: it is gone too.
+    std::fs::write(builds.join("file"), b"").unwrap();
+    record("old-5", &builds.join("file/out"));
+    let manager = WorkerVms::new(base.clone(), Some(TOKEN.into()), vec![f.root.clone()])
+        .with_exact_project(File::open(&f.root).unwrap())
+        .unwrap();
+    let source = f.root.join("src");
+    let process = Process::new().0;
+    let admit = async || {
+        let req = f.req("notes", Some(("a", false)), false);
+        let mounts = &req.seal.mounts;
+        manager
+            .pin_grants(
+                BootFileGrants::check(mounts, MountAuthority::Project).unwrap(),
+                &source,
+                true,
+                None,
+                &process,
+            )
+            .await
+            .map(drop)
+    };
+    admit().await.unwrap();
+    // An earlier session's folder that is the placement, or holds it:
+    // refused by identity, with the VM named.
+    let shm = Path::new("/dev/shm");
+    for (key, dir) in [("old-4", f.root.as_path()), ("old-7", shm)] {
+        record(key, dir);
+        let inside = admit().await.unwrap_err();
+        assert_eq!(inside.code().as_str(), "S501", "{inside}");
+        assert!(inside.to_string().contains(&vm_id(key)), "{inside}");
+        std::fs::remove_dir_all(base.join(vm_id(key))).unwrap();
+    }
+    // On the placement's device, apart from it: no proof of a containment
+    // for an unproven record; the device rule for a proven one.
+    let side = mount_claims::fixture::area();
+    record("old-8", side.path());
+    admit().await.unwrap();
+    record_with("old-8", side.path(), TOKEN);
+    let device = admit().await.unwrap_err();
+    assert!(device.to_string().contains(&vm_id("old-8")), "{device}");
+    std::fs::remove_dir_all(base.join(vm_id("old-8"))).unwrap();
+    admit().await.unwrap();
+    // A FIFO or a link at a recorded name never blocks or fails the start,
+    // proven or not.
+    let fifo = builds.join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let link = builds.join("link");
+    std::os::unix::fs::symlink(&f.root, &link).unwrap();
+    for token in ["old-session", TOKEN] {
+        record_with("old-6", &fifo, token);
+        record_with("old-9", &link, token);
+        let started = tokio::time::timeout(std::time::Duration::from_secs(10), admit()).await;
+        started.expect("a FIFO blocked the start").unwrap();
+    }
+    std::fs::remove_dir_all(base.join(vm_id("old-6"))).unwrap();
+    std::fs::remove_dir_all(base.join(vm_id("old-9"))).unwrap();
+    let unread = base
+        .join(vm_id("old-2"))
+        .join(crate::worker_vm::BUILD_DIR_RECORD);
+    for bytes in [b"incomplete".to_vec(), vec![b' '; 64 * 1024 + 1]] {
+        std::fs::write(&unread, bytes).unwrap();
+        let refused = admit().await.unwrap_err();
+        assert_eq!(refused.code().as_str(), "S216", "{refused}");
+    }
 }
 
 #[tokio::test]

@@ -28,6 +28,8 @@ tokio-tungstenite = "0.30"
 iii-filesystem = { path = "../iii-filesystem" }
 # Same pin as sandbox-libkrun and iii-filesystem.
 msb_krun = { version = "=0.1.42" }
+# The adapter's checked libkrunfw lookup.
+sandbox-libkrun = { path = "../.." }
 
 [dev-dependencies]
 serde_yaml_ng = "0.10"

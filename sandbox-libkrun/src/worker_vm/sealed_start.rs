@@ -778,6 +778,7 @@ impl WorkerVms {
                 image.as_deref(),
                 &scratch,
                 selected,
+                self.home.clone(),
             )
             .await?;
             process.check_start()?;
@@ -997,18 +998,50 @@ impl WorkerVms {
                 .or(self.roots.first().map(PathBuf::as_path))
                 .ok_or_else(|| denied(MountError::OutsideRoot))?;
             let root = ProjectMountRoot::open(exact_root).map_err(denied)?;
-            let home = dirs::home_dir().ok_or_else(|| denied(MountError::StateUnavailable))?;
-            let mut other = vec![File::open(&home).map_err(boot_error)?];
-            for path in [home.join(".iii"), home.join(".iii/cache")] {
-                match File::open(path) {
-                    Ok(fd) => other.push(fd),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(boot_error(e)),
+            let mut other = Vec::new();
+            // `None` only in test constructors: `from_env` always sets it.
+            if let Some(home) = self.home.as_ref() {
+                other.push(File::open(home).map_err(boot_error)?);
+                for path in [home.join(".iii"), home.join(".iii/cache")] {
+                    match File::open(path) {
+                        Ok(fd) => other.push(fd),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        Err(e) => return Err(boot_error(e)),
+                    }
                 }
             }
             let token = self.token.as_deref().ok_or(SandboxError::Unauthorized)?;
-            for (_, dir) in recorded_build_dirs(&self.base, token, true)? {
-                other.push(File::open(dir).map_err(boot_error)?);
+            // Review C14: a record of an earlier session reserves its folder
+            // too. Round 2: a name that is gone, or is no folder (a link, a
+            // FIFO, a file: ENOTDIR, ELOOP), holds no pinned file. O_PATH:
+            // no FIFO blocks. An unproven record is a hint: it refuses only
+            // a containment with the placement by identity, never by its
+            // device. Each refusal names the VM.
+            for (id, dir, proven) in reserved_build_dirs(&state, token)? {
+                use nix::{errno::Errno, fcntl::OFlag};
+                use std::os::unix::fs::MetadataExt;
+                let flags =
+                    OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+                let named = |e: SandboxError| mount_claims::of_record(&id, e);
+                let fd = match nix::fcntl::open(&dir, flags, nix::sys::stat::Mode::empty()) {
+                    Ok(fd) => File::from(fd),
+                    Err(Errno::ENOTDIR | Errno::ELOOP) => continue,
+                    Err(_) if !proven || mount_claims::gone(&dir) => continue,
+                    Err(e) => return Err(named(boot_error(e))),
+                };
+                match crate::sealed::mounts::require_disjoint(placement, &fd) {
+                    Err(MountError::Reserved) => return Err(named(denied(MountError::Reserved))),
+                    Err(e) if proven => return Err(named(denied(e))),
+                    _ if !proven => continue,
+                    _ => (),
+                }
+                // A proven folder by the placement's rule for reserved state:
+                // on another device.
+                let device = |f: &File| f.metadata().map(|m| m.dev()).map_err(boot_error);
+                if device(&fd)? == device(placement)? {
+                    return Err(named(denied(MountError::IneligiblePlacement)));
+                }
+                other.push(fd);
             }
             other.extend(package);
             // R2: the host is the limit. A pin and an owner copy per file.

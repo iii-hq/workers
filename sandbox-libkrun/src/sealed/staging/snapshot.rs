@@ -40,7 +40,7 @@ pub(super) fn pin(path: &Path, dir: bool) -> io::Result<File> {
     .into())
 }
 
-fn proc_fd(f: &File) -> PathBuf {
+pub(super) fn proc_fd(f: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()))
 }
 pub(super) fn readable(f: &File) -> io::Result<File> {

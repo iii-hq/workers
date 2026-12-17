@@ -140,7 +140,9 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   is group-writable back to 0700, with a warning. One of them that others can
   write, that is a link or not a folder, or that is another user's is refused. A folder above
   them is refused only when another user than the adapter's or root owns it,
-  or when others can write it without the sticky bit. Both refusals are S300
+  or when others can write it without the sticky bit, and a link in a sticky
+  folder that others can write is followed only when the adapter's user,
+  root or that folder's owner owns it. Both refusals are S300
   `adapter state folder refused: ...`. A writable exact file of a sealed start
   and the folders above it can be group-writable: S501 only for another owner
   or write by others (a sticky folder above excepted). While a sealed write
@@ -217,6 +219,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   group with other members, can write is moved aside once to
   `root.replaced`; one that only your private group can write is kept and
   set to 0755. Every new `root` gets an explicit mode under any umask.
+- **The image cache and `~/.iii/lib` take the state folder's rules.**
+  `~/.iii/cache` and `~/.iii/lib` are made 0700 under any umask. One of the
+  adapter's user that is group-writable is set to 0700 with a warning; one of
+  another user, or that others can write, is refused, and the text names the
+  folder, never the host path. `$HOME`, `~/.iii` and the folders above them,
+  on the path as written and on each link target, take the rule of the
+  folders above the state folder. A cached rootfs or `.digest` that another
+  user owns, or that the group or others can write, is a miss, and the image
+  is pulled again with strict modes; a cached rootfs of another user is
+  refused, never pulled over. Every entry in `~/.iii/lib` must be the
+  adapter's user's with no group or other write. A link there may point to a
+  file of root or of the adapter's user that the group and others cannot
+  write, and every folder on the way to it takes the same folder rule. A copy
+  that breaks these rules is never loaded: the embedded copy replaces it, or
+  the boot is refused when the build embeds none.
+- **libkrunfw is loaded only by its full path.** The VM process gets no
+  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` and never loads libkrunfw by its
+  bare name. It loads the copy that `III_LIBKRUNFW_PATH` names (an absolute
+  path of the file or its folder; a relative one is refused, an empty one is
+  ignored), else the checked copy in `~/.iii/lib`, else one in `/usr/lib` or
+  `/usr/local/lib` (and `/opt/homebrew/opt/libkrun/lib` on macOS). With none,
+  the boot fails with the reason and no host path.
 
 ### Fixed
 
@@ -238,6 +262,62 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   any host root. With it set, a host root that does not exist or has a `.iii`
   part (the package cache) is skipped, and one under the project root is
   part of it. Unset, the one-root rule stays.
+- **Build-directory records of earlier sessions.** A sealed start with an
+  exact file or a write grant reads every VM's `build-dir` record, and a
+  record written under an earlier session's project token failed its MAC
+  check, so every such start failed with S216 (`cannot verify build
+  directory records`). A record that does not verify now still reserves its
+  folder: an exact file or a write grant in that folder is refused, and
+  nothing else. Only a record that cannot be read (not a regular file, over
+  64 KiB, not JSON) is S216. A recorded folder that no longer exists refuses
+  a start only when one of its write grants is at or above that path (S505,
+  naming the VM and the folder). A VM's own record is still trusted only
+  when it verifies.
+- **A failed sealed start names its first cause.** When a sealed start
+  failed and the stop after it failed too, the stop's text (for example
+  `sealed-stop/filtered-witness`) replaced the start's error. The error is
+  now `<first error>; then: <stop stage>`, with the first error's code.
+- **The jail and supplementary groups.** The jail launcher refuses a service
+  user with supplementary groups, so a jail start by a usual desktop or CI
+  user failed with only `sealed-stop/filtered-witness`. A jail start now
+  checks the adapter's groups before any pin or spawn, and refuses with S300
+  that names the groups and the remedy: run Compose as a dedicated service
+  user, or start it with `setpriv --reuid=<user> --regid=<group>
+  --clear-groups`.
+- **A refused jail start no longer locks its key.** When the launcher
+  refused the install, the boot owner never wrote the drain witness, so the
+  next start of the same key failed with S502 in the same process, and with
+  "already has a write generation" after a restart. The boot owner now
+  writes it when no stage helper started, the launcher was reaped and the
+  run's cgroup was retired; once a helper started, the key stays held.
+- **A writable mount must not hold `.iii` or the adapter's state.** Only a
+  read-only mount hides `.iii`; a writable one is the plain share, which
+  hides nothing. `worker::build` and `worker::start` now refuse (S001) a
+  writable mount that holds a host root's `.iii` (made or not, so a host
+  root itself), Compose's state, the adapter's own state (`~/.iii`: the
+  image cache sealed starts boot on, the firmware and the VM folders; each
+  symlink directly in it; the VM folders' `base`), or a file the adapter
+  loads (`III_LIBKRUNFW_PATH`, `III_INIT_PATH`, the libkrunfw it found, its
+  own binary). Each path is resolved one part at a time, so a mount that
+  holds a link or folder on the way, or the place of a path not made yet,
+  is refused too; more than 40 links, or an error other than a missing part,
+  refuse every mount. A mount that is another name of a parent of such a
+  place (a bind mount of `$HOME`) is refused too; a state bind-mounted below
+  the mount is not (see Known limits). The error says what to do: mount a
+  folder that does not hold it, or, where a `.iii` name hides it, mount it
+  read-only.
+- **No mount shows the adapter's state.** A mount, read-only too, at or
+  under that state by device and inode (under another name too), or that
+  holds it where no `.iii` name hides it, is S001: a read-only view of the VM
+  folders showed other workers' console logs and state keys.
+  The error names that folder as `~/<path>` or by its path in the mount, not
+  by its host path. A read-only `$HOME` still passes, its `.iii` hidden, when no symlink
+  of `~/.iii` leads to a folder in `$HOME` outside a `.iii`.
+- **No source or `output_dir` in the adapter's state.** One, made or not, in
+  the VM folders, `~/.iii/cache`, `~/.iii/lib` or a file the adapter loads is
+  S501, and an `output_dir` is checked again once it is created: a scoped
+  token, so a running worker, could name one and write a build into the
+  image cache.
 
 ## 0.5.3
 

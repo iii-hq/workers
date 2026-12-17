@@ -858,6 +858,8 @@ mod registration_tests {
     async fn worker_functions_refuse_observers() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
+        // The SDK marks a connected worker in `~/.iii/run`: never the runner's.
+        let _home = crate::cli::test_support::TempHome::new();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let iii = iii_sdk::register_worker(

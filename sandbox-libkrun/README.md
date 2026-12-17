@@ -143,6 +143,13 @@ process starts.
   directory. A build is refused when it writes in, at or above a live run's
   writable folder, and so is a `worker::start` whose `build_dir` is in, at
   or above one. A run's own build may write in its own writable folders.
+  Records of earlier sessions (another project token, or another project
+  that shares `~/.iii`) count too: they reserve their directory against the
+  run's exact files. Only a record that cannot be read is S216. A recorded
+  directory that no longer exists refuses a run only when a writable grant of
+  the run is at or above its path (S505; the message names the VM and the
+  directory as `<host root>/...` or `~/...`), and never refuses the VM that
+  recorded it.
   The error is S501
   "a writable grant overlaps a live sealed run's writable grant"; it names
   no path of the other run. The host log has the VM id of the live run or
@@ -518,7 +525,35 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   and inode (a bind mount of one, or a `.iii` that is a symlink), and when it
   holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
-  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). The VM
+  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`).
+  The adapter's own state is `~/.iii` (the image cache, the firmware and the
+  VM folders, with their console logs and state keys), each symlink directly
+  in it (a `cache` or `lib` moved elsewhere), and the VM folders' `base`.
+  Every mount at or under it, by device and inode (so under another name
+  too), is S001, checked first; and a read-only one that holds it where no
+  `.iii` name hides it (`~/.iii` a symlink to a folder of another name). A
+  source `host_path` or an `output_dir`, made or not, is S501 at or under
+  the VM folders' `base`, `~/.iii/cache`, `~/.iii/lib` or a file the adapter
+  loads, by place and by device and inode: a scoped token, so a running
+  worker, may name one. Compose's folders in `~/.iii` stay under Compose's
+  rules for these two (a package directory `~/.iii/workers/<c>` of a project
+  at `$HOME` passes). A
+  read-only `$HOME` passes, as its share hides `.iii`, but only when no
+  symlink of `~/.iii` leads to a folder in `$HOME` outside a `.iii`. A
+  writable mount must not hold `.iii` or the adapter's state: S001 when it
+  holds Compose's state (a host root's `.iii`, made or not, so a host root
+  itself; its `compose/` and the folders in that), the adapter's state, or a
+  file the adapter loads (`III_LIBKRUNFW_PATH`, `III_INIT_PATH`, the
+  libkrunfw it found, its own binary), or lies in a folder of those files.
+  Each of these paths is resolved one part at a time, as the kernel does: a
+  writable mount that holds any link or folder the resolution passes, below
+  its own root, is refused too, as the guest could replace it, and so is one
+  that holds where the path would end when it is not made yet. More than 40
+  links, or an error other than a missing part, refuse every mount of the
+  request. A place is also matched when the mount is another name of one of
+  its parents (a bind mount of `$HOME`). The error names the place as
+  `~/<path>` or by its path in the mount, and says what to do: a folder that
+  does not hold it, and, where a `.iii` name hides it, a read-only mount. The VM
   opens it with no symlink in any part, so a symlink put in its place since,
   or in place of a parent, fails the boot with an error that names it. Only
   the project token makes a writable mount: a request with a scoped token and
@@ -738,7 +773,9 @@ it: the adapter does not know that folder. The identities are taken when the VM
 boots and the checks run when the request comes, so a `.iii` turned into a
 symlink later is hidden from the next boot on, and source sync, which filters by
 name, sends what changes under the new name. A writable mount, which only the
-project token makes, hides neither: one of the project shows the token. Only
+project token makes, hides neither, so one that holds a host root's `.iii` or
+Compose's state is refused; a state bind-mounted below it, or the `.iii` of
+another project below it, is not found (see Known limits). Only
 folders are matched: a hard link to `state.json` elsewhere in a share is a plain
 file there. The name hides the whole directory, so a VM also misses anything else
 a project keeps there: `.iii/project.ini`, and Compose's package copies and
@@ -760,7 +797,10 @@ another user owns it, the adapter refuses it (S300, `adapter state folder
 refused`); the text names the folder as `~/...`, never the expanded path, and
 the host log has the path. A folder above
 them is refused (S300) only when a user other than the adapter's user or root
-owns it, or when others can write it without the sticky bit. Group write on those
+owns it, or when others can write it without the sticky bit. A link on that
+path in a sticky folder that others can write (such as `/tmp`) is followed
+only when the adapter's user, root or that folder's owner owns it, as the
+kernel's `protected_symlinks`. Group write on those
 folders is allowed, so members of the group that owns `~/.iii` or a folder above
 it can replace the adapter's state folder. On hosts with shared groups, keep them
 0755. A link that someone placed in `~/.iii/sandbox/workers`, or in a VM's folder
@@ -783,6 +823,25 @@ file descriptor that a member opened on a worker's data disk before this
 version can still read and change it, and so can run code in that guest.
 Destroy the worker to end this.
 
+The image cache `~/.iii/cache` and the firmware folder `~/.iii/lib` take the
+rule of `~/.iii/sandbox`: 0700 under any umask, a group-writable one of the
+adapter's user set to 0700 with a warning, and one of another user or
+writable by others refused. `$HOME`, `~/.iii` and the folders above them, on
+the path as written and on each link target, take the rule of the folders
+above the state folder. A cached rootfs or `.digest` that another user owns,
+or that the group or others can write, is a miss, and the image is pulled
+again; a cached rootfs of another user is refused, never pulled over. Every
+entry in `~/.iii/lib` must be the adapter's user's with no group or other
+write. A link there may point to a file of root or of the adapter's user that
+the group and others cannot write, and every folder on the way to it takes
+the same folder rule. That rule allows group write, so members of the group
+of such a folder can change which file the link reaches; on hosts with shared
+groups, keep those folders 0755. The VM process loads libkrunfw only by the
+full path of that checked copy, or of the copy that `III_LIBKRUNFW_PATH` (an
+absolute path) or a system library folder holds. Those last two are not checked:
+whoever can write them, such as the user who installed Homebrew on a shared
+Mac, chooses code that the VM process runs.
+
 A writable exact file of a sealed start, and every folder above it, is refused
 (S501) only when another user than the adapter's or root owns one, when one is
 writable by others, or when the file is a link, a special file, or a file with
@@ -794,6 +853,31 @@ folder. Folder grants have no owner or mode rule. Group write is allowed, so the
 users share the file's group, those users can change or replace a granted file
 or folder while a run uses it; the run sees ESTALE or the new content, never a
 path outside the grant.
+
+Sealed starts trust the adapter's base-image cache (`~/.iii/cache`), which
+your own user can write; do not give other programs write access to `~/.iii`.
+
+A mount is matched against Compose's state and the adapter's state by path
+and by the identity of the folders above that state, not by a walk of its
+tree. So a writable mount is not refused for such a state bind-mounted at a
+folder below it, nor for a nested `.iii` of another project below it (only
+each host root's own `.iii` is checked): mount a subfolder that holds no
+`.iii`. The adapter's state bind-mounted below a read-only mount is neither
+refused nor hidden. A folder below the top of the adapter's state that is a
+bind mount of another folder (`~/.iii/cache` bind-mounted from
+`/data/cache`) is not found under that other name either.
+
+The mount checks run when a build or a start is requested, and a running VM
+is not checked again: a change on the host after that (a folder moved into
+a read-only share) can change what its guest sees.
+
+A source, a build folder and the image writer are named by path, and the
+checks run before they are used: a worker with write access to a folder
+above another worker's source can change what that worker builds and what
+its build reads. A source that holds the adapter's state under another name
+(a link of your own from `~/.iii` into a project) is not refused, and a
+`worker::start` `build_dir` is not checked against that state: it is only
+read, and no build can write an image there.
 
 A jail is a weaker boundary than a VM: see [Jail limits](#jail-limits).
 

@@ -191,12 +191,10 @@ pub fn build_vm_command(
         }
     });
 
-    if let Some(fw_dir) = crate::cli::firmware::resolve::resolve_libkrunfw_dir() {
-        cmd.env(
-            crate::cli::firmware::resolve::lib_path_env_var(),
-            fw_dir.to_string_lossy().as_ref(),
-        );
-    }
+    // Round 4: no library search path into `~/.iii/lib`. `__vm-boot` loads
+    // libkrunfw by the full path of a checked copy (`vm_boot::krunfw_file`);
+    // the folder first in its search path would let any library there, or in
+    // a `glibc-hwcaps` folder below it, load before that check.
 
     cmd.stdin(std::process::Stdio::piped());
 
@@ -305,6 +303,44 @@ fn vm_boot_args_dev(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round 4: the `__vm-boot` command sets no library search path.
+    #[test]
+    fn the_vm_command_sets_no_library_search_path() {
+        let _home = crate::cli::test_support::TempHome::new();
+        let lib = dirs::home_dir().unwrap().join(".iii/lib");
+        crate::cli::rootfs_cache::private_folder(&lib, "lib").unwrap();
+        let file = lib.join(crate::cli::firmware::constants::libkrunfw_filename());
+        std::fs::write(&file, b"fixture").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = build_vm_command(
+            "/bin/true",
+            &[],
+            HashMap::new(),
+            1,
+            256,
+            PathBuf::from("/tmp/rootfs"),
+            None,
+            String::new(),
+            None,
+            &[],
+            None,
+            None,
+            &[],
+            &[],
+        )
+        .unwrap();
+        let set: Vec<_> = cmd
+            .command
+            .as_std()
+            .get_envs()
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        for var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
+            assert!(!set.iter().any(|k| k == var), "{var} in {set:?}");
+        }
+    }
 
     #[test]
     fn vm_boot_program_is_the_running_binary() {
@@ -449,6 +485,8 @@ mod tests {
 
     #[test]
     fn test_libkrun_available_returns_bool() {
+        // It looks in `~/.iii/lib`: never the runner's.
+        let _home = crate::cli::test_support::TempHome::new();
         let result = libkrun_available();
         let _ = result;
     }

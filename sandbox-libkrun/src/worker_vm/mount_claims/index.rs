@@ -84,6 +84,11 @@ impl Held {
         }
     }
 
+    /// Whether the object (`dev`, `ino`) is a held leaf.
+    pub(super) fn leaf(&self, dev: u64, ino: u64) -> bool {
+        self.leaves.contains(&(dev, ino))
+    }
+
     /// False only if `held.exclude(c, missing)` is `Ok` for every held scope.
     pub(super) fn may_conflict(&self, c: &Witness, missing: bool) -> bool {
         let Some(b) = c.chain.last() else {
