@@ -406,13 +406,16 @@ advertises `worker.binary` and `worker.prune` in the overlay mode only.
   and inode (a bind mount of one, or a `.iii` that is a symlink), and when it
   holds such a state folder that no `.iii` name leads to there. A file in it gets S001 too, not S501. So no folder of `.iii`
   is mounted, Compose's package copies and builds among them, nor any folder
-  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`). A
-  writable mount must not hold `.iii` or the adapter's state: S001 when it
-  holds Compose's state under any name, a `.iii` name included, or a host
-  root's `.iii` that is a symlink (the guest could replace it), and when it
-  holds or lies in the adapter's own state, `~/.iii` (the image cache, the
-  firmware and the VM folders), by device and inode at or above it and by
-  path below it, also when `~/.iii` is a symlink or not made yet. Mount a
+  of a root under a `.iii` (the package cache, `~/.iii/compose/packages`).
+  S001 also for every mount at or under the adapter's own state, `~/.iii`
+  (the image cache, the firmware and the VM folders, with their console logs
+  and state keys), by device and inode, so under another name too, and for
+  one that holds it where no `.iii` name hides it (`~/.iii` a symlink to a
+  folder of another name). A read-only `$HOME` passes: its share hides
+  `.iii`. A writable mount must not hold `.iii` or the adapter's state: S001
+  when it holds Compose's state under any name, a `.iii` name included, or a
+  host root's `.iii` that is a symlink (the guest could replace it), and when
+  it holds `~/.iii`, also when that is a symlink or not made yet. Mount a
   subfolder that holds no `.iii`, mount it read-only, or use a sealed worker
   (a sealed mount hides `.iii`). The VM
   opens it with no symlink in any part, so a symlink put in its place since,

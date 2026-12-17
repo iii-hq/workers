@@ -102,10 +102,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   read-only mount hides `.iii`; a writable one is the plain share, which
   hides nothing. `worker::build` and `worker::start` now refuse (S001) a
   writable mount that holds Compose's state under any name, a `.iii` name
-  or a root's `.iii` symlink included, or that holds or lies in the
-  adapter's own state (`~/.iii`: the image cache sealed starts boot on, the
-  firmware and the VM folders). Mount a subfolder that holds no `.iii`,
-  mount it read-only, or use a sealed worker (a sealed mount hides `.iii`).
+  or a root's `.iii` symlink included, or that holds the adapter's own state
+  (`~/.iii`: the image cache sealed starts boot on, the firmware and the VM
+  folders). Mount a subfolder that holds no `.iii`, mount it read-only, or
+  use a sealed worker (a sealed mount hides `.iii`).
+- **No mount shows the adapter's state.** A mount, read-only too, at or
+  under `~/.iii` by device and inode (under another name too), or that holds
+  it where no `.iii` name hides it, is S001: a read-only view of the VM
+  folders showed other workers' console logs and state keys. A read-only
+  `$HOME` still passes, its `.iii` hidden.
 
 ## 0.5.3
 

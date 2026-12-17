@@ -1358,10 +1358,13 @@ impl WorkerVms {
     /// for every token, for one at or under Compose's state, which holds the
     /// project token ([`in_compose_state`]): checked before it must be a
     /// directory, so `.iii/.../state.json` gets it too; and for one that holds
-    /// a state folder no `.iii` name leads to ([`state_below`]); and, for a
-    /// writable mount, one that would show Compose's state under any name or
-    /// this adapter's own state ([`writable_reaches`](Self::writable_reaches)):
-    /// a writable share hides nothing. S505
+    /// a state folder no `.iii` name leads to ([`state_below`]). S001 too for
+    /// one at or under this adapter's own state, by identity
+    /// ([`in_adapter_state`](Self::in_adapter_state)), or that holds it where
+    /// no `.iii` name hides it; and, for a writable mount, one that would show
+    /// Compose's state under any name or this adapter's state at all
+    /// ([`writable_reaches`](Self::writable_reaches)): a writable share hides
+    /// nothing. S505
     /// for a writable mount with a scoped token: only the project token makes
     /// one, so no VM can write into a build directory another VM records,
     /// before or after its start (Compose's own mount is read-only).
@@ -1456,6 +1459,25 @@ impl WorkerVms {
                     state.display()
                 )));
             }
+            if let Some(own) = self.in_adapter_state(&host) {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].host_path {:?} resolves to {}, which is in this adapter's \
+                     state at {} (its image cache, firmware and VM folders): no mount may show it",
+                    mount.host_path,
+                    host.display(),
+                    own.display()
+                )));
+            }
+            if mount.read_only
+                && let Some(own) = self.adapter_state_below(&host, false)
+            {
+                return Err(SandboxError::InvalidRequest(format!(
+                    "mounts[{index}].host_path {:?} holds this adapter's state at {}, which no \
+                     `.iii` name hides there: no mount may show it",
+                    mount.host_path,
+                    own.display()
+                )));
+            }
             if !mount.read_only
                 && let Some((what, at)) = self.writable_reaches(&host, &states)
             {
@@ -1497,14 +1519,12 @@ impl WorkerVms {
     /// is: Compose's state below it, through a `.iii` name too (only a
     /// read-only share hides `.iii`), or a host root's `.iii` entry, which a
     /// guest could replace when it is a symlink; or this adapter's own state
-    /// (`state_root` and `base`), by identity at or above `host`, or by path
-    /// below it, missing or a symlink too ([`placed`]).
+    /// below it ([`adapter_state_below`](Self::adapter_state_below)).
     fn writable_reaches(
         &self,
         host: &Path,
         states: &[(PathBuf, (u64, u64))],
     ) -> Option<(&'static str, PathBuf)> {
-        use std::os::unix::fs::MetadataExt;
         let compose = states
             .iter()
             .map(|(path, _)| path.clone())
@@ -1519,20 +1539,54 @@ impl WorkerVms {
         if let Some(path) = compose {
             return Some(("holds Compose's state", path));
         }
-        self.state_root.iter().chain([&self.base]).find_map(|own| {
-            let id = std::fs::metadata(own)
-                .ok()
-                .filter(|m| m.is_dir())
-                .map(|m| (m.dev(), m.ino()));
-            if id.is_some_and(|id| host.ancestors().any(|d| dir_identity(d) == Some(id))) {
-                return Some(("is in this adapter's state", own.clone()));
-            }
-            [placed(own), own.canonicalize().ok()]
-                .into_iter()
-                .flatten()
-                .any(|path| path.starts_with(host))
-                .then(|| ("holds this adapter's state", own.clone()))
-        })
+        let own = self.adapter_state_below(host, true)?;
+        Some(("holds this adapter's state", own))
+    }
+
+    /// This adapter's own state folders: `state_root` and `base`.
+    fn adapter_state(&self) -> impl Iterator<Item = &PathBuf> {
+        self.state_root.iter().chain([&self.base])
+    }
+
+    /// The adapter's state folder the canonical `host` is at or under, by
+    /// device and inode, so a bind mount or a symlink of it counts too.
+    fn in_adapter_state(&self, host: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        self.adapter_state()
+            .find(|own| {
+                let id = std::fs::metadata(own)
+                    .ok()
+                    .filter(|m| m.is_dir())
+                    .map(|m| (m.dev(), m.ino()));
+                id.is_some_and(|id| host.ancestors().any(|d| dir_identity(d) == Some(id)))
+            })
+            .cloned()
+    }
+
+    /// The adapter's state folder below the canonical `host`. For a writable
+    /// mount, by its canonical path or where its entry is ([`placed`]), a
+    /// symlink or missing too: a writable share hides nothing, and the guest
+    /// could replace the entry. For a read-only one, only where no `.iii` name
+    /// leads to it, as the share hides `.iii` by name.
+    fn adapter_state_below(&self, host: &Path, writable: bool) -> Option<PathBuf> {
+        self.adapter_state()
+            .find(|own| {
+                let canonical = own.canonicalize().ok();
+                if !writable {
+                    return canonical.is_some_and(|path| {
+                        path.strip_prefix(host).is_ok_and(|rest| {
+                            !rest
+                                .components()
+                                .any(|part| is_compose_state(part.as_os_str().as_encoded_bytes()))
+                        })
+                    });
+                }
+                [placed(own), canonical]
+                    .into_iter()
+                    .flatten()
+                    .any(|path| path.starts_with(host))
+            })
+            .cloned()
     }
 
     /// Compose's state folders of every host root ([`compose_state_dirs`]).
@@ -4988,24 +5042,34 @@ mod tests {
         }
     }
 
-    /// No writable mount holds this adapter's own state or lies in it: a
-    /// home above its `.iii` (here a symlink, which the guest could replace),
-    /// the folder above `base`, a home whose `.iii` is not made yet, and the
-    /// state's own folder under another name, matched by identity. A
-    /// read-only home and a writable folder beside the state pass.
+    /// No mount shows this adapter's own state. Every mount is S001 at or
+    /// under it, by identity: through `~/.iii` (here a symlink to `store`),
+    /// by the target's own name, and in `base`, the VM folders. A writable
+    /// one is S001 above it too: a home over its `.iii`, which the guest could
+    /// replace, the folder above `base`, and a home whose `.iii` is not made
+    /// yet. A read-only home passes, its `.iii` hidden by name, but not a
+    /// read-only folder that holds the state under another name.
     #[test]
-    fn a_writable_mount_holds_no_adapter_state() {
+    fn no_mount_shows_the_adapter_state() {
         let t = tempfile::tempdir().unwrap();
         let t = t.path().canonicalize().unwrap();
         let (home, store) = (t.join("home"), t.join("store"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(store.join("cache")).unwrap();
         std::os::unix::fs::symlink(&store, home.join(".iii")).unwrap();
-        std::fs::create_dir_all(t.join("fresh")).unwrap();
-        std::fs::create_dir_all(t.join("work")).unwrap();
-        let vms = vms(&t, Some("t"), vec![t.clone()]).with_state_root(home.join(".iii"));
-        let fresh = WorkerVms::new(t.join("workers"), Some("t".into()), vec![t.clone()])
-            .with_state_root(t.join("fresh/.iii"));
+        let real = t.join("real");
+        for dir in ["fresh", "work", "workers/vm", "real/.iii/cache"] {
+            std::fs::create_dir_all(t.join(dir)).unwrap();
+        }
+        let with_state = |root: PathBuf| {
+            WorkerVms::new(t.join("workers"), Some("t".into()), vec![t.clone()])
+                .with_state_root(root)
+        };
+        let (vms, fresh, plain) = (
+            with_state(home.join(".iii")),
+            with_state(t.join("fresh/.iii")),
+            with_state(real.join(".iii")),
+        );
         let admit = |vms: &WorkerVms, host: &Path, read_only| {
             let mounts = [WorkerMount {
                 read_only,
@@ -5014,23 +5078,38 @@ mod tests {
             vms.admit_mounts_in("t", &mounts, true)
         };
 
-        for (vms, host, why) in [
-            (&vms, home.clone(), "holds this adapter's state"),
-            (&vms, t.clone(), "holds this adapter's state"),
-            (&vms, store.clone(), "is in this adapter's state"),
-            (&vms, store.join("cache"), "is in this adapter's state"),
-            (&fresh, t.join("fresh"), "holds this adapter's state"),
+        let in_state = "is in this adapter's state";
+        let holds = "holds this adapter's state";
+        for (vms, host, read_only, why) in [
+            (&vms, home.join(".iii/cache"), true, in_state),
+            (&vms, store.join("cache"), true, in_state),
+            (&vms, store.clone(), false, in_state),
+            (&vms, t.join("workers/vm"), true, in_state),
+            (&vms, t.clone(), true, "no `.iii` name hides"),
+            (&vms, home.clone(), false, holds),
+            (&vms, t.clone(), false, holds),
+            (&fresh, t.join("fresh"), false, holds),
+            (&plain, real.clone(), false, holds),
+            // Refused before, by its `.iii` name.
+            (&plain, real.join(".iii/cache"), true, "Compose's state"),
         ] {
-            let err = admit(vms, &host, false).unwrap_err();
+            let err = admit(vms, &host, read_only).unwrap_err();
             assert_eq!(err.code().as_str(), "S001", "{host:?}: {err}");
             let err = err.to_string();
-            for part in ["mounts[0]", why, "read-only", "sealed worker"] {
+            let mut parts = vec!["mounts[0]", why];
+            if !read_only && why == holds {
+                parts.extend(["read-only", "sealed worker"]);
+            }
+            for part in parts {
                 assert!(err.contains(part), "{host:?} {part}: {err}");
             }
         }
         admit(&vms, &home, true).unwrap();
-        admit(&vms, &t.join("work"), false).unwrap();
-        admit(&fresh, &t.join("work"), false).unwrap();
+        admit(&plain, &real, true).unwrap();
+        for read_only in [true, false] {
+            admit(&vms, &t.join("work"), read_only).unwrap();
+            admit(&fresh, &t.join("work"), read_only).unwrap();
+        }
     }
 
     /// The source check holds in `worker::prepare`, `worker::start` and
