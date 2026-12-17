@@ -316,15 +316,17 @@ fn refusal_line(printed: &str) -> String {
 
 /// The turn's error when Claude Code refused the flag, from what it printed
 /// (`printed`), told by who wanted the flag. The person in the Chat
-/// (`asked`): [`REFUSED_CODE`], with what they can do there. Only
+/// (`asked`): [`REFUSED_CODE`], with what they can do there.
 /// `harness.claude_args`: a start that failed as before, saying what to do
-/// with them, and how to accept the warning once in Claude Code's folder
-/// (`env_dir`, the `CLAUDE_CONFIG_DIR` it runs with; none: the default).
+/// with them, or, for a warning never accepted, to turn the Chat's setting
+/// on (which accepts it for the person: the worker never does for the
+/// arguments alone); never to run anything in a terminal. Neither (a
+/// resume with no flag of a session its daemon saved with the flag, for a
+/// turn that did not say): a start that failed, saying so.
 pub fn refusal_error(
     printed: &str,
     asked: bool,
     claude_args: &[String],
-    env_dir: Option<&Path>,
 ) -> crate::cli::turns::EnsureError {
     use crate::cli::turns::EnsureError;
     let said = refusal_line(printed);
@@ -338,16 +340,14 @@ pub fn refusal_error(
             "Claude Code did not start without permission prompts: {said} {WHAT_TO_DO}{also}"
         ));
     }
+    if !in_args(claude_args) {
+        return EnsureError::Failed(format!(
+            "Claude Code refused {FLAG}, which its daemon kept from its last start (the turn did not say whether to skip permission prompts): {said} {WHAT_TO_DO}"
+        ));
+    }
     let fix = if said.contains("requires accepting") || bypass_warning(printed).is_some() {
-        let run = match env_dir {
-            Some(dir) => format!(
-                "env CLAUDE_CONFIG_DIR={} claude {FLAG}",
-                crate::cli::folder::shell_word(&dir.to_string_lossy())
-            ),
-            None => format!("claude {FLAG}"),
-        };
         format!(
-            "Accept its Bypass Permissions warning once: run `{run}` in a terminal and choose \"Yes, I accept\". Or remove {FLAG} from harness.claude_args."
+            "Turn on Skip permission prompts (for the project, or on the Claude Code screen of the iii app or the ADE), which accepts Claude Code's Bypass Permissions warning for you, or remove {FLAG} from harness.claude_args."
         )
     } else {
         format!("Remove {FLAG} from harness.claude_args.")
@@ -739,7 +739,7 @@ mod tests {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
             EnsureError::NotTrusted => panic!("not trusted"),
-            EnsureError::SignInHeld | EnsureError::SignInStopped | EnsureError::SignInEnded(_) => {
+            EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")
             }
         }
@@ -752,7 +752,7 @@ mod tests {
     fn a_refusal_is_told_by_who_wanted_the_flag() {
         let printed = "claude --bg did not start a session (failed): --bg with bypassPermissions requires accepting the disclaimer first.\nmore";
         // The person asked in the Chat.
-        let (refused, reason) = refused_message(refusal_error(printed, true, &[], None));
+        let (refused, reason) = refused_message(refusal_error(printed, true, &[]));
         assert!(refused);
         assert!(
             reason.contains("requires accepting the disclaimer"),
@@ -764,34 +764,41 @@ mod tests {
         );
         assert!(!reason.contains("more"), "{reason}");
         assert!(!reason.contains("claude_args"), "{reason}");
-        let (_, reason) = refused_message(refusal_error(printed, true, &strings(&[FLAG]), None));
+        let (_, reason) = refused_message(refusal_error(printed, true, &strings(&[FLAG])));
         assert!(
             reason.contains("harness.claude_args add the flag too"),
             "{reason}"
         );
-        // Only harness.claude_args: a failed start, how to accept once in
-        // that folder, never the Chat's switch.
-        let folder = Path::new("/home/dev/.local/share/iii/claude-accounts/work");
-        let (refused, reason) = refused_message(refusal_error(
-            printed,
-            false,
-            &strings(&[FLAG]),
-            Some(folder),
-        ));
+        // Only harness.claude_args: a failed start, accepted only by
+        // turning the Chat's setting on; never a command for a terminal.
+        let (refused, reason) = refused_message(refusal_error(printed, false, &strings(&[FLAG])));
         assert!(!refused);
         assert_eq!(
             reason,
-            "Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: claude --bg did not start a session (failed): --bg with bypassPermissions requires accepting the disclaimer first. Accept its Bypass Permissions warning once: run `env CLAUDE_CONFIG_DIR=/home/dev/.local/share/iii/claude-accounts/work claude --dangerously-skip-permissions` in a terminal and choose \"Yes, I accept\". Or remove --dangerously-skip-permissions from harness.claude_args."
+            "Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: claude --bg did not start a session (failed): --bg with bypassPermissions requires accepting the disclaimer first. Turn on Skip permission prompts (for the project, or on the Claude Code screen of the iii app or the ADE), which accepts Claude Code's Bypass Permissions warning for you, or remove --dangerously-skip-permissions from harness.claude_args."
         );
-        let (_, reason) = refused_message(refusal_error(printed, false, &strings(&[FLAG]), None));
+        for word in [
+            "terminal",
+            "CLAUDE_CONFIG_DIR",
+            "run `",
+            "claude attach",
+            "/login",
+        ] {
+            assert!(!reason.contains(word), "{word}: {reason}");
+        }
+        // A resume with no flag of a session its daemon saved with the
+        // flag, for a turn that did not say: neither the Chat's refusal nor
+        // harness.claude_args'.
+        let (refused, reason) = refused_message(refusal_error(printed, false, &[]));
+        assert!(!refused);
         assert!(
-            reason.contains("run `claude --dangerously-skip-permissions`"),
+            reason.contains("which its daemon kept from its last start"),
             "{reason}"
         );
+        assert!(!reason.contains("claude_args"), "{reason}");
         // As root, accepting changes nothing.
         let root = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
-        let (refused, reason) =
-            refused_message(refusal_error(root, false, &strings(&[FLAG]), None));
+        let (refused, reason) = refused_message(refusal_error(root, false, &strings(&[FLAG])));
         assert!(!refused);
         assert!(
             reason.ends_with("Remove --dangerously-skip-permissions from harness.claude_args."),
@@ -966,7 +973,9 @@ case "$1" in
     me='{"cwd":"/home/dev/acme-web","kind":"interactive","name":"acme-web","pid":4242,"sessionId":"6f1c2a9e-0d4b-4c1e-9a77-3b5f0e8d2c11","startedAt":1765800000000,"status":"busy"}'
     # Ended: listed only with --all, with its folder and no pid.
     if [ -e "$OUT/stopped" ]; then
-      if [ "$3" = --all ] && [ ! -e "$OUT/removed" ]; then
+      if [ "$3" = --all ] && [ -e "$OUT/bad_row" ]; then
+        echo "[$me,{\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"state\":\"stopped\"}]"
+      elif [ "$3" = --all ] && [ ! -e "$OUT/removed" ]; then
         echo "[$me,{\"id\":\"0b1c2d3e\",\"cwd\":\"$(cat "$OUT/cwd")\",\"kind\":\"background\",\"sessionId\":\"@UUID@\",\"state\":\"stopped\"}]"
       else
         echo "[$me]"
@@ -979,7 +988,12 @@ case "$1" in
   stop)
     if [ -e "$OUT/stop-fails" ]; then echo 'error: the background service did not answer'; exit 1; fi
     touch "$OUT/stopped"; echo "stopped $2" ;;
-  rm) touch "$OUT/removed"; rm -rf "$JOBS/$2"; echo "removed $2" ;;
+  rm)
+    if [ -e "$OUT/hold_rm" ]; then
+      rm -f "$OUT/hold_rm"; touch "$OUT/removing"
+      while [ ! -e "$OUT/go_rm" ]; do sleep 0.05; done
+    fi
+    touch "$OUT/removed"; rm -rf "$JOBS/$2"; echo "removed $2" ;;
   attach)
     stty raw -echo 2>/dev/null
     if [ -e "$OUT/die" ]; then
@@ -1201,6 +1215,221 @@ esac
         w.stop();
     }
 
+    // Prevents: a session its daemon forgot (`claude rm`, for a start with
+    // other permission flags) resumed with no flag at all by a later turn
+    // that asks what the old start recorded, once the start that was to
+    // follow the forgetting did not happen (the turn stopped meanwhile):
+    // Claude Code would run it without the worker's settings and the
+    // recorded flag while the worker says it runs with them. The next
+    // start passes every flag again (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_forgotten_for_a_start_that_never_came_starts_with_every_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+
+        // Off: stopped, then forgotten by the daemon; the Stop comes while
+        // it forgets, and nothing starts.
+        std::fs::write(out.join("hold_rm"), "").unwrap();
+        w.on_turn(turn("t2", &cwd, "second", Some(false))).await;
+        eventually("the daemon forgets it", || out.join("removing").exists()).await;
+        w.on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+            .await;
+        std::fs::write(out.join("go_rm"), "").unwrap();
+        eventually("the turn ends", || {
+            crate::cli::worker::tests_support::turn_reports(&w)
+                .iter()
+                .any(|(t, _)| t == "t2")
+        })
+        .await;
+        assert_eq!(lines(&starts).len(), 1, "{:?}", lines(&starts));
+        assert!(!file(&typed).contains("second"));
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().map(|l| l.forgotten())),
+            Some(Some(true))
+        );
+
+        // On again, as its first start recorded: every flag, not a resume
+        // with none. The record says so on its own: the daemon's next
+        // listing names the session in a row the lookup cannot read.
+        std::fs::write(out.join("bad_row"), "").unwrap();
+        w.on_turn(turn("t3", &cwd, "third", Some(true))).await;
+        eventually("the third message", || file(&typed).contains("third")).await;
+        assert_eq!(
+            lines(&starts),
+            [
+                format!("--bg --settings {settings} --dangerously-skip-permissions"),
+                format!(
+                    "--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions"
+                ),
+            ]
+        );
+        assert_eq!(
+            w.with("c1", |s| s
+                .launch
+                .as_ref()
+                .map(|l| (l.skip_permissions, l.forgotten()))),
+            Some(Some((Some(true), false)))
+        );
+        w.stop();
+    }
+
+    // Prevents: a session the daemon no longer lists at all (it ended, and
+    // the person ran `claude rm`) resumed with no flag by the next turn
+    // that asks what its start recorded: no daemon keeps those options, and
+    // Claude Code would run without the worker's settings and the flag. The
+    // launch's one lookup (with ended sessions) says so, and it starts with
+    // every flag; one it lists ended, or a row about it the lookup cannot
+    // read, resumes as before, with no other call to the daemon (PR #2313
+    // review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_the_daemon_no_longer_lists_starts_with_every_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed, calls) = (out.join("starts"), out.join("typed"), out.join("calls"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code ended each time: the daemon lists it ended, lists a
+        // row about it the lookup cannot read, then does not list it.
+        let plain = format!("--bg --resume {UUID}");
+        let flagged =
+            format!("--bg --resume {UUID} --settings {settings} --dangerously-skip-permissions");
+        for (listed, turn_id, resumed) in [
+            ("ended", "t2", &plain),
+            ("unreadable", "t3", &plain),
+            ("removed", "t4", &flagged),
+        ] {
+            w.set_pane("c1", None);
+            std::fs::write(out.join("stopped"), "").unwrap();
+            let _ = std::fs::remove_file(out.join("bad_row"));
+            match listed {
+                "unreadable" => std::fs::write(out.join("bad_row"), "").unwrap(),
+                "removed" => std::fs::write(out.join("removed"), "").unwrap(),
+                _ => {}
+            }
+            let (n, before) = (lines(&starts).len(), lines(&calls).len());
+            w.on_turn(turn(turn_id, &cwd, turn_id, Some(true))).await;
+            eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
+            assert_eq!(lines(&starts).last(), Some(resumed), "{listed}");
+            // One question to the daemon before the start: the lookup.
+            let made = lines(&calls)[before..].to_vec();
+            let start = made.iter().position(|c| c.starts_with("--bg")).unwrap();
+            let asked: Vec<&String> = made[..start]
+                .iter()
+                .filter(|c| c.starts_with("agents"))
+                .collect();
+            assert_eq!(asked, ["agents --json --all"], "{listed}: {made:?}");
+            eventually("the message", || file(&typed).contains(turn_id)).await;
+            w.end_turn("c1", "completed", json!({}), false).await;
+        }
+        w.stop();
+    }
+
+    // Prevents: a start the worker builds with flags passing the bypass flag
+    // that nothing configured now asks for: a turn of an older harness (no
+    // setting in it)
+    // after the person turned the setting off where that harness cannot
+    // say, or after the operator removed the flag from `harness.claude_args`,
+    // starting Claude Code with every flag again from what an earlier start
+    // recorded, or from bypass a transcript showed. Only the turn's own
+    // setting and `harness.claude_args` give the flag to such a start; a
+    // resume with no flag keeps the options the daemon saved, as in 0.9.1
+    // (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_does_not_say_starts_with_the_flag_only_as_configured_now() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let recorded = || {
+            w.with("c1", |s| {
+                s.launch.as_ref().map(|l| (l.skip_permissions, l.skip_seen))
+            })
+            .flatten()
+        };
+        // Each time Claude Code ended: its daemon lists it ended (a resume
+        // with no flag, its saved options), or no longer lists it (every
+        // flag, as configured now). The record says it ran without
+        // questions, as its start recorded it or as its transcript showed.
+        for (turn_id, listed, record, started, after) in [
+            (
+                "t2",
+                true,
+                (Some(true), None),
+                format!("--bg --resume {UUID}"),
+                (Some(true), None),
+            ),
+            (
+                "t3",
+                false,
+                (Some(true), None),
+                format!("--bg --resume {UUID} --settings {settings}"),
+                (Some(false), None),
+            ),
+            (
+                "t4",
+                false,
+                (None, Some(true)),
+                format!("--bg --resume {UUID} --settings {settings}"),
+                (Some(false), None),
+            ),
+        ] {
+            w.with("c1", |s| {
+                let launch = s.launch.as_mut().unwrap();
+                (launch.skip_permissions, launch.skip_seen) = record;
+            });
+            w.set_pane("c1", None);
+            std::fs::write(out.join("stopped"), "").unwrap();
+            if !listed {
+                std::fs::write(out.join("removed"), "").unwrap();
+            }
+            let n = lines(&starts).len();
+            w.on_turn(turn(turn_id, &cwd, turn_id, None)).await;
+            eventually("Claude Code starts again", || lines(&starts).len() == n + 1).await;
+            assert_eq!(lines(&starts).last(), Some(&started), "{turn_id}");
+            eventually("the message", || file(&typed).contains(turn_id)).await;
+            assert_eq!(recorded(), Some(after), "{turn_id}");
+            w.end_turn("c1", "completed", json!({}), false).await;
+        }
+        w.stop();
+    }
+
     // Prevents: a turn that hangs or fails as any other start when Claude
     // Code refuses the flag, or a running session stopped for a start that
     // cannot happen (contract §4: `harness.skip_permissions_refused`).
@@ -1306,6 +1535,67 @@ esac
         assert!(file(&out.join("typed")).is_empty());
         // Nothing written to the person's settings for a flag they set.
         assert!(!root.join("claude-config/settings.json").exists());
+        w.stop();
+    }
+
+    // Prevents: a turn that does not say whether to skip permission prompts
+    // (an older harness) taken for the person's consent, because the flag
+    // Claude Code ran with came from `harness.claude_args` alone: Claude
+    // Code's warning accepted for them and its acceptance written to their
+    // settings when Claude Code starts again (PR #2313 review).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_does_not_say_consents_to_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = work(&root);
+        let w = fake_worker(&root, &[FLAG]);
+        let out = root.join("out");
+        let (starts, typed) = (out.join("starts"), out.join("typed"));
+        w.on_turn(turn("t1", &cwd, "first", None)).await;
+        eventually("the first message", || file(&typed).contains("first")).await;
+        assert_eq!(
+            w.with("c1", |s| s.launch.as_ref().and_then(|l| l.skip_permissions)),
+            Some(Some(true))
+        );
+        let transcript = root
+            .join("claude-config/projects")
+            .join(crate::cli::worker::slug_for(&cwd.to_string_lossy()))
+            .join(format!("{UUID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        w.end_turn("c1", "completed", json!({}), false).await;
+        // Claude Code ended, its daemon no longer lists it, and it shows
+        // its warning as it starts again with every flag.
+        w.set_pane("c1", None);
+        std::fs::write(out.join("stopped"), "").unwrap();
+        std::fs::write(out.join("removed"), "").unwrap();
+        std::fs::write(out.join("warn"), "").unwrap();
+        w.on_turn(turn("t2", &cwd, "second", None)).await;
+        eventually("the turn fails", || failed(&w, "t2").is_some()).await;
+        assert!(
+            lines(&starts).last().unwrap().ends_with(FLAG),
+            "{:?}",
+            lines(&starts)
+        );
+        // Nothing accepted, nothing written to the person's settings.
+        assert!(!out.join("accepted").exists());
+        assert!(!root.join("claude-config/settings.json").exists());
+        assert!(!file(&typed).contains("second"));
+
+        // Accepted in that folder by hand, and shown all the same: still
+        // nobody's to accept in Claude Code's terminal.
+        std::fs::write(
+            root.join("claude-config/settings.json"),
+            format!("{{\"{ACCEPTED_KEY}\": true}}\n"),
+        )
+        .unwrap();
+        w.set_pane("c1", None);
+        std::fs::write(out.join("stopped"), "").unwrap();
+        std::fs::write(out.join("removed"), "").unwrap();
+        w.on_turn(turn("t3", &cwd, "third", None)).await;
+        eventually("the turn fails", || failed(&w, "t3").is_some()).await;
+        assert!(!out.join("accepted").exists());
+        assert!(!file(&typed).contains("third"));
         w.stop();
     }
 
@@ -1450,7 +1740,8 @@ esac
             reason.contains("kept showing its Bypass Permissions warning"),
             "{reason}"
         );
-        assert!(reason.contains("claude attach 0b1c2d3e"), "{reason}");
+        assert!(!reason.contains("claude attach"), "{reason}");
+        assert!(!reason.contains("terminal"), "{reason}");
         let presses = lines(&out.join("calls"))
             .iter()
             .filter(|c| c.as_str() == "pressed Yes, I accept")
@@ -1657,7 +1948,11 @@ esac
         assert_ne!(report["failure"]["code"], REFUSED_CODE, "{report}");
         let reason = report["reason"].as_str().unwrap();
         assert!(reason.contains("which harness.claude_args add"), "{reason}");
-        assert!(reason.contains("Yes, I accept"), "{reason}");
+        assert!(
+            reason.contains("Turn on Skip permission prompts"),
+            "{reason}"
+        );
+        assert!(!reason.contains("terminal"), "{reason}");
         assert!(
             !reason.contains("Turn off Skip permission prompts"),
             "{reason}"

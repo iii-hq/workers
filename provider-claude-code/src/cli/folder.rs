@@ -88,6 +88,14 @@ pub struct RestartLook {
     pub only_waits: bool,
     /// The folder the daemon says it runs in.
     pub cwd: Option<String>,
+    /// The daemon listed it, running: a row says what it does. Not listed
+    /// (or no answer), nothing does.
+    pub listed: bool,
+    /// What it waits on is a permission prompt, as its row says
+    /// ([`bg::AgentRow::waits_on_permission`]).
+    pub on_permission: bool,
+    /// The daemon answered (a row or none), in time.
+    pub answered: bool,
 }
 
 /// The start for a session that `running` or not, `fits` the turn (its
@@ -338,6 +346,15 @@ pub(crate) fn is_slot(dir: &Path) -> bool {
     })
 }
 
+/// The folder Claude Code runs in for an account whose sign-in is at
+/// `home`: `None` for the slot (the global account's), else its own.
+pub(crate) fn sign_in_folder(home: &crate::accounts::AccountHome) -> Option<PathBuf> {
+    match home {
+        crate::accounts::AccountHome::Global => None,
+        crate::accounts::AccountHome::Folder(dir) => (!is_slot(dir)).then(|| dir.clone()),
+    }
+}
+
 /// Claude Code's transcript of session `uuid` under the config folder
 /// `dir`: `projects/<cwd's folder>/<uuid>.jsonl`, else in any project folder.
 fn find_transcript(dir: &Path, cwd: &str, uuid: &str) -> Option<PathBuf> {
@@ -542,9 +559,10 @@ impl Worker {
     /// worker's own (no account, the global one, or a pin to the account
     /// that is global now), else the pinned account's folder, as tmux names
     /// it. An account tmux does not know, or one signed out, has no folder:
-    /// the turn fails with that account's failure (recorded on the session),
-    /// as a request the proxy could not sign would.
-    pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, String> {
+    /// its failure, which the caller records for the turn that asked
+    /// ([`Worker::keep_failure`]): the turn then fails with it, as a request
+    /// the proxy could not sign would. Nothing of the session changes here.
+    pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, Failure> {
         let Some(account) = self
             .with(id, |s| s.account.clone())
             .flatten()
@@ -558,19 +576,31 @@ impl Worker {
             Err(error) => {
                 let message = error.message();
                 tracing::warn!(session = %id, account = %account.id, %message, "the conversation's Claude Code account has no folder to run in");
-                let failure = Failure::Account {
+                Err(Failure::Account {
                     account: account.id.clone(),
                     unknown: matches!(error, AccountError::UnknownAccount(_)),
-                    message: message.clone(),
-                };
-                self.with(id, |s| {
-                    if s.failure.as_ref().is_none_or(|old| old.yields_to(&failure)) {
-                        s.failure = Some(failure);
-                    }
-                });
-                Err(message)
+                    message,
+                })
             }
         }
+    }
+
+    /// Records `failure` for the turn `turn_id` of conversation `id`, which
+    /// then ends on it: only while that turn is the running one, checked in
+    /// the same look at the session as the write (a turn that replaced it
+    /// meanwhile never ends on another's failure), and only over a failure
+    /// that says less ([`Failure::yields_to`]).
+    pub(crate) fn keep_failure(&self, id: &str, turn_id: Option<&str>, failure: Failure) {
+        let Some(turn_id) = turn_id else {
+            return;
+        };
+        self.with(id, |s| {
+            if s.turn.as_ref().is_some_and(|t| t.id == turn_id)
+                && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
+            {
+                s.failure = Some(failure);
+            }
+        });
     }
 
     /// Whether Claude Code is busy in the background session `bg` (in the
@@ -607,9 +637,15 @@ impl Worker {
             Ok(Some(row)) => RestartLook {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
+                on_permission: row.waits_on_permission(),
                 cwd: row.cwd,
+                listed: true,
+                answered: true,
             },
-            Ok(None) => RestartLook::default(),
+            Ok(None) => RestartLook {
+                answered: true,
+                ..RestartLook::default()
+            },
             Err(error) => {
                 tracing::warn!(%error, bg, "the daemon could not say whether Claude Code is busy: the restart waits");
                 RestartLook {
@@ -669,9 +705,11 @@ impl Worker {
     /// never one that may still run or has a worktree of its own (`ran_in`:
     /// the folder its row named while it ran), nor one anything about is
     /// unknown. Answers whether the daemon no longer knows it (forgotten,
-    /// or never listed there).
+    /// or never listed there): then the conversation's launch record is
+    /// marked forgotten in the same look ([`crate::cli::sess::Launch::forget`]),
+    /// so whatever stops its next start, the one after passes every flag.
     pub async fn forget_bg(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         config: &Config,
         bg: &str,
@@ -691,7 +729,7 @@ impl Worker {
                 _ => Ok(bg::Forgot::Kept(why)),
             },
         };
-        match forgot {
+        let gone = match forgot {
             Ok(bg::Forgot::Removed) => true,
             Ok(bg::Forgot::NotListed) => {
                 // Never known there (a new folder), or forgotten already.
@@ -706,7 +744,20 @@ impl Worker {
                 tracing::warn!(%error, bg, "forgetting the background session failed");
                 false
             }
+        };
+        if gone {
+            let marked = self.with(id, |s| {
+                if s.bg.as_deref() == Some(bg)
+                    && let Some(launch) = s.launch.as_mut()
+                {
+                    launch.forget();
+                }
+            });
+            if marked.is_some() {
+                self.save_state();
+            }
         }
+        gone
     }
 
     /// Waits until the daemon of `config`'s folder no longer runs the
@@ -748,15 +799,31 @@ impl Worker {
         to: Option<&Path>,
         ran_in: Option<&str>,
     ) -> Result<(), String> {
+        let Some(bg_id) = self.with(id, |s| s.bg.clone()) else {
+            return Err("conversation gone".into());
+        };
+        if let Some(bg_id) = &bg_id {
+            self.ended_in(from, bg_id).await?;
+        }
+        self.move_ended(id, from, to, ran_in).await
+    }
+
+    /// [`Self::move_folder`] once the old folder's daemon said the session
+    /// ended: carries the transcript, has the daemons forget the session,
+    /// and makes the conversation the new folder's.
+    pub(crate) async fn move_ended(
+        self: &Arc<Self>,
+        id: &str,
+        from: &Config,
+        to: Option<&Path>,
+        ran_in: Option<&str>,
+    ) -> Result<(), String> {
         let Some((bg_id, claude, cwd)) = self.with(id, |s| {
             (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
         }) else {
             return Err("conversation gone".into());
         };
         let target = self.config.on(to);
-        if let Some(bg_id) = &bg_id {
-            self.ended_in(from, bg_id).await?;
-        }
         if let Some(uuid) = claude.clone() {
             let (from_dir, to_dir) = (from.config_dir.clone(), target.config_dir.clone());
             let shared = tokio::task::spawn_blocking(move || {
@@ -806,6 +873,48 @@ impl Worker {
 /// hold a restart of its Claude Code ([`Worker::running_subagents`]).
 pub const SUBAGENT_QUIET_MS: u64 = 10 * 60 * 1000;
 
+/// Whether the daemon of `config`'s folder still lists the background
+/// session `bg` (after a stop that failed), asked again a few times within
+/// `budget`, as a stop may take a moment to show: `Some(false)` once it is
+/// gone, `Some(true)` when the last answer listed it, None when the daemon
+/// did not answer by then.
+pub(crate) async fn listed_within(
+    config: &Config,
+    bg: &str,
+    budget: std::time::Duration,
+) -> Option<bool> {
+    listed_by(budget, bg, |left| bg::find_strict_within(config, bg, left)).await
+}
+
+/// [`listed_within`], asking with `find` (given what is left of `budget`).
+async fn listed_by<T, E, F, Fut>(budget: std::time::Duration, bg: &str, mut find: F) -> Option<bool>
+where
+    E: std::fmt::Display,
+    F: FnMut(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, E>>,
+{
+    let until = std::time::Instant::now() + budget;
+    let left = || until.saturating_duration_since(std::time::Instant::now());
+    let mut listed = None;
+    while !left().is_zero() {
+        let found = find(left()).await;
+        // Read after the budget (its output decoded late): it says nothing,
+        // and the last answer in time stands.
+        if left().is_zero() {
+            break;
+        }
+        match found {
+            Ok(None) => return Some(false),
+            Ok(Some(_)) => listed = Some(true),
+            Err(error) => {
+                tracing::debug!(%bg, %error, "the daemon could not say whether the session ended")
+            }
+        }
+        tokio::time::sleep(left().min(std::time::Duration::from_millis(ENDED_PAUSE_MS))).await;
+    }
+    listed
+}
+
 /// How often, and how far apart, a move asks whether the session it
 /// stopped has ended.
 const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
@@ -814,6 +923,42 @@ const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a daemon answer read after the budget (its output decoded
+    // late) confirming that a session ended, or that it still runs: it says
+    // nothing, and the last answer in time stands (PR #2313 review).
+    #[tokio::test]
+    async fn a_daemon_answer_read_after_the_budget_says_nothing() {
+        let budget = std::time::Duration::from_millis(200);
+        let late = std::time::Duration::from_millis(400);
+        // Listed in time, then gone only after the budget.
+        let mut asked = 0;
+        let listed = listed_by(budget, "fake1234", |_| {
+            asked += 1;
+            let first = asked == 1;
+            async move {
+                if !first {
+                    tokio::time::sleep(late).await;
+                }
+                Ok::<_, String>(first.then_some(()))
+            }
+        })
+        .await;
+        assert_eq!(listed, Some(true));
+        // No answer in time at all, then gone.
+        let unknown = listed_by(budget, "fake1234", |_| async move {
+            tokio::time::sleep(late).await;
+            Ok::<Option<()>, String>(None)
+        })
+        .await;
+        assert_eq!(unknown, None);
+        // Gone in time.
+        let gone = listed_by(budget, "fake1234", |_| async {
+            Ok::<Option<()>, String>(None)
+        })
+        .await;
+        assert_eq!(gone, Some(false));
+    }
 
     #[test]
     fn a_busy_session_is_never_restarted() {
@@ -1189,7 +1334,10 @@ mod tests {
             RestartLook {
                 busy: true,
                 only_waits: false,
-                cwd: None
+                cwd: None,
+                listed: true,
+                on_permission: false,
+                answered: true,
             }
         );
         let root = tempfile::tempdir().unwrap();

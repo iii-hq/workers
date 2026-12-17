@@ -153,7 +153,7 @@ const STEALTH_ARGS: &[&str] = &[
     "--disable-offer-upload-credit-cards",
     "--disable-background-timer-throttling",
     "--disable-new-content-rendering-timeout",
-    "--run-all-compositor-stages-before-draw",
+    // --run-all-compositor-stages-before-draw left out: stealth screenshots hung with it (MOT-6229).
     "--disable-client-side-phishing-detection",
     "--disable-backgrounding-occluded-windows",
     "--disable-layer-tree-host-memory-pressure",
@@ -183,7 +183,6 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--enable-tcp-fast-open",
     "--enable-surface-synchronization",
     "--disable-offer-upload-credit-cards",
-    "--run-all-compositor-stages-before-draw",
     "--autoplay-policy=user-gesture-required",
     "--enable-features=NetworkService,NetworkServiceInProcess,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
@@ -2924,6 +2923,7 @@ mod tests {
             .map(str::to_string)
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
+        assert!(!actual.contains(&"--run-all-compositor-stages-before-draw".to_string()));
         assert_eq!(
             scrapling_browser_args(&options, true),
             STEALTH_DEFAULT_ARGS
