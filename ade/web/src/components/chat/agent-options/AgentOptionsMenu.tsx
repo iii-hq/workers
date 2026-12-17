@@ -63,9 +63,10 @@ export function agentOptionsNotes(
   view: AgentOptionsView,
   running: boolean,
 ): string[] {
+  const hasMode = view.options.some((option) => option.permission)
   const requests =
     view.autoAllow && !view.asks
-      ? 'acp-client allows every request in this chat. Pick a mode to be asked.'
+      ? `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
       : 'This chat shows you each request.'
   return running
     ? ['Takes effect with your next message.', requests]

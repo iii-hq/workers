@@ -4,7 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptionsView } from '@/lib/backend/acp-options'
 import { Composer } from '../Composer'
-import { AgentOptionsMenu, agentOptionsLabel } from './AgentOptionsMenu'
+import {
+  AgentOptionsMenu,
+  agentOptionsLabel,
+  agentOptionsNotes,
+} from './AgentOptionsMenu'
 import type { AgentOptionsHandle } from './use-agent-options'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -199,6 +203,13 @@ describe('AgentOptionsMenu', () => {
     )
     expect(menu?.textContent).not.toContain('Takes effect')
     expect(row("Use the settings' default")).toBeUndefined()
+  })
+
+  it('names no mode to pick when the agent has none', () => {
+    const options = codex.options.filter((option) => !option.permission)
+    expect(agentOptionsNotes({ ...codex, options }, false)).toEqual([
+      'acp-client allows every request in this chat.',
+    ])
   })
 
   it('a chat with a pick shows each request, and can go back to the default', async () => {
