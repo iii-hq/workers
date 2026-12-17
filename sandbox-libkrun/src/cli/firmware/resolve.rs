@@ -200,7 +200,8 @@ fn resolve_file_with_paths(
     filename: &str,
 ) -> Result<PathBuf, String> {
     // 1. III_LIBKRUNFW_PATH env var: a bare name would make the loader search.
-    if let Some(env_val) = env_path {
+    // An empty one is unset (Compose expands an unset `${VAR}` to it).
+    if let Some(env_val) = env_path.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(env_val);
         if !p.is_absolute() {
             return Err(
@@ -475,6 +476,25 @@ mod tests {
                 "{target:?}"
             );
         }
+    }
+
+    /// An empty III_LIBKRUNFW_PATH (Compose expands an unset `${VAR}` to
+    /// it) is no override: the lookup goes on, as before push 2.
+    #[test]
+    fn an_empty_override_is_unset() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let filename = libkrunfw_filename();
+        let tmp = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::DirBuilder::new().mode(0o700).create(&lib).unwrap();
+        std::fs::write(lib.join(&filename), b"fake").unwrap();
+        std::fs::set_permissions(lib.join(&filename), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let found = resolve_file_with_paths(Some(""), Some(&lib), &[], &filename);
+        assert_eq!(found, Ok(lib.join(&filename)));
     }
 
     /// Round 4: an entry removed during the scan is skipped, not refused.
