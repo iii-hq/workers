@@ -293,11 +293,12 @@ class PlanTests(unittest.TestCase):
                 else:
                     helper_path.write_text('x')
                     helper_path.chmod(0o4755)
-                # A non-root test cannot own a root file: a stand-in stat says
-                # root:root for the helper only when the case owns it.
-                fake = ('stat() { if [[ $1 == -c && $2 == "%U:%G %a %F" && ! -L $3 && ' + str(int(owner)) +
-                        ' == 1 ]]; then echo "root:root $(command stat -c %a "$3") regular file"; '
-                        'else command stat "$@"; fi; }\n')
+                # The owner comes from a stand-in stat, so the case does not
+                # depend on the uid that runs the suite; the mode and the file
+                # type are the real ones.
+                owner_text = 'root:root' if owner else 'nobody:nogroup'
+                fake = ('stat() { if [[ $1 == -c && $2 == "%U:%G %a %F" ]]; then echo "' + owner_text +
+                        ' $(command stat -c "%a %F" "$3")"; else command stat "$@"; fi; }\n')
                 run = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; r=$1\n' + fake + check + '\n' + strip,
                                       'strip', tmp], env={'PATH': os.defpath}, capture_output=True, text=True,
                                      timeout=10)
