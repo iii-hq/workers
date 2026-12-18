@@ -67,6 +67,8 @@
 
 .chat-agent-model {
   display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 1.5);
   min-width: 0;
   max-width: 50%;
 }

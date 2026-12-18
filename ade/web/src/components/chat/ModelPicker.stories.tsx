@@ -2,6 +2,10 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { PinnedModel } from '@/lib/pinned-models'
+import {
+  type ProviderAccounts,
+  ProviderAccountsProvider,
+} from '@/lib/provider-accounts'
 import type { RegistryWorker } from '@/lib/workers-registry'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
@@ -409,8 +413,14 @@ export const EffortSlider: Story = {
 
 /** The composer's model menu: favorites, All models, effort and footer. A
     search holds the list's height, so the menu never resizes as you type. */
-function InteractivePinnedMenu() {
-  const [model, setModel] = useState<ModelId | null>(OPTIONS[0]?.id ?? null)
+function InteractivePinnedMenu({
+  unavailableValue,
+}: {
+  unavailableValue?: ModelId
+} = {}) {
+  const [model, setModel] = useState<ModelId | null>(
+    unavailableValue ? null : (OPTIONS[0]?.id ?? null),
+  )
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
   const [pinned, setPinned] = useState<PinnedModel[]>(
     // The same GPT-5 under an API key and under the Codex subscription.
@@ -423,7 +433,7 @@ function InteractivePinnedMenu() {
     ].map((id) => ({ id, effort: 'default' })),
   )
   return (
-    <div className="flex max-h-[560px] w-[360px] flex-col overflow-hidden rounded-xl border border-edge bg-popover text-ink shadow-floating">
+    <div className="flex max-h-[560px] w-[400px] flex-col overflow-hidden rounded-xl border border-edge bg-popover text-ink shadow-floating">
       <PinnedModelMenu
         value={model}
         options={OPTIONS}
@@ -436,6 +446,7 @@ function InteractivePinnedMenu() {
         onPinnedChange={setPinned}
         onAddProvider={() => {}}
         onEdit={() => {}}
+        unavailableValue={unavailableValue}
       />
     </div>
   )
@@ -443,4 +454,85 @@ function InteractivePinnedMenu() {
 
 export const PinnedMenu: Story = {
   render: () => <InteractivePinnedMenu />,
+}
+
+/** Two Claude Code accounts: rows name the one this chat runs on. Codex and
+    the API keys name theirs in the row's tooltip. */
+const ACCOUNTS: ProviderAccounts = new Map([
+  [
+    'claude-code',
+    {
+      label: 'Work',
+      title: 'Claude Code account Work (work@example.com)',
+      color: 'blue',
+      multiple: true,
+      email: 'work@example.com',
+      method: 'Claude Max account',
+    },
+  ],
+  [
+    'openai-codex',
+    {
+      label: 'me@example.com',
+      title: 'ChatGPT account me@example.com',
+      multiple: false,
+      detail: '0f2b4c6d-1111',
+      email: 'me@example.com',
+      method: 'ChatGPT Pro account',
+    },
+  ],
+  [
+    'openai',
+    {
+      label: 'sk-…a1b2',
+      title: 'API key sk-…a1b2',
+      multiple: false,
+      method: 'API key',
+    },
+  ],
+])
+
+export const PinnedMenuAccounts: Story = {
+  render: () => (
+    <ProviderAccountsProvider value={ACCOUNTS}>
+      <InteractivePinnedMenu />
+    </ProviderAccountsProvider>
+  ),
+}
+
+/** The chat's provider is restarting: its model stays, marked unavailable. */
+export const PinnedMenuUnavailable: Story = {
+  render: () => (
+    <ProviderAccountsProvider value={ACCOUNTS}>
+      <InteractivePinnedMenu unavailableValue="openai-codex::gpt-5" />
+    </ProviderAccountsProvider>
+  ),
+}
+
+/** The composer trigger, for each way of paying and while a provider is away. */
+export const TriggerIdentity: Story = {
+  render: () => (
+    <ProviderAccountsProvider value={ACCOUNTS}>
+      <div className="flex w-[360px] flex-col gap-2">
+        {[
+          'openai::gpt-5',
+          'openai-codex::gpt-5',
+          'claude-code::claude-opus-4-7',
+          'openai-codex::gpt-5.5-missing',
+        ].map((id) => (
+          <ModelPicker
+            key={id}
+            value={id}
+            options={OPTIONS}
+            providers={PROVIDERS}
+            thinkingLevel="default"
+            onChange={() => {}}
+            onThinkingLevelChange={() => {}}
+            showRefresh={false}
+            triggerAppearance="subtle"
+          />
+        ))}
+      </div>
+    </ProviderAccountsProvider>
+  ),
 }

@@ -59,12 +59,13 @@ import {
   formatTurnDuration,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
-import type {
-  AssistantMessage as AssistantMessageType,
-  Message as MessageType,
-  SubagentAppearance,
-  SystemMessage as SystemMessageType,
-  UserMessage as UserMessageType,
+import {
+  type AssistantMessage as AssistantMessageType,
+  CATALOG_MODEL_KEY_SEP,
+  type Message as MessageType,
+  type SubagentAppearance,
+  type SystemMessage as SystemMessageType,
+  type UserMessage as UserMessageType,
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
@@ -72,7 +73,10 @@ import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
+import { ModelDetailsPopover } from './ModelDetailsPopover'
+import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
+import { formatModelLabel, providerName } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
@@ -87,6 +91,9 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
+import { rememberedProvider } from '@/lib/models-catalog'
+import { accountOf, useProviderAccounts } from '@/lib/provider-accounts'
+import { connectionKindOf } from '@/lib/provider-connection'
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 
@@ -804,6 +811,7 @@ function AssistantMessage({
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
+  const replyProviderId = message.provider || replyProvider(message.model)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -836,10 +844,8 @@ function AssistantMessage({
                 <ModelMark
                   modelId={message.model ?? null}
                   modelLabel={message.model ?? null}
-                  providerId={replyProvider(message.model)}
-                  providerIconSvg={bundledProviderMark(
-                    replyProvider(message.model),
-                  )}
+                  providerId={replyProviderId}
+                  providerIconSvg={bundledProviderMark(replyProviderId)}
                   providerLabel={message.model ?? 'model'}
                   className="size-4"
                 />
@@ -852,11 +858,10 @@ function AssistantMessage({
                 {message.agent || agentName || 'Agent'}
               </span>
               {message.model ? (
-                <span className="chat-agent-model">
-                  <Badge title={message.model}>
-                    <span className="truncate">{message.model}</span>
-                  </Badge>
-                </span>
+                <ReplyModel
+                  model={message.model}
+                  providerId={replyProviderId}
+                />
               ) : null}
             </>
           ) : null}
@@ -1379,6 +1384,72 @@ function StreamingMarkdown({
  * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
  * provider's logo rather than a letter tile. `null` for a bare model id.
  */
+/**
+ * Who answered, in the header: the model's name, the provider that served
+ * it, how it is paid for and (a provider with several accounts) the
+ * account; the raw id stays in the tooltip.
+ */
+function ReplyModel({
+  model,
+  providerId,
+}: {
+  model: string
+  providerId: string | null
+}) {
+  const accounts = useProviderAccounts()
+  const provider = providerId ? rememberedProvider(providerId) : undefined
+  const providerLabel = providerName(providerId, provider?.display_name)
+  const account = accountOf(accounts, providerId)
+  const name = formatModelLabel(replyModelName(model, providerId))
+  const title = modelIdentityTitle({
+    modelLabel: name,
+    providerLabel,
+    kind: connectionKindOf(providerId, provider),
+    account,
+  })
+  return (
+    <span className="chat-agent-model" title={`${title}\n${model}`}>
+      <Badge>
+        <span className="truncate">{name}</span>
+      </Badge>
+      <ModelDetailsPopover
+        modelId={model}
+        modelLabel={name}
+        providerId={providerId}
+        providerLabel={providerLabel}
+        provider={provider}
+        account={account}
+        align="start"
+        className="-my-1 min-w-0"
+      >
+        <ModelIdentityMeta
+          providerId={providerId}
+          providerLabel={providerLabel}
+          provider={provider}
+          account={account}
+          className="text-meta"
+        />
+      </ModelDetailsPopover>
+    </span>
+  )
+}
+
+/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
+ *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
+export function replyModelName(
+  model: string,
+  providerId: string | null,
+): string {
+  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
+  const bare =
+    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
+  const withoutProvider =
+    providerId && bare.startsWith(`${providerId}/`)
+      ? bare.slice(providerId.length + 1)
+      : bare
+  return withoutProvider.split('/').at(-1) || withoutProvider
+}
+
 export function replyProvider(model: string | null | undefined): string | null {
   const slash = model?.indexOf('/') ?? -1
   return model && slash > 0 ? model.slice(0, slash) : null

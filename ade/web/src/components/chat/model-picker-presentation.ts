@@ -86,14 +86,37 @@ export function providerName(
   return PROVIDER_NAMES[id] ?? displayName ?? formatProviderLabel(id)
 }
 
+/** A model's name read off its id alone (`openai-codex::gpt-5` → `GPT-5`),
+ *  for a chat whose model the catalog does not list right now. */
+export function modelNameFromId(modelId: ModelId): string {
+  const model = modelId
+    .split(CATALOG_MODEL_KEY_SEP)
+    .slice(1)
+    .join(CATALOG_MODEL_KEY_SEP)
+  return formatModelLabel(model || modelId)
+}
+
+/**
+ * A model as a details row names it. A model the catalog does not list
+ * (its provider restarting) keeps its own name and `unavailable` is set,
+ * so the row never reads as if the chat had no model.
+ */
 export function getModelPresentation(
   value: ModelId | null,
   options: readonly ModelOption[],
-): { label: string; provider: string | null } {
+  providers: readonly { id: string; display_name: string }[] = [],
+): { label: string; provider: string | null; unavailable: boolean } {
   const selected = options.find((option) => option.id === value)
+  const providerId = providerForModel(value ?? undefined)
+  const entry = providers.find((provider) => provider.id === providerId)
   return {
-    label: selected ? formatModelLabel(selected.label) : 'No model',
-    provider: formatProviderLabel(providerForModel(selected?.id)),
+    label: selected
+      ? formatModelLabel(selected.label)
+      : value
+        ? modelNameFromId(value)
+        : 'No model',
+    provider: providerName(providerId, entry?.display_name),
+    unavailable: Boolean(value && !selected),
   }
 }
 
