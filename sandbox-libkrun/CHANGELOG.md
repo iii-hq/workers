@@ -435,6 +435,18 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   project root (or a host root), and names the refused ones. The code, the
   type and the message are the same. The `iii-jail` launcher is unchanged:
   no root step to run again.
+- **A registry that stops answering no longer holds a pull.** The image
+  pull's registry client had no connect or read timeout, so a connection that
+  was open but sent nothing (an IPv6 TLS connection to Docker Hub in the
+  smoke runs) held a `debian:bookworm-slim` pull for 2 to 8 minutes. A
+  registry connection now has 10 s to connect (DNS, TCP and TLS) and an open
+  request 20 s of silence (until the response head, then between two body
+  chunks); a blob that keeps sending bytes has no time limit. The pull makes
+  3 attempts in all, a timed-out manifest pre-fetch counting as the first,
+  each on new connections. A timeout fails the pull with
+  `registry <host> did not answer: <connect|read> timeout after <limit>`
+  (`RegistryTimeout` in the error). Digest checks and the rootfs cache rules
+  are unchanged.
 
 ## 0.5.3
 

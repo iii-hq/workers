@@ -239,6 +239,16 @@ custom_images:                  # extra images: name -> OCI ref
 A `custom_images` key may not reuse a preset name (`python`, `node`), and the
 old wrapped shape (`sandbox: {...}`) is rejected.
 
+An image pull gives each registry connection 10 s to connect (DNS, TCP and
+TLS) and each open request 20 s of silence (until the response head, then
+between two body chunks). A blob that keeps sending bytes has no time limit.
+The pull makes 3 attempts in all, 1 s and 3 s apart, each on new connections.
+When the last attempt times out, the error says `registry <host> did not
+answer: connect timeout after 10s` (or `read timeout after 20s`). When a
+connect is slow, the client also tries the host's other address family after
+300 ms (RFC 8305). A connection that opens and then stalls stays on its
+family: the next attempt resolves the host again and can use the same one.
+
 VM tuning stays in four environment variables the adapter passes to each
 worker VM (sandboxes ignore them):
 
