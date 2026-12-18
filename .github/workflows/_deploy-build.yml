@@ -33,6 +33,12 @@ on:
         required: false
         type: string
         default: ''
+      # Signed door: sandbox-libkrun's Linux units also upload their raw
+      # payloads for build.yml's sign job (artifact release-door-<worker>-<unit>).
+      door_payloads:
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -403,6 +409,37 @@ jobs:
             --unit "$BUILD_UNIT" \
             --out release-output \
             ${interface:+--interface "$interface"}
+
+      # Signed door: the sign job signs these exact bytes and rebuilds the
+      # archive from them; it never opens the archive above with tar's
+      # extractor. The launcher is not in the archive (the adapter embeds
+      # it). The door's --abi line is recorded where the runner can run it.
+      - name: Stage the door's payloads for the sign job
+        if: inputs.door_payloads
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) musl=x86_64-unknown-linux-musl ;;
+            aarch64-unknown-linux-gnu) musl=aarch64-unknown-linux-musl ;;
+            *) echo "::error::the door has no payloads for $TARGET"; exit 1 ;;
+          esac
+          mkdir release-door
+          install -m 0755 "sandbox-libkrun/target/$TARGET/release/sandbox-libkrun" release-door/sandbox-libkrun
+          install -m 0755 "sandbox-libkrun/target/$musl/release/iii-jail" release-door/iii-jail
+          install -m 0755 "sandbox-libkrun/target/$musl/release/iii-door" release-door/iii-door
+          if [[ "$(uname -m)" == "${TARGET%%-*}" ]]; then
+            release-door/iii-door --abi | tee release-door/iii-door.abi
+          fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.door_payloads
+        with:
+          name: release-door-${{ inputs.worker }}-${{ inputs.unit }}
+          path: release-door/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Verify native build (Voice, Linux)
         if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
