@@ -30,12 +30,16 @@ pub(super) fn drop_extra(ctl: RawFd, gid: u32) -> io::Result<()> {
 }
 
 fn outer(ctl: RawFd) -> io::Result<()> {
+    use iii_door::userns::{ScopedUserNsError, enter_user_ns_own_uid_scoped_dumpable};
     let uid = unsafe { libc::getuid() };
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // Only the parent writes gid_map; setgroups stays `allow`.
-    std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
+    // Only the parent writes gid_map; setgroups stays `allow`. A is
+    // dumpable only around the unshare and its own uid_map write: the
+    // parent's newgidmap writes the gid_map of a non-dumpable A.
+    enter_user_ns_own_uid_scoped_dumpable(uid).map_err(|e| match e {
+        ScopedUserNsError::Unshare(e)
+        | ScopedUserNsError::Maps(e)
+        | ScopedUserNsError::Dumpable(e) => e,
+    })?;
     super::sys::send_msg(ctl, frame::GIDMAP)?;
     wait_done(ctl)
 }

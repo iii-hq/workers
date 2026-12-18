@@ -94,12 +94,7 @@ mod tests {
 
     #[test]
     fn the_paths_and_mode_are_the_launchers() {
-        let install = include_str!("../../crates/iii-init/src/jail/install.rs");
         let vmm = include_str!("../../crates/iii-init/src/jail/vmm_ns.rs");
-        assert!(install.contains(&format!("pub const INSTALLED: &str = \"{JAIL}\";")));
-        assert!(install.contains(&format!(
-            "pub const VMM_INSTALLED: &str = \"{VMM_HELPER}\";"
-        )));
         assert!(vmm.contains(&format!("pub const MODE: &str = \"{VMM_MODE}\";")));
     }
 

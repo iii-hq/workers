@@ -352,25 +352,63 @@ pub mod deny {
     #[cfg(target_arch = "aarch64")]
     const ARCH: u32 = 0xc000_00b7;
 
+    const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
+    const NO: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    const NOSYS: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+
+    // seccomp_data: nr at 0, audit arch at 4, little-endian args at 16.
+    fn ins(code: u16, jt: u8, jf: u8, k: u32) -> Ins {
+        Ins { code, jt, jf, k }
+    }
+    /// LD W ABS.
+    fn load(offset: u32) -> Ins {
+        ins(0x20, 0, 0, offset)
+    }
+    /// JEQ K.
+    fn eq(v: u32, jt: u8, jf: u8) -> Ins {
+        ins(0x15, jt, jf, v)
+    }
+    /// RET K.
+    fn ret(v: u32) -> Ins {
+        ins(0x06, 0, 0, v)
+    }
+
+    /// Another ABI kills; then the number, and every x32 call refused.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    pub(crate) fn policy() -> Vec<Ins> {
-        use libc::*;
-        const ALLOW: u32 = SECCOMP_RET_ALLOW;
-        const NO: u32 = SECCOMP_RET_ERRNO | EPERM as u32;
-        const NOSYS: u32 = SECCOMP_RET_ERRNO | ENOSYS as u32;
-        // seccomp_data: nr at 0, audit arch at 4, little-endian args at 16.
-        let ins = |code, jt, jf, k| Ins { code, jt, jf, k };
-        let load = |offset| ins(0x20, 0, 0, offset); // LD W ABS
-        let eq = |v, jt, jf| ins(0x15, jt, jf, v); // JEQ K
-        let ret = |v| ins(0x06, 0, 0, v); // RET K
+    fn native_only() -> Vec<Ins> {
         let mut p = vec![
             load(4),
             eq(ARCH, 1, 0),
-            ret(SECCOMP_RET_KILL_PROCESS),
+            ret(libc::SECCOMP_RET_KILL_PROCESS),
             load(0),
         ];
         #[cfg(target_arch = "x86_64")]
         p.extend([ins(0x35, 0, 1, X32_SYSCALL_BIT), ret(NO)]); // JGE K
+        p
+    }
+
+    /// `clone` and `unshare` with any new namespace refused. The flags are
+    /// the first argument of both; JSET K tests them.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn new_namespaces(p: &mut Vec<Ins>) {
+        for (nr, new) in [
+            (libc::SYS_clone, CLONE_NEW),
+            (libc::SYS_unshare, UNSHARE_NEW),
+        ] {
+            p.extend([
+                eq(nr as u32, 0, 4),
+                load(16),
+                ins(0x45, 0, 1, new),
+                ret(NO),
+                ret(ALLOW),
+            ]);
+        }
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(crate) fn policy() -> Vec<Ins> {
+        use libc::*;
+        let mut p = native_only();
         for nr in [
             SYS_setns,
             SYS_bpf,
@@ -392,16 +430,7 @@ pub mod deny {
         ] {
             p.extend([eq(nr as u32, 0, 1), ret(NOSYS)]);
         }
-        // The flags are the first argument of both; JSET K tests them.
-        for (nr, new) in [(SYS_clone, CLONE_NEW), (SYS_unshare, UNSHARE_NEW)] {
-            p.extend([
-                eq(nr as u32, 0, 4),
-                load(16),
-                ins(0x45, 0, 1, new),
-                ret(NO),
-                ret(ALLOW),
-            ]);
-        }
+        new_namespaces(&mut p);
         // No input injected into a terminal, no console control (the
         // bubblewrap CVE-2017-5226 class): the request is the low 32 bits
         // of arg 1. x32's ioctl is refused above with every x32 call; before
@@ -421,15 +450,55 @@ pub mod deny {
         p
     }
 
+    /// The namespace rules of [`policy`] alone: `iii-jail run` adds them as
+    /// a second filter under the signed door (its tty filter allows the
+    /// rest). Another ABI kills (`int 0x80`), x32 and `setns` are refused,
+    /// `clone3` is ENOSYS, and `clone` or `unshare` with a new namespace is
+    /// refused.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(crate) fn namespaces_policy() -> Vec<Ins> {
+        use libc::*;
+        let mut p = native_only();
+        p.extend([eq(SYS_setns as u32, 0, 1), ret(NO)]);
+        p.extend([eq(SYS_clone3 as u32, 0, 1), ret(NOSYS)]);
+        new_namespaces(&mut p);
+        p.push(ret(ALLOW));
+        p
+    }
+
     /// Install [`policy`] on the calling thread and all it starts. The
     /// caller is single-threaded and has set `no_new_privs`.
     pub fn install() -> io::Result<()> {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        return install_policy(policy());
+        #[allow(unreachable_code)]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no build syscall filter for this ABI",
+        ))
+    }
+
+    /// Install [`namespaces_policy`], as [`install`].
+    pub fn install_namespaces() -> io::Result<()> {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        return install_policy(namespaces_policy());
+        #[allow(unreachable_code)]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no namespace syscall filter for this ABI",
+        ))
+    }
+
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
+    fn install_policy(mut p: Vec<Ins>) -> io::Result<()> {
         #[cfg(all(
             target_endian = "little",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         {
-            let mut p = policy();
             let prog = sock_fprog {
                 len: p.len() as u16,
                 filter: p.as_mut_ptr(),
@@ -549,7 +618,11 @@ mod tests {
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn decide_args(abi: u32, nr: u32, arg0: u32, arg1: u32) -> u32 {
-        let p = deny::policy();
+        run_policy(&deny::policy(), abi, nr, arg0, arg1)
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn run_policy(p: &[libc::sock_filter], abi: u32, nr: u32, arg0: u32, arg1: u32) -> u32 {
         let (mut pc, mut acc) = (0usize, 0u32);
         loop {
             let ins = p[pc];
@@ -675,6 +748,82 @@ mod tests {
         );
         #[cfg(target_arch = "x86_64")]
         assert_eq!(decide(arch, 0x4000_0000 | nr(libc::SYS_unshare), 0), no);
+    }
+
+    /// `run`'s second filter under the door: the namespace calls of the
+    /// build filter, the same kill for another ABI, and nothing else.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn the_namespace_filter_refuses_namespaces_only() {
+        #[cfg(target_arch = "x86_64")]
+        let arch = 0xc000_003e;
+        #[cfg(target_arch = "aarch64")]
+        let arch = 0xc000_00b7;
+        let p = deny::namespaces_policy();
+        let decide = |abi, nr: libc::c_long, arg0: u32| run_policy(&p, abi, nr as u32, arg0, 0);
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let no = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let nosys = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+        // What the build filter refuses beyond namespaces, and the tty
+        // requests (the tty filter's): allowed here.
+        for n in [
+            libc::SYS_read,
+            libc::SYS_execve,
+            libc::SYS_mount,
+            libc::SYS_ptrace,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_userfaultfd,
+            libc::SYS_keyctl,
+            libc::SYS_io_uring_setup,
+            libc::SYS_ioctl,
+        ] {
+            assert_eq!(decide(arch, n, libc::TIOCSTI as u32), allow, "{n}");
+        }
+        assert_eq!(decide(arch, libc::SYS_setns, 0), no);
+        assert_eq!(decide(arch, libc::SYS_clone3, 0), nosys);
+        let thread =
+            (libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_FILES | libc::CLONE_THREAD) as u32;
+        assert_eq!(decide(arch, libc::SYS_clone, libc::SIGCHLD as u32), allow);
+        assert_eq!(decide(arch, libc::SYS_clone, thread), allow);
+        assert_eq!(
+            decide(arch, libc::SYS_unshare, libc::CLONE_FILES as u32),
+            allow
+        );
+        for flag in [
+            libc::CLONE_NEWNS,
+            libc::CLONE_NEWCGROUP,
+            libc::CLONE_NEWUTS,
+            libc::CLONE_NEWIPC,
+            libc::CLONE_NEWUSER,
+            libc::CLONE_NEWPID,
+            libc::CLONE_NEWNET,
+        ] {
+            let flag = flag as u32;
+            assert_eq!(decide(arch, libc::SYS_clone, flag | 17), no, "{flag:x}");
+            assert_eq!(decide(arch, libc::SYS_unshare, flag), no, "{flag:x}");
+        }
+        assert_eq!(decide(arch, libc::SYS_unshare, 0x80), no);
+        // Another ABI: killed, whatever the number (i386 unshare is 310);
+        // x32: refused.
+        for abi in [0x4000_0003, 0x4000_0028, 0] {
+            assert_eq!(decide(abi, 310, 0), libc::SECCOMP_RET_KILL_PROCESS);
+        }
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(
+            run_policy(&p, arch, 0x4000_0000 | libc::SYS_unshare as u32, 0, 0),
+            no
+        );
+        // The same namespace and ABI rules as the build filter.
+        for (abi, n, arg0) in [
+            (arch, libc::SYS_setns, 0),
+            (arch, libc::SYS_clone3, 0),
+            (arch, libc::SYS_unshare, libc::CLONE_NEWUSER as u32),
+            (arch, libc::SYS_clone, libc::CLONE_NEWNET as u32 | 17),
+            (0x4000_0003, libc::SYS_read, 0),
+        ] {
+            assert_eq!(decide(abi, n, arg0), decide_args(abi, n as u32, arg0, 0));
+        }
     }
 
     /// The real kernel filter, in a child: the test harness has threads.
