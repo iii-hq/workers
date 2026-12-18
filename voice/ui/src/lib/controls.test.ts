@@ -102,6 +102,8 @@ describe('microphone button gestures with unresolved permission', () => {
     initial.props.onPointerDown()
     if (gesture === 'click') initial.props.onPointerUp()
     else await vi.advanceTimersByTimeAsync(400)
+    // Push-to-talk needs a real hold; a release sooner is a slow tap that keeps listening.
+    if (gesture === 'hold-release') await vi.advanceTimersByTimeAsync(600)
     await requested.promise
     const opening = render(control)
     expect(opening.props['aria-pressed']).toBe(true)

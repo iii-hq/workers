@@ -27,6 +27,7 @@ import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { useModelProgress } from '../lib/progress'
+import { voiceIsSetUp } from '../lib/setup'
 import type { DictationListEntry, DoctorResponse, ModelsListResponse } from '../lib/types'
 import { DictateSection } from './DictateSection'
 import { ModelsSection } from './ModelsSection'
@@ -83,7 +84,7 @@ export function VoicePage({
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       setReport(nextReport)
-      setSection((selected) => selected ?? (nextReport.setup_completed ? 'overview' : 'setup'))
+      setSection((selected) => selected ?? (voiceIsSetUp(nextReport) ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
@@ -192,6 +193,8 @@ export function VoicePage({
             host={host}
             models={models?.models ?? null}
             liveModel={report.stt.live_model}
+            setUp={voiceIsSetUp(report)}
+            readAloud={report.tts.backend}
             progress={progress}
             microphoneBusy={listening}
             onChanged={() => void refresh()}

@@ -22,9 +22,9 @@ import {
 
 export type MicHelpKind = 'denied' | 'insecure'
 
-type Browser = 'ios' | 'safari' | 'other'
+export type Browser = 'ios' | 'safari' | 'other'
 
-function browserKind(): Browser {
+export function browserKind(): Browser {
   if (typeof navigator === 'undefined') return 'other'
   const ua = navigator.userAgent
   // iPadOS reports a Mac; a touch screen gives it away.
@@ -52,6 +52,21 @@ function deniedSteps(browser: Browser): React.ReactNode[] {
     <>Click the icon on the left of the address bar.</>,
     <>Set <b>Microphone</b> to <b>Allow</b>.</>,
   ]
+}
+
+/**
+ * On iOS every browser is Safari underneath, and Safari asks for the
+ * microphone again on each visit until the site is set to Allow: nothing
+ * this page does can keep the answer. Say where that setting is.
+ */
+export function IosMicPromptHint({ className }: { className?: string }) {
+  if (browserKind() !== 'ios') return null
+  return (
+    <p className={className}>
+      Safari asks for the microphone on every visit. To stop it, tap the <b>page menu</b> on the left of the
+      address bar, then <b>Website Settings</b>, and set <b>Microphone</b> to <b>Allow</b>.
+    </p>
+  )
 }
 
 export function MicHelpDialog({

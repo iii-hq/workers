@@ -2,7 +2,8 @@
  * The mic control shared by the composer action and the chat-header chip:
  * `useMicPointer` turns pointer events into click-to-toggle and
  * hold-to-talk (pointer held past 400 ms starts, release stops and hands
- * the transcript to `onFinish`), and `MicButton` is the `IconButton` it
+ * the transcript to `onFinish`; a release within 600 ms of the start is a
+ * slow tap and keeps listening), and `MicButton` is the `IconButton` it
  * drives, with the accessible name, the listening state and the inline
  * error tooltip.
  */
@@ -16,6 +17,7 @@ import { MIC_DENIED, MIC_INSECURE, micUnavailableReason } from './capture'
 import type { DictationController } from './dictation'
 import { useDictation } from './dictation'
 import { MicHelpDialog, type MicHelpKind } from './mic-help'
+import { releaseEndsPushToTalk } from './press'
 import {
   deepActiveElement,
   editableTarget,
@@ -82,6 +84,7 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
   const [holding, setHolding] = useState(false)
   const holdTimerRef = useRef<number | null>(null)
   const heldRef = useRef(false)
+  const heldSinceRef = useRef(0)
   const messageTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -142,6 +145,7 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
       heldRef.current = false
       holdTimerRef.current = window.setTimeout(() => {
         heldRef.current = true
+        heldSinceRef.current = Date.now()
         setHolding(true)
         const status = controller.getState().status
         if (status === 'idle' || status === 'error') startOrExplain()
@@ -152,6 +156,8 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
       const status = controller.getState().status
       if (heldRef.current) {
         heldRef.current = false
+        // A slow tap leaves dictation listening; the next tap finishes it.
+        if (!releaseEndsPushToTalk(Date.now() - heldSinceRef.current)) return
         if (status === 'listening' || status === 'starting') void finish()
         return
       }

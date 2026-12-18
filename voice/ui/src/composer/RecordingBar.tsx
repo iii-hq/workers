@@ -1,12 +1,16 @@
 /**
- * What the composer's toolbar turns into while you dictate: one rounded
- * track with a red recording dot, the live waveform and the time spoken so
- * far, then a cross that throws the recording away and a blue check (the
+ * What the composer's toolbar turns into while you dictate: a cross that
+ * throws the recording away, one rounded track with a red recording dot,
+ * the live waveform and the time spoken so far, then a blue check (the
  * Send button's shape and colour) that stops and puts the text in the
- * message box. It lies over the toolbar (the console makes the toolbar its
- * containing block) and goes once the dictation is over. While the mic is
- * held down for push-to-talk it lets the pointer through, so lifting the
- * finger still lands on the mic.
+ * message box. The cross sits at the far left, away from the mic: a second
+ * tap where the mic was lands on the track, which finishes like the check
+ * (what a person tapping the mic again expects), never on Discard. It lies
+ * over the toolbar (the console makes the toolbar its containing block)
+ * and stays a moment after the dictation is over (see `useBarTail`), so a
+ * second tap on the check does not land on Send. While the mic is held
+ * down for push-to-talk it lets the pointer through, so lifting the finger
+ * still lands on the mic.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
@@ -49,7 +53,24 @@ export function RecordingBar({
 
   return (
     <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation">
-      <div className="voice-recording-track">
+      <IconButton
+        label="Cancel dictation"
+        tooltip="Discard"
+        tooltipSide="top"
+        className="voice-recording-cancel"
+        disabled={stopping}
+        onPointerDown={takeFocusOnTouch}
+        onClick={onCancel}
+      >
+        <X />
+      </IconButton>
+      {/* A pointer convenience: the check below is the keyboard and screen-reader way to finish. */}
+      <div
+        className="voice-recording-track"
+        onClick={() => {
+          if (!stopping) onDone()
+        }}
+      >
         <span className="voice-recording-dot" aria-hidden="true" />
         <LiveWaveform
           className="voice-recording-wave"
@@ -62,17 +83,6 @@ export function RecordingBar({
           {formatClock(elapsed)}
         </span>
       </div>
-      <IconButton
-        label="Cancel dictation"
-        tooltip="Discard"
-        tooltipSide="top"
-        className="voice-recording-cancel"
-        disabled={stopping}
-        onPointerDown={takeFocusOnTouch}
-        onClick={onCancel}
-      >
-        <X />
-      </IconButton>
       <IconButton
         ref={doneRef}
         label="Finish dictation"
@@ -89,6 +99,32 @@ export function RecordingBar({
       </IconButton>
     </div>
   )
+}
+
+/** How long the bar outlives a finished dictation. */
+const BAR_TAIL_MS = 600
+
+/**
+ * True for a moment after a dictation finishes. The check sits where Send
+ * is, and the text lands in the message box as the bar goes: a second tap
+ * on the check (or an impatient one while it finishes) would then send the
+ * message. Keeping the bar, inert, a little longer catches that tap.
+ */
+export function useBarTail(status: DictationStatus): boolean {
+  const [tail, setTail] = useState(false)
+  const previous = useRef(status)
+  useEffect(() => {
+    const was = previous.current
+    previous.current = status
+    if (was === 'stopping' && status === 'idle') {
+      setTail(true)
+      const timer = window.setTimeout(() => setTail(false), BAR_TAIL_MS)
+      return () => window.clearTimeout(timer)
+    }
+    setTail(false)
+    return undefined
+  }, [status])
+  return tail
 }
 
 /** Seconds spent listening, held still while the transcript is finished. */

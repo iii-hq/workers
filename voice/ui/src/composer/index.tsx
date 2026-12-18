@@ -21,7 +21,7 @@ import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, MicHelp, toggleDictation, useMicPointer } from '../lib/mic'
 import { type DictationKeys, useFnAvailable } from '../keys'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
-import { RecordingBar } from './RecordingBar'
+import { RecordingBar, useBarTail } from './RecordingBar'
 
 /** A chord held this long before release is push-to-talk; shorter is a tap that toggles. */
 const KEY_HOLD_MS = 500
@@ -68,6 +68,7 @@ export function createVoiceComposerAction(
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
     const level = useDictationLevel(controller)
+    const tail = useBarTail(state.status)
 
     const fnReady = useFnAvailable(keys)
 
@@ -93,13 +94,15 @@ export function createVoiceComposerAction(
     if (!available) return null
 
     const className = ['voice-composer-action', isStreaming ? 'streaming' : ''].filter(Boolean).join(' ')
-    const recording = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
+    const recording = active || tail
     return (
       <span className={className} data-status={state.status} data-recording={recording || undefined}>
         {recording ? (
           <RecordingBar
             controller={controller}
-            status={state.status}
+            status={active ? state.status : 'stopping'}
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
             onCancel={() => {

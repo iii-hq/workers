@@ -1,6 +1,35 @@
 import { DEFAULTS, type JsonObject, setPath } from './config'
 import { isTranscriptionModel, supportsLanguage, useModelConfig } from './models'
-import type { ModelInfo, SetupLanguageResponse } from './types'
+import type { DoctorResponse, ModelInfo, SetupLanguageResponse } from './types'
+
+/**
+ * Whether Voice already works, by the guided setup or by hand. Models
+ * picked in the Models section or the configuration count: without this,
+ * someone who set Voice up there landed on Setup every time the page opened.
+ * A fresh install (the default local models, not downloaded) does not.
+ */
+export function voiceIsSetUp(report: Pick<DoctorResponse, 'setup_completed' | 'stt'>): boolean {
+  if (report.setup_completed) return true
+  const { stt } = report
+  switch (stt.backend) {
+    case 'openai':
+    case 'router':
+      return true
+    case 'whisper_cpp':
+      return stt.installed && stt.live_installed
+    default:
+      return stt.live_installed && (stt.final_state === 'installed' || stt.final_state === 'loaded')
+  }
+}
+
+/**
+ * Setup offers a Piper voice only over the default read-aloud (the system
+ * voice) or another Piper voice. A provider or a local engine someone chose
+ * stays: running Setup again used to swap it for Piper without saying so.
+ */
+export function setupReplacesReadAloud(backend: unknown): boolean {
+  return backend === undefined || backend === null || backend === 'host' || backend === 'piper'
+}
 
 export interface VoiceSetupPlan {
   language: string
@@ -8,6 +37,8 @@ export interface VoiceSetupPlan {
   live: ModelInfo
   piper?: ModelInfo
   piperAvailable: boolean
+  /** The read-aloud engine already chosen stays; no Piper voice is offered. */
+  keepsReadAloud?: boolean
 }
 
 const WHISPER_OPTIONS = [
@@ -34,6 +65,8 @@ export function voiceSetupPlan(
   models: readonly ModelInfo[],
   liveModel: string,
   locales: readonly string[],
+  /** The read-aloud backend configured now (`voice::doctor`'s `tts.backend`). */
+  readAloudBackend?: string,
 ): VoiceSetupPlan {
   const language = detection.language.toLowerCase()
   const transcription = voiceSetupTranscriptionOptions(models, language)[0]?.model
@@ -50,12 +83,14 @@ export function voiceSetupPlan(
   voices.sort((a, b) => Number(matchesRegion(b)) - Number(matchesRegion(a)) ||
     Number(b.installed) - Number(a.installed) || a.size_bytes - b.size_bytes || a.id.localeCompare(b.id))
 
+  const keepsReadAloud = !setupReplacesReadAloud(readAloudBackend)
   return {
     language,
     transcription,
     live,
-    piper: detection.piper_available ? voices[0] : undefined,
+    piper: detection.piper_available && !keepsReadAloud ? voices[0] : undefined,
     piperAvailable: detection.piper_available,
+    ...(keepsReadAloud ? { keepsReadAloud } : {}),
   }
 }
 
@@ -65,5 +100,7 @@ export function voiceSetupConfig(current: JsonObject, plan: VoiceSetupPlan): Jso
     next = setPath(next, ['stt', 'whisper_cpp', 'language'], 'auto')
     next = setPath(next, ['stt', 'whisper_cpp', 'command'], '')
   }
-  return { ...(plan.piper ? useModelConfig(next, plan.piper) : next), setup_completed: true }
+  const tts = (current.tts ?? {}) as JsonObject
+  const piper = plan.piper && setupReplacesReadAloud(tts.backend) ? plan.piper : undefined
+  return { ...(piper ? useModelConfig(next, piper) : next), setup_completed: true }
 }

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { setDictationStartedByTouch } from '../lib/focus-target'
+import { IosMicPromptHint } from '../lib/mic-help'
 import { StatusBadge } from '../ui/status'
 import { PanelBody, PanelEmpty, SectionCard } from './shared'
 
@@ -119,7 +120,8 @@ export function DictateSection({
               Start dictation
             </ShadcnButton>
           )}
-          <p className="voice-row-hint">In chat, hold the mic beside attach to talk and release to insert.</p>
+          <p className="voice-row-hint">In chat, tap the mic beside attach to start and again to insert, or hold it to talk and release to insert.</p>
+          <IosMicPromptHint className="voice-row-hint" />
         </div>
         {state.status === 'error' && state.error ? <p className="voice-panel-note voice-alert">{state.error}</p> : null}
       </SectionCard>
