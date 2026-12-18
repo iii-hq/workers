@@ -43,6 +43,9 @@ iii-config-client = { path = "../crates/config-client" }
 iii-shell-client = { path = "crates/iii-shell-client" }
 iii-shell-proto = { path = "crates/iii-shell-proto" }
 iii-supervisor = { path = "crates/iii-supervisor" }
+# The signed door's formats (roles, signature file, `--abi` line) and, for the
+# dev self-sign of non-release builds (cfg `door_dev_sign`), its signer.
+iii-door = { path = "crates/iii-door", features = ["dev-sign"] }
 # Exact pin: the VMM must not float. musl hosts cannot build it since 0.1.21 (msb_krun_vmm
 # moves a pthread_t, a raw pointer on musl, into a Send closure); musl is not a release
 # target here (.deploy/workers.yaml). The old statx blocker is gone with libc >= 0.2.190.

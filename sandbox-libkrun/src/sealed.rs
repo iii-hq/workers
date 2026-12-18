@@ -14,6 +14,8 @@ pub(crate) mod caps;
 pub(crate) mod cgroup;
 pub(crate) mod control;
 #[cfg(target_os = "linux")]
+pub(crate) mod door;
+#[cfg(target_os = "linux")]
 pub(crate) mod exact_file;
 pub(crate) mod handoff;
 #[cfg(target_os = "linux")]
