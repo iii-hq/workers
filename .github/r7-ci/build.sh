@@ -39,7 +39,7 @@ phase=48
 BUILD_TARGET="$1-unknown-linux-gnu" bash scripts/build-init.sh
 # A signed-door product: its door, whose install is the root step, and EPOCH.
 door() {
-  if [[ -f crates/iii-door/EPOCH ]]; then
+  if [[ -f crates/iii-door/EPOCH && ! -L crates/iii-door/EPOCH ]]; then
     install "$CARGO_TARGET_DIR/$1-unknown-linux-musl/release/iii-door" /out/iii-door
     install -m 0644 crates/iii-door/EPOCH /out/EPOCH
   fi

@@ -1631,7 +1631,8 @@ class DoorRootStep(unittest.TestCase):
     def test_the_build_gives_the_door_its_epoch_and_the_release_form(self):
         build = (INFRA / 'build.sh').read_text()
         self.assertIn('export III_RELEASE_BUILD=1\n', build)
-        self.assertIn('  if [[ -f crates/iii-door/EPOCH ]]; then\n'
+        # The same rule as the kind check of qualify.sh: a link is not a door.
+        self.assertIn('  if [[ -f crates/iii-door/EPOCH && ! -L crates/iii-door/EPOCH ]]; then\n'
                       '    install "$CARGO_TARGET_DIR/$1-unknown-linux-musl/release/iii-door" /out/iii-door\n'
                       '    install -m 0644 crates/iii-door/EPOCH /out/EPOCH\n  fi\n', build)
         self.assertEqual(build.count('door "$1"\n'), 2)
