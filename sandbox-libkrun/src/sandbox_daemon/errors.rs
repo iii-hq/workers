@@ -462,12 +462,14 @@ impl SandboxError {
             Self::UnsupportedFilesystem(_) => (
                 None,
                 Some(
-                    "operator action required: move the granted folder or file to a file system \
+                    "operator action required: put the granted folder or file on a file system \
                      with stable names and identities (ext4, xfs, btrfs or tmpfs, for example), \
-                     grant it there, then start again. The adapter refuses vfat/msdos, exfat, cifs, smb, smb2, \
-                     ntfs, ntfs3 and FUSE for every grant, read-only too, and overlayfs for a \
-                     writable exact file. Another boundary, /dev/kvm or the root step does not \
-                     change this",
+                     then start again. The grant must stay under the project root (Compose's \
+                     directory), or a host root when no project root is set: move it to such a \
+                     folder, or mount such a file system at the granted path. The adapter \
+                     refuses vfat/msdos, exfat, cifs, smb, smb2, ntfs, ntfs3 and FUSE for every \
+                     grant, read-only too, and overlayfs for a writable exact file. Another \
+                     boundary, /dev/kvm or the root step does not change this",
                 ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
@@ -873,7 +875,9 @@ mod tests {
         assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
         let note = fs["fix_note"].as_str().unwrap();
         assert!(
-            note.starts_with("operator action required: move the granted folder or file"),
+            note.starts_with(
+                "operator action required: put the granted folder or file on a file system"
+            ),
             "{note}"
         );
         for name in [

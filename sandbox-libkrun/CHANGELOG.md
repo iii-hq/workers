@@ -430,10 +430,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   a writable exact file on overlayfs) is refused with S305, as before, but
   its `fix_note` was the boundary remedy: pick another boundary, open
   `/dev/kvm` or run the root step. None of these helps. The `fix_note` now
-  says to move the granted folder or file to a file system with stable names
-  and identities (ext4, xfs, btrfs or tmpfs, for example) and names the
-  refused ones. The code, the type and the message are the same. The
-  `iii-jail` launcher is unchanged: no root step to run again.
+  says to put the granted folder or file on a file system with stable names
+  and identities (ext4, xfs, btrfs or tmpfs, for example), still under the
+  project root (or a host root), and names the refused ones. The code, the
+  type and the message are the same. The `iii-jail` launcher is unchanged:
+  no root step to run again.
 
 ## 0.5.3
 

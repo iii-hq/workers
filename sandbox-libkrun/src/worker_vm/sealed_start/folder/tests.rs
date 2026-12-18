@@ -626,7 +626,7 @@ fn an_unstable_file_system_names_its_own_remedy() {
         assert_eq!(p["message"], message, "{p}");
         let note = p["fix_note"].as_str().unwrap();
         assert!(
-            note.contains("move the granted folder or file to a file system"),
+            note.contains("put the granted folder or file on a file system"),
             "{note}"
         );
         assert!(!note.contains("pick a boundary"), "{note}");

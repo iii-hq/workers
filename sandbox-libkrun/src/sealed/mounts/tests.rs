@@ -582,3 +582,16 @@ fn anchored_open_accepts_the_file_but_never_a_link_in_its_path() {
         assert_eq!(open(rel).unwrap_err(), Errno::ELOOP);
     }
 }
+
+/// F18: the S305 `fix_note` of an unstable file system names every one this
+/// list refuses, so a new entry cannot leave the note stale.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unstable_file_system_note_names_every_refused_one() {
+    let payload =
+        crate::sandbox_daemon::SandboxError::UnsupportedFilesystem(String::new()).to_payload();
+    let note = payload["fix_note"].as_str().unwrap().to_ascii_lowercase();
+    for (_, name) in UNSTABLE {
+        assert!(note.contains(name), "{name}: {note}");
+    }
+}
