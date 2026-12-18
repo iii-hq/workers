@@ -680,18 +680,20 @@ pub struct RegistryLimits {
     /// or a slow connect reports as a read timeout.
     pub read: Duration,
     /// Pull attempts in all, a timed-out manifest pre-fetch included. Each
-    /// attempt uses a new client, so no connection of a failed attempt is
-    /// used again.
+    /// retry uses a new client, so no connection of a failed attempt is used
+    /// again; the first attempt uses the pre-fetch's client.
     pub attempts: u32,
     /// Wait before the first retry; each later retry waits three times longer.
     pub first_retry_delay: Duration,
 }
 
 impl RegistryLimits {
-    /// The limits of [`pull_and_extract_rootfs`].
+    /// The limits of [`pull_and_extract_rootfs`]. The read limit is cargo's
+    /// `http.timeout` (30 s), so a slow mirror that fetches a cold blob
+    /// before it answers has time.
     pub const DEFAULT: Self = Self {
-        connect: Duration::from_secs(10),
-        read: Duration::from_secs(20),
+        connect: Duration::from_secs(15),
+        read: Duration::from_secs(30),
         attempts: 3,
         first_retry_delay: Duration::from_secs(1),
     };

@@ -439,14 +439,14 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   pull's registry client had no connect or read timeout, so a connection that
   was open but sent nothing (an IPv6 TLS connection to Docker Hub in the
   smoke runs) held a `debian:bookworm-slim` pull for 2 to 8 minutes. A
-  registry connection now has 10 s to connect (DNS, TCP and TLS) and a
-  request 20 s of silence (from its send to the response head, then between
+  registry connection now has 15 s to connect (DNS, TCP and TLS) and a
+  request 30 s of silence (from its send to the response head, then between
   two body chunks); a blob that keeps sending bytes has no time limit. The
   pull makes 3 attempts in all, a timed-out manifest pre-fetch counting as
-  the first; a retry uses new connections. The pull token is fetched first,
-  so a token server that does not answer fails the attempt (oci-client
-  dropped that error and went on without a token). When the last attempt
-  times out, the pull fails with
+  the first; a retry uses new connections. Each attempt fetches its pull
+  token first, so a token server that does not answer then fails the
+  attempt (oci-client dropped that error and went on without a token). When
+  the last attempt times out, the pull fails with
   `registry <host> did not answer: <connect|read> timeout after <limit>`
   (`RegistryTimeout` in the error). Digest checks and the rootfs cache rules
   are unchanged.

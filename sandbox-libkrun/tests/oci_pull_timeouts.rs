@@ -395,7 +395,9 @@ async fn a_slow_layer_that_keeps_sending_is_not_cut_off() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_server_that_never_answers_fails_in_the_read_phase() {
     let (addr, mock) = registry_with(LayerBody::Whole, Token::Stall).await;
-    let limits = limits(2_000, 300);
+    // Room for the 401 of `/v2/` before the limit, so each attempt reaches
+    // the token request.
+    let limits = limits(2_000, 1_000);
 
     let err = pull(&format!("{addr}/smoke/token:1"), &limits)
         .await
