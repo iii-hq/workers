@@ -420,6 +420,21 @@ async fn a_state_worker_that_does_not_store_a_pick_at_once_refuses_it() {
 }
 
 #[tokio::test]
+async fn a_slow_write_of_one_chat_does_not_hold_another_chats() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let slow = Duration::from_millis(600);
+    s.host.delay_state(STATE_SET, SCOPE, slow, 1);
+    let (first, waited) = tokio::join!(set(&s, "s1", "mode", json!("auto")), async {
+        tokio::time::sleep(slow / 6).await;
+        let asked = std::time::Instant::now();
+        set(&s, "s2", "mode", json!("auto")).await.unwrap();
+        asked.elapsed()
+    });
+    first.unwrap();
+    assert!(waited < slow / 2, "{waited:?}");
+}
+
+#[tokio::test]
 async fn two_sets_at_once_keep_both() {
     let s = boot(with_switch(), json!({}), fast_run()).await;
     s.host

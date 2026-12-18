@@ -3,7 +3,7 @@
 //! since a permission request is answered without a wait.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -110,9 +110,10 @@ pub(crate) const MOVED: &str = "This chat runs in another harness now.";
 pub(crate) struct Records {
     /// Every chat read since boot, by session id; an empty record for one with none.
     chats: Mutex<HashMap<String, ChatRecord>>,
-    /// Held by each write. A read from state needs no lock: it never replaces
-    /// a record in memory.
-    writes: tokio::sync::Mutex<()>,
+    /// One per chat, held by each of its writes: a slow one does not hold
+    /// another chat's. A read from state needs no lock: it never replaces a
+    /// record in memory.
+    writes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Each refused change the state worker may still hold, with the record
     /// that goes back in its place, by session id.
     unsettled: Mutex<HashMap<String, Vec<(Value, Value)>>>,
@@ -331,6 +332,15 @@ impl Manager {
             .map_or(0, |r| r.rev))
     }
 
+    /// The chat's write lock, held until the guard drops.
+    async fn writing(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let writes = lock(&self.records.writes)
+            .entry(session_id.to_string())
+            .or_default()
+            .clone();
+        writes.lock_owned().await
+    }
+
     /// The `rev` of the chat's next write, from that of its record: above
     /// every one tried. A try to put a refused write back may arrive late,
     /// and swaps a record equal to the refused one: no later write is that.
@@ -352,7 +362,7 @@ impl Manager {
         rev: u64,
     ) -> Result<(), String> {
         let record = {
-            let _write = self.records.writes.lock().await;
+            let _write = self.writing(session_id).await;
             self.load_options(session_id).await?;
             let stored = lock(&self.records.chats).get(session_id).cloned();
             // A chat with none has the empty record `load_options` keeps, with no agent.
@@ -362,9 +372,11 @@ impl Manager {
             if stored.rev != rev {
                 return Ok(());
             }
-            // The agent session has ended: not knowing leaves the options
-            // too, and does not refuse the release.
-            if self.runs_elsewhere(key, session_id).await.unwrap_or(true) {
+            // The agent session has ended, so not knowing does not refuse
+            // the release: then only another agent's record can be what the
+            // chat picked in its next harness, and is left.
+            let elsewhere = self.runs_elsewhere(key, session_id).await;
+            if elsewhere.unwrap_or(stored.agent != key) {
                 return Ok(());
             }
             let record = ChatRecord {
@@ -389,7 +401,7 @@ impl Manager {
         if !lock(&self.records.unsettled).contains_key(session_id) {
             return;
         }
-        let _write = self.records.writes.lock().await;
+        let _write = self.writing(session_id).await;
         // None once a change stored since replaced what was there.
         let Some(refused) = lock(&self.records.unsettled).get(session_id).cloned() else {
             return;
@@ -456,7 +468,7 @@ impl Manager {
         if session_id.is_empty() {
             return Err("The session_id is empty.".into());
         }
-        let _write = self.records.writes.lock().await;
+        let _write = self.writing(session_id).await;
         self.load_options(session_id).await?;
         // A late write of the chat's former agent must not drop the picks
         // that make the chat ask, nor wait there for the chat to come back.
@@ -472,7 +484,7 @@ impl Manager {
         Ok(record)
     }
 
-    /// State first, then memory. The caller holds `records.writes`.
+    /// State first, then memory. The caller holds the chat's write lock.
     async fn store_held(&self, record: &ChatRecord) -> Result<(), String> {
         let value = serde_json::to_value(record).map_err(|e| e.to_string())?;
         let (host, id) = (self.host(), &record.session_id);

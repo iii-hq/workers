@@ -526,26 +526,30 @@ async fn a_release_that_stalled_leaves_what_the_chat_picked_in_its_next_harness(
 }
 
 #[tokio::test]
-async fn a_release_that_cannot_read_the_harness_again_leaves_the_options() {
+async fn a_release_that_cannot_read_the_harness_again_empties_only_its_own_agents_options() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
-    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
-    s.host
-        .invoke("acp-fake::harness::options::set", set)
-        .await
-        .unwrap();
-    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    s.add_agent("other").await;
+    // Another agent's record may be what the chat picked in its next
+    // harness; this agent's own cannot be.
+    for (agent, left) in [("fake", json!({})), ("other", json!({"mode": "auto"}))] {
+        s.host.answer_with("session::get", |_| Ok(json!({})));
+        let set = json!({"session_id": agent, "id": "mode", "value": "auto"});
+        let id = format!("acp-{agent}::harness::options::set");
+        s.host.invoke(&id, set).await.unwrap();
 
-    // Read once to let the release in; the agent session has ended by the
-    // second read, so the release is not refused there.
-    let reads = AtomicU32::new(0);
-    s.host.answer_with("session::get", move |_| {
-        match reads.fetch_add(1, Ordering::SeqCst) {
-            0 => Ok(json!({})),
-            _ => Err("session-manager is away".into()),
-        }
-    });
-    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
-    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+        // Read once to let the release in; the agent session has ended by
+        // the second read, so the release is not refused there.
+        let reads = AtomicU32::new(0);
+        s.host.answer_with("session::get", move |_| {
+            match reads.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(json!({})),
+                _ => Err("session-manager is away".into()),
+            }
+        });
+        assert_eq!(release(&s, agent).await, json!({"status": "released"}));
+        let stored = s.host.state_value(OPTIONS_SCOPE, agent).unwrap();
+        assert_eq!(stored["values"], left, "{stored}");
+    }
 }
 
 #[tokio::test]
