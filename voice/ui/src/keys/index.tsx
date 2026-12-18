@@ -28,6 +28,8 @@ import { deliverTranscript, toggleDictation } from '../lib/mic'
     enough that fn+arrow or fn+delete never opens the mic. */
 const FN_HOLD_MS = 180
 const HOTKEY_FN = 'iii::voice-ui::hotkey'
+/** Voice's own dictation controls: a press on them is not a modifier click. */
+const VOICE_CONTROLS = '.voice-composer-action, .voice-recording-bar, .voice-chip-root, .voice-pill'
 
 interface HotkeyEvent {
   key: string
@@ -77,29 +79,29 @@ export function installDictationKeys(host: Host, controller: DictationController
     void toggleDictation(controller, finish)
   }
 
-  /** The held key started the running dictation: only then may a chord throw it away. */
-  let heldSession = false
-  const actions = {
+  /** The hold (fn or the dictation key) that started the running dictation: only it may throw it away. */
+  let heldBy: 'key' | 'fn' | null = null
+  const holdActions = (owner: 'key' | 'fn') => ({
     toggle: keyToggle,
     holdStart: () => {
       if (!isIdle()) return
-      heldSession = true
+      heldBy = owner
       keyToggle()
     },
     holdEnd: () => {
-      heldSession = false
+      if (heldBy === owner) heldBy = null
       if (isListening()) keyToggle()
     },
     holdCancel: () => {
-      // A recording the hold found running (the mic, a tap) is not its to discard.
-      if (!heldSession) return
-      heldSession = false
+      // A recording this hold found running (the mic, a tap, the other key) is not its to discard.
+      if (heldBy !== owner) return
+      heldBy = null
       target = null
       void controller.cancel()
     },
-  }
-  const optionKey = createDictationKeyGesture(actions, undefined, readDictationKey)
-  const fnKey = createHoldGesture(actions, FN_HOLD_MS)
+  })
+  const optionKey = createDictationKeyGesture(holdActions('key'), undefined, readDictationKey)
+  const fnKey = createHoldGesture(holdActions('fn'), FN_HOLD_MS)
 
   // The worker hears fn in every app; only the window in front dictates.
   const onHotkey = (event: HotkeyEvent) => {
@@ -126,8 +128,12 @@ export function installDictationKeys(host: Host, controller: DictationController
 
   const onKeyDown = (event: KeyboardEvent) => optionKey.keydown(event)
   const onKeyUp = (event: KeyboardEvent) => optionKey.keyup(event)
-  // A click or a scroll with the key down makes it a modifier, not dictation.
-  const onPointer = () => optionKey.pointer()
+  // A click or a scroll with the key down makes it a modifier, not dictation;
+  // Voice's own controls (Finish, Discard, the mic) decide for themselves.
+  const onPointer = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest(VOICE_CONTROLS)) return
+    optionKey.pointer()
+  }
   const onBlur = () => {
     optionKey.blur()
     fnKey.reset()
@@ -149,7 +155,7 @@ export function installDictationKeys(host: Host, controller: DictationController
     if (isIdle()) {
       fromKey = false
       // That dictation is over; a later one is not the hold's.
-      heldSession = false
+      heldBy = null
     }
   })
   root.render(<DictationPill controller={controller} fromKey={() => fromKey} />)

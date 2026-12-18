@@ -34,7 +34,7 @@ function keyOptions(mac: boolean) {
       : id === 'right_meta' && !mac
         ? 'Windows may also open the Start menu'
         : id === 'off'
-          ? 'Only the mic button and the Dictate command'
+          ? 'No key here; the mic, the Dictate command and fn on a Mac still dictate'
           : undefined,
   }))
 }
