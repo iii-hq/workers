@@ -45,4 +45,22 @@ mod tests {
         assert_eq!(decode_lower::<2>(b"00f"), None);
         assert_eq!(encode_lower(&[0, 255, 16]), "00ff10");
     }
+
+    #[test]
+    fn every_byte_round_trips_and_nothing_else_decodes() {
+        for b in 0..=255u8 {
+            let text = encode_lower(&[b]);
+            assert_eq!(decode_lower::<1>(text.as_bytes()), Some([b]));
+            assert!(is_lower_hex(text.as_bytes()));
+        }
+        for c in 0..=255u8 {
+            let ok = matches!(c, b'0'..=b'9' | b'a'..=b'f');
+            assert_eq!(decode_lower::<1>(&[c, b'0']).is_some(), ok, "{c}");
+            assert_eq!(decode_lower::<1>(&[b'0', c]).is_some(), ok, "{c}");
+            assert_eq!(is_lower_hex(&[c]), ok, "{c}");
+        }
+        assert_eq!(decode_lower::<0>(b""), Some([]));
+        assert_eq!(decode_lower::<1>(b"0"), None);
+        assert_eq!(decode_lower::<1>(b"000"), None);
+    }
 }

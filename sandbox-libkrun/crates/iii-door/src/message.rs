@@ -53,3 +53,84 @@ pub fn signed_message(
     }
     SignedMessage { bytes, len }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: [u8; 32] = [0x11; 32];
+
+    #[test]
+    fn exact_bytes_for_every_role_and_arch() {
+        for (role, arch, len) in [
+            (Role::Vmm, Arch::X86_64, 59),
+            (Role::Vmm, Arch::Aarch64, 60),
+            (Role::Jail, Arch::X86_64, 60),
+            (Role::Jail, Arch::Aarch64, 61),
+        ] {
+            let message = signed_message(role, arch, 0x0102_0304, &HASH);
+            let mut expected = b"iii-door/v1\0".to_vec();
+            expected.extend_from_slice(role.name().as_bytes());
+            expected.push(0);
+            expected.extend_from_slice(arch.name().as_bytes());
+            expected.push(0);
+            expected.extend_from_slice(&[1, 2, 3, 4]);
+            expected.extend_from_slice(&HASH);
+            assert_eq!(message.as_bytes(), &expected[..]);
+            assert_eq!(message.as_bytes().len(), len);
+            assert!(len <= MESSAGE_MAX);
+        }
+        assert_eq!(MESSAGE_MAX, 61);
+    }
+
+    #[test]
+    fn the_known_message_of_the_vector() {
+        let message = signed_message(Role::Jail, Arch::X86_64, 1, &[0xab; 32]);
+        let hex = crate::hex::encode_lower(message.as_bytes());
+        assert_eq!(
+            hex,
+            format!(
+                "6969692d646f6f722f7631006a61696c007838365f36340000000001{}",
+                "ab".repeat(32)
+            )
+        );
+    }
+
+    #[test]
+    fn the_epoch_is_big_endian() {
+        for epoch in [0u32, 1, 255, 256, 65_535, 65_536, 16_777_216, u32::MAX] {
+            let message = signed_message(Role::Vmm, Arch::X86_64, epoch, &HASH);
+            let bytes = message.as_bytes();
+            let at = bytes.len() - 32 - 4;
+            assert_eq!(bytes[at..at + 4], epoch.to_be_bytes());
+            assert_eq!(bytes[at + 4..], HASH);
+        }
+    }
+
+    /// No two inputs give the same message: every field is fixed-length or
+    /// NUL-terminated, and role and arch names have no NUL.
+    #[test]
+    fn different_inputs_give_different_messages() {
+        let mut seen = std::collections::HashSet::new();
+        let mut count = 0;
+        for role in crate::role::ROLES {
+            for arch in [Arch::X86_64, Arch::Aarch64] {
+                for epoch in [0, 1, 2, 256, u32::MAX] {
+                    for hash in [[0u8; 32], [1; 32], HASH] {
+                        let message = signed_message(role, arch, epoch, &hash);
+                        assert!(message.as_bytes().starts_with(MESSAGE_PREFIX));
+                        seen.insert(message.as_bytes().to_vec());
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), count);
+        for role in crate::role::ROLES {
+            assert!(!role.name().contains('\0'));
+        }
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            assert!(!arch.name().contains('\0'));
+        }
+    }
+}
