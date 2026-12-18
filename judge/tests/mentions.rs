@@ -136,8 +136,11 @@ fn the_plan_advertises_once_and_again_when_the_set_changes() {
 fn the_index_and_the_block_read_as_the_prompt_describes() {
     let index = providers_block(&providers());
     assert!(index.starts_with("<mention_providers>\n"));
-    assert!(index.contains("- @kanban — Tickets: A kanban ticket\n"));
+    assert!(index.contains("@<name>(id=\"<id>\")"));
+    assert!(index.contains("never a guessed one"));
+    assert!(index.contains("- @kanban — A kanban ticket\n"));
     assert!(index.ends_with("</mention_providers>"));
+    assert_eq!(index, providers_block(&providers()), "byte-stable");
 
     let block = mentions_block(
         &[
@@ -179,4 +182,54 @@ fn the_block_keeps_to_its_budget_and_counts_what_it_left_out() {
     let block = mentions_block(&many, 1_000);
     assert!(block.len() < 1_200);
     assert!(block.contains("more mention(s) not shown"));
+}
+
+/// The whole index for the providers CI sessions see: a golden, so any
+/// growth of this notice (carried by every step of a session) is deliberate.
+#[test]
+fn the_index_for_the_ci_providers_is_terse() {
+    let provider = |name: &str, label: &str, description: Option<&str>| {
+        let mut descriptor = MentionProvider::new(name, label, format!("{name}::mention::search"));
+        if let Some(description) = description {
+            descriptor = descriptor.description(description);
+        }
+        json!({
+            "function_id": format!("{name}::mention::get"),
+            "metadata": descriptor.metadata()
+        })
+    };
+    let providers = parse_providers(&json!({ "functions": [
+        provider("attachment", "Attachments", Some("A chat file, by attachment id (a_…); read with session::read-attachment")),
+        provider("database", "Databases", Some("A database connection, by name")),
+        provider("kanban", "Tickets", Some("A kanban ticket, by uuid or human key (KAN-12)")),
+        provider("label", "Labels", None),
+        provider("session", "Sessions", Some("A chat session, by session id; transcript via session::messages-tail")),
+        provider("trace", "Traces", Some("An engine trace, by trace id; span tree via engine::traces::tree")),
+    ] }));
+    let index = providers_block(&providers);
+    let expected = [
+        "<mention_providers>",
+        "Write @<name>(id=\"<id>\"), both quotes, with an id a function returned, never a guessed one; the console shows a rich link.",
+        "- @attachment — A chat file, by attachment id (a_…); read with session::read-attachment",
+        "- @database — A database connection, by name",
+        "- @kanban — A kanban ticket, by uuid or human key (KAN-12)",
+        "- @label — Labels",
+        "- @session — A chat session, by session id; transcript via session::messages-tail",
+        "- @trace — An engine trace, by trace id; span tree via engine::traces::tree",
+        "</mention_providers>",
+    ]
+    .join("\n");
+    assert_eq!(index, expected);
+    let names = advertised_providers(&[user(&index)]).unwrap();
+    assert_eq!(
+        names.into_iter().collect::<Vec<_>>(),
+        [
+            "attachment",
+            "database",
+            "kanban",
+            "label",
+            "session",
+            "trace"
+        ]
+    );
 }

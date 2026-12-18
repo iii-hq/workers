@@ -34,9 +34,7 @@ const SESSION_NAME_TAG: &str = "iii.session.name";
 
 pub fn provider() -> MentionProvider {
     MentionProvider::new(MENTION_NAME, "Traces", SEARCH_ID)
-        .description(
-            "An engine trace, by trace id; its span tree reads through engine::traces::tree",
-        )
+        .description("An engine trace, by trace id; span tree via engine::traces::tree")
         .icon(ICON)
         .color(color::TEAL)
         .details("engine::traces::tree", "trace_id")
