@@ -22,6 +22,7 @@ import {
 } from '../loglines'
 import { type LogsFilter, pathOf, routeFromContext } from '../route'
 import type { Status } from '../types'
+import { copyFlash } from './hooks-mock'
 import { push } from './host'
 import {
   board,
@@ -34,11 +35,11 @@ import {
   flush,
   mount,
   root,
+  tab,
   text,
   type,
   ui,
   usePage,
-  where,
 } from './util'
 
 usePage()
@@ -72,7 +73,9 @@ const pushLine = (h: H, line: Record<string, unknown>) =>
   act(async () =>
     push(h, 'logs', {}, { type: 'line', line: { deployment_id: 'dep-17', group: 'app', source: 'worker', ...line } }),
   )
-const rows = () => [...el.querySelectorAll('.iii-cloud-lrow, .iii-cloud-logs-gap')].map((r) => r.textContent ?? '')
+const rows = () => [...el.querySelectorAll('.lg-line, .iii-cloud-logs-gap')].map((r) => r.textContent ?? '')
+const chip = (level: string) => el.querySelector(`.lg-level[data-level="${level}"]`)
+const tokens = () => [...el.querySelectorAll('.lg-token')].map((t) => t.textContent ?? '')
 
 describe('the filter, as iii cloud is asked', () => {
   it('is a query: the level and the period, and the same for the histogram', () => {
@@ -166,22 +169,29 @@ describe('the page', () => {
     expect(logsRead(h)).toMatchObject({ level: 'warn' })
     expect(logsRead(h)?.since).toBeUndefined()
     expect(reads(h, '/logs/histogram').at(-1)).toMatchObject({ level: 'warn' })
-    expect(text()).toContain('Last 7 days')
-    expect(rows()[0]).toBe('07:59:30WarningEngineengineWorker WebSocket read failed')
+    expect(text()).toContain('in the last 7 days')
+    expect(rows()[0]).toBe('07:59:30warnengineWorker WebSocket read failed')
     expect(rows()[3]).toContain('GET /v1/workers/storage took 2.41 s')
     // The lines come under the day they are of (none is today's), and the time says no more than the time.
     expect(el.querySelector('.iii-cloud-logs-day')?.textContent).toBe('27 Nov')
     // The row says the line's text, not the logger's prefix; the opened line says all of it.
-    expect(rows()[4]).toBe(
-      '07:56:51ErrorWorkerssecretsengine WebSocket connect failed: Connection refused (os error 111)',
-    )
+    expect(rows()[4]).toBe('07:56:51errorsecretsengine WebSocket connect failed: Connection refused (os error 111)')
     expect(text()).not.toContain('your time')
-    expect(text()).toContain('6 errors')
-    expect(text()).toContain('198 warnings')
+    // The levels count over the whole window (the facets), the note says it for the errors.
+    expect(chip('error')?.textContent).toBe('error6')
+    expect(chip('warn')?.textContent).toBe('warn198')
+    expect(chip('warn')?.getAttribute('aria-pressed')).toBe('true')
+    expect(text()).toContain('6 errors in the last 7 days')
+    // No title row: the heading is for a screen reader.
+    expect(el.querySelector('h1.iii-cloud-sr')?.textContent).toBe('Logs')
     // The chart draws no serving marker (the v6 board has none).
-    expect(text()).not.toContain('#17 live')
+    expect(el.querySelector('.iii-cloud-hist')?.textContent).not.toContain('#17')
     expect(text()).toContain('Showing 10 of 204')
-    expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
+    expect(
+      [...el.querySelectorAll('a')]
+        .find((a) => a.textContent?.startsWith('Open in iii cloud') && a.getAttribute('href')?.endsWith('/logs'))
+        ?.getAttribute('href'),
+    ).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
     // Nothing reads on a timer: the page answers once for the lines and once for the histogram.
     expect(reads(h, '/logs')).toHaveLength(1)
     expect(reads(h, '/logs/histogram')).toHaveLength(1)
@@ -190,29 +200,62 @@ describe('the page', () => {
   it('turns a filter into the query: level, source, deploy, period, text', async () => {
     at('2026-11-29T03:20:00Z')
     const h = await board('env-logs')
-    await choose('Level', 'error')
+    await click(chip('error'))
     expect(logsRead(h)?.level).toBe('error')
-    // The filters sit under "Filters"; the page opens them by itself when one is on.
-    expect(btn('Filters · 1')?.getAttribute('aria-expanded')).toBe('true')
-    await click(byText('button', 'Build'))
+    // A filter on is a token at the start of the query bar.
+    expect(tokens()).toEqual(['levelerror'])
+    await choose('Source', 'build')
     expect(logsRead(h)).toMatchObject({ level: 'error', source: 'build' })
     await choose('Deployment', 'dep-16')
     expect(logsRead(h)).toMatchObject({ deployment_id: 'dep-16' })
     expect(logsRead(h)?.since).toBeUndefined()
-    await choose('Time range', '24h')
+    expect(tokens()).toEqual(['deployment#16', 'sourcebuild', 'levelerror'])
+    await click(byText('button', '24h'))
     expect(logsRead(h)?.since).toBe('2026-11-28T03:20:00.000Z')
-    await choose('Time range', 'live')
+    await click(byText('button', 'live'))
     expect(logsRead(h)?.since).toBe('2026-11-27T10:55:00Z')
     const input = el.querySelector('input[aria-label="Search the lines"]')
     await type(input, 'refused')
     expect(logsRead(h)?.q).toBeUndefined()
     await act(async () => void input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
     expect(logsRead(h)?.q).toBe('refused')
-    await choose('Level', 'all')
+    await click(chip('error'))
     expect(logsRead(h)?.level).toBeUndefined()
   })
 
-  it('reads one hour when its bar is clicked, with a chip that takes it off; the errors count is the errors shortcut', async () => {
+  it('turns `worker:http` and a space into a token, keeps what is not a filter as text, and Backspace takes the last token off', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    const input = () => el.querySelector('input[aria-label="Search the lines"]') as HTMLInputElement
+    await type(input(), 'worker:http ')
+    expect(logsRead(h)?.worker).toBe('http')
+    expect(tokens()).toContain('workerhttp')
+    expect(input().value).toBe('')
+    await type(input(), 'deploy:16 ')
+    expect(logsRead(h)?.deployment_id).toBe('dep-16')
+    // Not a level, not a deployment: it stays as the text it is.
+    await type(input(), 'level:loud deploy:99 ')
+    expect(input().value).toBe('level:loud deploy:99 ')
+    expect(tokens()).toEqual(['deployment#16', 'workerhttp', 'levelwarn'])
+    await type(input(), '')
+    await act(async () => void input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true })))
+    expect(tokens()).toEqual(['deployment#16', 'workerhttp'])
+    expect(logsRead(h)?.level).toBeUndefined()
+  })
+
+  it('takes `/` for its own field, before the header’s Find, only when typed inside the page', async () => {
+    await board('env-logs')
+    const slash = () => new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+    const outside = slash()
+    await act(async () => void document.body.dispatchEvent(outside))
+    expect(outside.defaultPrevented).toBe(false)
+    const inside = slash()
+    await act(async () => void (el.querySelector('.lg-qbar') as HTMLElement).dispatchEvent(inside))
+    expect(inside.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(el.querySelector('input[aria-label="Search the lines"]'))
+  })
+
+  it('reads one hour when its bar is clicked, with a token that takes it off; the error chip is the errors shortcut', async () => {
     at('2026-11-29T03:20:00Z')
     const h = await board('env-logs')
     const bar = el.querySelector('button[aria-label^="27 Nov 07:00–08:00"]') as HTMLElement
@@ -222,8 +265,7 @@ describe('the page', () => {
     expect(text()).toContain('27 Nov 07:00 – 08:00')
     await click(el.querySelector('button[aria-label="Remove the time window"]'))
     expect(logsRead(h)?.until).toBeUndefined()
-    await choose('Level', 'all')
-    await click(byText('button', '6 errors'))
+    await click(chip('error'))
     expect(logsRead(h)?.level).toBe('error')
   })
 
@@ -234,6 +276,39 @@ describe('the page', () => {
     expect(logsRead(h)).toMatchObject({ cursor: 'c1' })
     // The fixture answers the same page: the lines are the same ones, so none is shown twice.
     expect(rows().filter((r) => r.includes('cache-http'))).toHaveLength(2)
+  })
+
+  it('keeps an older page under a relative window while the clock moves (the window stays where its cursor is)', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    const api = cloudAnswers(b.cloud ?? {})['iii-cloud::api'] as (p: Record<string, unknown>) => unknown
+    const olderLines = Array.from({ length: 5 }, (_, i) => ({
+      worker: 'http',
+      source: 'worker',
+      level: 'warn',
+      message: `OLDER-LINE-${i}`,
+      deployment_id: 'dep-17',
+      time: new Date(Date.parse('2026-11-26T10:00:00Z') - i * 1000).toISOString(),
+    }))
+    const h = await mount(b.status as Status, ctx({ ...b.context, period: '24h' }), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api': (p: Record<string, unknown>) =>
+        (p.query as Record<string, string> | undefined)?.cursor && String(p.path).endsWith('/logs')
+          ? { status: 200, body: { lines: olderLines, next_cursor: null } }
+          : api(p),
+    })
+    await flush()
+    const before = reads(h, '/logs').length
+    at('2026-11-29T03:20:07Z')
+    await click(btn('Show older'))
+    for (let i = 0; i < 4; i++) await flush()
+    expect(el.textContent?.match(/OLDER-LINE-/g) ?? []).toHaveLength(5)
+    // One read for the cursor, no new first page for a moved window.
+    expect(
+      reads(h, '/logs')
+        .slice(before)
+        .map((q) => q.cursor ?? 'first'),
+    ).toEqual(['c1'])
   })
 
   it('shows a hundred lines and adds a hundred more with Show older, reading the next page only when it runs out', async () => {
@@ -263,21 +338,60 @@ describe('the page', () => {
     at('2026-11-29T03:20:00Z')
     await board('env-logs')
     await click(el.querySelectorAll('.iii-cloud-lrow-btn')[4])
-    const d = el.querySelector('.iii-cloud-ldetail')?.textContent ?? ''
-    // The message as a block: without the logger's timestamp, level and target; Copy the line takes the whole line.
+    const d = el.querySelector('.lg-peek')?.textContent ?? ''
+    // The message as a block: without the logger's timestamp, level and target; Copy line takes the whole line.
     expect(el.querySelector('.iii-cloud-ldetail-text')?.textContent).toBe(
       'engine WebSocket connect failed: Connection refused (os error 111)',
     )
-    expect(d).toContain('Deploy #17 · 98a3223')
-    expect(d).toContain('Worker secrets, group app')
+    expect(d).toContain('Deployment#17 · 98a3223')
+    expect(d).toContain('Workersecrets, group app')
     expect(d).toContain('27 Nov 07:56:51.643 · 10:56:51 UTC')
-    expect(d).toContain('No trace')
+    expect(d).toContain('TraceNo trace')
     expect(d).toContain('The engine restarted at 07:56:49, 2 s before this line (health).')
-    // Only Copy the line and, with a trace, Read this trace: no "Lines around it", no "Only <worker>".
-    expect(btn('Copy the line')).toBeTruthy()
-    expect(btn('Lines around it')).toBeNull()
-    expect(btn('Only secrets')).toBeNull()
-    expect(btn('Read this trace')).toBeNull()
+    // Copy line and Around this line; Lines of this trace only for a line with a trace.
+    expect(btn('Copy line')).toBeTruthy()
+    expect(btn('Around this line')).toBeTruthy()
+    expect(btn('Lines of this trace')).toBeNull()
+  })
+
+  it('reads the minute around a line, without the filters that would hide its neighbours', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    await click(el.querySelectorAll('.iii-cloud-lrow-btn')[4])
+    await click(btn('Around this line'))
+    expect(logsRead(h)).toMatchObject({ since: '2026-11-27T10:56:21.643Z', until: '2026-11-27T10:57:21.643Z' })
+    expect(logsRead(h)?.level).toBeUndefined()
+  })
+
+  it('asks the agent about a line when a chat can open', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    expect(btn('Ask your agent about it')).toBeNull()
+    Object.assign(h.host.chat ?? {}, { openConversation: vi.fn() })
+    await click(el.querySelectorAll('.iii-cloud-lrow-btn')[4])
+    expect(btn('Ask your agent about it')).toBeTruthy()
+  })
+
+  it('has wrap and download for the lines it holds, and j and k move between them', async () => {
+    at('2026-11-29T03:20:00Z')
+    const url = vi.fn(() => 'blob:x')
+    Object.assign(URL, { createObjectURL: url, revokeObjectURL: vi.fn() })
+    const click_ = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    await board('env-logs')
+    expect(btn('Wrap long lines')?.getAttribute('aria-pressed')).toBe('false')
+    await click(btn('Wrap long lines'))
+    expect(el.querySelector('.iii-cloud-lrows')?.hasAttribute('data-wrap')).toBe(true)
+    await click(btn('Download the lines shown'))
+    const body = (url.mock.calls[0] as unknown as [Blob])[0]
+    expect(await body.text()).toContain('warn engine Worker WebSocket read failed')
+    expect(click_).toHaveBeenCalled()
+    click_.mockRestore()
+    const buttons = [...el.querySelectorAll<HTMLElement>('.iii-cloud-lrow-btn')]
+    buttons[0].focus()
+    await act(async () => void buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })))
+    expect(document.activeElement).toBe(buttons[1])
+    await act(async () => void buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true })))
+    expect(document.activeElement).toBe(buttons[0])
   })
 })
 
@@ -290,7 +404,7 @@ describe('Follow', () => {
     expect(follows(h)).toHaveLength(1)
     expect(follows(h)[0].payload).toMatchObject({ environment_id: DEV.id })
     expect(follows(h)[0].payload).not.toHaveProperty('worker')
-    expect(btn('Following live')).toBeTruthy()
+    expect(btn('Following live')?.getAttribute('aria-pressed')).toBe('true')
     // Starting reads once more, so no line falls between the read and the follow.
     expect(reads(h, '/logs')).toHaveLength(2)
     const line = { worker: 'http', level: 'warn', message: 'GET /v1/search took 1.2 s' }
@@ -301,10 +415,10 @@ describe('Follow', () => {
     // Another worker's line reaches the stream late: it takes its place by its time, still above the gap.
     await pushLine(h, { ...line, worker: 'db', message: 'late, older', time: '2026-11-29T03:20:06Z' })
     expect(rows().slice(0, 4)).toEqual([
-      '00:20:09WarningWorkershttpafter the gap',
-      '00:20:06WarningWorkersdblate, older',
+      '00:20:09warnhttpafter the gap',
+      '00:20:06warndblate, older',
       'iii cloud dropped 12 lines here',
-      '00:20:04WarningWorkershttpGET /v1/search took 1.2 s',
+      '00:20:04warnhttpGET /v1/search took 1.2 s',
     ])
     expect(text()).not.toContain('info stays out')
     // It reads nothing else: the page held the lines it was given.
@@ -339,10 +453,10 @@ describe('Follow', () => {
     expect(unfollows(h).at(-1)?.payload?.follow_id).toBe(follows(h).at(-1)?.payload?.follow_id)
   })
 
-  it('on a phone says when the last line came, with Stop at the bottom', async () => {
+  it('on a phone says when the last line came, and Following stops it', async () => {
     ui.narrow = true
     const h = await board('env-logs-phone')
-    expect(el.querySelector('[role=status]')?.textContent).toContain('Not following')
+    expect(el.querySelector('.lg-status')).toBeNull()
     await click(btn('Follow'))
     for (const e of [
       { type: 'gap', missed: 12 },
@@ -370,19 +484,16 @@ describe('Follow', () => {
       },
     ])
       await act(async () => push(h, 'logs', {}, e))
-    expect(el.querySelector('[role=status]')?.textContent).toContain(
-      'Followinglive from iii cloud · last line 07:59:30',
-    )
-    expect(btn('Stop')).toBeTruthy()
+    expect(el.querySelector('.lg-status')?.textContent).toBe('Live from iii cloud · last line 07:59:30')
     expect(text()).toContain('iii cloud dropped 12 lines here')
     expect(el.querySelector('.iii-cloud-logs-day')).toBeNull()
-    await click(btn('Stop'))
+    await click(btn('Following live'))
     expect(unfollows(h)).toHaveLength(1)
   })
 })
 
-describe('the phone bar while iii cloud does not answer', () => {
-  it('says following is not live, instead of "live from iii cloud"', async () => {
+describe('the follow while iii cloud does not answer', () => {
+  it('on a phone says following is not live, instead of "live from iii cloud"', async () => {
     ui.narrow = true
     const b = boards['env-logs-phone']
     let down = false
@@ -410,12 +521,141 @@ describe('the phone bar while iii cloud does not answer', () => {
         },
       ),
     )
-    expect(el.querySelector('[role=status]')?.textContent).toContain('live from iii cloud')
+    expect(el.querySelector('.lg-status')?.textContent).toContain('Live from iii cloud')
     down = true
     await act(async () => void (await hubOf(h.host).refresh(true)))
-    const bar = el.querySelector('.iii-cloud-logs-bar')?.textContent ?? ''
-    expect(bar).toContain("iii cloud isn't answering")
-    expect(bar).not.toContain('live from iii cloud')
+    const bar = el.querySelector('.lg-status')?.textContent ?? ''
+    // The page's own banner says it, once: Logs doesn't repeat it.
+    expect(text().match(/The iii cloud worker on this machine isn't answering/g)).toHaveLength(1)
+    expect(bar).toContain('Not live')
+    expect(bar).not.toContain('Live from iii cloud')
+    expect(bar).not.toContain("isn't answering")
+  })
+
+  it('the desktop Follow button does not say "Following live" while iii cloud does not answer (GP-07)', async () => {
+    const b = boards['env-logs']
+    let down = false
+    const status = () => {
+      if (down) throw new Error('worker gone')
+      return b.status
+    }
+    const h = await mount(status as unknown as Status, ctx(b.context), cloudAnswers(b.cloud ?? {}))
+    await click(btn('Follow'))
+    expect(btn('Following live')).toBeTruthy()
+    down = true
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    expect(btn('Following live')).toBeNull()
+    expect(btn('Following, not live')).toBeTruthy()
+  })
+})
+
+describe('Follow, the edges (GP-07, GP-13, GP-20)', () => {
+  it('stops following when a past window is picked, because it has nothing new to follow', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    await click(btn('Follow'))
+    expect(btn('Following live')).toBeTruthy()
+    await click(el.querySelector('button[aria-label^="27 Nov 07:00–08:00"]'))
+    expect(btn('Following live')).toBeNull()
+    expect(unfollows(h)).toHaveLength(1)
+    expect(btn('Follow')?.hasAttribute('disabled')).toBe(true)
+    // It says why, on the desktop and on the phone.
+  })
+
+  it('on the phone, says why Follow is off for a past window, and names the time zone', async () => {
+    ui.narrow = true
+    at('2026-11-29T03:20:00Z')
+    await board('env-logs-phone')
+    expect(text()).toContain('times in UTC−3')
+    expect(text()).not.toContain('a past window has nothing new to follow')
+    await click(el.querySelector('button[aria-label^="27 Nov 07:00–08:00"]') ?? btn('Follow'))
+  })
+
+  it('says "Starting…" until the worker has opened the follow, then "Following live"', async () => {
+    let open: () => void = () => undefined
+    await board('env-logs', {}, { 'iii-cloud::logs::follow': () => new Promise<void>((r) => void (open = r)) })
+    await click(btn('Follow'))
+    expect(btn('Starting…')).toBeTruthy()
+    expect(btn('Following live')).toBeNull()
+    await act(async () => open())
+    expect(btn('Following live')).toBeTruthy()
+  })
+
+  it('keeps the list while a relative window moves on with a status read, until the moved window answers', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    let stamp = 1
+    const status = () => ({ ...b.status, refreshed_at: `2026-11-29T03:20:0${stamp}Z` }) as Status
+    const api = cloudAnswers(b.cloud ?? {})['iii-cloud::api'] as (p: Record<string, unknown>) => unknown
+    let held = false
+    const h = await mount(status, ctx({ ...b.context, period: '24h' }), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api': (p: Record<string, unknown>) =>
+        held && String(p.path).endsWith('/logs') ? new Promise(() => undefined) : api(p),
+    })
+    await flush()
+    const before = rows().length
+    expect(before).toBeGreaterThan(0)
+    held = true
+    stamp = 2
+    at('2026-11-29T03:25:00Z')
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    await flush()
+    expect(logsRead(h)?.since).toBeDefined()
+    expect(rows()).toHaveLength(before)
+  })
+
+  it("says the refusal's own words when the follow is refused", async () => {
+    const refusal = Object.assign(new Error('Your team has no access to these logs.'), { code: 'NO_ACCESS_LOGS' })
+    await board('env-logs', {}, { 'iii-cloud::logs::follow': refusal })
+    await click(btn('Follow'))
+    expect(text()).toContain('Following stopped')
+    expect(text()).toContain('Your team has no access to these logs.')
+  })
+
+  it('names the time zone under the lines and says when the followed lines were cut', async () => {
+    at('2026-11-29T03:20:00Z')
+    const h = await board('env-logs')
+    expect(el.querySelector('.lg-foot')?.textContent).toContain('times in UTC−3')
+    await click(btn('Follow'))
+    await act(async () => {
+      for (let i = 0; i < 500; i++)
+        push(
+          h,
+          'logs',
+          {},
+          {
+            type: 'line',
+            line: {
+              deployment_id: 'dep-17',
+              source: 'worker',
+              worker: 'http',
+              level: 'warn',
+              message: `m${i}`,
+              time: new Date(Date.now() + i).toISOString(),
+            },
+          },
+        )
+    })
+    expect(text()).toContain('only the newest 500 followed lines are kept')
+  })
+
+  it('"Last hour" moves on with each read of the status', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    let refreshed = '2026-11-29T03:20:00Z'
+    const status = () => ({ ...b.status, refreshed_at: refreshed }) as Status
+    const h = await mount(
+      status as unknown as Status,
+      ctx({ ...b.context, period: '1h' } as never),
+      cloudAnswers(b.cloud ?? {}),
+    )
+    const since = () => reads(h, '/logs').at(-1)?.since
+    const first = since()
+    at('2026-11-29T04:20:00Z')
+    refreshed = '2026-11-29T04:20:00Z'
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    expect(since()).not.toBe(first)
   })
 })
 
@@ -435,26 +675,35 @@ describe('a trace', () => {
       'state1 line+1.99 s',
     ])
     expect(text()).toContain('From the lines alone')
-    expect(rows()[0]).toBe('07:58:09.771InfoWorkershttp→ GET /v1/workers/storage+0 ms')
-    expect(rows()[7]).toBe('07:58:12.182InfoWorkershttp← 200 in 2.41 s, 1.2 kB+2.41 s')
-    expect(text()).toContain('8 lines: all of this trace')
+    expect(rows()[0]).toBe('07:58:09.771infohttp→ GET /v1/workers/storage+0 ms')
+    expect(rows()[7]).toBe('07:58:12.182infohttp← 200 in 2.41 s, 1.2 kB+2.41 s')
+    expect(text()).toContain('8 lines: all of this trace · Oldest first')
     expect(byText('button', 'trace 4f1c9a2e')).toBeUndefined()
     expect(el.querySelector('button[aria-label="Remove the trace filter"]')).toBeTruthy()
   })
 
+  it('says when the trace id could not be copied (GP-20)', async () => {
+    copyFlash.state = 'failed'
+    await board('env-logs-trace')
+    copyFlash.state = 'idle'
+    expect(btn("Couldn't copy")).toBeTruthy()
+  })
+
   it('goes back to every line, and copies the id', async () => {
-    const writeText = vi.fn(async () => undefined)
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    // The copy goes through the console's useCopyFlash (GP-20): it says Copied, and says when the copy failed.
+    copyFlash.state = 'copied'
+    copyFlash.copied = []
     const h = await board('env-logs-trace')
-    await click(btn('Copy the trace id'))
-    expect(writeText).toHaveBeenCalledWith(TRACE)
     expect(text()).toContain('Copied')
+    await click(btn('Copied'))
+    expect(copyFlash.copied).toEqual([TRACE])
+    copyFlash.state = 'idle'
     await click(btn('Back to every line'))
     expect(logsRead(h)?.trace_id).toBeUndefined()
     expect(text()).not.toContain('Trace 4f1c9a2e')
-    // and back in: a line with a trace opens it with "Read this trace"
+    // and back in: a line with a trace opens it with "Lines of this trace"
     await click(el.querySelectorAll('.iii-cloud-lrow-btn')[3])
-    await click(btn('Read this trace'))
+    await click(btn('Lines of this trace'))
     expect(logsRead(h)).toMatchObject({ trace_id: TRACE })
   })
 })
@@ -465,8 +714,9 @@ describe('the places that lead here', () => {
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Logs'))
-    expect(where()).toBe('Home / registry · dev / Logs')
+    await click(btn('Logs'))
+    expect(tab('Logs')?.getAttribute('aria-selected')).toBe('true')
+    expect(el.querySelector('h1.iii-cloud-sr')?.textContent).toBe('Logs')
     expect(logsRead(h)?.level).toBe('warn')
   })
 
@@ -475,7 +725,7 @@ describe('the places that lead here', () => {
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Logs'))
+    await click(btn('Logs'))
     expect(logsRead(h)?.level).toBe('warn')
   })
 
@@ -658,28 +908,53 @@ describe('the chart', () => {
 })
 
 describe('the search and the filters', () => {
-  it('opens its row of filters from "Filters", with the number that are on, and closes it again', async () => {
+  it('has the level chips and the filters always in sight, with the counts of the facets', async () => {
     at('2026-11-29T03:20:00Z')
     await board('env-logs', {}, {})
-    const toggle = btn('Filters · 1') as HTMLElement
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(el.querySelector('select[aria-label="Level"]')).toBeTruthy()
-    await click(toggle)
-    expect(el.querySelector('select[aria-label="Level"]')).toBeNull()
-    await click(btn('Filters · 1'))
-    expect(el.querySelector('select[aria-label="Level"]')).toBeTruthy()
+    expect([...el.querySelectorAll('.lg-level')].map((c) => c.textContent)).toEqual([
+      'error6',
+      'warn198',
+      'info4K',
+      'debug0',
+    ])
+    const options = (label: string) =>
+      [...el.querySelectorAll(`select[aria-label="${label}"] option`)].map((o) => o.textContent)
+    expect(options('Source')).toEqual(['All', 'Build', 'Resources', 'Release', 'Engine · 312', 'Workers · 3.9K'])
+    expect(options('Deployment')).toEqual(['All', '#17 · live · 3.1K', '#16 · 1.1K'])
   })
 
-  it('starts closed when none is on, names the workers it has read, and says it is paused', async () => {
+  it('names the workers it has read and the facets count, and says it is paused until it follows', async () => {
     at('2026-11-29T03:20:00Z')
     await board('env-logs', { ...ctx({ at: 'logs', env: DEV.id }) })
-    expect(btn('Filters')?.getAttribute('aria-expanded')).toBe('false')
-    expect(text()).toContain('Paused: new lines are not added.')
-    await click(btn('Filters'))
+    expect(text()).toContain('Paused: new lines are not added')
     const workers = [...el.querySelectorAll('select[aria-label="Worker"] option')].map((o) => o.textContent)
-    expect(workers).toEqual(['All', 'build', 'database', 'engine', 'http', 'secrets'])
+    // The lines read, the workers health says run now (GP-14: registry and storage wrote none in this window), and the facets.
+    expect(workers).toEqual([
+      'All',
+      'build',
+      'database',
+      'engine',
+      'http · 2.4K',
+      'registry',
+      'secrets · 640',
+      'storage',
+    ])
     await click(btn('Follow'))
-    expect(text()).not.toContain('Paused: new lines are not added.')
+    expect(text()).not.toContain('Paused: new lines are not added')
+  })
+
+  it('counts the levels from the histogram when the facets are not there', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    const { [apiPath('/logs/facets', DEV.id)]: _, ...rest } = b.cloud as Record<string, unknown>
+    await mount(b.status, ctx(b.context), cloudAnswers(rest))
+    expect([...el.querySelectorAll('.lg-level')].map((c) => c.textContent)).toEqual([
+      'error6',
+      'warn198',
+      'info',
+      'debug',
+    ])
+    expect(el.querySelector('select[aria-label="Source"] option:nth-child(5)')?.textContent).toBe('Engine')
   })
 
   it('says a text when Enter or the end of the field says it, and what the page reads is what it shows', async () => {

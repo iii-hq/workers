@@ -5,15 +5,19 @@ use lettre::{
     message::{
         Attachment as LAttach, Mailbox, Message, MultiPart, SinglePart, header::ContentType,
     },
-    transport::smtp::{AsyncSmtpTransport, authentication::Credentials},
+    transport::smtp::{
+        AsyncSmtpTransport, AsyncSmtpTransportBuilder,
+        authentication::{Credentials, DEFAULT_MECHANISMS, Mechanism},
+    },
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 
 use crate::config::SmtpConfig;
 use crate::handlers::send::SendReq;
+use crate::provider::credential::{Credential, LoginError};
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]
 pub struct Attachment {
@@ -34,27 +38,37 @@ pub enum AttachmentSource {
 pub async fn send(
     from: &str,
     cfg: &SmtpConfig,
-    cred: &Value,
-    req: SendReq,
+    cred: &Credential,
+    req: &SendReq,
     timeout_ms: u64,
-) -> Result<String, Error> {
-    let user = cred
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            Error::Handler(
-                json!({"code":"E608","message":"credential missing `username`"}).to_string(),
-            )
-        })?;
-    let pass = cred
-        .get("password")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            Error::Handler(
-                json!({"code":"E608","message":"credential missing `password`"}).to_string(),
-            )
-        })?;
+) -> Result<String, LoginError> {
+    // `starttls: false` is plain text end to end: a bearer token would cross
+    // the network readable. A password keeps working there as before.
+    if cred.is_oauth() && !cfg.starttls {
+        return Err(LoginError::Failed(Error::Handler(
+            json!({
+                "code": "E615",
+                "message": "an OAuth access token is not sent over plain SMTP; set smtp.starttls: true",
+            })
+            .to_string(),
+        )));
+    }
+    let message = build_message(from, req)?;
+    let builder = if cfg.starttls {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| {
+            Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
+        })?
+    } else {
+        // starttls: false → plain SMTP. `builder_dangerous` skips implicit
+        // TLS. Operators opting out of starttls are expected to be on a
+        // trusted network (loopback / VPN / private VLAN).
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
+    };
+    deliver(builder.port(cfg.port), cred, message, timeout_ms).await
+}
 
+/// Builds the MIME message `email::send` describes.
+pub fn build_message(from: &str, req: &SendReq) -> Result<Message, Error> {
     let from_mb: Mailbox = from.parse().map_err(|e| {
         Error::Handler(
             json!({"code":"E609","message":format!("invalid from address `{from}`: {e}")})
@@ -91,41 +105,63 @@ pub async fn send(
         body_part
     } else {
         let mut mp = MultiPart::mixed().multipart(into_multipart(body_part));
-        for a in req.attachments {
+        for a in &req.attachments {
             mp = mp.singlepart(build_attachment_part(a)?);
         }
         mp
     };
 
-    let message = builder.multipart(multipart).map_err(|e| {
+    builder.multipart(multipart).map_err(|e| {
         Error::Handler(json!({"code":"E609","message":format!("build message: {e}")}).to_string())
-    })?;
+    })
+}
 
-    let creds = Credentials::new(user.to_string(), pass.to_string());
-    let transport: AsyncSmtpTransport<Tokio1Executor> = if cfg.starttls {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
-            .map_err(|e| {
-                Error::Handler(json!({"code":"E609","message":e.to_string()}).to_string())
-            })?
-            .port(cfg.port)
-            .credentials(creds)
-            .timeout(Some(Duration::from_millis(timeout_ms)))
-            .build()
-    } else {
-        // starttls: false → plain SMTP. `builder_dangerous` skips implicit
-        // TLS. Operators opting out of starttls are expected to be on a
-        // trusted network (loopback / VPN / private VLAN).
-        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host)
-            .port(cfg.port)
-            .credentials(creds)
-            .timeout(Some(Duration::from_millis(timeout_ms)))
-            .build()
+/// Logs in with `cred` over the transport `builder` describes and hands
+/// `message` over. [`send`] chooses the transport, refusing a token over
+/// plain text; tests drive the login exchange against plain-text fakes here.
+/// Call [`send`] instead: this takes the transport as given.
+#[doc(hidden)]
+pub async fn deliver(
+    builder: AsyncSmtpTransportBuilder,
+    cred: &Credential,
+    message: Message,
+    timeout_ms: u64,
+) -> Result<String, LoginError> {
+    let (creds, mechanisms) = match cred {
+        Credential::Password { username, password } => (
+            Credentials::new(username.clone(), password.clone()),
+            DEFAULT_MECHANISMS.to_vec(),
+        ),
+        Credential::OAuth {
+            username,
+            access_token,
+            ..
+        } => (
+            Credentials::new(username.clone(), access_token.clone()),
+            vec![Mechanism::Xoauth2],
+        ),
     };
+    let transport: AsyncSmtpTransport<Tokio1Executor> = builder
+        .credentials(creds)
+        .authentication(mechanisms)
+        .timeout(Some(Duration::from_millis(timeout_ms)))
+        .build();
 
+    // A password login keeps the error it always had; only a token can be
+    // renewed, so only a token login tells a refusal apart.
+    let oauth = cred.is_oauth();
     let response = transport.send(message).await.map_err(|e| {
-        Error::Handler(
-            json!({"code":"E620","message":format!("smtp send failed: {e}")}).to_string(),
-        )
+        let message = if oauth && is_xoauth2_error_challenge(&e) {
+            "smtp XOAUTH2 login refused: the server answered with an error challenge".to_string()
+        } else {
+            format!("smtp send failed: {e}")
+        };
+        let err = Error::Handler(json!({"code":"E620","message":message}).to_string());
+        if oauth && is_refused_login(&e) {
+            LoginError::Refused(err)
+        } else {
+            LoginError::Failed(err)
+        }
     })?;
 
     // lettre returns the SMTP response; extract the queued Message-ID if the
@@ -137,6 +173,22 @@ pub async fn send(
         .unwrap_or_else(|| format!("{}", response.code()));
 
     Ok(message_id)
+}
+
+/// Whether the server refused the login itself: a `534`/`535` reply
+/// (RFC 4954 §6), or the `334` error challenge Gmail sends first for a bad
+/// `XOAUTH2` token. Both happen during `AUTH`, before any mail is handed
+/// over, so trying again cannot send a message twice.
+fn is_refused_login(e: &lettre::transport::smtp::Error) -> bool {
+    let code = e.status().map(|c| c.to_string());
+    matches!(code.as_deref(), Some("534" | "535")) || is_xoauth2_error_challenge(e)
+}
+
+/// lettre's `XOAUTH2` does not answer a `334` challenge; it gives up with this
+/// client error, which during an `XOAUTH2` login only `AUTH` can raise. The loopback test of a
+/// refused token fails if lettre changes the wording.
+fn is_xoauth2_error_challenge(e: &lettre::transport::smtp::Error) -> bool {
+    e.is_client() && e.to_string().contains("does not expect a challenge")
 }
 
 fn parse_addr(field: &str, addr: &str) -> Result<Mailbox, Error> {
@@ -180,7 +232,7 @@ fn into_multipart(mp: MultiPart) -> MultiPart {
     mp
 }
 
-fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
+fn build_attachment_part(a: &Attachment) -> Result<SinglePart, Error> {
     let ct: ContentType = a.content_type.parse().map_err(|e| {
         Error::Handler(
             json!({
@@ -192,7 +244,7 @@ fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
     })?;
     // E626 distinguishes "malformed base64 payload" from E605 which is
     // reserved for size-limit violations.
-    let bytes = match a.source {
+    let bytes = match &a.source {
         AttachmentSource::Base64(s) => B64.decode(s.as_bytes()).map_err(|e| {
             Error::Handler(
                 json!({"code":"E626","message":format!("attachment `{}` base64 decode failed: {e}", a.filename)}).to_string(),
@@ -200,5 +252,5 @@ fn build_attachment_part(a: Attachment) -> Result<SinglePart, Error> {
         })?,
     };
 
-    Ok(LAttach::new(a.filename).body(bytes, ct))
+    Ok(LAttach::new(a.filename.clone()).body(bytes, ct))
 }

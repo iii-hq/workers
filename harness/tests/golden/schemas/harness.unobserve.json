@@ -2,16 +2,24 @@
   "function_id": "harness::unobserve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Agent-facing unobserve contract. The id is the `observer_id` `harness::observe` returned.",
+    "description": "`harness::unobserve` called directly: the in-turn contract plus the owning session.",
     "properties": {
       "id": {
         "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "The session that created the observer. Required: there is no calling turn to take it from.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
       "id"
     ],
-    "title": "UnobserveArgs",
+    "title": "DirectUnobserveRequest",
     "type": "object"
   },
   "response_schema": {

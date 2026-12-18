@@ -54,7 +54,7 @@
   align-items: center;
   gap: 5px;
   border: 1px dashed var(--color-edge);
-  border-radius: 6px 0 0 6px;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
   background: transparent;
   color: var(--color-ink);
   font-family: var(--font-mono);
@@ -77,14 +77,14 @@
 [data-iii-ui="sandbox-code-runner"] .cr-fam-sbx-open {
   border: 1px solid var(--color-edge);
   border-left: none;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--color-panel-raised);
   padding: 1px 6px;
   cursor: pointer;
   white-space: nowrap;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-sbx-open:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   border-color: var(--color-accent);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-sbx-copy:focus-visible,
@@ -196,7 +196,7 @@
   overflow-wrap: anywhere;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-accent {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-warn {
   color: var(--color-warn-strong);
@@ -224,7 +224,7 @@
   padding-right: 0;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-env {
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   padding: 1px 6px;
   font-family: var(--font-mono);
@@ -262,7 +262,7 @@
   gap: 6px;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-code-chip {
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   padding: 1px 6px;
   font-family: var(--font-mono);
@@ -287,7 +287,7 @@
   color: var(--color-ink-faint);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-grep-path {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   word-break: break-all;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-grep-line {
@@ -298,7 +298,7 @@
   overflow-wrap: anywhere;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-hl {
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   background: var(--color-surface-hover);
 }
 
@@ -333,7 +333,7 @@
   align-items: center;
   gap: 4px;
   margin-top: 6px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   text-decoration: none;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-err-docs:hover {
@@ -382,5 +382,5 @@
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-fnid-tail {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }

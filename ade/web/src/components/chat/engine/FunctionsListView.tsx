@@ -23,14 +23,14 @@ export function FunctionsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <ListHeader
           count={0}
           noun="functions"
           tone="default"
           filters={<RequestFilters req={req ?? undefined} />}
         />
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · listing functions…
         </div>
       </div>
@@ -41,14 +41,14 @@ export function FunctionsListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <ListHeader
         count={resp.functions.length}
         noun="functions"
         filters={<RequestFilters req={req ?? undefined} />}
       />
       {resp.functions.length === 0 ? (
-        <div className="px-3 py-4 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-4 font-mono text-body text-ink-ghost">
           · no functions returned
         </div>
       ) : (
@@ -59,10 +59,10 @@ export function FunctionsListView({
               className="px-3 py-2 flex flex-col gap-0.5"
             >
               <div className="flex items-baseline gap-2 flex-wrap">
-                <span className="font-mono text-[12.5px] text-accent break-all">
+                <span className="font-mono text-body text-accent-ink break-all">
                   {fn.function_id}
                 </span>
-                <span className="iii-ui-eyebrow border border-border bg-paper-2 px-1.5 py-0.5">
+                <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
                   {fn.worker_name}
                 </span>
               </div>

@@ -212,6 +212,11 @@ if(NOT VOICE_WHISPER_CONFIGURED)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         cmake_language(DEFER CALL voice_remove_whisper_regex)
     endif()
+    if(WIN32 AND MSVC AND GGML_VULKAN)
+        # Keep vulkan-shaders-gen's compiler probes and manifest paths short enough
+        # for cl.exe and rc.exe, even inside a target-specific Cargo release build.
+        set_property(DIRECTORY PROPERTY EP_BASE "${CMAKE_BINARY_DIR}/ep")
+    endif()
     # Only the Windows x64 MSVC Cargo dependency enables GGML_VULKAN.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND MSVC AND GGML_VULKAN))
         cmake_language(DEFER CALL voice_configure_whisper_vulkan)

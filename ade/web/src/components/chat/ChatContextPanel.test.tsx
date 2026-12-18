@@ -3,7 +3,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { registerExtContextSection } from '@/lib/ui-slots'
@@ -12,6 +12,7 @@ import type {
   ContextSectionProps,
   ContextSectionSummary,
 } from '@/types/injectable-ui'
+import type { FinishedChecklist } from './checklist/checklist'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -142,20 +143,29 @@ async function render(
     githubAvailable = true,
     kanbanAvailable = false,
     observers = [],
+    finishedChecklists,
+    phone,
+    rerender = false,
   }: {
     conversations?: Conversation[]
     active?: boolean
     githubAvailable?: boolean
     kanbanAvailable?: boolean
     observers?: SessionObserverInfo[]
+    finishedChecklists?: FinishedChecklist[]
+    phone?: boolean
+    /** Render again into the root of the last render (new props). */
+    rerender?: boolean
   } = {},
 ) {
-  container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
+  if (!rerender || !root || !container) {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  }
   await act(async () => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatContextPanel
           conversation={main}
           conversations={conversations}
@@ -170,6 +180,8 @@ async function render(
           onAskAgent={mocks.askAgent}
           onDismissPullRequest={mocks.dismiss}
           onAutoFixChange={mocks.autoFix}
+          finishedChecklists={finishedChecklists}
+          phone={phone}
         />
       </TooltipProvider>,
     )
@@ -229,6 +241,27 @@ describe('ChatContextPanel', () => {
     expect(mocks.requestPanelOpen).toHaveBeenCalledWith({
       pageId: 'ide',
       context: { type: 'source-control', cwd: '/work/repo' },
+    })
+  })
+
+  it('lists each changed file in Changes and opens it in the IDE', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    const changes =
+      view.querySelector<HTMLElement>('[data-section="changes"]') ??
+      [...view.querySelectorAll<HTMLElement>('section, div')].find((el) =>
+        el.textContent?.startsWith('Changes'),
+      )
+    expect(changes?.textContent).toContain('a.ts')
+    expect(changes?.textContent).toContain('b.ts')
+    const modified = view.querySelector('[aria-label="a.ts, modified"]')
+    const created = view.querySelector('[aria-label="b.ts, created"]')
+    expect(modified?.textContent).toContain('M')
+    expect(modified?.textContent).toContain('+5')
+    expect(created?.textContent).toContain('A')
+    act(() => (modified as HTMLElement | null)?.click())
+    expect(mocks.requestPanelOpen).toHaveBeenCalledWith({
+      pageId: 'ide',
+      context: { type: 'file', path: '/work/repo/a.ts' },
     })
   })
 
@@ -502,6 +535,29 @@ describe('ChatContextPanel', () => {
         window.localStorage.getItem('iii-context-order') ?? '[]',
       )
       expect(kept.indexOf('project')).toBeLessThan(kept.indexOf('tracking'))
+    })
+
+    it("places a worker's section by its order among the panel's own", async () => {
+      const dispose = registerExtContextSection({
+        id: 'flow-runs',
+        title: 'Flow runs',
+        // Between Links (400) and Attachments (500).
+        order: 450,
+        scope: 'flow',
+        path: 'flow/ui.js',
+        render: () => <p>runs</p>,
+      })
+      try {
+        const view = await render(withLinks)
+        expect(labels(view)).toEqual([
+          'Links',
+          'Flow runs',
+          'Tracking',
+          'Project',
+        ])
+      } finally {
+        dispose()
+      }
     })
 
     it("shows a worker's section with its summary, folded or empty", async () => {
@@ -860,6 +916,160 @@ describe('ChatContextPanel', () => {
         kanbanAvailable: true,
       })
       expect(view.querySelector('section[aria-label="Tickets"]')).toBeNull()
+    })
+  })
+
+  describe('checklists', () => {
+    // Newest first, as the read hands them over.
+    const lists = (n: number): FinishedChecklist[] =>
+      Array.from({ length: n }, (_, i) => ({
+        finishedAt: Date.now() - i * 60_000,
+        items:
+          i === 0
+            ? [
+                { label: 'Redraw grids', status: 'completed', group: 'Rework' },
+                {
+                  label: 'Run the build',
+                  status: 'completed',
+                  group: 'Verify',
+                  detail: '212 tests pass',
+                },
+              ]
+            : [{ label: `List ${i + 1}`, status: 'completed' }],
+      }))
+    const section = (view: HTMLElement) =>
+      view.querySelector('section[aria-label="Checklists"]') as HTMLElement
+    // A list's row: a fold button with a second line (`N steps · when`).
+    const rows = (view: HTMLElement) =>
+      [...section(view).querySelectorAll('button[aria-expanded]')].filter((b) =>
+        / steps? · /.test(b.textContent ?? ''),
+      ) as HTMLButtonElement[]
+
+    it('is left out with no finished list', async () => {
+      const view = await render(chat('main'), { finishedChecklists: [] })
+      expect(section(view)).toBeNull()
+    })
+
+    it('lists the finished lists newest first, the newest unfolded', async () => {
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(3),
+      })
+      const header = section(view).querySelector(
+        'button[aria-expanded]',
+      ) as HTMLButtonElement
+      expect(header.textContent).toBe('Checklists3')
+      const found = rows(view)
+      expect(found.map((b) => b.textContent)).toEqual([
+        'Rework · Verify2 steps · just now',
+        'List 21 step · 1m ago',
+        'List 31 step · 2m ago',
+      ])
+      expect(found.map((b) => b.getAttribute('aria-expanded'))).toEqual([
+        'true',
+        'false',
+        'false',
+      ])
+      // Only the newest list's steps are out, with every detail.
+      expect(
+        [...section(view).querySelectorAll('li')].map((li) => li.textContent),
+      ).toEqual([
+        'CompletedRedraw grids',
+        'CompletedRun the build212 tests pass',
+      ])
+      expect(section(view).textContent).toContain('1/1')
+    })
+
+    it('folds and unfolds a list with its row', async () => {
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(2),
+      })
+      act(() => rows(view)[0]?.click())
+      expect(rows(view)[0]?.getAttribute('aria-expanded')).toBe('false')
+      expect(section(view).textContent).not.toContain('Redraw grids')
+      act(() => rows(view)[1]?.click())
+      expect(rows(view)[1]?.getAttribute('aria-expanded')).toBe('true')
+      expect(section(view).querySelectorAll('li')).toHaveLength(1)
+      act(() => rows(view)[0]?.click())
+      expect(section(view).textContent).toContain('Redraw grids')
+    })
+
+    it('shows five lists and keeps the rest behind Show more', async () => {
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(7),
+      })
+      expect(rows(view)).toHaveLength(5)
+      expect(view.textContent).not.toContain('List 6')
+      act(() => byText('Show 2 more')?.click())
+      expect(rows(view)).toHaveLength(7)
+      expect(view.textContent).toContain('List 6')
+    })
+
+    it('names the newest list when folded', async () => {
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(2),
+      })
+      const header = section(view).querySelector(
+        'button[aria-expanded]',
+      ) as HTMLButtonElement
+      act(() => header.click())
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+      expect(header.textContent).toBe('ChecklistsRework · Verify2')
+    })
+
+    it('comes first in a stored order that predates it', async () => {
+      window.localStorage.setItem(
+        'iii-context-order',
+        JSON.stringify(['project', 'tracking']),
+      )
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(1),
+      })
+      expect(
+        [...view.querySelectorAll('section[data-reorder-item]')].map((el) =>
+          el.getAttribute('aria-label'),
+        ),
+      ).toEqual(['Checklists', 'Project', 'Tracking'])
+    })
+
+    it('counts toward the pane and gets its phone chip', async () => {
+      const view = await render(chat('main'), {
+        finishedChecklists: lists(2),
+        phone: true,
+      })
+      expect(view.textContent).not.toContain('Nothing gathered yet')
+      const chips = [...view.querySelectorAll('[role="toolbar"] button')].map(
+        (b) => b.textContent,
+      )
+      expect(chips).toEqual(['All', 'Lists2'])
+    })
+
+    it('falls back to All when the pressed chip’s section empties', async () => {
+      const main = chat('main', {
+        messages: [say('see https://example.com/a')],
+      })
+      const view = await render(main, {
+        finishedChecklists: lists(1),
+        phone: true,
+      })
+      const toolbar = () =>
+        view.querySelector('[role="toolbar"]') as HTMLElement
+      act(() =>
+        (
+          toolbar().querySelector(
+            '[data-context-chip="checklists"]',
+          ) as HTMLButtonElement
+        ).click(),
+      )
+      expect(toolbar().dataset.contextFilter).toBe('checklists')
+      expect(view.querySelector('section[aria-label="Links"]')).toBeNull()
+      // Another chat: its lists are not read yet.
+      await render(main, {
+        finishedChecklists: [],
+        phone: true,
+        rerender: true,
+      })
+      expect(toolbar().dataset.contextFilter).toBe('all')
+      expect(view.querySelector('section[aria-label="Links"]')).not.toBeNull()
     })
   })
 

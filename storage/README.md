@@ -1,24 +1,26 @@
 # storage
 
-Object storage for the iii engine over S3, GCS, R2, and a native local
-filesystem backend. Streamed uploads, signed downloads, and observable
-object-created / object-deleted events — all behind one `bucket:` name
-regardless of the cloud underneath.
+Object storage for the iii engine over S3, GCS, R2, a native local
+filesystem backend, and buckets served by another worker. Streamed uploads,
+signed downloads, and observable object-created / object-deleted events — all
+behind one `bucket:` name regardless of the cloud underneath.
 
 ## S3 multipart controls
 
 `storage::multipartCapabilities` takes only `{ "bucket": "<configured name>" }`
 and returns `{ "provider": "s3", "contract": "sha256-composite-v2-list-optional" }`
-for the S3/R2 backend, or `contract: null` for unsupported backends. Unknown or
+for an `s3` bucket, `{ "provider": "r2", "contract": "sha256-payload-etag-v1" }`
+for an `r2` bucket, or `contract: null` for unsupported backends. Unknown or
 unavailable buckets fail normally. Before returning a supported contract, this
 metadata-only operation sends `HeadBucket` using the live configured backend:
 404, denied credentials and a disconnected provider fail the call. It requires
 bucket-scoped `s3:ListBucket` permission for HEAD, not account-wide ListBuckets.
 It neither lists object contents nor creates uploads/objects, and returns no
 credentials.
-The contract identifies checksum-bound signing, optional listing checksums,
-mandatory checksums on every Complete part and SHA256/COMPOSITE HEAD support.
-It is independent of the package version and does not certify a provider's
+The `s3` contract identifies checksum-bound signing, optional listing checksums,
+mandatory checksums on every Complete part and SHA256/COMPOSITE HEAD support;
+[the `r2` contract](#r2-sha256-payload-etag-v1) is described below.
+A contract is independent of the package version and does not certify a provider's
 multipart implementation or write/checksum permissions. Consumers must still
 validate the actual provider's complete multipart contract before rollout.
 
@@ -38,6 +40,31 @@ completion parts still require their authorized SHA-256 checksums. Callers must
 compare listed identity, size and ETag (and checksum when present) against the
 closed manifest, then require the exact checksum-enabled SHA256 COMPOSITE HEAD
 before publishing, including recovery after a lost completion response.
+
+### R2: `sha256-payload-etag-v1`
+
+R2 answers `501 NotImplemented` to `x-amz-checksum-sha256` on UploadPart and
+keeps no SHA-256 of a part or of the object. An `r2` bucket takes the same
+requests as an `s3` bucket; these answers differ:
+
+- `storage::presignUploadPart` returns the part's SHA-256 as a signed
+  `x-amz-content-sha256` header, in hex, instead of `x-amz-checksum-sha256`.
+  R2 compares it with the bytes it receives: other bytes get
+  `400 XAmzContentSHA256Mismatch`, and a request without the header gets `403`.
+  Send every returned header unchanged.
+- `storage::listMultipartParts` never returns `checksum_sha256`.
+- `storage::completeMultipartUpload` returns only `etag`. Every part still
+  needs a well-formed `checksum_sha256`, which R2 has nothing to compare with.
+- `storage::headObject` with `checksum_mode` returns no `checksum_sha256` and
+  no `checksum_type`.
+
+The evidence for the object is its ETag. A part's ETag is the MD5 of the part,
+in hex; the object's ETag is the MD5 of those digests in part order, in hex,
+then `-` and the number of parts. Compare the listed size and ETag of each part
+against the closed manifest, then require that ETag from Complete and from HEAD
+before publishing. Completion fails with `PreconditionFailed` when the key
+already holds an object. For browser uploads the bucket's CORS policy must allow
+the `x-amz-content-sha256` request header and expose `ETag`.
 
 Worker release versions are selected and published by Release Control from a
 verified source SHA and build manifest; see [deployment operations](../docs/sops/release.md).
@@ -109,13 +136,14 @@ await iii.call({
   },
 })                                  // idempotent: returns { deleted: false } if absent
 
-const { content_type, etag, size, last_modified } = await iii.call({
+const { content_type, etag, size, last_modified, uri } = await iii.call({
   function_id: 'storage::headObject',
   payload: {
     bucket: 'uploads',
     key: 'u/1/profile.jpg',
   },
 })                                  // fetches metadata only — no body download
+// uri: 'iii://storage/uploads/u/1/profile.jpg', what to show the person
 ```
 
 For a multipart upload to a native local bucket, use `presignPost`:
@@ -212,8 +240,9 @@ bucket is configured.
 
 ### Config shape
 
-Each bucket pins a `provider` (`s3` | `gcs` | `r2` | `local`) and the
-credentials for that provider. Buckets without `notifications:` work fine for
+Each bucket pins a `provider` (`s3` | `gcs` | `r2` | `local` | `worker`) and
+the credentials for that provider (a `worker` bucket has none, see
+[Worker buckets](#worker-buckets)). Buckets without `notifications:` work fine for
 RPCs; they produce no object events, and an observer of one is refused.
 
 ```yaml
@@ -263,6 +292,11 @@ buckets:
     display:
       icon: hard-drive                 # a Lucide icon name
       color: "#3B82F6"                 # #RRGGBB
+
+  drive:
+    provider: worker                   # served by another worker
+    worker: example-drive              # calls example-drive::storage::*
+    bucket: Shared/Reports             # sent as `bucket` in every call
 ```
 
 The map key (`uploads`) is the worker-facing bucket name handlers
@@ -327,6 +361,9 @@ Literals and `${VAR}` templates that are already stored keep working.
   CORS support for these signed transfers; cloud buckets need equivalent CORS
   rules on the provider when uploads originate in the Console.
 
+- **worker** — served by another worker, which keeps the service and its
+  credentials; see [Worker buckets](#worker-buckets).
+
 > Existing rustfs data directories are not imported automatically: the native
 > backend uses its own object/metadata layout under `data_dir`. Export or copy
 > existing objects before upgrading, then upload them into the native bucket.
@@ -358,10 +395,175 @@ worker derive the endpoint automatically.
 | GCS | `notifications.pubsub_subscription` | `gsutil notification create -t TOPIC -e OBJECT_FINALIZE,OBJECT_DELETE gs://<bucket>` + `roles/pubsub.subscriber` on the subscription. |
 | R2 | `notifications.queue_id` + `notifications.api_token` | Cloudflare Queue + R2 event notifications on the bucket + API token scoped `queue:consume`. |
 | local | (none) | The worker calls the object functions immediately after a native local write/delete commits. |
+| worker | (none) | Not supported: a worker bucket has no notifications source, and an observer of one is refused. |
 
 Other config keys and their defaults live in
 [`src/config.rs`](src/config.rs); wire-stable error codes returned by
 every RPC live in [`src/error.rs`](src/error.rs).
+
+## Worker buckets
+
+A bucket with `provider: worker` is served by another worker: a drive, a
+document store, anything that can hold named objects. `storage` forwards every
+object call on the bucket as an iii function call to that worker, the way
+`judge` forwards to `judge-<provider>::*`. A worker that writes through
+`storage::putObject` lands in that service without knowing it, and the bucket
+moves between providers with a configuration change.
+
+```yaml
+buckets:
+  drive:
+    provider: worker
+    worker: example-drive     # storage calls example-drive::storage::<function>
+    bucket: Shared/Reports    # sent as `bucket`; default: the bucket's name here
+    timeout_ms: 25000         # per forwarded call, 1000 to 600000 (default 25000)
+```
+
+A caller of `storage::*` waits for its own call timeout (30 s by default in
+the SDKs), and a copy through `storage` chains up to four forwarded calls:
+a bucket whose `timeout_ms` is raised needs callers whose timeout exceeds it,
+or they give up while the write may still land.
+
+The entry holds no credentials. The serving worker keeps its own (its
+configuration, the `secrets` worker) and decides what `bucket` means: a folder
+path, a drive id, an account and a folder. One worker can serve many buckets.
+
+### Provider contract
+
+A provider worker registers these functions. Mark them `metadata.internal:
+true` so default discovery shows only `storage::*`. They are ordinary functions
+any worker can call directly, without passing through `storage`'s checks or its
+`iii-permissions.yaml`: validate every field yourself, and ship permission
+rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
+`copyObject`, as `storage` does for its own writes.
+
+| Function | Request | Reply |
+|---|---|---|
+| `<worker>::storage::putObject` | `{ bucket, key, body_base64, content_type, cache_control?, metadata }` | `{ etag, size, version_id? }` |
+| `<worker>::storage::getObject` | `{ bucket, key, version_id?, offset?, length?, max_bytes }` | `{ body_base64, content_type, etag, last_modified, size, offset? }` |
+| `<worker>::storage::headObject` | `{ bucket, key, version_id? }` | `{ content_type, etag, last_modified, size, metadata? }` |
+| `<worker>::storage::deleteObject` | `{ bucket, key, version_id? }` | `{ deleted }` |
+| `<worker>::storage::listObjects` | `{ bucket, prefix, delimiter?, cursor?, limit }` | `{ objects: [{ key, etag, size, last_modified, content_type? }], common_prefixes, next_cursor? }` |
+| `<worker>::storage::copyObject` (optional) | `{ bucket, key, source_bucket, source_key, content_type?, cache_control?, metadata? }` | `{ etag, size, version_id? }` |
+
+- `bucket` is the entry's `bucket`; `key` and `source_key` have passed
+  `storage`'s [key rule](#object-keys), which refuses only `.` and `..`
+  segments: a key may still start with `/`, hold empty segments or control
+  characters, so a worker that maps keys onto paths normalises them itself.
+  `prefix`, `delimiter`, `cursor`,
+  `version_id`, `content_type`, `cache_control` and `metadata` come from the
+  caller unchecked: a worker that maps them onto
+  paths or queries validates them itself. Optional request fields are omitted
+  when unset, never `null`. `metadata` is a string-to-string map; `size` and
+  `offset` are byte counts as JSON numbers (not strings); `last_modified` is
+  RFC 3339; `body_base64` is standard base64 (`+/`, padded, no line breaks).
+- `putObject` replaces the object. `content_type` is always set. The reply's
+  `size` is the length of the body written; any other size is `INVALID_REPLY`.
+- `getObject` without `offset` and `length` returns the whole object; with
+  them, the bytes from `offset` (default 0), at most `length`, clamped to the
+  end. The body is exactly that span: `storage` refuses a shorter or longer
+  one. `size` is the object's total size; `offset`, when the reply carries it,
+  equals the requested offset. When the span is longer than `max_bytes`,
+  answer `OBJECT_TOO_LARGE` with the span's `size` instead. An `offset` past
+  the end is `INVALID_RANGE` with the object's `size`; an offset equal to it
+  returns an empty body.
+- `deleteObject` on a missing object answers `{ deleted: false }`, not an
+  error.
+- `listObjects` lists keys starting with `prefix`, in ascending order of
+  their UTF-8 bytes. With `delimiter`, keys holding it after the prefix roll
+  up into `common_prefixes`, each ending with the delimiter, taking the place
+  of the first key they cover; no page repeats a prefix an earlier page
+  returned. At most `limit` entries, objects and prefixes counted together
+  (`storage` refuses more, or an entry outside `prefix`). A prefix nothing
+  matches is an empty page.
+  `next_cursor` is present while more remain; `storage` sends it back as
+  `cursor` unchanged and never reads it, so it can be any string (a page
+  token, an offset), but never empty and never the `cursor` the page was asked
+  from. When `bucket` names nothing the worker can serve, answer
+  `OBJECT_NOT_FOUND`:
+  `storage::testBucket` then reports `bucket_missing`.
+- `copyObject` copies inside the worker. `storage` calls it only when both
+  buckets name the same worker. Setting any of `content_type`, `cache_control`
+  and `metadata` replaces all three on the copy; an unset content type or
+  metadata is the source's, an unset cache control is dropped. A worker that
+  does not register it, or answers
+  `COPY_UNSUPPORTED` for a pair it cannot copy between (two accounts), is
+  copied through `storage` (`getObject`, `headObject`, `putObject`).
+- `headObject` returns no checksums: `checksum_mode` gets none back.
+
+**Failures are replies.** An expected failure is the reply
+`{ "error": { "code", "message", "size"?, "cap"? } }`. Failures travel in the
+reply because SDKs differ in how a thrown error's code reaches the caller (the
+Node SDK sends every thrown error as `invocation_failed`); a reply reads the
+same from every language. `storage` answers its caller with its own code when
+the reply is consistent with the request:
+
+- `OBJECT_NOT_FOUND`: the object is missing. From `deleteObject` it is
+  `{ deleted: false }`; from `copyObject` it means the source is missing and is
+  reported against the source. A write creates its object, so from
+  `putObject` it is `PROVIDER_ERROR`: answer a `bucket` or destination the
+  worker cannot write to with a code of your own (`BUCKET_NOT_FOUND`).
+- `PROVIDER_AUTH_FAILED`: the service refused the worker's credentials.
+- `OBJECT_TOO_LARGE` with `size`, from `getObject`, `putObject` or
+  `copyObject` only (`storage::putObject` answers it as its own
+  `BODY_TOO_LARGE`): the size of what was asked (the body a
+  `putObject` sent; for a `getObject`, the span, no more than its `length`),
+  over the cap. The cap is `max_bytes` for a read and 10 MiB for a write; send
+  `cap` when the service's own limit is lower. `copyObject` is held to no
+  limit by `storage`, so its `OBJECT_TOO_LARGE` needs `cap`.
+- `INVALID_RANGE` with `size`: the object's size, which the requested
+  `offset` is past.
+
+Any other code, and any of these that does not hold as described, reaches the
+caller as `PROVIDER_ERROR` with that code as `inner_code` (`RATE_LIMITED`,
+`QUOTA_EXCEEDED`). A thrown error is `PROVIDER_ERROR` with the engine's code as
+`inner_code`; a reply outside this contract is `PROVIDER_ERROR` with
+`inner_code: INVALID_REPLY` naming the field; no answer in `timeout_ms` is
+`PROVIDER_ERROR` with `inner_code: TIMEOUT`.
+
+**When the worker is not running**, the engine has no function to call and
+every call on the bucket answers `BUCKET_UNAVAILABLE { bucket, stage:
+"endpoint", message }` naming the missing function. Only the engine's
+`function_not_found` for the called function counts: a running worker that
+passes on another function's `function_not_found` is a `PROVIDER_ERROR`. It
+is checked on each call, so the bucket works again as soon as the worker
+registers;
+`storage::listBuckets` does not report it, `storage::testBucket` does (it
+lists one object, `stage: endpoint`).
+
+### Bytes
+
+Bodies travel as base64 inside the call, as they do through
+`storage::putObject` and `storage::getObject`, and one call carries at most
+10 MiB decoded. `putObject` bodies are capped there already; `getObject` asks
+for at most `max_bytes`, and `storage` checks what comes back before
+decoding it: a span (from the reply's `size`) over `max_bytes` is
+`OBJECT_TOO_LARGE`, and a body whose encoded length (with its padding) implies
+any other length than the span is `INVALID_REPLY`; the decoded bytes are then
+checked exactly. Read a larger
+object through `storage::getObject` in ranges. A copy through `storage` from or
+to a worker bucket is limited to 10 MiB (`OBJECT_TOO_LARGE`, before anything
+is read past it), not 64 MiB.
+Base64 keeps the contract the same as the inline functions callers already use,
+needs no stream support in the provider's SDK, and stays well inside the
+engine's message limit.
+
+### Not supported
+
+- Through `storage`, a worker bucket takes at most 10 MiB per object:
+  `putObject` carries at most 10 MiB, and so does a copy that goes through
+  `storage`. Only a copy inside the serving worker (`copyObject` within or
+  between its buckets) can be larger, when it supports one. Larger objects the
+  serving worker holds can be read in ranges.
+- `storage::presignUrl` and `storage::presignPost` answer `PRESIGN_UNSUPPORTED`,
+  and `storage::listBuckets` reports `direct_downloads: false`: there is no URL
+  to sign. Clients read through ranged `storage::getObject`.
+- Multipart uploads: `storage::multipartCapabilities` answers `contract: null`
+  and the other multipart functions `PRESIGN_UNSUPPORTED`.
+- Object events: a worker bucket has no notifications source, so an observer
+  of `storage::on-object-created` / `on-object-deleted` for it is refused.
+- `storage::saveBucket` refuses `create_bucket`; the serving worker creates
+  what `bucket` names.
 
 ## Object events
 
@@ -441,7 +643,10 @@ Wide panels use three simultaneous levels—buckets, folders/objects, and object
 details—while narrow panels show one level at a time. The explorer supports
 folder breadcrumbs, pagination, metadata inspection, direct upload, signed
 download, copy-key, and delete actions. Uploads and downloads use the direct
-transfer endpoints instead of moving file bodies through an inline RPC.
+transfer endpoints instead of moving file bodies through an inline RPC. A
+bucket without signed links (a worker bucket, GCS without signing credentials)
+is read in ranges through `storage::getObject` and written through
+`storage::putObject`, up to 10 MiB per file.
 
 For native local uploads, enable `providers.local.http`. Cloud uploads also
 require the provider bucket to permit the Console origin through CORS.
@@ -449,8 +654,8 @@ require the provider bucket to permit the Console origin through CORS.
 The page's **configure** action opens a storage-specific editor while the
 Console continues to own validation, dirty tracking, save, reset, and the
 unsaved-change guard. The editor separates native-local runtime settings from
-bucket mappings and presents only the fields relevant to Local, S3, GCS, or
-R2. Saved changes are applied live; no storage setting requires a worker
+bucket mappings and presents only the fields relevant to Local, S3, GCS, R2,
+or another worker. Saved changes are applied live; no storage setting requires a worker
 restart.
 
 ## Bucket management
@@ -510,9 +715,10 @@ store.
 `{}` → `{ buckets: [...], count, config_id }`, sorted by name. Each bucket:
 `name`, `provider`, `bucket` (the provider-side bucket), `region?` (s3),
 `endpoint_url?` (userinfo stripped), `account_id?` (r2: the literal or the
-reference as stored), `display?`, `uses_secrets`, `direct_downloads` (whether a
-presigned GET works for it: false for gcs without signing credentials or with
-an `endpoint_url` override), and for a bucket that could not be built
+reference as stored), `worker?` (worker: the serving worker), `display?`,
+`uses_secrets`, `direct_downloads` (whether a presigned GET works for it: false
+for gcs without signing credentials or with an `endpoint_url` override, and for
+worker buckets), and for a bucket that could not be built
 `error` + `error_stage` (`config` | `secrets` | `auth`). Stored entries that do
 not parse are listed too (`error_stage: "config"`).
 
@@ -584,7 +790,8 @@ or secrets. Removing the last bucket is allowed.
 Builds a throwaway client (one attempt, no retries) with every reference
 resolved fresh — never from the cache — and lists one object at the root.
 Failures are data, not errors: `stage` is `config` (the entry), `secrets` (a
-reference did not resolve), `endpoint` (DNS, connect, TLS, timeout), `auth`
+reference did not resolve), `endpoint` (DNS, connect, TLS, timeout; for a
+worker bucket, no worker serves its functions), `auth`
 (rejected keys or signature, no credentials at all), `bucket` (NoSuchBucket,
 with `bucket_missing: true`; another region) or `list` (anything else).
 `timeout_ms` defaults to 10000 (max 30000). Without `bucket` it tests the
@@ -606,6 +813,24 @@ when a file happens to fit below that cap—prefer direct transfer endpoints:
 - upload: `storage::presignPost` for local multipart POST, or
   `storage::presignUrl` with `method: "PUT"`;
 - download: `storage::presignUrl` with `method: "GET"`.
+
+### `iii://storage/<bucket>/<key>` — the object reference
+
+`listObjects` (each object), `putObject`, `headObject` and `getObject` answer
+`uri: "iii://storage/<bucket>/<key>"`, the engine-wide reference to an object:
+the iii apps and the ADE open it in their own viewer, and it carries no token
+and never expires. Show the person the `uri`; presign only for a browser or a
+program outside iii.
+
+`<bucket>` is the bucket's name in this worker's configuration (the one every
+call takes). The bucket and each `/`-separated segment of the key are
+percent-encoded as UTF-8 except `A-Z a-z 0-9 - . _ ~`, keeping the `/` between
+segments, and the reference's final `.` is written `%2E` so it survives the end
+of a sentence (a `.` ending an inner segment stays): `q4/raw data.csv` in
+`acme-reports` is `iii://storage/acme-reports/q4/raw%20data.csv`, `notes.` is
+`…/notes%2E`. An object whose key has an empty, `.` or `..` segment (a final
+`/` aside) or a control character has no `uri`: no reference can name it, and
+the apps refuse to open one.
 
 ### `storage::getObject` — ranged reads
 
@@ -664,9 +889,11 @@ R2 buckets on the same endpoint, region and access key, or two `local`
 buckets — it copies the object itself (`server_side: true`): the bytes never
 pass through the worker or the engine, whatever their size. S3 and R2 send a
 `CopyObject` pinned to the source's ETag (one request copies up to 5 GiB);
-local storage streams the file to a new one. Any other pair, GCS included, is
-copied through the worker (`server_side: false`): the object is read whole
-into memory and written, up to 64 MiB (`OBJECT_TOO_LARGE` above that, before
+local storage streams the file to a new one. Two buckets served by the same
+worker copy inside it when it can ([Worker buckets](#worker-buckets)). Any
+other pair, GCS included, is copied through the worker (`server_side: false`):
+the object is read whole into memory and written, up to 64 MiB, or 10 MiB when
+either bucket is a worker bucket (`OBJECT_TOO_LARGE` above that, before
 anything is written).
 
 Setting any of `content_type`, `cache_control` and `metadata` replaces all
@@ -680,7 +907,8 @@ source's, an unset cache control is dropped. A missing source is
 Returns `{ url, fields, expires_at }`. Add every returned field to a
 `multipart/form-data` body before the `file` part. Native local storage streams
 the file to disk and can enforce optional `max_size_bytes` without buffering.
-Other providers currently return `PRESIGN_UNSUPPORTED`; use a signed PUT there.
+Other providers currently return `PRESIGN_UNSUPPORTED`; use a signed PUT there
+(a worker bucket has no signed URLs: write it through `storage::putObject`).
 
 ### `storage::presignUrl` — GET-only response-override params
 
@@ -759,6 +987,7 @@ cargo test --lib                # unit tests (config, manifest, handlers, object
 cargo test --test schemas       # schema regression for every `storage::*` RPC
 cargo test --test manifest      # `--manifest` subprocess contract
 cargo test --test integration   # spec §9 pattern A: spawns engine + worker
+cargo test --test worker_bucket # worker buckets through an in-memory provider
 ```
 
 `tests/integration.rs` self-skips when the `iii` engine is not available on
@@ -805,3 +1034,19 @@ A successful SDK test does not establish browser CORS, exposed ETag, signed
 Content-Length enforcement, lifecycle cleanup, or provider/version compatibility:
 verify those separately against the actual product before enabling uploads.
 Never record credentials or signed URLs in test evidence.
+
+### R2 multipart contract (opt-in)
+
+This check is also for an **isolated test bucket**. Set `R2_ACCOUNT_ID`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_TEST_BUCKET`, then run:
+
+```sh
+cargo test --manifest-path storage/Cargo.toml --test schemas e2e::r2::r2_multipart_contract -- --ignored --exact
+```
+
+The test drives the worker's own controls on one `qa/multipart/<id>/` key. A
+signed part URL must refuse other bytes and a request without its signed
+header; the part and object ETags must be the MD5 values of the R2 contract; a
+swapped ETag and a completion onto the taken key must fail; abort must be
+repeatable. It removes its uploads and its object, and it does not establish
+browser CORS or lifecycle cleanup.

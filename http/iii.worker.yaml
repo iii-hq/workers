@@ -10,6 +10,7 @@ tags: [http, rest, api, endpoint]
 description: Expose functions as HTTP endpoints — hosts `http::on-request`; each observer of it declares a route, and its target answers the matched requests.
 config:
   port: 3111
+  port_up_to: 3999
   host: 0.0.0.0
   webhook_listener: null
   default_timeout: 30000

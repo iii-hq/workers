@@ -19,11 +19,13 @@ describe('parseQuery', () => {
   it('reads a prefix as a mode and strips it from the text', () => {
     expect(parseQuery('#main', 'all')).toEqual({
       prefix: '#',
+      bare: false,
       kinds: new Set(['file']),
       text: 'main',
     })
     expect(parseQuery('> open', 'all')).toEqual({
       prefix: '>',
+      bare: false,
       kinds: new Set(['command', 'action']),
       text: 'open',
     })
@@ -36,6 +38,7 @@ describe('parseQuery', () => {
   it('otherwise searches all lightweight entries, or the chip filter', () => {
     expect(parseQuery(' open file ', 'all')).toEqual({
       prefix: null,
+      bare: true,
       kinds: new Set(BARE_SEARCH_KINDS),
       text: 'open file',
     })
@@ -154,6 +157,43 @@ describe('palette sources', () => {
       signal: new AbortController().signal,
     })
     expect(all.map((e) => e.id)).toEqual(['source:shell.files:src/main.rs'])
+  })
+
+  it('asks a source that opted in for a plain typed query, and only then', async () => {
+    const agents = {
+      id: 'entries',
+      title: 'Agents & Skills',
+      kind: 'item' as const,
+      minQuery: 2,
+      bare: true,
+      search: async () => [
+        { id: 'a', title: 'Backend Engineer', run: () => {} },
+      ],
+    }
+    registerPaletteSource('iii-directory', agents)
+    // A large inventory that did not opt in stays behind its prefix.
+    registerPaletteSource('database', {
+      id: 'tables',
+      title: 'Tables',
+      kind: 'item',
+      search: async () => [{ id: 't', title: 'backend_jobs', run: () => {} }],
+    })
+    const ask = (text: string, bare: boolean) =>
+      searchPaletteSources(getPaletteSources(), {
+        text,
+        prefix: null,
+        kinds: new Set(BARE_SEARCH_KINDS),
+        bare,
+        workingDir: null,
+        conversationId: null,
+        signal: new AbortController().signal,
+      })
+    expect((await ask('backend', true)).map((entry) => entry.title)).toEqual([
+      'Backend Engineer',
+    ])
+    // Its own minimum still holds, and a filter chip's search leaves it out.
+    expect(await ask('b', true)).toEqual([])
+    expect(await ask('backend', false)).toEqual([])
   })
 
   it('drops an answer the palette has moved past', async () => {

@@ -175,6 +175,25 @@ export interface JudgeOption {
   keyOwner?: string
   keysUrl?: string
   recommended?: boolean
+  /**
+   * A provider whose own sign-in this judge can answer with instead of a
+   * key (Decisions through the ChatGPT sign-in Codex holds).
+   */
+  via?: JudgeVia
+}
+
+/** The sign-in a hosted decision model borrows: no key of its own to paste. */
+export interface JudgeVia {
+  /** The router provider that holds the sign-in. */
+  providerId: string
+  /** That provider, as the person knows it (`Codex`). */
+  title: string
+  /** What it is paid with, in their words. */
+  plan: string
+  /** The judge worker's `auth` setting that selects it. */
+  auth: string
+  /** The `auth` setting that goes back to the judge's own key. */
+  keyAuth: string
 }
 
 export const JUDGE_OPTIONS: readonly JudgeOption[] = [
@@ -200,6 +219,13 @@ export const JUDGE_OPTIONS: readonly JudgeOption[] = [
     envVar: 'OPENAI_API_KEY',
     keyOwner: 'OpenAI',
     keysUrl: 'https://platform.openai.com/api-keys',
+    via: {
+      providerId: 'openai-codex',
+      title: 'Codex',
+      plan: 'your ChatGPT plan',
+      auth: 'codex',
+      keyAuth: 'api_key',
+    },
   },
   {
     id: 'clef',

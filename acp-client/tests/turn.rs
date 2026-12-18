@@ -5,9 +5,10 @@
 
 mod support;
 
+use acp_client::handoff::{Omitted, range_hint};
 use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
-use acp_client::turn::III_CLI_NOTE;
+use acp_client::turn::{iii_cli_note, iii_cli_note_before_context};
 use serde_json::{Value, json};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
@@ -139,18 +140,57 @@ async fn usage_is_reported_as_progress() {
     );
 }
 
+fn commands(names: &[&str]) -> Value {
+    let list: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "description": n.to_uppercase()}))
+        .collect();
+    json!({"sessionUpdate": "available_commands_update", "availableCommands": list})
+}
+
+async fn command_names(s: &Started) -> Value {
+    let answer = s.host.invoke("acp-fake::harness::commands", json!({}));
+    let answer = answer.await.unwrap();
+    answer["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].clone())
+        .collect()
+}
+
 #[tokio::test]
-async fn the_prompt_carries_text_and_images_and_drops_files() {
+async fn the_slash_commands_follow_the_agents_updates_in_a_turn_and_between_turns() {
+    let script = json!({"prompts": [
+        {"updates": [commands(&["review"]), msg("ok")], "later_delay_ms": 300, "later": [commands(&["review", "init"])]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(command_names(&s).await, json!([]));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(command_names(&s).await, json!(["review"]));
+    eventually("the update between turns is cached", || async {
+        command_names(&s).await == json!(["review", "init"])
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_prompt_lists_attached_files_after_the_text_and_takes_images_when_the_agent_does() {
+    // A PNG signature, as standard base64.
+    let png = "iVBORw0KGgo=";
     let file = json!({"type": "file", "attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3});
     let mixed = json!({"message": {"role": "user", "timestamp": 0, "content": [
         {"type": "text", "text": "look"},
-        {"type": "image", "mime": "image/png", "data": "iVBOR"},
         file,
+        {"type": "image", "mime": "image/png", "data": png},
     ]}});
     let text = json!({"type": "text", "text": "look"});
-    let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+    let image = json!({"type": "image", "mimeType": "image/png", "data": png});
+    let fetched = json!({"attachment": {"attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3}, "data": "YWJj"});
 
     let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.host.answer("session::get-attachment", fetched.clone());
     s.turn("s1", "t1", mixed.clone()).await.unwrap();
     s.completed("s1", "t1").await;
     let only_file = json!({"message": {"role": "user", "timestamp": 0, "content": [file]}});
@@ -160,17 +200,44 @@ async fn the_prompt_carries_text_and_images_and_drops_files() {
         .iter()
         .map(|p| p["prompt"].clone())
         .collect();
-    assert_eq!(
-        prompts,
-        [json!([text, image]), json!([{"type": "text", "text": ""}])]
+    let paths = |listing: &Value| -> Vec<std::path::PathBuf> {
+        let listing = listing["text"].as_str().unwrap();
+        let lines = listing.strip_prefix("Attached files:\n").unwrap();
+        lines.lines().map(std::path::PathBuf::from).collect()
+    };
+    let [first_text, listing, first_image] = prompts[0].as_array().unwrap().as_slice() else {
+        panic!("{}", prompts[0]);
+    };
+    assert_eq!((first_text, first_image), (&text, &image));
+    let written = paths(listing);
+    assert_eq!(written.len(), 2, "{listing}");
+    assert_eq!(written[0].file_name().unwrap(), "n.txt");
+    assert_eq!(written[1].file_name().unwrap(), "image-1.png");
+    assert_eq!(std::fs::read(&written[0]).unwrap(), b"abc");
+    assert_eq!(std::fs::read(&written[1]).unwrap(), b"\x89PNG\r\n\x1a\n");
+    assert!(written[0].starts_with(s.uploads.path().join("iii/acp/uploads")));
+    let [only] = prompts[1].as_array().unwrap().as_slice() else {
+        panic!("{}", prompts[1]);
+    };
+    assert_eq!(paths(only)[0].file_name().unwrap(), "n.txt");
+    assert_ne!(
+        paths(only)[0].parent(),
+        written[0].parent(),
+        "a folder per turn"
     );
 
-    // An agent that does not take images gets the text alone.
+    // An agent that does not take images gets the picture's path alone.
     let no_images = json!({"answers": {"initialize": {"result": {"protocolVersion": 1, "agentCapabilities": {}}}}});
     let s = boot(no_images, json!({}), fast_run()).await;
+    s.host.answer("session::get-attachment", fetched);
     s.turn("s1", "t1", mixed).await.unwrap();
     s.completed("s1", "t1").await;
-    assert_eq!(logged(&s, "session/prompt")[0]["prompt"], json!([text]));
+    let prompt = logged(&s, "session/prompt")[0]["prompt"].clone();
+    let [first_text, listing] = prompt.as_array().unwrap().as_slice() else {
+        panic!("{prompt}");
+    };
+    assert_eq!(first_text, &text);
+    assert_eq!(paths(listing)[1].file_name().unwrap(), "image-1.png");
 }
 
 #[tokio::test]
@@ -259,6 +326,36 @@ async fn the_option_answer_is_kept_before_the_next_option() {
     // The fake answers the effort call with the same list, effort still
     // `medium`: the cache holds what the agent's last answer says.
     assert_eq!(effort.current.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn a_thinking_select_is_the_effort_only_with_effort_levels() {
+    for (values, set) in [
+        (&["auto", "on", "off"][..], false),
+        (&["off", "low", "high"], true),
+    ] {
+        let session = json!({"sessionId": "fake-1", "configOptions": [
+            select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+            select("thinking", values[0], values),
+        ]});
+        let script = json!({"answers": {"session/new": {"result": session}},
+            "prompts": [{"updates": [msg("ok")]}]});
+        let s = boot(script, json!({}), fast_run()).await;
+        s.turn("s1", "t1", json!({"thinking_level": "high"}))
+            .await
+            .unwrap();
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "completed", "{values:?} {completed}");
+        let expected: Vec<Value> = set
+            .then(|| json!({"sessionId": "fake-1", "configId": "thinking", "value": "high"}))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            logged(&s, "session/set_config_option"),
+            expected,
+            "{values:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -397,7 +494,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Run `fake login` in the terminal"}])
+        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");
@@ -425,9 +522,14 @@ async fn a_sign_in_failure_names_the_agents_terminal_command() {
     let described = s.host.invoke("acp-fake::harness::describe", json!({}));
     let detail = described.await.unwrap()["detail"].clone();
     let entry = s.host.transcript("s1")[0]["message"].clone();
+    let run = if cfg!(unix) {
+        "Sign in from Settings › Harnesses in the ADE, or run `"
+    } else {
+        "Run `"
+    };
     for text in [&entry["content"][0]["text"], &detail] {
         let text = text.as_str().unwrap_or_default();
-        assert!(text.starts_with("Run `"), "text: {text}");
+        assert!(text.starts_with(run), "text: {text}");
         assert!(
             text.ends_with(" --cli login` in a terminal"),
             "text: {text}"
@@ -532,7 +634,7 @@ fn hi() -> Value {
 }
 
 fn note() -> Value {
-    json!({"type": "text", "text": III_CLI_NOTE})
+    json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())})
 }
 
 fn prompts(s: &Started) -> Vec<Value> {
@@ -563,29 +665,78 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(prompts(&s), [json!([note(), hi()])]);
-    assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
+    // An `iii observe` stays under the turn's 10 s quiet limit.
+    let bound =
+        "This turn ends when you send nothing for 10000 ms, so keep `--timeout-ms` at most 5000";
+    assert!(prompts(&s)[0][0]["text"].as_str().unwrap().contains(bound));
+    let note = iii_cli_note(fast_run().turn_idle.unwrap());
+    assert!(note.starts_with("[Note from iii, the workspace"));
     let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
-    assert!(III_CLI_NOTE.contains(sandbox), "{III_CLI_NOTE}");
-    // The agent is told how to add, remove and restart a worker, and that
-    // the first two finish in the background.
+    assert!(note.contains(sandbox), "{note}");
+    // The agent is told how to add, remove and restart a worker, that the
+    // first two finish in the background, and how to wait for a call.
     for call in [
         "iii call compose::add worker=<name>",
         "iii call compose::remove worker=<name>",
         "iii call compose::restart container=<name>",
         "iii call compose::operation operation_id=<id>",
+        "iii observe <function::id> --once --timeout-ms <ms>",
+        "If your `iii` has no `observe` command, poll with a pause instead.",
+        "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
+        "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
+        "when its `report` is `all`",
+        "arm the observe below now",
+        "and `expects_wake` is false; otherwise observe the same way again",
+        "iii call harness::status session_id=<that session> verbose=true",
+        "a failed turn's reason is in `result_error` and `failure`",
+        "use it and remove the observer as below",
+        "`iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`",
     ] {
-        assert!(
-            III_CLI_NOTE.contains(call),
-            "{call} is missing from the note"
-        );
+        assert!(note.contains(call), "{call} is missing from the note");
     }
     // The probe's process and the turn's get the same address.
     assert_eq!(iii_url(&s, 0), ENGINE);
     assert_eq!(iii_url(&s, 1), ENGINE);
+    // Only the turn's process serves a session.
+    let envs = s.agent.envs();
+    assert_eq!(envs[0].get("III_SESSION_ID"), None);
+    assert_eq!(envs[0].get("III_HARNESS_ID"), None);
+    assert_eq!(envs[1]["III_SESSION_ID"], "s1");
+    assert_eq!(envs[1]["III_HARNESS_ID"], "acp-fake");
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Note from iii"), "{transcript}");
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
     assert!(!row.to_string().contains("Note from iii"), "{row}");
+}
+
+#[test]
+fn the_note_before_the_context_says_what_follows() {
+    let idle = fast_run().turn_idle.unwrap();
+    let plain = iii_cli_note(idle);
+    let before = iii_cli_note_before_context(idle, None);
+    let rule =
+        "Use these only when the person's request is about iii or needs one of its functions.";
+    assert!(
+        plain.ends_with(&format!("{rule} The person's message follows.")),
+        "{plain}"
+    );
+    let tail =
+        format!("{rule} The earlier part of this conversation follows, then the person's message.");
+    assert!(before.ends_with(&tail), "{before}");
+    assert_eq!(
+        plain.rsplit_once('\n').unwrap().0,
+        before.rsplit_once('\n').unwrap().0
+    );
+    let omitted = Omitted {
+        count: 7,
+        from_entry_id: "e_a".into(),
+        to_entry_id: "e_b".into(),
+    };
+    let hinted = iii_cli_note_before_context(idle, Some(&omitted));
+    assert!(
+        hinted.ends_with(&format!("{}\n{tail}", range_hint(&omitted))),
+        "{hinted}"
+    );
 }
 
 #[tokio::test]
@@ -666,10 +817,14 @@ async fn a_slash_command_after_an_image_keeps_the_note() {
     ]}});
     s.turn("s1", "t1", message).await.unwrap();
     s.completed("s1", "t1").await;
+    // The text comes first, so it is still a slash command; "iVBOR" is not
+    // whole base64, so the picture could not be written for the agent.
     let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+    let listing =
+        json!({"type": "text", "text": "Attached files:\nimage-1.png (couldn't be read)"});
     assert_eq!(
         prompts(&s),
-        [json!([image, {"type": "text", "text": "/review"}])]
+        [json!([{"type": "text", "text": "/review"}, listing, image])]
     );
 }
 

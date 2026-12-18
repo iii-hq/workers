@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { mentionsChromiumMissing } from '@/lib/onboarding/chromium'
 import {
   onboardingWizardAvailable,
@@ -30,7 +30,7 @@ export function ChromiumMissingAction() {
       <p className="min-w-0 flex-1 font-sans text-body text-ink">
         The browser worker has no Chromium to open pages with.
       </p>
-      <Button size="sm" onClick={() => requestOnboardingWizard('browser')}>
+      <Button onClick={() => requestOnboardingWizard('browser')}>
         Install Chromium
       </Button>
     </div>

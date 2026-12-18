@@ -319,7 +319,7 @@ function SidebarApp({ count }: { count: number }) {
   }, [])
   return (
     <TooltipProvider>
-      <aside aria-label="Chats" className="flex h-screen w-[300px] flex-col">
+      <aside aria-label="Chats" className="flex h-screen w-75 flex-col">
         <ConversationSidebar
           conversations={conversations}
           activeId={activeId}

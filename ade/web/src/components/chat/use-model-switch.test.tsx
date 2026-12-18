@@ -35,7 +35,7 @@ const external = (): Message => ({
   createdAt: 2,
 })
 
-function setup(needsCompaction = true) {
+function setup(needsCompaction = true, harness?: string) {
   const preview = vi
     .fn()
     .mockResolvedValue({ needsCompaction, tokens: 200000, usable: 64000 })
@@ -64,6 +64,7 @@ function setup(needsCompaction = true) {
     api = useModelSwitch({
       backend,
       sessionId: 's',
+      harness,
       currentModel,
       models: [{ id: 'small', label: 'Small model' }],
       draft: false,
@@ -167,6 +168,21 @@ describe('model switch confirmation', () => {
     expect(s.compact).not.toHaveBeenCalled()
     expect(s.onSwitch).toHaveBeenCalledTimes(1)
     expect(s.onSwitch).toHaveBeenCalledWith('small')
+  })
+  it('switches a conversation on another harness without the context check', async () => {
+    const s = setup(true, 'acp-codex')
+    const { pending } = await s.request()
+    await expect(pending).resolves.toBe(true)
+    expect(s.preview).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(s.compact).not.toHaveBeenCalled()
+    expect(s.onSwitch).toHaveBeenCalledWith('small')
+  })
+  it('still checks the context of a conversation on iii', async () => {
+    const s = setup(false, 'iii')
+    const { pending } = await s.request()
+    await expect(pending).resolves.toBe(true)
+    expect(s.preview).toHaveBeenCalledWith('s', 'small', 'low')
   })
   it('Escape cancels and preserves the old model', async () => {
     const s = setup()

@@ -67,7 +67,7 @@ pub fn skip_after_probe(
         ),
         _ => format!(
             "iii engine not reachable at {url}; \
-             set III_ENGINE_WS_URL or start `iii` to enable engine-bound BDD scenarios"
+             set III_ENGINE_WS_URL to a throwaway engine to enable engine-bound BDD scenarios"
         ),
     })
 }

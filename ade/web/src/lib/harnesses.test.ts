@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
+  BUILT_IN_HARNESS,
+  compactIsCommand,
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
   harnessPickable,
-  harnessRunsLine,
   harnessStateLabel,
+  harnessSwitchBlock,
   parseHarnessCatalog,
   refreshHarnessCatalog,
   sessionHarnessId,
@@ -90,11 +92,82 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       attachments: false,
       compact: false,
       stop: true,
+      switch_from: false,
+      switch_to: false,
+      background: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
     expect(catalog.harnesses[4].worker).toBe('delta')
     expect(catalog.harnesses[4].description).toBe('')
+  })
+
+  it('reads the two switch flags, false when absent, and never for iii', () => {
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { switch_from: true, switch_to: true },
+        },
+        {
+          id: 'old',
+          name: 'Old',
+          state: 'ready',
+          capabilities: { stop: true },
+        },
+      ],
+    })
+    expect(catalog.harnesses[0].capabilities).toMatchObject({
+      switch_from: true,
+      switch_to: true,
+    })
+    expect(catalog.harnesses[1].capabilities).toMatchObject({
+      switch_from: false,
+      switch_to: false,
+    })
+    expect(ALL_HARNESS_CAPABILITIES).toMatchObject({
+      switch_from: false,
+      switch_to: false,
+    })
+    expect(BUILT_IN_HARNESS.capabilities).toMatchObject({
+      switch_from: false,
+      switch_to: false,
+    })
+  })
+
+  it('reads the background flag (H26), false when absent, and never for iii or an unlisted harness', () => {
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          state: 'ready',
+          capabilities: { background: true, stop: true },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { stop: true },
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          capabilities: { background: 'yes' },
+        },
+      ],
+    })
+    expect(catalog.harnesses.map((h) => h.capabilities.background)).toEqual([
+      true,
+      false,
+      false,
+    ])
+    expect(ALL_HARNESS_CAPABILITIES.background).toBe(false)
+    expect(BUILT_IN_HARNESS.capabilities.background).toBe(false)
+    expect(harnessEntry(catalog, 'gone').capabilities.background).toBe(false)
   })
 
   it('reads a state it does not know as Soon, and leaves out rows without an id or seen before', () => {
@@ -112,6 +185,43 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       ['iii', 'ready', 'iii'],
       ['next', 'soon', 'Next'],
     ])
+  })
+
+  it('reads a harness’s mark and own icon, and leaves out ones it can’t use', () => {
+    const svg = '<svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>'
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', name: 'iii', state: 'ready' },
+        {
+          id: 'claude-tmux',
+          name: 'Claude Code (tmux)',
+          state: 'ready',
+          mark: 'claude-code',
+          icon_svg: `  ${svg}\n`,
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          mark: 'Claude Code',
+          icon_svg: '<img src=x>',
+        },
+      ],
+    })
+    const [iii, tmux, odd] = catalog.harnesses
+    expect([iii.mark, iii.icon_svg]).toEqual([undefined, undefined])
+    expect([tmux.mark, tmux.icon_svg]).toEqual(['claude-code', svg])
+    expect(odd).toMatchObject({ id: 'odd', state: 'ready' })
+    expect('mark' in odd || 'icon_svg' in odd).toBe(false)
+  })
+
+  it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
+    const takes = { ...ALL_HARNESS_CAPABILITIES }
+    const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }
+    expect(compactIsCommand('iii', takes)).toBe(true)
+    expect(compactIsCommand('claude-code', takes)).toBe(false)
+    expect(compactIsCommand('claude-code', refuses)).toBe(false)
+    expect(compactIsCommand('iii', refuses)).toBe(false)
   })
 
   it('falls back to iii alone when the answer lists nothing', () => {
@@ -158,16 +268,6 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
   })
 
-  it('says who runs a new chat under the composer', () => {
-    const catalog = parseHarnessCatalog(LIST)
-    expect(harnessRunsLine(catalog.harnesses[0])).toBe(
-      'iii runs this chat: the harness worker’s own loop, with this engine’s functions as tools and approvals here.',
-    )
-    expect(harnessRunsLine(catalog.harnesses[1])).toBe(
-      'Fake alpha runs this chat through the fake-alpha worker. iii relays every turn and keeps the transcript.',
-    )
-  })
-
   it('reads harness::harnesses::list, and keeps the last answer when a read fails', async () => {
     mocks.call.mockResolvedValueOnce(LIST)
     await refreshHarnessCatalog()
@@ -176,5 +276,104 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     mocks.call.mockRejectedValueOnce(new Error('timeout'))
     await refreshHarnessCatalog()
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
+  })
+
+  it('shares the read in flight, or with `fresh` reads again after it', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    mocks.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const first = refreshHarnessCatalog()
+    expect(refreshHarnessCatalog()).toBe(first)
+    mocks.call.mockResolvedValueOnce({ ...LIST, default: 'alpha' })
+    const fresh = refreshHarnessCatalog(true)
+    answer(LIST)
+    expect((await first).default).toBe('iii')
+    expect((await fresh).default).toBe('alpha')
+    expect(mocks.call).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('switching a started chat', () => {
+  const catalog = parseHarnessCatalog({
+    default: 'iii',
+    harnesses: [
+      { id: 'iii', name: 'iii', state: 'ready' },
+      {
+        id: 'codex',
+        name: 'Codex',
+        state: 'ready',
+        capabilities: { switch_from: true, switch_to: true },
+      },
+      {
+        id: 'claude-code',
+        name: 'Claude Code',
+        state: 'ready',
+        capabilities: { switch_from: true, switch_to: true },
+      },
+      {
+        id: 'pinned',
+        name: 'Pinned',
+        state: 'ready',
+        capabilities: { switch_to: true },
+      },
+    ],
+  })
+  const [iii, , claude] = catalog.harnesses
+  const idle = { idle: true }
+
+  it('lets an idle chat move between agents that both switch', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'codex' }, claude),
+    ).toBeNull()
+  })
+  it('keeps iii, legacy and sub-agent chats where they are', () => {
+    for (const chat of [
+      { ...idle },
+      { ...idle, harness: 'iii' },
+      { ...idle, harness: 'claude-code', legacyHarness: true },
+      { ...idle, harness: 'codex', parentId: 'parent' },
+    ]) {
+      expect(harnessSwitchBlock(catalog, chat, claude)).toBe(
+        'This chat can’t switch yet',
+      )
+    }
+  })
+  it('lets a chat leave an agent the catalogue no longer lists', () => {
+    expect(
+      harnessSwitchBlock(
+        catalog,
+        { ...idle, harness: 'removed-agent' },
+        claude,
+      ),
+    ).toBeNull()
+  })
+  it('names a listed harness that cannot hand a chat over', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'pinned' }, claude),
+    ).toBe('Pinned can’t hand this chat over')
+  })
+  it('waits for the turn to finish', () => {
+    expect(
+      harnessSwitchBlock(catalog, { idle: false, harness: 'codex' }, claude),
+    ).toBe('Wait for the current turn to finish')
+  })
+  it('names a target that cannot take a chat over, iii included', () => {
+    expect(
+      harnessSwitchBlock(catalog, { ...idle, harness: 'codex' }, iii),
+    ).toBe('iii can’t take over a chat yet')
+  })
+  it('enables no row before the catalogue loads', () => {
+    for (const row of BUILT_IN_CATALOG.harnesses) {
+      expect(
+        harnessSwitchBlock(
+          BUILT_IN_CATALOG,
+          { ...idle, harness: 'codex' },
+          row,
+        ),
+      ).not.toBeNull()
+    }
   })
 })

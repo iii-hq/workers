@@ -282,6 +282,10 @@ pub struct CheckRequest {
     /// An agent works on its own hand-off: use that one's environment and worktree.
     #[serde(default)]
     pub handoff_id: Option<String>,
+    /// The selected environment the caller read. When set, refuse a different
+    /// selection before the check changes or contacts anything.
+    #[serde(default)]
+    pub expected_environment_id: Option<String>,
     /// Default: the workspace's `HEAD`.
     #[serde(default)]
     pub commit: Option<String>,
@@ -408,15 +412,29 @@ pub struct SecretAsk {
 }
 
 /// `iii-cloud::secret::provide` input. Page only.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProvideRequest {
+    /// The open request to answer. Empty when `name` is given: the page then makes the request itself.
+    #[serde(default)]
     pub request_id: String,
+    /// A name the person adds on the page (no compose-file check). Used when `request_id` is empty.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why the name is needed, for the request's note.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The name is the person's own database, outside iii cloud.
+    #[serde(default)]
+    pub external: Option<bool>,
     /// The secret value. Never logged, never returned.
     #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
     pub leave_empty: Option<bool>,
+    /// With `name`: the environment the page is showing. Refused with ENVIRONMENT_CHANGED when another is selected now.
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 /// `iii-cloud::deploy` input.
@@ -477,6 +495,72 @@ pub struct HandoffRequest {
     /// (get it production-ready).
     #[serde(default)]
     pub mode: Option<AutoMode>,
+    /// For `ask`: `ask` (explain, the default) or `investigate` (read the code, logs and evidence).
+    /// The worker classifies `text` when absent; any other kind is a fix.
+    #[serde(default)]
+    pub intent: Option<Intent>,
+    /// Where the person is on the page: the worker resolves it into the agent's context line.
+    #[serde(default)]
+    pub context: Option<ChatContext>,
+}
+
+/// What the person authorized the agent to do now. The worker enforces it: the function policy of
+/// every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    /// Explain from what is known: read nothing new, change nothing.
+    Ask,
+    /// Read the code, the logs and the evidence; change nothing, run nothing with side effects.
+    Investigate,
+    /// Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.
+    #[default]
+    Fix,
+}
+
+/// The place of the page the person talks from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatPlace {
+    #[default]
+    Overview,
+    Check,
+    Deployment,
+    Logs,
+    Settings,
+    Secrets,
+}
+
+/// Where the person is when they talk to the agent: references the worker resolves from its own
+/// records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatContext {
+    #[serde(default)]
+    pub place: ChatPlace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
+    /// A problem of that check (`Problem.id`), or `local_run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_id: Option<String>,
+    /// A stage of the check's local run (`install` … `healthcheck`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    /// Logs: the worker the lines are of, and the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excerpt: Vec<String>,
+    /// Settings: the setting. Secrets & variables: the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -490,6 +574,9 @@ pub enum HandoffKind {
     /// The whole way: import (the person's click), readiness, the local run, and the deploy
     /// of a non-production environment.
     Auto,
+    /// The person asks about the environment (`intent` ask or investigate): the agent explains and
+    /// changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -577,7 +664,11 @@ pub struct HandoffStopRequest {
 /// `iii-cloud::agent::feed` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AgentFeedRequest {}
+pub struct AgentFeedRequest {
+    /// The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+}
 
 /// Who a line of the agent's chat is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -614,10 +705,28 @@ pub struct FeedChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FeedAsk {
     pub question_id: String,
+    /// The first question's header: its answer names it.
+    #[serde(default)]
+    pub header: String,
     pub question: String,
     pub choices: Vec<FeedChoice>,
-    /// One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.
-    pub answerable: bool,
+    /// The first question takes several picks.
+    #[serde(default)]
+    pub multi_select: bool,
+    /// The ask's other questions, answered together with the first in one `answers` list.
+    #[serde(default)]
+    pub more: Vec<FeedQuestion>,
+}
+
+/// A further question of a several-question ask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedQuestion {
+    #[serde(default)]
+    pub header: String,
+    pub question: String,
+    pub choices: Vec<FeedChoice>,
+    #[serde(default)]
+    pub multi_select: bool,
 }
 
 /// `iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.
@@ -635,9 +744,19 @@ pub struct AgentFeed {
 pub struct AgentSendRequest {
     /// What the person says to the agent, in its chat.
     pub text: String,
+    /// The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+    /// A button's explicit intent. Absent: the worker reads it from the text, and a doubt never widens it.
+    #[serde(default)]
+    pub intent: Option<Intent>,
+    /// Where the person is on the page now.
+    #[serde(default)]
+    pub context: Option<ChatContext>,
 }
 
-/// `iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).
+/// `iii-cloud::agent::answer` input: `answers` (one per question, as `harness::ask::answer` takes
+/// them), or for a one-question ask one of `choice` (an option's label) or `text` (own words).
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentAnswerRequest {
@@ -646,11 +765,43 @@ pub struct AgentAnswerRequest {
     pub choice: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub answers: Option<Vec<AskAnswer>>,
+    /// The hand-off the page shows: another one is refused with `WRONG_CHAT`.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+}
+
+/// One question's answer: `choice` (single pick), `choices` (several picks, with `other` too), `other`
+/// alone (own words), or `skipped`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskAnswer {
+    pub header: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
 }
 
 /// `iii-cloud::agent::send` and `::answer` output.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AgentSent {
+    pub session_id: String,
+    /// `send`: what the turn may do, as the worker decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+}
+
+/// `iii-cloud::handoff::bind` input: the chat the page opened for a hand-off, by the id the console gave it.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffBindRequest {
+    pub handoff_id: String,
     pub session_id: String,
 }
 
@@ -743,6 +894,34 @@ pub struct AgentState {
     /// marker, the agent has not started.
     #[serde(default)]
     pub draft: bool,
+    /// The worker could not read the agent's chat for a while: `state` is the last one it heard and
+    /// `last_activity_at` is when it last heard from it. The page must not show it as current.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
+    /// This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or
+    /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_unsupported: bool,
+    /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
+    /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_open: Option<bool>,
+    /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    /// The project folder the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The iii cloud project the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_project_id: Option<String>,
+    /// What the person authorized now. `ask` or `investigate` on a fix kind: the fix waits (no check,
+    /// no continue of the worker's) until the person says to go on.
+    #[serde(default)]
+    pub intent: Intent,
+    /// Where the person was when they last talked to it (no log line is kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ChatContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -840,6 +1019,9 @@ pub struct Handoff {
     /// (told without a send: the agent was working, the cap was reached, a wake was armed).
     #[serde(default)]
     pub person_check_sent: Option<String>,
+    /// The chat the page opened for this hand-off (`handoff::bind`): the session it is, once it exists.
+    #[serde(default)]
+    pub bound_session: Option<String>,
 }
 
 impl Handoff {
@@ -864,7 +1046,7 @@ pub struct RunFailure {
     pub stage: StageName,
     pub code: String,
     pub message: String,
-    /// The run's last lines, oldest first, redacted.
+    /// Up to 40 diagnostic lines, oldest first and redacted.
     pub log_tail: Vec<String>,
 }
 
@@ -926,7 +1108,7 @@ pub struct DeployFailure {
     /// Plain, per code: "The release command failed: `pnpm migrate`".
     pub title: String,
     pub hint: String,
-    /// The last ~40 lines of the failing stage's log, oldest first, redacted.
+    /// Up to 40 diagnostic lines from the failing stage, oldest first and redacted.
     pub log_tail: Vec<String>,
     /// The log shows an exit status but no error text.
     #[serde(default)]
@@ -956,6 +1138,14 @@ pub struct BriefWorkspace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffBrief {
     pub handoff_id: String,
+    /// The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.
+    #[serde(default)]
+    pub team_id: String,
+    #[serde(default)]
+    pub environment_id: String,
+    /// When the check the problems below are of was made.
+    #[serde(default)]
+    pub checked_at: Option<String>,
     /// The base branch and its sha when the worktree was made: reset to it to
     /// start again (`OLD_ATTEMPT_COMMITS`).
     #[serde(default)]
@@ -996,6 +1186,12 @@ pub struct HandoffBrief {
     /// What an automatic hand-off may do; absent for the other kinds.
     #[serde(default)]
     pub auto: Option<AutoBrief>,
+    /// What the person authorized now: only `fix` lets you change, check or deploy anything.
+    #[serde(default)]
+    pub intent: Intent,
+    /// Where the person was on the page, in the worker's words (ids, titles, names; never a value).
+    #[serde(default)]
+    pub context: Option<String>,
     pub next_step: String,
 }
 
@@ -1295,6 +1491,9 @@ pub struct RecentProject {
     pub environment_name: Option<String>,
     pub mode: WorkspaceMode,
     pub used_at: String,
+    /// The folder is no longer at `path` (moved or deleted): kept so the page can say so; the person removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1400,6 +1599,17 @@ pub struct PlanPart {
     pub summary: Option<PlanSummary>,
 }
 
+/// Records this worker could not read when it started and set aside (`state.json` is kept whole in
+/// `file`). Nothing changed in iii cloud. Shown on Home until the person dismisses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StateReset {
+    pub at: String,
+    /// The sections that were dropped (`connection`, `checks`, …); `everything` when the file was not readable at all.
+    pub sections: Vec<String>,
+    /// Where the unreadable `state.json` was kept; empty when it could not be set aside (it is then left as it was, and nothing is saved).
+    pub file: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanSummary {
     pub workers: u32,
@@ -1411,6 +1621,8 @@ pub struct PlanSummary {
 pub struct HerePart {
     pub problems: u32,
     pub iii_version: Option<String>,
+    /// Absent in records of releases before it was recorded.
+    #[serde(default)]
     pub accepts_cloud_block: bool,
 }
 
@@ -1529,7 +1741,7 @@ pub struct Run {
     /// when it ended (at most 500).
     #[serde(default)]
     pub moved: Vec<String>,
-    /// The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).
+    /// The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).
     #[serde(default)]
     pub log_path: Option<String>,
     /// The copies under this run's `left/` were written with the run's secret values replaced.
@@ -1644,6 +1856,31 @@ pub enum LocalOutcome {
     Skipped,
 }
 
+/// Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page
+/// says this, never a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSkip {
+    /// The run here does not read the name (the compose file reads it with a default, or not at all).
+    NotRead,
+    /// git tracks the `.env`: a value there would be committed.
+    Tracked,
+    /// The folder is not a git repository (or git did not answer): whether the `.env` is tracked is unknown.
+    NoRepository,
+    /// A value of several lines: a `.env` line can't hold it.
+    MultiLine,
+    /// iii cloud did not take the value, so the run's copy was not written either.
+    CloudFailed,
+    /// The `.env` could not be written (its error is the record's).
+    WriteFailed,
+    /// Copied from another environment inside iii cloud: no value passed through here.
+    Copied,
+    /// The compose file reads it only through the `secrets` worker (`secret://NAME`,
+    /// `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from
+    /// the `secrets` worker, never from its `.env`.
+    Vault,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SecretRequest {
     pub id: String,
@@ -1656,6 +1893,9 @@ pub struct SecretRequest {
     pub state: SecretState,
     pub cloud: Option<CloudOutcome>,
     pub local: Option<LocalOutcome>,
+    /// Why `local` is `skipped`, when it is (absent in records made before it was kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_skipped: Option<LocalSkip>,
     pub asked_at: String,
     pub resolved_at: Option<String>,
     pub error: Option<WorkerError>,
@@ -1851,12 +2091,16 @@ pub struct Status {
     /// folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
     #[serde(default)]
     pub check_stale: bool,
+    /// A value reached iii cloud for the latest check's environment after it ran: iii cloud's
+    /// plan now reads another set of names, so Deploy refuses the check (`VALUES_CHANGED`) until
+    /// the next one.
+    #[serde(default)]
+    pub check_values_changed: bool,
     /// Every kept check in short, of every environment, newest first (the
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]
     pub checks: Vec<CheckSummary>,
-    /// Projects used before, newest first: not the current one, nor a folder
-    /// that is gone.
+    /// Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.
     #[serde(default)]
     pub recent_projects: Vec<RecentProject>,
     /// A folder `project::resolve` read while another project is selected:
@@ -1875,9 +2119,26 @@ pub struct Status {
     pub deploys: Vec<Deploy>,
     /// The agent's work on the selected environment's open hand-off.
     pub agent: Option<AgentState>,
+    /// Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every
+    /// project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.
+    #[serde(default)]
+    pub agents: Vec<AgentState>,
     /// What the agent needs for the open hand-off, in one place.
     pub handoff_brief: Option<HandoffBrief>,
+    /// The original scoped agent problems of the selected environment's Ready hand-off.
+    #[serde(default)]
+    pub check_baseline: Vec<BriefProblem>,
+    /// When iii cloud last answered a refresh (not when one was tried).
     pub refreshed_at: Option<String>,
+    /// The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered.
+    #[serde(default)]
+    pub refresh_error: Option<WorkerError>,
+    /// The selected project's folder is gone from disk (the project in use is not in `recent_projects`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_missing: bool,
+    /// This worker set some of its local records aside when it started (see `StateReset`).
+    #[serde(default)]
+    pub reset: Option<StateReset>,
     /// The worktree's tracked compose files that declare `containers:`, for the
     /// page's app file picker. `choosable` is false for a file iii cloud can't
     /// plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
@@ -2015,6 +2276,11 @@ pub struct Alerts {
     pub alerts: Vec<Alert>,
 }
 
+/// `iii-cloud::state::reset::dismiss` input: none.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResetDismiss {}
+
 /// `iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2054,6 +2320,9 @@ pub struct ValuesRequest {
     /// Default `workspace`.
     #[serde(default)]
     pub from: Option<ValuesFrom>,
+    /// The hand-off whose environment this reads; default the selected one.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2145,7 +2414,8 @@ pub struct ValueItem {
     pub need: Need,
     /// The file's literal default; `""` for `${X:-}`; null for `${X}`.
     pub default: Option<String>,
-    /// Secret unless iii cloud stores it as a variable or it is the environment's address.
+    /// Secret unless iii cloud stores it as a variable or it is the environment's address (a name
+    /// read only through the `secrets` worker stays a secret).
     #[serde(rename = "type")]
     pub kind: ValueKind,
     /// Shaped like a database URL: iii cloud makes the database.
@@ -2173,6 +2443,10 @@ pub struct ValueItem {
     /// not a real value.
     #[serde(default)]
     pub filled_by_agent: Option<AutoHow>,
+    /// `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker:
+    /// iii cloud gives the value to that worker's vault, with the containers as its readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 /// Whether the run here has a value for a name.

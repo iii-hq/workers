@@ -1,5 +1,5 @@
 import { Select as SelectPrimitive } from '@base-ui/react/select'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -177,7 +177,7 @@ export function Select<T extends string>({
       'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-input sm:text-sm',
     appearance === 'pill' && composerPillClass,
     appearance === 'default' &&
-      'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-sm border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-hover focus:border-ring focus:outline-none data-[state=open]:border-ring data-[placeholder]:text-ink-ghost sm:h-9 sm:text-sm',
+      'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-md border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-active focus:border-ring focus:outline-none data-[state=open]:border-ring data-[placeholder]:text-ink-ghost sm:h-9 sm:text-sm',
     disabled && 'pointer-events-none opacity-40',
     className,
   )
@@ -612,7 +612,7 @@ function SelectItem({
         // starts at the row's edge instead of behind a 28px empty column.
         // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
         'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-1.5',
-        'data-highlighted:bg-muted data-highlighted:text-foreground',
+        'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
         'data-selected:text-foreground',
         'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}

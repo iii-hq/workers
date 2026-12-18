@@ -48,8 +48,9 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 
 - Not a mail server — this is a client. Bring your own SMTP and IMAP
   endpoints.
-- Not an OAuth flow runner in 0.1.0 — use app-password style credentials
-  via `harness/auth-credentials` until the OAuth follow-up PR.
+- Not an OAuth flow runner — it logs in (`XOAUTH2`) with the access token
+  `auth::get_token` hands it; obtaining and refreshing that token is the
+  vault's job.
 - Not a polling fallback — IMAP servers without `IDLE` fail fast with
   `E610` so the failure stays visible instead of silently degrading.
 - Not a credential store — every connect re-fetches the secret from
@@ -64,7 +65,7 @@ every IMAP login and every `email::send` calls `auth::get_token` against
 ## Functions
 
 - `email::send` — deliver a message via the account's SMTP transport
-  (STARTTLS or plain on a trusted network).
+  (STARTTLS, or plain on a trusted network for a password login only).
 - `email::accounts::list` — enumerate configured accounts with
   `provider`, `from`, `can_send`, `can_read`, and `folders`.
 - `email::list` — page recent UIDs in a folder, newest first, with
@@ -190,17 +191,17 @@ envelope.
 | `E605` | Attachment over `limits.max_attachment_bytes` |
 | `E606` | `auth::get_token` upstream call failed |
 | `E607` | No credential stored for the account |
-| `E608` | Credential payload missing `username` / `password` |
+| `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
 | `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
-| `E614` | IMAP connect / TLS handshake failed |
-| `E615` | Plain (non-TLS) IMAP refused |
-| `E616` | IMAP login failed |
+| `E614` | IMAP connect / TLS handshake / greeting failed |
+| `E615` | Plain (non-TLS) IMAP refused, or an OAuth access token over SMTP with `starttls: false` |
+| `E616` | IMAP login failed (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E617` | IMAP `SELECT` failed |
 | `E619` | IMAP body fetch / MIME parse failed |
-| `E620` | SMTP send failed |
+| `E620` | SMTP send failed, including a refused login (an OAuth token from `auth::get_token`: expired or refused, and no fresh token worked) |
 | `E621` | Response channel close failed |
 | `E622` | Unknown flag name |
 | `E623` | IMAP `STORE` failed |

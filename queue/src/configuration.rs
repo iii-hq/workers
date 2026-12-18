@@ -48,7 +48,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&QueueConfig>) -> Res
     let mut payload = json!({
         "id": config_id(),
         "name": "Queue",
-        "description": "Durable queue worker settings: transport persistence and named function queues.",
+        "description": "How queued work is stored and run.",
         "schema": QueueConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

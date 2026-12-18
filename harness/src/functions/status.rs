@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::turn::{TurnFailure, TurnStatus};
+use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StatusRequest {
@@ -47,6 +47,11 @@ pub struct StatusReport {
     /// turns, chat-projects phase 4). Verbose only.
     #[serde(default)]
     pub account: Option<crate::accounts::AccountRef>,
+    /// Whether the turn's Claude Code skips permission prompts, and which
+    /// level decided (`claude-code` harness turns,
+    /// claude-code-skip-permissions §3). Verbose only.
+    #[serde(default)]
+    pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     pub children: Vec<ChildRef>,
     /// The session owns an armed wake (a one-shot notify subscription, claimed
     /// or not, until its delivery has seeded the woken turn), or its finished
@@ -88,6 +93,10 @@ pub struct StatusReport {
     /// the first generate.
     #[serde(default)]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
+    /// The agent's own execution list, when the session has one. Lean and
+    /// verbose, so a parent watching a child sees it.
+    #[serde(default)]
+    pub todo: Option<crate::todo::TodoList>,
 }
 
 const LEAN_RESULT_CHAR_LIMIT: usize = 600;
@@ -139,11 +148,21 @@ impl Serialize for StatusReport {
                 &self.pending_function_calls,
             )?;
             serialize_optional(&mut report, "account", &self.account)?;
+            serialize_optional(&mut report, "skip_permissions", &self.skip_permissions)?;
         }
 
         report.serialize_entry("children", &self.children)?;
         report.serialize_entry("expects_wake", &self.expects_wake)?;
         report.serialize_entry("open_asks", &self.open_asks)?;
+        if verbose {
+            serialize_optional(&mut report, "todo", &self.todo)?;
+        } else if let Some(todo) = self.todo.as_ref().filter(|todo| !todo.items.is_empty()) {
+            let current = crate::todo::TodoList {
+                finished: Vec::new(),
+                ..todo.clone()
+            };
+            report.serialize_entry("todo", &current)?;
+        }
 
         if verbose {
             serialize_non_empty(&mut report, "armed_wakes", &self.armed_wakes)?;
@@ -240,13 +259,45 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).
-    let Some(record) =
+    let Some(mut record) =
         crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await?
     else {
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
+    // `None` (unreadable store) fails closed, same as `session_expects_wake`.
+    let mut armed = crate::bindings::armed_wakes(deps, &record).await;
+    // A fired wake retires only after seeding the next turn, so a newer turn here means the wakes read missed it.
+    let mut rereads = 0;
+    while record.status.is_terminal()
+        && !record.continues
+        && armed.as_ref().is_some_and(Vec::is_empty)
+    {
+        let reread =
+            crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+                .await;
+        let Some(newer) = (match reread {
+            // A late queue drain sets `continues` on the same turn.
+            Ok(newer) => newer.filter(|newer| newer.turn_id != record.turn_id || newer.continues),
+            Err(error) => {
+                // An unconfirmed final answer fails closed instead of failing the read.
+                tracing::warn!(session_id = %req.session_id, %error, "turn re-read failed");
+                armed = None;
+                break;
+            }
+        }) else {
+            break;
+        };
+        record = newer;
+        rereads += 1;
+        // Fail closed on a session that keeps starting turns under the read.
+        armed = if rereads < 3 {
+            crate::bindings::armed_wakes(deps, &record).await
+        } else {
+            None
+        };
+    }
     if record.status.is_terminal() {
         crate::session_status::spawn_project(deps, record.clone());
     }
@@ -269,6 +320,12 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     } else {
         None
     };
+    let todo = crate::todo::get(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(session_id = %req.session_id, %error, "stored todo list unreadable");
+            None
+        });
     let children = record
         .spawned_children()
         .into_iter()
@@ -278,9 +335,6 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             turn_id: c.turn_id,
         })
         .collect();
-    // One store read answers both: the flag (fail-closed on an unreadable
-    // store, same as `session_expects_wake`) and the detail rows behind it.
-    let armed = crate::bindings::armed_wakes(deps, &record).await;
     // A finished turn that drained a queued wake is replaced by its reseeded
     // turn moments later; until then it is not the run's outcome either.
     let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty())
@@ -315,17 +369,35 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
                     .map(crate::accounts::TurnAccount::public)
             })
             .flatten(),
+        // iii's own loop never runs the claude-code harness.
+        skip_permissions: None,
         children,
         queued,
         result: record.result.clone(),
-        result_error: record.result_error.clone(),
-        stop_reason: record.stop_reason.clone(),
+        // A turn on the Claude Code provider: its sign-in errors in words
+        // that say where Claude Code's sign-ins are managed (`child_report`).
+        result_error: claude_code_text(&record, record.result_error.as_deref()),
+        stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
         expects_wake,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         armed_wakes,
         context,
+        todo,
     }))
+}
+
+/// `text` of `record` as `harness::status` hands it out: on the Claude Code
+/// provider, without Claude Code's own sign-in words.
+fn claude_code_text(record: &TurnRecord, text: Option<&str>) -> Option<String> {
+    let text = text?;
+    Some(match record.options.provider.as_deref() {
+        Some(crate::child_report::CLAUDE_CODE) => crate::child_report::without_claude_code_sign_in(
+            text,
+            record.status == TurnStatus::Failed,
+        ),
+        _ => text.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -449,6 +521,77 @@ mod tests {
         let verbose = serde_json::to_value(&report).unwrap();
         assert_eq!(verbose["failure"], failure);
         assert_eq!(verbose["account"], account);
+    }
+
+    #[test]
+    fn a_todo_list_shows_in_the_lean_and_verbose_report() {
+        use crate::todo::{TodoItem, TodoList, TodoStatus};
+        let expected = json!({
+            "items": [{ "label": "A", "status": "in_progress", "group": "G" }],
+            "updated_at_ms": 5
+        });
+        let mut report = lean_report(None);
+        report.todo = Some(TodoList {
+            items: vec![TodoItem {
+                label: "A".into(),
+                status: TodoStatus::InProgress,
+                group: Some("G".into()),
+                detail: None,
+            }],
+            updated_at_ms: 5,
+            finished: vec![],
+        });
+        assert_eq!(serde_json::to_value(&report).unwrap()["todo"], expected);
+
+        report.pending_function_calls = Some(Vec::new());
+        assert_eq!(serde_json::to_value(&report).unwrap()["todo"], expected);
+
+        report.todo = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
+        report.pending_function_calls = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
+    }
+
+    #[test]
+    fn only_the_verbose_report_carries_finished_lists() {
+        use crate::todo::{FinishedTodo, TodoItem, TodoList, TodoStatus};
+        let item = |status| TodoItem {
+            label: "A".into(),
+            status,
+            group: None,
+            detail: None,
+        };
+        let finished = vec![FinishedTodo {
+            items: vec![item(TodoStatus::Completed)],
+            finished_at_ms: 3,
+        }];
+        let mut report = lean_report(None);
+        report.todo = Some(TodoList {
+            items: vec![item(TodoStatus::Pending)],
+            updated_at_ms: 5,
+            finished: finished.clone(),
+        });
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["todo"],
+            json!({ "items": [{ "label": "A", "status": "pending" }], "updated_at_ms": 5 })
+        );
+        report.pending_function_calls = Some(Vec::new());
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["todo"]["finished"],
+            json!([{ "items": [{ "label": "A", "status": "completed" }], "finished_at_ms": 3 }])
+        );
+
+        // Only finished lists remain: verbose shows them, lean shows no list.
+        report.todo = Some(TodoList {
+            items: vec![],
+            updated_at_ms: 6,
+            finished,
+        });
+        let verbose = serde_json::to_value(&report).unwrap();
+        assert_eq!(verbose["todo"]["items"], json!([]));
+        assert_eq!(verbose["todo"]["finished"][0]["finished_at_ms"], 3);
+        report.pending_function_calls = None;
+        assert!(serde_json::to_value(&report).unwrap().get("todo").is_none());
     }
 
     #[test]

@@ -16,7 +16,7 @@ import {
 } from '@/types/chat'
 
 export type ConversationModelFields = Partial<
-  Pick<Conversation, 'model' | 'messages' | 'sessionMetadata'>
+  Pick<Conversation, 'model' | 'messages' | 'sessionMetadata' | 'harness'>
 >
 
 /** Read from another tool (`external_source`): its replies don't choose a model here. */
@@ -24,10 +24,19 @@ export function importedConversation(c: ConversationModelFields): boolean {
   return typeof c.sessionMetadata?.external_source === 'string'
 }
 
-function lastReply(messages: readonly Message[]): AssistantMessage | null {
+/**
+ * Skips a reply another harness wrote: after a switch it names that
+ * harness's model.
+ */
+function lastReply(
+  messages: readonly Message[],
+  harness?: string,
+): AssistantMessage | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m.role === 'assistant' && (m.model || m.provider)) return m
+    if (m.role !== 'assistant' || !(m.model || m.provider)) continue
+    if (harness && m.agent && m.agent !== harness) continue
+    return m
   }
   return null
 }
@@ -67,7 +76,7 @@ export function effectiveModel(
 ): ModelId | null {
   if (c.model) return toCatalog(c.model, catalog)
   if (importedConversation(c)) return null
-  const last = lastReply(c.messages ?? [])
+  const last = lastReply(c.messages ?? [], c.harness)
   if (!last?.model) return null
   return toCatalog(last.model, catalog, last.provider)
 }
@@ -85,7 +94,7 @@ export function effectiveProvider(
   }: { catalog?: readonly { id: string }[]; lockedModel?: string | null } = {},
 ): string | null {
   if (!c.model && !importedConversation(c)) {
-    const provider = lastReply(c.messages ?? [])?.provider
+    const provider = lastReply(c.messages ?? [], c.harness)?.provider
     if (provider) return provider
   }
   const model = effectiveModel(c, catalog) ?? lockedModel ?? null

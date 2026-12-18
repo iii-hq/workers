@@ -313,10 +313,16 @@ export function ClaudeSignInDialog({
                   </p>
                 ) : null}
                 <div className="flex items-center justify-end gap-2 pt-1">
-                  <Button type="button" variant="secondary" onClick={close}>
+                  <Button
+                    size="lg"
+                    type="button"
+                    variant="secondary"
+                    onClick={close}
+                  >
                     {W.CANCEL}
                   </Button>
                   <Button
+                    size="lg"
                     type="submit"
                     disabled={
                       phase.kind === 'checking' || !code.replace(/\s+/g, '')
@@ -348,13 +354,16 @@ export function ClaudeSignInDialog({
               </p>
               <div className="flex items-center justify-end gap-2">
                 {isGlobal || !onMakeGlobal ? (
-                  <Button onClick={close}>{W.DONE}</Button>
+                  <Button size="lg" onClick={close}>
+                    {W.DONE}
+                  </Button>
                 ) : (
                   <>
-                    <Button variant="secondary" onClick={close}>
+                    <Button size="lg" variant="secondary" onClick={close}>
                       {W.NOT_NOW}
                     </Button>
                     <Button
+                      size="lg"
                       onClick={() => {
                         close()
                         onMakeGlobal(target.id)
@@ -372,10 +381,12 @@ export function ClaudeSignInDialog({
             <>
               <p className="text-sm text-ink-faint">{phase.body}</p>
               <div className="flex items-center justify-end gap-2">
-                <Button variant="secondary" onClick={close}>
+                <Button size="lg" variant="secondary" onClick={close}>
                   {W.CLOSE}
                 </Button>
-                <Button onClick={() => void begin(target)}>{W.NEW_LINK}</Button>
+                <Button size="lg" onClick={() => void begin(target)}>
+                  {W.NEW_LINK}
+                </Button>
               </div>
             </>
           ) : null}

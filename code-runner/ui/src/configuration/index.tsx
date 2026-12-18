@@ -11,7 +11,7 @@
  * which it is, so an operator knows what to expect from the save.
  */
 
-import { Badge, Checkbox, type ConfigFormProps, Eyebrow, Input, type JsonValue, StatusPanel } from '@iii-dev/console-ui'
+import { Badge, Checkbox, type ConfigFormProps, Input, type JsonValue, StatusPanel } from '@iii-dev/console-ui'
 import { useEffect, useRef } from 'react'
 
 type JsonObject = { [key: string]: JsonValue }
@@ -40,7 +40,7 @@ function numberOr(v: JsonValue | undefined, fallback: number): number {
 /** "32768 → ≈32 KiB (~8k tokens)"; the caps exist to stop context flooding,
  * so the token order of magnitude is the number an operator actually wants. */
 function bytesHint(bytes: number): string {
-  if (bytes === 0) return 'off — echoed uncapped'
+  if (bytes === 0) return 'No limit'
   const kib = bytes / 1024
   const tokens = Math.round(bytes / 4 / 100) * 100
   const kibLabel = Number.isInteger(kib) ? String(kib) : kib.toFixed(1)
@@ -99,69 +99,59 @@ export function CodeRunnerConfigForm(props: ConfigFormProps) {
 
   return (
     <div className="cr-cfg-form" ref={rootRef}>
-      <Eyebrow>custom form · shipped by the code-runner worker</Eyebrow>
-
       <div className="cr-cfg-section">
         <span className="cr-cfg-section-title">
-          output caps <Badge variant="accent">hot-applies on save</Badge>
+          Output limits <Badge variant="accent">Applies on save</Badge>
         </span>
-        <span className="hint">
-          Oversized run echoes are what flood a session's context: over the cap, `result` becomes an omission marker
-          (write big values to iii.files instead) and stdout/stderr keep head+tail around a truncation marker. 0 turns a
-          cap off.
-        </span>
-        {numberField('max_result_bytes', 'max result bytes', bytesHint(resultBytes))}
-        {numberField('max_stream_bytes', 'max bytes per stream (stdout / stderr)', bytesHint(streamBytes))}
+        <span className="hint">Output over a limit is cut short. 0 turns a limit off.</span>
+        {numberField('max_result_bytes', 'Max result size (bytes)', bytesHint(resultBytes))}
+        {numberField('max_stream_bytes', 'Max stdout or stderr size (bytes)', bytesHint(streamBytes))}
       </div>
 
       <div className="cr-cfg-section">
         <span className="cr-cfg-section-title">
-          agent guidance <Badge variant="accent">hot-applies on save</Badge>
+          Agent guidance <Badge variant="accent">Applies on save</Badge>
         </span>
         <Checkbox
           id="cr-cfg-inject_guidance"
           data-field="inject_guidance"
           checked={value.inject_guidance !== false}
           onChange={(e) => props.onChange({ ...value, inject_guidance: e.target.checked })}
-          label="inject code-runner usage guidance into agent system prompts"
+          label="Add code-runner tips to agent prompts"
         />
-        <span className="hint">
-          The pre-generate hook that teaches agents this worker's surface (return conventions, keep/runtime_id,
-          register_function). Off, the hook answers with a no-op and agents see only the function catalog.
-        </span>
       </div>
 
       <div className="cr-cfg-section">
         <span className="cr-cfg-section-title">
-          timeouts <Badge variant="accent">hot-applies on save</Badge>
+          Timeouts <Badge variant="accent">Applies on save</Badge>
         </span>
-        {numberField('default_timeout_ms', 'default timeout (ms, when a run omits timeout_ms)')}
-        {numberField('max_timeout_ms', 'max timeout (ms, requests are clamped down to this)')}
+        {numberField('default_timeout_ms', 'Default timeout (ms)', 'Used when a run sets none.')}
+        {numberField('max_timeout_ms', 'Max timeout (ms)', 'Longer requests are capped to this.')}
       </div>
 
       <div className="cr-cfg-section">
         <span className="cr-cfg-section-title">
-          runtimes &amp; memory <Badge>applies at next worker restart</Badge>
+          Runtimes and memory <Badge>Applies after restart</Badge>
         </span>
-        {numberField('max_runtimes', 'max live runtimes (both engines)')}
-        {numberField('idle_ttl_secs', 'idle TTL (seconds before an unused runtime is reaped)')}
-        {numberField('heap_mb', 'V8 heap per node runtime (MiB)')}
-        {numberField('external_mb', 'V8 off-heap per node runtime (MiB, ArrayBuffers)')}
+        {numberField('max_runtimes', 'Max live runtimes')}
+        {numberField('idle_ttl_secs', 'Idle timeout (seconds)', 'Unused runtimes stop after this.')}
+        {numberField('heap_mb', 'Heap per Node.js runtime (MiB)')}
+        {numberField('external_mb', 'Off-heap per Node.js runtime (MiB)', 'Memory for ArrayBuffers.')}
       </div>
 
       <div className="cr-cfg-section">
         <span className="cr-cfg-section-title">
-          scratch (node iii.files — python&apos;s /work budget is fixed by its engine){' '}
-          <Badge>applies at next worker restart</Badge>
+          Scratch space <Badge>Applies after restart</Badge>
         </span>
+        <span className="hint">Node.js only. Python has a fixed limit.</span>
         {numberField(
           'scratch_mb',
-          'scratch quota per node runtime (MiB, 0 removes the surface)',
-          `worst-case host footprint: ${footprintMb} MiB — tmpfs (host RAM) on most Linux hosts unless scratch root points at real disk`,
+          'Scratch per Node.js runtime (MiB)',
+          `Up to ${footprintMb} MiB in total, often held in RAM. 0 turns scratch off.`,
         )}
-        {numberField('scratch_files', 'max files per scratch directory')}
+        {numberField('scratch_files', 'Max files per scratch folder')}
         <div className="cr-cfg-field">
-          <label htmlFor="cr-cfg-scratch_root">scratch root (empty = system temp directory)</label>
+          <label htmlFor="cr-cfg-scratch_root">Scratch folder</label>
           <Input
             id="cr-cfg-scratch_root"
             data-field="scratch_root"
@@ -176,6 +166,7 @@ export function CodeRunnerConfigForm(props: ConfigFormProps) {
               props.onChange(draft)
             }}
           />
+          <span className="hint">Empty uses the system temp folder.</span>
         </div>
       </div>
 

@@ -3,8 +3,9 @@ name: memory
 tags: memory, banks, rules, recall, cross-session, pinning
 description: >-
   Durable cross-session memory: named banks of always-injected markdown rules
-  and auto-extracted memories with hybrid recall. Reach for it when the user
-  asks you to remember, forget, or inspect what is remembered.
+  and auto-extracted memories with hybrid recall, and search of past
+  conversations. Reach for it when the user asks you to remember, forget, or
+  inspect what is remembered, or points at something said in an earlier chat.
 ---
 
 # memory
@@ -75,10 +76,12 @@ rule; point-in-time information belongs in memories.
   call `memory::recall` when one needs it.
 - Recall found nothing and the user says they told you before —
   `memory::conversations { "query": "..." }` searches this bank's past
-  conversations, one line per session. Use 2 to 5 distinctive words: every
-  word must match. Lines are quotes, not memories: verify them, and
-  `memory::save` what should be kept. From a turn it reads only your
-  session's bank.
+  conversations, one dated line per session. Use 2 to 5 distinctive words:
+  every word must match, so with no lines try one word at a time. The line is
+  often not the one with the answer: call it again with that line's
+  `{ "session_id": "...", "entry_id": "..." }` to read the conversation around
+  it. Lines are quotes, not memories: verify them, and `memory::save` what
+  should be kept. From a turn it reads only your session's bank.
 - The user asks to forget something — find it via recall/list, then
   `memory::delete` it (a recoverable tombstone), with the `bank` recall
   returned for it. A pinned memory is the user's to delete on the memory page.
@@ -171,9 +174,12 @@ rule; point-in-time information belongs in memories.
   `limit` (default 5, at most 10) redacted user and assistant lines, one per
   session. Every query word matches somewhere in the session's messages of
   that bank (as a word's start or a typo away), but the line, its best
-  message, may hold only some of them. Never from your own session, a
-  sub-agent or tool output. A bank created again under a deleted bank's
-  name finds only messages written after its latest deletion.
+  message, may hold only some of them. With a line's `session_id` and
+  `entry_id` instead of `query`: that conversation in order, up to 12,000
+  characters, the user's messages kept first, then the replies nearest the
+  line, each cut to 500. Never from your own session, a sub-agent or tool
+  output. A bank created again under a deleted bank's name finds only
+  messages written after its latest deletion, and reads around none.
   `retrieval: session-search-unavailable` means no answer, not no match.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be

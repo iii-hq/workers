@@ -1,5 +1,5 @@
 //! The run here on a tiny app: one `path://` node worker on iii-sdk 0.27 and
-//! `package://http`. Ignored: it needs the private iii 0.27.0 (`III_ENGINE_BIN`),
+//! `package://http`. Ignored: it needs an installed iii engine (`III_ENGINE_BIN`),
 //! node and npm, and the network for `npm ci` and the http package.
 //!
 //!   III_ENGINE_BIN=~/tmp/iii-cloud-worker/bin/iii cargo test --locked -- --ignored run_here
@@ -54,10 +54,13 @@ fn containers() -> String {
 #[ignore = "needs III_ENGINE_BIN, node, npm and the network"]
 async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
     let iii_bin =
-        std::env::var("III_ENGINE_BIN").expect("III_ENGINE_BIN is the private iii 0.27.0");
+        std::env::var("III_ENGINE_BIN").expect("III_ENGINE_BIN is an installed iii engine");
     let before = listeners();
     let server = MockServer::start().await;
-    let h = connected(&server, "worker-compose.yaml").await;
+    let mut h = connected(&server, "worker-compose.yaml").await;
+    // A real engine download and worker startup need wall time, not the 10 ms test clock.
+    Arc::get_mut(&mut h.ctx).unwrap().tick = None;
+    let version = iii_cloud::check::local_iii_probe(&iii_bin).await.unwrap();
     *h.ctx.cfg.write().await = Arc::new(Config {
         cloud_url: server.uri(),
         iii_bin,
@@ -100,7 +103,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: Some("0.27.0".into()), accepts_cloud_block: true },
+            here: HerePart { problems: 0, iii_version: Some(version.clone()), accepts_cloud_block: true },
             problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
         }, true);
     });
@@ -134,7 +137,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
     assert_eq!((run.workers.ready, run.workers.total), (2, 2));
     assert!(run.routes.count >= 2 && run.routes.prefix.as_deref() == Some("/api"));
     assert_eq!(run.healthcheck.as_ref().unwrap().status, Some(200));
-    assert_eq!(run.engine, "0.27.0");
+    assert_eq!(run.engine, version);
     let everything = serde_json::to_string(&run).unwrap();
     assert!(
         !everything.contains(leaky),

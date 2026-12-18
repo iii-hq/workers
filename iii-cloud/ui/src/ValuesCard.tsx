@@ -4,9 +4,10 @@
 
 import { Button, Input, Skeleton } from '@iii-dev/console-ui'
 import { useState } from 'react'
-import { valuesPlan } from './findings'
+import * as cl from './cloud'
+import { cloudMissing, localMissing, valuesPlan } from './findings'
 import { plainMessage, plural } from './model'
-import { Dot, Mono, SectionCard } from './parts'
+import { Dot, Mono } from './parts'
 import type { ValueItem } from './types'
 import type { ValuesRead } from './ValuesEditor'
 
@@ -99,7 +100,10 @@ export function ValuesCard({
   onAll,
   failedAt,
   linesShown,
+  count,
 }: {
+  /** The number the header says iii cloud lacks (`needsYou`): the card says the same. */
+  count?: number
   /** The environment a deploy goes to: a required secret says it needs its value before this one deploys. */
   env: string
   read: ValuesRead
@@ -115,7 +119,7 @@ export function ValuesCard({
   onSkip: (names: string[], skip: boolean) => Promise<void>
   /** "Run without them here": skip these names, then check (the check makes the title and the lock true again). */
   onRunWithout: (names: string[]) => Promise<void>
-  /** "All names": the Secrets and variables screen. */
+  /** "All names": the Secrets & variables screen. */
   onAll: () => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -123,6 +127,8 @@ export function ValuesCard({
   const plan = valuesPlan(v)
   const file = v?.manifest ?? 'the compose file'
   const toSet = [...plan.required, ...plan.asked, ...plan.local, ...plan.optional]
+  // "Set values" writes to iii cloud: a name only this machine lacks has no field there, so its way on is the local one.
+  const settable = [...plan.required, ...plan.asked, ...plan.optional]
   // What "Skip for now" may skip: never a required name; a name the run here lacks runs with an empty value.
   const skippable = plan.optional
   const noWrite = v && v.save !== 'ok' ? NO_WRITE[v.save] : null
@@ -135,36 +141,36 @@ export function ValuesCard({
   // No answer and no error (the read came back for another environment, or in a shape this page doesn't know): said.
   const noAnswer = !read.loading && !read.error && !v
   return (
-    <SectionCard
-      title="Secrets and variables"
-      count={v && !unreadable ? plan.required.length + plan.asked.length + plan.local.length : undefined}
-      note="Optional, except a secret iii cloud needs"
-      end={
-        <button type="button" className="iii-cloud-linkbtn iii-cloud-small iii-cloud-cs-allnames" onClick={onAll}>
-          All names
-        </button>
-      }
+    <cl.Panel
+      title="Secrets & variables"
+      end={v && !unreadable ? <cl.Count>{count ?? plan.required.length + plan.asked.length}</cl.Count> : undefined}
       flush
+      aria-label="Secrets & variables"
+      role="region"
     >
       <div className="iii-cloud-cs-vals">
         {read.loading && !v ? (
-          <Skeleton className="iii-cloud-cs-skel" />
+          <div className="iii-cloud-cs-vskel" aria-busy="true">
+            <Skeleton className="iii-cloud-cs-skel" />
+            <Skeleton className="iii-cloud-cs-skel iii-cloud-cs-skel-short" />
+            <Skeleton className="iii-cloud-cs-skel iii-cloud-cs-skel-btn" />
+          </div>
         ) : read.error || unreadable || noAnswer ? (
-          <p className="iii-cloud-cs-vline">
-            <span>
-              {read.error
-                ? `The names could not be read: ${plainMessage(read.error)}`
+          <cl.ReadError
+            what="the names"
+            detail={
+              read.error
+                ? plainMessage(read.error)
                 : noAnswer
-                  ? "The names could not be read: iii cloud's answer was not this environment's names."
-                  : "iii cloud's variables could not be read, so what is set is not known."}
-            </span>
-            <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={read.refetch}>
-              Try again
-            </button>
-          </p>
+                  ? "iii cloud's answer was not this environment's names."
+                  : "iii cloud's variables could not be read, so what is set is not known."
+            }
+            retry={read.refetch}
+          />
         ) : (
           <>
             <div className="iii-cloud-cs-vtext">
+              <p className="iii-cloud-cs-sub">Optional, except a secret iii cloud needs</p>
               {plan.required.length && plan.required.length <= INLINE
                 ? plan.required.map((i) => (
                     <RequiredField key={i.name} item={i} env={env} disabled={!!noWrite} onSave={onSave} />
@@ -172,7 +178,7 @@ export function ValuesCard({
                 : null}
               {plan.required.length > INLINE ? (
                 <div className="iii-cloud-cs-vfact">
-                  <p className="iii-cloud-cs-vline">{`${plan.required.length} required by ${file} and not set`}</p>
+                  <p className="iii-cloud-cs-vline">{cloudMissing(plan.required.length)}</p>
                   <p className="iii-cloud-cs-vnames">
                     {plan.required.map((i) => (
                       <Mono key={i.name}>{i.name}</Mono>
@@ -199,7 +205,7 @@ export function ValuesCard({
               {plan.local.length ? (
                 <div className="iii-cloud-cs-vfact">
                   <p className="iii-cloud-cs-vline" data-tone="alert">
-                    {`${plan.local.length} set in iii cloud but missing on this machine`}
+                    {localMissing(plan.local.length)}
                   </p>
                   <p className="iii-cloud-cs-vnames">
                     {plan.local.map((i) => (
@@ -279,35 +285,42 @@ export function ValuesCard({
               ) : null}
               {noWrite ? <p className="iii-cloud-cs-sub">{noWrite}</p> : null}
             </div>
-            {toSet.length ? (
-              <div className="iii-cloud-cs-acts">
-                <Button
-                  variant="secondary"
-                  disabled={!!noWrite || busy}
-                  onClick={() => onSet(toSet.map((i) => i.name))}
-                >
-                  Set values
-                </Button>
-                {skippable.length ? (
-                  <Button
-                    variant="secondary"
-                    // A skip only writes the worker's own store: an API key or a role may do it.
-                    disabled={busy}
-                    onClick={() =>
-                      void skip(
-                        skippable.map((i) => i.name),
-                        true,
-                      )
-                    }
-                  >
-                    Skip for now
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
+            <div className="iii-cloud-cs-acts">
+              {toSet.length ? (
+                <>
+                  {settable.length ? (
+                    <Button
+                      variant="secondary"
+                      disabled={!!noWrite || busy}
+                      onClick={() => onSet(toSet.map((i) => i.name))}
+                    >
+                      Set values
+                    </Button>
+                  ) : null}
+                  {skippable.length ? (
+                    <Button
+                      variant="secondary"
+                      // A skip only writes the worker's own store: an API key or a role may do it.
+                      disabled={busy}
+                      onClick={() =>
+                        void skip(
+                          skippable.map((i) => i.name),
+                          true,
+                        )
+                      }
+                    >
+                      Skip for now
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              <Button variant="ghost" size="sm" onClick={onAll}>
+                All names
+              </Button>
+            </div>
           </>
         )}
       </div>
-    </SectionCard>
+    </cl.Panel>
   )
 }

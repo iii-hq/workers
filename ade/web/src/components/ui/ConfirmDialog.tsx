@@ -35,6 +35,13 @@ export interface ConfirmDialogProps {
  the confirm control then tries again). A rejected `onConfirm` sets its
  own. While one shows, the controls read `Retry …` and `Close`. */
   error?: string | null
+  /**
+   * Where focus goes when the dialog closes. `always` (the default) returns
+   * it to the trigger; `cancel` returns it only on a cancel, so a confirmed
+   * action can hand focus to what it reveals (a review region, a notice)
+   * without the closing dialog taking it back after its exit animation.
+   */
+  returnFocus?: 'always' | 'cancel'
 }
 
 /**
@@ -55,8 +62,10 @@ export function ConfirmDialog({
   onCancel,
   busyLabel,
   error: outsideError = null,
+  returnFocus = 'always',
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const confirmedRef = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
   const error = ownError ?? outsideError
@@ -64,6 +73,7 @@ export function ConfirmDialog({
   // Each opening starts clean.
   React.useEffect(() => {
     if (!open) return
+    confirmedRef.current = false
     setError(null)
   }, [open])
   const cancel = () => {
@@ -75,6 +85,7 @@ export function ConfirmDialog({
     if (busyRef.current) return
     const result = onConfirm()
     if (!(result instanceof Promise)) {
+      confirmedRef.current = true
       onOpenChange(false)
       return
     }
@@ -85,6 +96,7 @@ export function ConfirmDialog({
       () => {
         busyRef.current = false
         setBusy(false)
+        confirmedRef.current = true
         onOpenChange(false)
       },
       (reason: unknown) => {
@@ -104,9 +116,10 @@ export function ConfirmDialog({
       <DialogContent
         role="alertdialog"
         aria-busy={busy || undefined}
-        className="flex max-h-[85vh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
+        className="flex max-h-[85dvh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
         // Cancel takes the first focus: Enter never confirms by accident.
         initialFocus={() => cancelRef.current}
+        finalFocus={() => returnFocus === 'always' || !confirmedRef.current}
       >
         {/* The text scrolls when it is taller than the dialog (at most 85vh), so
  the actions below always stay on screen. Its tab stop lets a
@@ -133,7 +146,7 @@ export function ConfirmDialog({
             role="alert"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the error scrolls when long and must be reachable by keyboard
             tabIndex={0}
-            className="max-h-[30vh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
+            className="max-h-[30dvh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
           >
             {error}
           </p>
@@ -142,21 +155,19 @@ export function ConfirmDialog({
         <DialogFooter className="m-0 shrink-0 px-6 py-4">
           <Button
             ref={cancelRef}
+            size="lg"
             type="button"
             variant="secondary"
-            size="lg"
             disabled={busy}
-            className="h-11 sm:h-9"
             onClick={cancel}
           >
             {error ? 'Close' : cancelLabel}
           </Button>
           <Button
             type="button"
-            variant={tone === 'danger' ? 'destructive' : 'default'}
             size="lg"
+            variant={tone === 'danger' ? 'destructive' : 'default'}
             disabled={busy}
-            className="h-11 sm:h-9"
             onClick={confirm}
           >
             {busy && busyLabel

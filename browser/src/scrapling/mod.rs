@@ -1,5 +1,5 @@
 //! The `browser::*` surface: scrapling's parse-only functions,
-//! natively. `register_all` registers the 19 parse functions, the guidance
+//! natively. `register_all` registers the 21 parse functions, the guidance
 //! hook function and `browser::on-crawl-item` on the iii bus;
 //! `apply_guidance` observes `harness::hook::on-pre-generate` with the
 //! guidance hook.
@@ -15,20 +15,24 @@
 //! catalogs, two invariants, no interleaving.
 
 pub mod adaptive;
+pub mod auto_fetch;
 mod browserforge;
 pub mod cdp;
 pub mod crawl;
 pub mod crawl_feed;
+pub mod documents;
 pub mod dom;
 pub mod egress_gate;
 pub mod fetch;
 pub mod inject_guidance;
+pub mod map;
 pub mod markdown;
 pub mod net;
 pub mod ops;
 pub mod page;
 pub mod query;
 pub mod raw_browser;
+pub mod robots;
 pub mod schemas;
 pub mod selgen;
 pub mod sessions;
@@ -47,13 +51,14 @@ pub(crate) fn require_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, 
         .ok_or_else(|| format!("'{key}'"))
 }
 
-/// The 20 catalog function ids (in `schemas::catalog()` order) plus the
+/// The 22 catalog function ids (in `schemas::catalog()` order) plus the
 /// internal guidance hook, last. `register_all` asserts it registers exactly
 /// this set, in this order.
 pub const STATIC_IDS: &[&str] = &[
     "browser::fetch",
     "browser::stealthy-fetch",
     "browser::dynamic-fetch",
+    "browser::auto-fetch",
     "browser::screenshot-url",
     "browser::extract",
     "browser::css",
@@ -71,6 +76,7 @@ pub const STATIC_IDS: &[&str] = &[
     "browser::session-list",
     "browser::crawl",
     "browser::crawl::items",
+    "browser::map",
     inject_guidance::GUIDANCE_HOOK_ID,
 ];
 
@@ -103,13 +109,13 @@ pub fn dispatch_op(function_id: &str, payload: &Value) -> Result<Value, String> 
     }
 }
 
-/// Register all 19 `browser::*` functions plus the internal
+/// Register all 21 `browser::*` functions plus the internal
 /// guidance hook on the iii bus, after the `browser::on-crawl-item` event
 /// function the crawl calls.
 ///
 /// The catalog is served by two handler families and every entry belongs to
 /// exactly one: the ten parse ops are sync and stateless
-/// (`fn(&Value) -> Result<Value>`, found via `op_for`), while the nine
+/// (`fn(&Value) -> Result<Value>`, found via `op_for`), while the eleven
 /// outbound ones are async and need `net::Ctx`. Both take and return untyped
 /// `serde_json::Value` — schemars would derive the permissive `AnyValue`
 /// schema for that — so the `.request_format`/`.response_format` overrides

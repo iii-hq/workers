@@ -3,6 +3,7 @@
 use super::{AppState, err_to_str};
 use crate::backend::ListReq as BackendListReq;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::uri::object_uri;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,11 @@ pub struct ObjectSummary {
     pub size: u64,
     pub last_modified: DateTime<Utc>,
     pub content_type: Option<String>,
+    /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
+    /// URL. Absent for a key no reference can name (an empty, `.` or `..`
+    /// segment, or a control character).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -76,6 +82,7 @@ pub async fn handle(state: &AppState, req: ListObjectsReq) -> Result<ListObjects
             .objects
             .into_iter()
             .map(|object| ObjectSummary {
+                uri: object_uri(&req.bucket, &object.key),
                 key: object.key,
                 etag: object.etag,
                 size: object.size,
@@ -86,4 +93,68 @@ pub async fn handle(state: &AppState, req: ListObjectsReq) -> Result<ListObjects
         common_prefixes: response.common_prefixes,
         next_cursor: response.next_cursor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::mock::MockBackend;
+    use crate::backend::{Backend, ListResp, ObjectSummary as BackendObject};
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn list_objects_has_uri() {
+        let mock = Arc::new(MockBackend::default());
+        let object = |key: &str| BackendObject {
+            key: key.into(),
+            etag: "\"e\"".into(),
+            size: 5_900,
+            last_modified: Utc::now(),
+            content_type: Some("application/pdf".into()),
+        };
+        mock.responses.lock().unwrap().list = Some(Ok(ListResp {
+            objects: vec![
+                object("q4/summary.pdf"),
+                object("q4/raw data.csv"),
+                object("."),
+                object(".."),
+                object("a/../b"),
+                object("a./b"),
+            ],
+            common_prefixes: vec!["q4/logs/".into()],
+            next_cursor: None,
+        }));
+        let mut map = HashMap::new();
+        map.insert("acme-reports".to_string(), mock as Arc<dyn Backend>);
+        let state = AppState::new(map);
+        let request: ListObjectsReq =
+            serde_json::from_value(json!({"bucket": "acme-reports", "prefix": "q4/"})).unwrap();
+        let listed = serde_json::to_value(handle(&state, request).await.unwrap()).unwrap();
+        assert_eq!(
+            listed["objects"][0]["uri"],
+            "iii://storage/acme-reports/q4/summary.pdf"
+        );
+        assert_eq!(
+            listed["objects"][1]["uri"],
+            "iii://storage/acme-reports/q4/raw%20data.csv"
+        );
+        assert_eq!(listed["objects"][1]["key"], "q4/raw data.csv");
+        // Keys no reference can name are listed without one.
+        for (index, key) in [(2, "."), (3, ".."), (4, "a/../b")] {
+            assert_eq!(listed["objects"][index]["key"], key);
+            assert!(
+                listed["objects"][index].get("uri").is_none(),
+                "{}",
+                listed["objects"][index]
+            );
+        }
+        assert_eq!(
+            listed["objects"][5]["uri"],
+            "iii://storage/acme-reports/a./b"
+        );
+        // Prefixes are folders, not objects: they stay plain strings.
+        assert_eq!(listed["common_prefixes"], json!(["q4/logs/"]));
+    }
 }

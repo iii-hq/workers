@@ -67,7 +67,9 @@ export function EmptyState({
     return (
       <div
         className={cn(
-          'flex items-start gap-3 rounded-lg bg-muted px-3 py-2.5',
+          // No fill: an empty state is a note in its place, not one more
+          // surface beside the cards around it.
+          'flex items-start gap-2.5 rounded-lg px-3 py-2.5',
           className,
         )}
       >
@@ -78,7 +80,7 @@ export function EmptyState({
           />
         ) : null}
         <div className="min-w-0 flex-1">
-          <p className="text-body font-semibold text-foreground">{title}</p>
+          <p className="text-body font-medium text-foreground">{title}</p>
           <p className="text-xs text-muted-foreground">{description}</p>
           {buttons}
         </div>

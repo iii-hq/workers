@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Hash } from 'lucide-react'
+import { Hash } from '@iii-workers/icons'
 import { UrlLine } from '../url-line'
 import { TextPreview } from './text-preview'
 import {

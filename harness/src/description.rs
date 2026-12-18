@@ -160,7 +160,11 @@ pub fn decide(args: &Value, current: &SessionSummary, now_ms: i64) -> Decision {
         .as_deref()
         .map(|title| one_line(title, MAX_TITLE_CHARS))
         .filter(|title| !title.is_empty());
-    let title_allowed = !flag(metadata, "title_manual") && !metadata.contains_key("title_by");
+    // A client's provisional title (chat-ux W3.3) is no name yet.
+    let title_allowed = !flag(metadata, "title_manual")
+        && metadata
+            .get("title_by")
+            .is_none_or(|by| by.as_str() == Some(crate::titles::CLIENT));
     let title_ignored = request.title.is_some() && (!title_allowed || title.is_none());
     let write_title = title.filter(|_| title_allowed);
 
@@ -234,9 +238,10 @@ pub fn write_failed(error: &HarnessError) -> ResultData {
 
 /// Whether a step ends on its reply text: it has reply text and no
 /// submit_result, and its only calls are descriptions that all say
-/// `work_remains: false`. Degraded arguments never count: the flag in them
-/// cannot be trusted. Anything else goes on like an ordinary call step, so an
-/// announcement beside a description never ends the turn early.
+/// `work_remains: false` and `harness::todo` lists with no open item.
+/// Degraded arguments never count: the flag in them cannot be trusted.
+/// Anything else goes on like an ordinary call step, so an announcement
+/// beside a description or an open list never ends the turn early.
 pub fn ends_on_reply<'a>(
     mut calls: impl Iterator<Item = (&'a str, &'a Value)>,
     has_reply_text: bool,
@@ -245,11 +250,18 @@ pub fn ends_on_reply<'a>(
     let mut any = false;
     let all = calls.all(|(id, args)| {
         any = true;
-        id == SET_DESCRIPTION_ID
-            && !crate::call::arguments_degraded(args)
-            && args.get("work_remains").and_then(Value::as_bool) == Some(false)
+        (id == crate::todo::TODO_ID && crate::todo::closes(args))
+            || (id == SET_DESCRIPTION_ID
+                && !crate::call::arguments_degraded(args)
+                && args.get("work_remains").and_then(Value::as_bool) == Some(false))
     });
     any && all && has_reply_text && !has_submit
+}
+
+/// Whether a call only keeps the turn's own bookkeeping (its description or
+/// its execution list), so it never needs the model to read its result.
+pub fn is_bookkeeping(function_id: &str) -> bool {
+    function_id == SET_DESCRIPTION_ID || function_id == crate::todo::TODO_ID
 }
 
 /// Whether an assistant message carries reply text (not only thinking or calls).
@@ -428,6 +440,24 @@ mod tests {
         ));
         assert_eq!(response.title_ignored, Some(true));
 
+        // Named by the harness after the first turn.
+        let response = answer(decide(
+            &json!({ "description": "Fixing login", "title": "Other" }),
+            &session("Fixing login", json!({ "title_by": "harness" })),
+            3,
+        ));
+        assert_eq!(response.title_ignored, Some(true));
+
+        // A client's provisional title is no name yet (chat-ux W3.3).
+        let (patch, response) = write(decide(
+            &json!({ "description": "Fixing login", "title": "Login form fix" }),
+            &session("Fixing login", json!({ "title_by": "client" })),
+            3,
+        ));
+        assert_eq!(patch.title.as_deref(), Some("Login form fix"));
+        assert_eq!(patch.set["title_by"], "agent");
+        assert_eq!(response.title_ignored, None);
+
         // The same description with a title still allowed writes the title only.
         let (patch, _) = write(decide(
             &json!({ "description": "Fixing login", "title": "Login fix" }),
@@ -468,6 +498,31 @@ mod tests {
         assert!(!ends(&[], true, false), "no calls");
         assert!(has_reply_text(&[ContentBlock::text("Done.")]));
         assert!(!has_reply_text(&[ContentBlock::text("  ")]));
+    }
+
+    #[test]
+    fn a_closing_todo_is_bookkeeping_for_the_turn_end() {
+        let t = crate::todo::TODO_ID;
+        let closed = json!({ "items": [{ "label": "a", "status": "completed" }] });
+        let open = json!({ "items": [{ "label": "a", "status": "in_progress" }] });
+        let d = SET_DESCRIPTION_ID;
+        let done = json!({ "description": "x", "work_remains": false });
+        let more = json!({ "description": "x", "work_remains": true });
+        let ends = |calls: &[(&str, &Value)], text: bool, submit: bool| {
+            ends_on_reply(calls.iter().copied(), text, submit)
+        };
+        assert!(ends(&[(t, &closed)], true, false));
+        assert!(ends(&[(t, &closed), (d, &done)], true, false));
+        assert!(!ends(&[(t, &closed), (d, &more)], true, false));
+        assert!(!ends(&[(t, &open)], true, false));
+        assert!(!ends(&[(t, &open), (d, &done)], true, false));
+        assert!(!ends(&[(t, &closed)], false, false), "no reply text");
+        assert!(!ends(&[(t, &closed)], true, true), "submit_result");
+        assert!(
+            !ends(&[(t, &closed), ("shell::exec", &json!({}))], true, false),
+            "mixed"
+        );
+        assert!(is_bookkeeping(t) && is_bookkeeping(d) && !is_bookkeeping("shell::exec"));
     }
 
     #[test]

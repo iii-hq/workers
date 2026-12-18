@@ -485,6 +485,7 @@ impl SkillCorrectionStore for SessionClient {
             false,
             None,
             Some(&json!({ "skill_update": true })),
+            None,
         )
         .await
         .map(|_| ())
@@ -575,7 +576,7 @@ struct GeneratedStep {
     strategy: crate::contract::OutputStrategy,
     outcome: crate::clients::router::ChatOutcome,
     durable_abort: bool,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::locks::LockGuard,
     /// The stored reply of a redelivered step, not a new generation: it was
     /// counted when it generated.
     replayed: bool,
@@ -904,17 +905,38 @@ async fn generate_step(
     let policy = CompiledPolicy::from(record.options.functions.as_ref());
     sync_skills(deps, &session, &mut record, &policy, &functions.functions).await?;
 
-    // Load the active path (custom entries carry the compaction record).
-    let entries = session.messages(&record.session_id, true).await?;
     // Only Memory's pre_generate hook reads recall provenance: a step that does
     // not call it reads no ledger.
     let pre_generate = deps.hooks.bindings(crate::hooks::HookPoint::PreGenerate);
-    record.recall_context =
-        if crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id) {
-            crate::hooks::recall::resolve(deps, &record, &entries).await
-        } else {
-            None
-        };
+    let calls_memory = crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id);
+    // Load the active path (custom entries carry the compaction record):
+    // from the latest compaction record when the step needs nothing before
+    // it (crate::context_path). Memory's recall reads history of any age.
+    let context = if calls_memory {
+        crate::context_path::ContextPath {
+            entries: session.messages(&record.session_id, true).await?,
+            partial: false,
+        }
+    } else {
+        let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
+        let first_notice = ids::notice_entry_id(&record.turn_id, payload.step, 0);
+        crate::context_path::read(
+            &session,
+            &record.session_id,
+            &crate::context_path::StepView {
+                prev_watermark: record.watermark_entry_id.as_deref(),
+                own_entries: &[own_reply.as_str(), first_notice.as_str()],
+            },
+        )
+        .await?
+    };
+    let partial_path = context.partial;
+    let entries = context.entries;
+    record.recall_context = if calls_memory {
+        crate::hooks::recall::resolve(deps, &record, &entries).await
+    } else {
+        None
+    };
     record.recall_sent |= record.recall_context.is_some();
     // The previous step's watermark marks which entries arrived while that
     // step was generating (the window moves them past the reply they
@@ -950,9 +972,18 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // composer args, dispatch policy, seeded contracts) is frozen into the
-    // system prompt at the session's first step; a later change reaches the
-    // model as a notice.
+    // composer args, dispatch policy) is frozen into the system prompt at the
+    // session's first step; a later change reaches the model as a notice. The
+    // seeded `<preloaded_functions>` block sits before it, in a cache section
+    // of its own (chat-ux W3.7), except in a session whose frozen context
+    // already closes with it (written before 1.15), which keeps it there.
+    let frozen_aid = crate::window::frozen_runtime_context(&entries);
+    let seeded = record.options.seeded_contracts.clone();
+    let seeded_in_aid = seeded_rides_in_aid(frozen_aid.as_deref(), seeded.as_deref());
+    let seeded_section = seeded
+        .as_deref()
+        .filter(|_| !seeded_in_aid)
+        .map(str::to_string);
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
@@ -961,9 +992,9 @@ async fn generate_step(
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
         cfg.co_author.then_some(record.options.model.as_str()),
-        record.options.seeded_contracts.as_deref(),
+        seeded.as_deref().filter(|_| seeded_in_aid),
     );
-    let (runtime_aid, runtime_changed) = match crate::window::frozen_runtime_context(&entries) {
+    let (runtime_aid, runtime_changed) = match frozen_aid {
         Some(frozen) => {
             let notice = runtime_change_notice(
                 &frozen,
@@ -997,6 +1028,7 @@ async fn generate_step(
         record.options.system_prompt.clone(),
         &record,
         &static_injections,
+        seeded_section.as_deref(),
         &runtime_aid,
     );
     // Registry-change notice: if a function this session may call changed or
@@ -1038,10 +1070,63 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
+    // The read ledger (chat-ux W2.2): a turn's first step checks the files
+    // the session read; a change found then, or before an edit, is told here.
+    let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
+    // A send with `options.parallel` (chat-ux W3.5): the first step asks for
+    // one sub-agent per part, when this session may start them.
+    let parallel_request = parallel_request_notice(
+        &record,
+        payload.step,
+        deps.cfg().await.max_depth,
+        &policy,
+        &entries,
+    );
+    // A compaction that summarized the todo call away: tell the open list once.
+    // A path read from the compaction record may hold the todo result
+    // before it: the list is read, and the log checked only when it would
+    // be told back.
+    let todo_in_slice = crate::window::log_holds_successful_result(&entries, crate::todo::TODO_ID);
+    let todo_notice = if todo_notice_wanted(&anchor, &entries, &window)
+        || (partial_path && todo_notice_open(&anchor, &entries, &window))
+    {
+        match Box::pin(crate::todo::get(
+            &deps.iii,
+            &record.session_id,
+            cfg.session_timeout_ms,
+        ))
+        .await
+        {
+            Ok(list) => match list.as_ref().and_then(crate::todo::notice_text) {
+                Some(text) if !todo_in_slice => session
+                    .path_holds_successful_result(
+                        &record.session_id,
+                        crate::todo::TODO_ID,
+                        entries.last().map(|e| e.entry_id.as_str()),
+                    )
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(session_id = %record.session_id, error = %e, "todo result lookup failed; no list notice this step");
+                        false
+                    })
+                    .then_some(text),
+                text => text,
+            },
+            Err(e) => {
+                tracing::warn!(session_id = %record.session_id, error = %e, "todo list read failed; no list notice this step");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
+        (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
+        (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (crate::todo::NOTICE_KIND, todo_notice),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -1067,11 +1152,16 @@ async fn generate_step(
         expose,
     );
     record.native_names = native_names;
-    // `harness::set-description` is offered in every exposure mode, with its
-    // own description, while the policy allows it and the Chat setting
-    // `descriptions.agent_writes` is on (chat-projects §1.2.3).
+    // `harness::set-description` and `harness::todo` are offered in every
+    // exposure mode, with their own descriptions, in place of any registry
+    // copy: set-description while the policy allows it and the Chat setting
+    // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
+    // to every turn that may call something and does not deny it.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
-    decision_tools.retain(|tool| tool.name != crate::description::SET_DESCRIPTION_ID);
+    let todo = todo_tool(&policy);
+    decision_tools.retain(|tool| {
+        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
+    });
     if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
         decision_tools.push(tool.clone());
         decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1079,8 +1169,12 @@ async fn generate_step(
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
-            "native exposure matched no registry functions; the model has no tools this turn"
+            "native exposure matched no registry functions; only harness-owned tools are offered this turn"
         );
+    }
+    if let (Some(tool), ExposeMode::Native) = (&todo, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let mut tools = provider_tools(
         expose,
@@ -1088,6 +1182,9 @@ async fn generate_step(
         record.options.response_language.as_ref(),
     );
     if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
+        tools.push(tool);
+    }
+    if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
         tools.push(tool);
     }
     if let Some(submit) = strategy.submit_result_tool() {
@@ -1459,6 +1556,9 @@ async fn generate_step(
             crate::clients::router::generation_capture::remember(&record.session_id, slot);
         }
     }
+    if file_changed.is_some() {
+        crate::file_ledger::clear_pending(deps, &record.session_id).await;
+    }
 
     // A stop that landed during context assembly is visible through the
     // in-process signal even though its durable write is blocked by this
@@ -1557,6 +1657,7 @@ async fn generate_step(
                     true,
                     None,
                     Some(&assistant_origin),
+                    None,
                 )
                 .await?;
         }
@@ -1585,11 +1686,13 @@ async fn generate_step(
         turn_id: record.turn_id.clone(),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
-    // stable prefix, it goes out as two sections plus the prefix digest so
+    // stable prefix, it goes out as sections plus the prefix digest so
     // cache-aware providers keep one entry for every session on the same
-    // profile. Context assembly (summary) and hooks only append, so the split
-    // survives them; a hook that rewrote the head, an empty prefix, or the
-    // config switch falls back to the flat string alone.
+    // profile, and a second one when the seeded block follows (every session
+    // on the same profile, policy and folder preload). Context assembly
+    // (summary) and hooks only append, so the split survives them; a hook that
+    // rewrote the head, an empty prefix, or the config switch falls back to
+    // the flat string alone.
     let split = cfg
         .prompt_cache_sections
         .then_some(gen_system_prompt.as_deref())
@@ -1602,12 +1705,8 @@ async fn generate_step(
         None => Some("prefix_rewritten"),
     };
     let surface_digest = split.map(|(stable, _)| crate::skills::fingerprint(stable));
-    let system_sections = split.map(|(stable, rest)| {
-        json!([
-            { "text": stable, "cache_boundary": true },
-            { "text": rest, "cache_boundary": false },
-        ])
-    });
+    let system_sections =
+        split.map(|(stable, rest)| prompt_sections(stable, rest, seeded_section.as_deref()));
     let cache_intent = surface_digest
         .as_ref()
         .map(|digest| json!({ "surface_digest": digest }));
@@ -1746,6 +1845,8 @@ async fn generate_step(
     }
     // The account ledger (D133): `claude-code` usage carries no cost.
     crate::accounts::record_usage(deps, &record, &outcome.message).await;
+    // The daily usage ledger (`harness::metrics::usage`), under the root.
+    crate::usage_daily::record_generation(deps, &record, &outcome.message, outcome.ok).await;
 
     // A stop mid-generation truncates tool-call blocks before their arguments
     // stream. An argument-less call can never execute (the turn is cancelled)
@@ -1759,6 +1860,14 @@ async fn generate_step(
                     || arguments.as_str().is_some_and(str::is_empty)
                     || arguments.as_object().is_some_and(serde_json::Map::is_empty))
         });
+    }
+    // A call made under its target's own name ran as an `agent_call`: the
+    // final write below, the hooks, the dispatch and every later read see it
+    // as one. Only here, on the whole reply: whether a call may be recorded
+    // depends on what follows it (a thinking block), so a streamed revision
+    // keeps the calls as the model emitted them.
+    if let Some(content) = policy::recorded_calls(&outcome.message.content, expose) {
+        outcome.message.content = content;
     }
 
     // Generation consumed: advance the steering watermark (persisted by the
@@ -1800,11 +1909,7 @@ async fn generate_step(
                 .unwrap_or(0.0)
                 + step_cost
         });
-        snapshot.prefix_divergences = prior
-            .ok()
-            .flatten()
-            .map(|p| p.prefix_divergences)
-            .unwrap_or_default();
+        crate::context_snapshot::carry_forward(snapshot, prior.ok().flatten().as_ref());
         let provider_note = outcome
             .message
             .warnings
@@ -1886,6 +1991,14 @@ async fn generate_step(
             false,
             Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
+            // The placeholder carries the turn's provider, empty when the
+            // turn named only a model and the router chose: record the one
+            // that served it, so usage and telemetry can name it.
+            record
+                .options
+                .provider
+                .is_none()
+                .then_some(outcome.message.provider.as_str()),
         )
         .await?;
 
@@ -2039,6 +2152,27 @@ async fn finish_step(
         record.abort = true;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
     }
+    // A provider that will not take the native JSON schema (Anthropic refuses
+    // `oneOf`, `not`, recursion) refused before producing anything: ask again,
+    // once, with `submit_result`, whose arguments are not strict. The refused
+    // attempt produced no reply, so it is not counted against `max_turns`;
+    // its budget reservation was released (`budget::settle_send`).
+    if matches!(
+        strategy,
+        crate::contract::OutputStrategy::ProviderNativeJson { .. }
+    ) && !record.native_json_refused
+        && outcome.refused_as_invalid()
+    {
+        record.native_json_refused = true;
+        // Replayed outcomes are never refusals, so this one was counted above.
+        record.turn_count = record.turn_count.saturating_sub(1);
+        tracing::info!(
+            session_id = %record.session_id,
+            turn_id = %record.turn_id,
+            "the provider refused the JSON schema; retrying with submit_result"
+        );
+        return Box::pin(advance(deps, &mut record)).await;
+    }
     if !outcome.ok {
         let generation_error = outcome.error.clone().unwrap_or_else(|| ChatError {
             code: None,
@@ -2159,6 +2293,11 @@ async fn finish_step(
             )
             .await;
     }
+    // After the error branch on purpose: a failed generation is no reply and keeps the streak.
+    let cut_before_reply = outcome.message.cut_before_reply();
+    if !cut_before_reply {
+        record.length_cuts = 0;
+    }
 
     // Call the planned functions in content order.
     let expose = record
@@ -2178,11 +2317,13 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // Reply text beside descriptions that all say no work remains is the
-    // final reply: the turn ends on it with no extra model step, so the
-    // answer is never asked for twice. Anything else goes on as a call step.
-    // A kept reply never ends the turn by itself: its step said work remains,
-    // so it may only announce the work.
+    // Reply text beside descriptions that all say no work remains and todo
+    // lists with no open item is the final reply: the turn ends on it with no
+    // extra model step, so the answer is never asked for twice. Anything else
+    // goes on as a call step. A kept reply never ends the turn by itself: its
+    // step said work remains, so it may only announce the work.
+    // The predicate reads the model's raw arguments: a list the reconciler
+    // repairs costs one more step, never an early end.
     let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
     let ends_on_reply = crate::description::ends_on_reply(
         dispatch_calls
@@ -2197,18 +2338,18 @@ async fn finish_step(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
-    let only_descriptions = dispatch_calls
+    let only_bookkeeping = dispatch_calls
         .iter()
-        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
-    // A description-only step with no text leaves the kept reply as it is.
-    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
-        // A reply beside descriptions that goes on stays the turn's answer
-        // if the next step ends with no text.
+        .all(|call| crate::description::is_bookkeeping(&call.function_id));
+    // A bookkeeping-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_bookkeeping) {
+        // A reply beside descriptions or todo lists that goes on stays the
+        // turn's answer if the next step ends with no text.
         let describes_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
             && has_reply_text
-            && only_descriptions;
+            && only_bookkeeping;
         record.kept_reply =
             describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
@@ -2319,7 +2460,12 @@ async fn finish_step(
 
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
-            if !policy.allows_in(&namespace, &call.function_id) {
+            let permitted = if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                policy.permits_own(&call.function_id)
+            } else {
+                policy.allows_in(&namespace, &call.function_id)
+            };
+            if !permitted {
                 let functions = deps.functions().await;
                 let did_you_mean =
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
@@ -2502,6 +2648,52 @@ async fn finish_step(
                 continue;
             }
 
+            // harness::todo is answered here too, for the turn's own session only.
+            if call.function_id == crate::todo::TODO_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Stored before the result is appended: no result claims an unsaved list.
+                let mut data = Box::pin(todo_result(
+                    &deps.iii,
+                    &record.session_id,
+                    call_args,
+                    cfg.session_timeout_ms,
+                ))
+                .await;
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
             // harness::agent::extend is answered here too: it changes this
             // turn's own frozen prompt, which the put_turn below makes what
             // the next generation step sends. Never parks.
@@ -2559,13 +2751,7 @@ async fn finish_step(
 
             // A bound approval gate too old to show a namespace could approve a
             // call in another one unseen: refuse it before any hook runs.
-            let gate = if namespace != implicit
-                && deps
-                    .hooks
-                    .bindings(crate::hooks::HookPoint::PreCall)
-                    .iter()
-                    .any(|b| b.target == crate::hooks::APPROVAL_GATE_ID)
-            {
+            let gate = if namespace != implicit && deps.hooks.approval_gate_bound() {
                 Some(engine.approval_gate_calls_namespaces().await)
             } else {
                 None
@@ -2713,8 +2899,11 @@ async fn finish_step(
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                // Not held: no person approved it (a sub-agent in another
+                // harness needs that where approval-gate runs,
+                // `delegation::admit`).
                 let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
-                    deps, &record, &call.id, &eff_args,
+                    deps, &record, &call.id, &eff_args, false,
                 ))
                 .await
                 {
@@ -2771,6 +2960,12 @@ async fn finish_step(
                 );
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                 continue;
+            }
+
+            // An edit to a file the session read checks it first (chat-ux
+            // W2.2): a change is told to the model at the next step.
+            if namespace == implicit && call.function_id == "coder::update-file" {
+                crate::file_ledger::check_before_edit(deps, &session, &record, &eff_args).await;
             }
 
             // Checkpoint dispatched before invoking the (at-most-once) target.
@@ -2946,6 +3141,18 @@ async fn finish_step(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
+            if namespace == implicit {
+                crate::file_ledger::record_result(
+                    deps,
+                    &record.session_id,
+                    &call.function_id,
+                    &eff_args,
+                    &data,
+                    &entry_id,
+                    filesystem_root.as_deref(),
+                )
+                .await;
+            }
             call::apply_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &call.id,
@@ -3036,6 +3243,30 @@ async fn finish_step(
         return advance(deps, &mut record).await;
     }
 
+    // A reply cut before any call or text decided nothing: go on, a bounded
+    // number of times in a row. The JSON contracts already retry it.
+    if cut_before_reply
+        && matches!(strategy, crate::contract::OutputStrategy::Text)
+        && record.length_cuts < MAX_LENGTH_CUTS
+    {
+        record.length_cuts += 1;
+        // A notice, not a user message: it is no steering and keeps the kept reply.
+        // shortcut: a crash before `advance` can leave the note before a regenerated call, as the other nudges can; fix them together if seen.
+        session
+            .append_custom(
+                &record.session_id,
+                crate::window::MODEL_NOTICE,
+                crate::window::notice_data(
+                    LENGTH_CUT_NOTICE_KIND,
+                    &notice_message(LENGTH_CUT_NOTICE.to_string()),
+                ),
+                &ids::length_cut_entry_id(&record.turn_id, record.step),
+                Some(&origin(&record.turn_id)),
+            )
+            .await?;
+        return advance(deps, &mut record).await;
+    }
+
     Box::pin(finalize_with_contract(
         deps,
         &session,
@@ -3070,6 +3301,35 @@ async fn set_description_result(
                 Err(error) => crate::description::write_failed(&error),
             }
         }
+    }
+}
+
+/// Answer one in-turn `harness::todo` for the turn's own session: decide,
+/// then store the list with the session's finished lists carried over (the
+/// key is cleared when nothing is left). Every failure is the model's to
+/// read, never the step's.
+async fn todo_result(
+    iii: &IIIClient,
+    session_id: &str,
+    args: &Value,
+    timeout_ms: u64,
+) -> call::ResultData {
+    let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
+        Ok(list) => list,
+        Err(reason) => return crate::todo::refused(&reason),
+    };
+    // Never write over a row that could not be read: it may hold finished lists.
+    let prev = match crate::todo::get(iii, session_id, timeout_ms).await {
+        Ok(prev) => prev,
+        Err(error) => return crate::todo::write_failed(&error),
+    };
+    let stored = match crate::todo::carry(prev, list.clone()) {
+        Some(row) => crate::todo::put(iii, session_id, &row, timeout_ms).await,
+        None => crate::todo::delete(iii, session_id, timeout_ms).await,
+    };
+    match stored {
+        Ok(()) => crate::todo::result(&list),
+        Err(error) => crate::todo::write_failed(&error),
     }
 }
 
@@ -3217,9 +3477,10 @@ pub(crate) async fn drain_queued(
 /// Drain the session's message queue into the transcript in arrival order,
 /// pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
-/// Idempotent: each row appends under its stored deterministic entry id, and
-/// rows are deleted only after the append lands — a redelivered step re-drains
-/// as a no-op and delivers nothing, since there is nothing left to drain.
+///
+/// Recheck each listed row under the same guard as console edits. A
+/// restart before append leaves the row queued. A restart after append
+/// but before deletion retries with the same idempotent entry id.
 async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
@@ -3229,6 +3490,11 @@ async fn drain_rows(
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     for row in rows {
+        let Some(_guard) =
+            crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+        else {
+            continue;
+        };
         session
             .append(
                 session_id,
@@ -3238,9 +3504,19 @@ async fn drain_rows(
                 row.origin.as_ref(),
             )
             .await?;
-        let id = row.id.clone();
+        // Retry a transient cleanup failure before letting console edits
+        // see an already delivered row. Deleting the same key is idempotent.
+        let delete =
+            || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
+        let deleted = match delete().await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
+                delete().await
+            }
+        };
         delivered.push(row);
-        crate::state::delete_queued(&deps.iii, session_id, &id, cfg.session_timeout_ms).await?;
+        deleted?;
     }
     Ok(())
 }
@@ -3264,17 +3540,38 @@ async fn drain_queued_best_effort(
     deps: &Deps,
     session: &SessionClient,
     record: &mut TurnRecord,
+    failure: Option<FailureInfo<'_>>,
 ) -> bool {
     let mut rows = Vec::new();
     let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
     note_took_wakes(record, &rows);
-    match drained {
-        Ok(()) => count_model_visible(&rows) > 0,
-        Err(e) => {
-            tracing::warn!(session_id = %record.session_id, error = %e, "finalize queue drain failed");
-            false
+    if let Err(error) = drained {
+        tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
+        // Only the last append may still be queued. Give it one turn,
+        // even if it arrived while step zero or enqueue was failing.
+        // Stop only a repeat startup failure on the same retained row.
+        if let Some(last) = rows.last()
+            && !matches!(last.message, AgentMessage::Custom(_))
+        {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            if !matches!(
+                crate::state::claim_queued(&deps.iii, last, timeout).await,
+                Ok(None)
+            ) {
+                let repeated = record.reseed_queue_id.as_ref() == Some(&last.id);
+                record.reseed_queue_id = Some(last.id.clone());
+                if repeated
+                    && record.step == 0
+                    && failure.is_some_and(|f| {
+                        f.code == INTERNAL_FAILURE.code || f.code == ENQUEUE_FAILURE.code
+                    })
+                {
+                    rows.pop();
+                }
+            }
         }
     }
+    count_model_visible(&rows) > 0
 }
 
 /// Seed a fresh turn after a finalize drain delivered a model-visible message
@@ -3469,7 +3766,7 @@ async fn finalize_with_contract(
         }
         crate::contract::OutputStrategy::ProviderNativeJson { schema } => {
             match crate::contract::parse_json_text(&text) {
-                Ok(value) => match crate::contract::validate_json(&value, schema.as_ref()) {
+                Ok(value) => match crate::contract::validate_json(&value, Some(schema)) {
                     Ok(()) => complete_validated(deps, session, record, value).await,
                     Err(msg) => retry_or_giveup(deps, session, record, &msg, json!(text)).await,
                 },
@@ -3646,7 +3943,7 @@ async fn finalize_completed(
     // after it; the refreshed snapshot rides on-turn-completed. A Stop
     // abandons the summary and the turn still completes.
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
-    let woke = drain_queued_best_effort(deps, session, record).await;
+    let woke = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
     record.status = TurnStatus::Completed;
     record.result = result.clone();
@@ -3663,7 +3960,7 @@ async fn finalize_completed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
-    let late = drain_queued_best_effort(deps, session, record).await;
+    let late = drain_queued_best_effort(deps, session, record, None).await;
     if late && !woke {
         record.continues = true;
         // Best effort: failing the step here would skip the reseed below.
@@ -3713,6 +4010,9 @@ async fn finalize_completed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
+    // A conversation's first turn names it (chat-ux W3.3), in the background;
+    // the first terminal turn after its subagents refreshes the description.
+    crate::titles::after_turn(deps, record, terminal);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(
@@ -3995,7 +4295,7 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
-    let woke = drain_queued_best_effort(deps, session, record).await;
+    let woke = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
@@ -4009,11 +4309,11 @@ async fn finalize_failed(
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    crate::state::put_terminal_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
-    let late = drain_queued_best_effort(deps, session, record).await;
+    let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     if late && !woke {
         terminal = false;
         record.exchange_finished = false;
@@ -4430,7 +4730,7 @@ pub(crate) async fn finalize_cancelled(
     // Deliver any parked rows to the transcript but do NOT reseed: the user
     // stopped this turn, so a parked notification waits for the next explicit
     // send rather than auto-waking a turn they just cancelled.
-    let _ = drain_queued_best_effort(deps, session, record).await;
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
@@ -4472,7 +4772,7 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript. Still no reseed — the user cancelled.
-    let _ = drain_queued_best_effort(deps, session, record).await;
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Cancelled,
@@ -5349,7 +5649,7 @@ fn build_context_snapshot(
     // A context-manager that predates the breakdown response reports nothing,
     // which is what the all-zero default says.
     let b = assembled.breakdown.clone().unwrap_or_default();
-    let (system_prompt, skills) = estimated_prompt_categories(&b);
+    let (system_prompt, skills, summary) = estimated_prompt_categories(&b);
     ContextSnapshotV1 {
         session_id: record.session_id.clone(),
         turn_id: record.turn_id.clone(),
@@ -5364,6 +5664,7 @@ fn build_context_snapshot(
         free: assembled.usable.saturating_sub(final_request_tokens),
         categories: SnapshotCategoriesV1 {
             system_prompt,
+            summary,
             skills,
             tools: b.tools_tokens,
             messages: b.by_role.into(),
@@ -5380,13 +5681,18 @@ fn build_context_snapshot(
             .autocompact
             .as_ref()
             .map(|autocompact| autocompact.snapshot(assembled.usable)),
+        inherited: None,
         timestamp: AgentMessage::now_ms(),
     }
 }
 
+/// The assembled prompt's estimate split into `(system_prompt, skills,
+/// summary)`: the named skills part and the compaction summary come out of
+/// the prompt, so the three still sum to `system_prompt_tokens`. `summary`
+/// is `None` from a context-manager that does not report it.
 fn estimated_prompt_categories(
     breakdown: &crate::clients::context::AssembleBreakdown,
-) -> (u64, u64) {
+) -> (u64, u64, Option<u64>) {
     let skills = breakdown
         .by_part
         .as_ref()
@@ -5394,7 +5700,9 @@ fn estimated_prompt_categories(
         .copied()
         .unwrap_or(0)
         .min(breakdown.system_prompt_tokens);
-    (breakdown.system_prompt_tokens - skills, skills)
+    let rest = breakdown.system_prompt_tokens - skills;
+    let summary = breakdown.summary_tokens.map(|tokens| tokens.min(rest));
+    (rest - summary.unwrap_or(0), skills, summary)
 }
 
 /// Append model-facing context aid lines to the system prompt: the session id
@@ -5426,11 +5734,16 @@ fn compose_system_prompt(
 /// prompt with the per-session runtime aid after it. The full prompt is
 /// exactly `stable + "\n\n" + aid`, which is what lets the router request
 /// carry both the flat string and the sections (MOT-4798); a hook prompt after
-/// the aid would be paid uncached by every session.
+/// the aid would be paid uncached by every session. A seeded
+/// `<preloaded_functions>` block goes between the two (`stable + "\n\n" +
+/// seeded + "\n\n" + aid`): its bytes depend on the profile, the policy and
+/// the preload list, never on the session, so it is cached as a section of
+/// its own ([`prompt_sections`]) that later conversations read back.
 fn with_runtime_context(
     system_prompt: Option<String>,
     record: &TurnRecord,
     static_injections: &[crate::hooks::HookBinding],
+    seeded: Option<&str>,
     aid: &str,
 ) -> (String, Option<String>) {
     let baseline = record
@@ -5449,8 +5762,37 @@ fn with_runtime_context(
     .unwrap_or_default()
     .trim_end_matches('\n')
     .to_string();
-    let full = compose_system_prompt(Some(&stable), None, Some(aid));
+    let full = compose_system_prompt(Some(&stable), seeded, Some(aid));
     (stable, Some(full))
+}
+
+/// Whether the seeded block rides at the end of the session's frozen runtime
+/// context, as it did before 1.15: such a session keeps that layout, so its
+/// prompt and prompt-cache prefix never move under it.
+fn seeded_rides_in_aid(frozen_aid: Option<&str>, seeded: Option<&str>) -> bool {
+    match (frozen_aid, seeded) {
+        (Some(frozen), Some(block)) => frozen.ends_with(&format!("\n\n{block}")),
+        _ => false,
+    }
+}
+
+/// The `system_sections` of a split prompt: the stable prefix, then the
+/// seeded block as a second boundary when `rest` opens with it (tools, these
+/// two and the messages anchor keep Anthropic's four breakpoints), then the
+/// per-session rest.
+fn prompt_sections(stable: &str, rest: &str, seeded: Option<&str>) -> Value {
+    let after_block = seeded.and_then(|block| rest.strip_prefix(block)?.strip_prefix("\n\n"));
+    match (seeded, after_block) {
+        (Some(block), Some(after)) => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": block, "cache_boundary": true },
+            { "text": after, "cache_boundary": false },
+        ]),
+        _ => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": rest, "cache_boundary": false },
+        ]),
+    }
 }
 
 /// The deterministic session context appended to every model-facing prompt.
@@ -5462,9 +5804,10 @@ fn with_runtime_context(
 /// args line (`crate::composer_args`) follows the language, only when the
 /// turn's agent profile has an entry. `co_author`
 /// names the turn's model for the commit trailer line (`co_author` config,
-/// MOT-5364); a model switch reaches the model as the usual notice. A spawned
-/// child's seeded `<preloaded_functions>` block closes it: after the cache
-/// seam, so it never forks the stable prefix sessions share.
+/// MOT-5364); a model switch reaches the model as the usual notice.
+/// `seeded_contracts` closes it only for a session whose frozen context
+/// already holds the block (before 1.15); otherwise the block is a prompt
+/// section of its own before the aid ([`with_runtime_context`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
@@ -5512,7 +5855,7 @@ const RUNTIME_CONTEXT_CHANGED_NOTICE: &str = "NOTE: the session context changed 
 /// The notice for a runtime context that moved off what the model last saw:
 /// the latest runtime-context notice still in the window, else the frozen
 /// aid. `None` when nothing changed.
-// ponytail: a working-dir-only change re-sends the seeded block in the notice
+// ponytail: in a session from before 1.15 a working-dir-only change re-sends the seeded block in the notice
 fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> Option<String> {
     let text = format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}");
     match latest {
@@ -5521,13 +5864,30 @@ fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> O
     }
 }
 
+// Bound the variable part of the frozen prompt in bytes, not the number of IDs.
+const POLICY_LIST_BYTES: usize = 8 * 1024;
+
+/// Render only whole patterns (and their separators). Return the number not shown.
+fn policy_list_preview(entries: &[impl AsRef<str>], budget: usize) -> (String, usize) {
+    let mut shown = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let sep = if index == 0 { "" } else { ", " };
+        let entry = entry.as_ref();
+        if sep.len() + entry.len() > budget - shown.len() {
+            return (shown, entries.len() - index);
+        }
+        shown.push_str(sep);
+        shown.push_str(entry);
+    }
+    (shown, 0)
+}
+
 /// The dispatch-policy aid line for a narrowed turn, `None` when the surface
 /// is unrestricted (a `*` allow — the prompt's discovery doctrine is correct
 /// there). A narrowed agent is never otherwise shown its allow-list, so it
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
-    const MAX_LISTED: usize = 30;
     let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
         return Some(denied_all.to_string());
@@ -5538,31 +5898,54 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     if p.allow.is_empty() {
         return Some(denied_all.to_string());
     }
+    let compiled = CompiledPolicy::from(Some(p));
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
+    if compiled.permits_own(crate::todo::TODO_ID) {
+        allow.push(crate::todo::TODO_ID);
+    }
     allow.sort_unstable();
     allow.dedup();
-    let over = allow.len() > MAX_LISTED;
-    let shown = allow[..allow.len().min(MAX_LISTED)].join(", ");
-    let ellipsis = if over { ", …" } else { "" };
-    let deny = if p.deny.is_empty() {
-        String::new()
-    } else {
-        format!(" Deny-listed on top: {}.", p.deny.join(", "))
-    };
+    // Denies take precedence, so reserve room for them first.
+    let (denied, omitted_denies) = policy_list_preview(&p.deny, POLICY_LIST_BYTES);
+    let (shown, omitted_allows) = policy_list_preview(&allow, POLICY_LIST_BYTES - denied.len());
     // The built-in prompt says to observe future work and not to poll; it stays
     // byte-identical across policies (shared cache prefix), so a turn that cannot
     // observe gets the correction here instead.
-    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
+    let observe = if compiled.allows("harness::observe") {
         ""
     } else {
         " harness::observe is not available in this turn, so the guidance to observe future \
          work and not to poll does not apply: if an outcome depends on future events, wait for \
          it inside your allowed calls before you end the turn."
     };
+    let discovery_override = "This narrowed-policy instruction OVERRIDES the general discovery \
+        requirement for this turn: call the listed target ids directly when the task already \
+        supplies their arguments.";
+    if omitted_allows != 0 || omitted_denies != 0 {
+        let permission = |id| {
+            if compiled.allows(id) {
+                "allowed"
+            } else {
+                "denied"
+            }
+        };
+        return Some(format!(
+            "Your narrowed dispatch policy is only partially shown. Allow patterns: [{shown}] \
+             ({omitted_allows} omitted). Deny patterns take precedence: [{denied}] \
+             ({omitted_denies} omitted). Absence from this preview does not mean denial. \
+             In their implicit namespaces, engine::functions::list is {} and engine::functions::info is {}. \
+             {discovery_override} Use permitted discovery when needed; do not guess contracts or probe denied functions.{observe}",
+            permission("engine::functions::list"),
+            permission("engine::functions::info"),
+        ));
+    }
+    let deny = if p.deny.is_empty() {
+        String::new()
+    } else {
+        format!(" Deny-listed on top: {denied}.")
+    };
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
-         narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
-         call the listed target ids directly when the task already supplies their arguments. \
+        "Your dispatch policy allows ONLY these functions: {shown}.{deny} {discovery_override} \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
@@ -5908,9 +6291,85 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
 }
 
 const REGISTRY_CHANGED_NOTICE_KIND: &str = "registry-changed";
+pub const PARALLEL_REQUEST_NOTICE_KIND: &str = "parallel-request";
+pub const PARALLEL_REQUEST_NOTICE: &str = "The person asked to run this request in parallel: split it into the independent parts it names and start one sub-agent per part with harness::spawn in this turn.";
+/// The turn's `options.metadata` key a send with `options.parallel` sets.
+pub const PARALLEL_REQUEST_KEY: &str = "parallel_request";
+
+/// Mark a turn's options as asked to run in parallel (`harness::send`
+/// `options.parallel`).
+pub fn mark_parallel_request(options: &mut crate::types::turn::TurnOptions) {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert(PARALLEL_REQUEST_KEY.into(), json!(true));
+    }
+}
+
+/// The `parallel-request` notice for a step: on the first step of a turn
+/// sent with `options.parallel`, once, when the session may start
+/// sub-agents (its policy allows `harness::spawn` and its depth leaves room).
+fn parallel_request_notice(
+    record: &TurnRecord,
+    step: u64,
+    max_depth: u32,
+    policy: &CompiledPolicy,
+    entries: &[LoadedEntry],
+) -> Option<String> {
+    let asked = record
+        .options
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(PARALLEL_REQUEST_KEY))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.allows("harness::spawn") {
+        return None;
+    }
+    let prefix = ids::notice_entry_prefix(&record.turn_id, 0);
+    let sent = entries.iter().any(|entry| {
+        entry.entry_id.starts_with(&prefix)
+            && entry.custom.as_ref().is_some_and(|custom| {
+                custom.data.get("kind").and_then(Value::as_str)
+                    == Some(PARALLEL_REQUEST_NOTICE_KIND)
+            })
+    });
+    (!sent).then(|| PARALLEL_REQUEST_NOTICE.to_string())
+}
+
+/// Whether this step should tell the stored todo list back: a compaction is in
+/// effect, the log holds a successful `harness::todo` result, and the window
+/// shows neither that call nor an earlier todo notice. Gates the state read.
+fn todo_notice_wanted(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    crate::window::log_holds_successful_result(entries, crate::todo::TODO_ID)
+        && todo_notice_open(anchor, entries, window)
+}
+
+/// [`todo_notice_wanted`] without the log check: a compaction is in effect
+/// and the window shows neither the todo call nor an earlier todo notice.
+fn todo_notice_open(
+    anchor: &CompactionAnchor,
+    entries: &[LoadedEntry],
+    window: &crate::window::Window,
+) -> bool {
+    anchor.summary.is_some()
+        && !crate::window::holds_successful_call(window, crate::todo::TODO_ID)
+        && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
+}
+
 const PRELOADED_STALE_NOTICE_KIND: &str = "preloaded-stale";
 const RUNTIME_CONTEXT_NOTICE_KIND: &str = "runtime-context";
 const HOOK_NOTICE_KIND: &str = "hook";
+const LENGTH_CUT_NOTICE_KIND: &str = "output-limit";
+const LENGTH_CUT_NOTICE: &str = "NOTE: your previous reply reached the maximum output length before it made a function call or wrote any text, so none of it was kept. Go on with the work, and make your next call with less deliberation.";
+/// Cut replies in a row the turn goes on after; the next one ends it.
+const MAX_LENGTH_CUTS: u32 = 2;
 
 /// The single-line notice delivered as a tail message when a function the
 /// session may call changed after it had acknowledged the earlier set.
@@ -6144,6 +6603,14 @@ fn description_tool(
         .then(crate::description::tool)
 }
 
+/// The `harness::todo` tool for a turn, or `None` when the turn may call
+/// nothing or a deny glob names it.
+fn todo_tool(policy: &CompiledPolicy) -> Option<crate::types::model::AgentFunction> {
+    policy
+        .permits_own(crate::todo::TODO_ID)
+        .then(crate::todo::tool)
+}
+
 /// The native tool name of `function_id` in a namespace other than its
 /// implicit one: `<namespace>::<id>`, or a head of it plus a hash of the pair
 /// when that is too long or already taken; the hash is salted and retried
@@ -6229,6 +6696,7 @@ impl StreamSink for SessionStreamSink {
                 true,
                 None,
                 Some(&origin),
+                None,
             )
             .await
         {
@@ -6253,6 +6721,80 @@ mod stack_tests;
 
 #[cfg(test)]
 mod tests {
+    fn parallel_turn(depth: u32) -> super::TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.depth = depth;
+        record.options.metadata = Some(serde_json::json!({ "fs_scope": { "root": "/w" } }));
+        super::mark_parallel_request(&mut record.options);
+        record
+    }
+
+    fn allow(deny: &[&str]) -> crate::policy::CompiledPolicy {
+        crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: deny.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        }))
+    }
+
+    /// chat-ux W3.5: a send with `options.parallel` gets the notice on its
+    /// turn's first step, once.
+    #[test]
+    fn parallel_adds_notice() {
+        let record = parallel_turn(0);
+        assert_eq!(
+            record.options.metadata.as_ref().unwrap()["fs_scope"]["root"],
+            "/w",
+            "the folder stays"
+        );
+        let notice = super::parallel_request_notice(&record, 0, 3, &allow(&[]), &[]);
+        assert_eq!(notice.as_deref(), Some(super::PARALLEL_REQUEST_NOTICE));
+        assert!(
+            super::PARALLEL_REQUEST_NOTICE
+                .contains("start one sub-agent per part with harness::spawn")
+        );
+        assert_eq!(
+            super::parallel_request_notice(&record, 1, 3, &allow(&[]), &[]),
+            None,
+            "the first step only"
+        );
+        let sent: Vec<crate::clients::LoadedEntry> = serde_json::from_value(serde_json::json!([{
+            "entry_id": crate::ids::notice_entry_id(&record.turn_id, 0, 0),
+            "custom": { "custom_type": "model_notice",
+                        "data": { "kind": "parallel-request", "text": super::PARALLEL_REQUEST_NOTICE } }
+        }]))
+        .unwrap();
+        assert_eq!(
+            super::parallel_request_notice(&record, 0, 3, &allow(&[]), &sent),
+            None,
+            "a retried first step does not say it twice"
+        );
+        let plain = crate::types::turn::tests::record();
+        assert_eq!(
+            super::parallel_request_notice(&plain, 0, 3, &allow(&[]), &[]),
+            None
+        );
+    }
+
+    /// A session that may not start sub-agents ignores it: a leaf child (its
+    /// policy denies harness::spawn) or one at the depth budget.
+    #[test]
+    fn parallel_ignored_for_leaf_child() {
+        let child = parallel_turn(1);
+        let leaf = allow(&crate::policy::CONTROL_PLANE_DENY);
+        assert!(!leaf.allows("harness::spawn"));
+        assert_eq!(
+            super::parallel_request_notice(&child, 0, 3, &leaf, &[]),
+            None
+        );
+        assert_eq!(
+            super::parallel_request_notice(&parallel_turn(3), 0, 3, &allow(&[]), &[]),
+            None,
+            "at max_depth"
+        );
+        assert!(super::parallel_request_notice(&child, 0, 3, &allow(&[]), &[]).is_some());
+    }
+
     #[test]
     fn a_regenerated_step_keeps_the_billed_generation_it_overwrites() {
         let entries = |values: serde_json::Value| -> Vec<crate::clients::LoadedEntry> {
@@ -6586,6 +7128,89 @@ mod tests {
             ),
             CompactionAnchor::default()
         );
+    }
+
+    #[test]
+    fn todo_notice_wanted_only_after_a_compaction_without_the_list_in_the_window() {
+        use super::{LoadedEntry, compaction_anchor, todo_notice_wanted};
+        use serde_json::{Value, json};
+        let entry = |value: Value| -> LoadedEntry { serde_json::from_value(value).unwrap() };
+        let user = |id: &str| {
+            entry(json!({ "entry_id": id, "message": {
+                "role": "user", "content": [{ "type": "text", "text": id }], "timestamp": 1
+            }}))
+        };
+        let call = || {
+            entry(json!({ "entry_id": "a1", "message": {
+                "role": "assistant", "content": [{ "type": "function_call", "id": "c1",
+                    "function_id": "harness::todo", "arguments": { "items": [] } }],
+                "stop_reason": "function_call", "model": "m", "provider": "p", "timestamp": 2
+            }}))
+        };
+        let result = || {
+            entry(json!({ "entry_id": "r1", "message": {
+                "role": "function_result", "function_call_id": "c1", "function_id": "harness::todo",
+                "content": [{ "type": "text", "text": "ok" }], "details": null,
+                "is_error": false, "timestamp": 3
+            }}))
+        };
+        let compaction = |id: &str, tail: Value| {
+            entry(
+                json!({ "entry_id": id, "custom": { "custom_type": "compaction",
+                "data": { "summary": "S", "tail_start_entry_id": tail } } }),
+            )
+        };
+        let notice = || {
+            entry(
+                json!({ "entry_id": "n1", "custom": { "custom_type": "model_notice",
+                "data": { "kind": "todo", "text": "NOTE: your execution list" } } }),
+            )
+        };
+        let wanted = |path: &[LoadedEntry]| {
+            let anchor = compaction_anchor("s", path);
+            let window = crate::window::build("s", path, anchor.window_start, None, None);
+            todo_notice_wanted(&anchor, path, &window)
+        };
+
+        assert!(!wanted(&[user("u1"), call(), result(), user("u2")]));
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", json!("a1")),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            notice(),
+            user("u2")
+        ]));
+        assert!(!wanted(&[
+            user("u1"),
+            compaction("k1", Value::Null),
+            user("u2")
+        ]));
+        // A second compaction cut the first notice out of the window.
+        assert!(wanted(&[
+            user("u1"),
+            call(),
+            result(),
+            compaction("k1", Value::Null),
+            notice(),
+            user("u2"),
+            compaction("k2", Value::Null),
+            user("u3")
+        ]));
     }
 
     #[test]
@@ -7173,13 +7798,76 @@ mod tests {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 4)])),
             ..Default::default()
         };
-        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4));
+        assert_eq!(super::estimated_prompt_categories(&breakdown), (6, 4, None));
 
         let oversized = crate::clients::context::AssembleBreakdown {
             by_part: Some(std::collections::BTreeMap::from([("skills".into(), 14)])),
             ..breakdown
         };
-        assert_eq!(super::estimated_prompt_categories(&oversized), (0, 10));
+        assert_eq!(
+            super::estimated_prompt_categories(&oversized),
+            (0, 10, None)
+        );
+    }
+
+    /// chat-ux W1.1: the summary comes out of the prompt; the categories'
+    /// sum is the prompt's estimate as before.
+    #[test]
+    fn categories_sum_is_unchanged_with_summary() {
+        let breakdown = crate::clients::context::AssembleBreakdown {
+            system_prompt_tokens: 10_400,
+            summary_tokens: Some(2_400),
+            by_part: Some(std::collections::BTreeMap::from([("skills".into(), 5_400)])),
+            ..Default::default()
+        };
+        let (system_prompt, skills, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!(
+            (system_prompt, skills, summary),
+            (2_600, 5_400, Some(2_400))
+        );
+        assert_eq!(system_prompt + skills + summary.unwrap(), 10_400);
+
+        // No summary in the window: reported, as 0.
+        let none = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(0),
+            ..breakdown.clone()
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&none),
+            (5_000, 5_400, Some(0))
+        );
+        // A summary larger than what is left of the prompt is clamped.
+        let clamped = crate::clients::context::AssembleBreakdown {
+            summary_tokens: Some(9_000),
+            ..breakdown
+        };
+        assert_eq!(
+            super::estimated_prompt_categories(&clamped),
+            (0, 5_400, Some(5_000))
+        );
+    }
+
+    #[test]
+    fn older_context_manager_leaves_summary_absent() {
+        // A context-manager before 1.4.0 answers no `summary_tokens`.
+        let breakdown: crate::clients::context::AssembleBreakdown =
+            serde_json::from_value(serde_json::json!({
+                "system_prompt_tokens": 8_000,
+                "tools_tokens": 1_100,
+                "by_role": { "user": 10, "assistant": 0, "function_result": 0, "custom": 0 },
+                "estimator": "heuristic"
+            }))
+            .unwrap();
+        assert_eq!(breakdown.summary_tokens, None);
+        let (system_prompt, _, summary) = super::estimated_prompt_categories(&breakdown);
+        assert_eq!((system_prompt, summary), (8_000, None));
+        let categories = crate::context_snapshot::SnapshotCategoriesV1 {
+            system_prompt,
+            summary,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&categories).unwrap();
+        assert!(wire.get("summary").is_none(), "{wire}");
     }
 
     #[test]
@@ -7318,10 +8006,12 @@ mod tests {
         assert!(super::provider_tools(super::ExposeMode::Native, &[], Some(&english)).is_empty());
     }
 
-    /// Prevents: a child's seeded contracts forking the stable prefix every
-    /// default-identity session shares (MOT-4851) — they ride after the seam.
+    /// Prevents: a seeded block forking the stable prefix every
+    /// default-identity session shares (MOT-4851), or riding after the
+    /// session id where no other conversation can read it from the cache
+    /// (chat-ux W3.7): it is a cache section of its own between the two.
     #[test]
-    fn seeded_contracts_ride_after_the_cache_seam() {
+    fn seeded_contracts_are_a_cache_section_between_the_stable_prefix_and_the_aid() {
         let record = |seeded: Option<&str>| -> crate::types::turn::TurnRecord {
             serde_json::from_value(serde_json::json!({
                 "turn_id": "t_1", "session_id": "s_1", "status": "running",
@@ -7332,9 +8022,9 @@ mod tests {
             .unwrap()
         };
         let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
-        let aid = |seeded: Option<&str>| {
+        let aid = |session_id: &str, seeded: Option<&str>| {
             super::runtime_context_aid(
-                "s_1",
+                session_id,
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
                 None,
@@ -7344,22 +8034,83 @@ mod tests {
                 seeded,
             )
         };
-        let (plain_stable, plain_full) =
-            super::with_runtime_context(Some("identity".into()), &record(None), &[], &aid(None));
-        let (stable, full) = super::with_runtime_context(
+        let (plain_stable, plain_full) = super::with_runtime_context(
             Some("identity".into()),
-            &record(Some(block)),
+            &record(None),
             &[],
-            &aid(Some(block)),
+            None,
+            &aid("s_1", None),
         );
-        let full = full.unwrap();
-
-        assert_eq!(stable, plain_stable);
         assert!(!plain_full.unwrap().contains("preloaded_functions"));
-        let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
-        assert_eq!(head, "identity");
-        assert!(rest.starts_with("Your session id is s_1."));
-        assert!(rest.ends_with(&format!("\n\n{block}")));
+        let sections = |session_id: &str| {
+            let (stable, full) = super::with_runtime_context(
+                Some("identity".into()),
+                &record(Some(block)),
+                &[],
+                Some(block),
+                &aid(session_id, None),
+            );
+            let full = full.unwrap();
+            assert_eq!(stable, plain_stable);
+            assert_eq!(
+                full,
+                format!("identity\n\n{block}\n\n{}", aid(session_id, None))
+            );
+            let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
+            let sections = super::prompt_sections(head, rest, Some(block));
+            let joined: Vec<&str> = sections
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|section| section["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(joined.join("\n\n"), full);
+            sections
+        };
+        let one = sections("s_1");
+        assert_eq!(
+            one,
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": block, "cache_boundary": true },
+                { "text": aid("s_1", None), "cache_boundary": false },
+            ])
+        );
+        // Another conversation with the same block shares both cached sections.
+        let two = sections("s_2");
+        assert_eq!(one[0], two[0]);
+        assert_eq!(one[1], two[1]);
+        assert_ne!(one[2], two[2]);
+    }
+
+    /// Prevents: a session whose frozen runtime context already closes with
+    /// the seeded block (before 1.15) getting the block twice, or a moved
+    /// prompt: it keeps the old layout, two sections.
+    #[test]
+    fn a_seeded_block_frozen_in_the_aid_stays_there() {
+        let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
+        let legacy = format!("Your session id is s_1.\n\n{block}");
+        assert!(super::seeded_rides_in_aid(Some(&legacy), Some(block)));
+        assert!(!super::seeded_rides_in_aid(
+            Some("Your session id is s_1."),
+            Some(block)
+        ));
+        assert!(!super::seeded_rides_in_aid(None, Some(block)));
+        assert!(!super::seeded_rides_in_aid(Some(&legacy), None));
+        assert_eq!(
+            super::prompt_sections("identity", &legacy, Some(block)),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": legacy, "cache_boundary": false },
+            ])
+        );
+        assert_eq!(
+            super::prompt_sections("identity", "Your session id is s_1.", None),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": "Your session id is s_1.", "cache_boundary": false },
+            ])
+        );
     }
 
     /// Prevents: the static prompts hooks inject riding after the per-session
@@ -7393,6 +8144,7 @@ mod tests {
             Some("identity".into()),
             &record,
             &bindings,
+            None,
             "Your session id is s_1.",
         );
         assert_eq!(stable, "identity\n\nmemory rules");
@@ -7402,10 +8154,10 @@ mod tests {
         assert_eq!(head, stable);
         assert_eq!(rest, "Your session id is s_1.");
         // Without a profile prompt the hook text still leads the aid.
-        let (stable, full) = super::with_runtime_context(None, &record, &bindings, "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &bindings, None, "aid");
         assert_eq!(stable, "memory rules");
         assert_eq!(full.as_deref(), Some("memory rules\n\naid"));
-        let (stable, full) = super::with_runtime_context(None, &record, &[], "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &[], None, "aid");
         assert_eq!((stable.as_str(), full.as_deref()), ("", Some("aid")));
     }
 
@@ -8196,8 +8948,19 @@ mod tests {
             ..Default::default()
         };
         let aid = super::policy_aid(Some(&narrowed)).unwrap();
-        assert!(aid.contains("ONLY these functions: state::get, state::set"));
+        assert!(aid.contains("ONLY these functions: harness::todo, state::get, state::set."));
         assert!(aid.contains("Deny-listed on top: state::delete"));
+        // A deny on the list tool keeps it out of the list.
+        let todo_denied = FunctionPolicy {
+            allow: vec!["state::set".into(), "state::get".into()],
+            deny: vec!["harness::todo".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&todo_denied))
+                .unwrap()
+                .contains("ONLY these functions: state::get, state::set.")
+        );
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
         // A narrowed turn that cannot observe is told the no-poll guidance is void.
@@ -8226,15 +8989,96 @@ mod tests {
                 .unwrap()
                 .contains(observe_note)
         );
-        // Long allow-lists are capped, not dumped.
-        let long = FunctionPolicy {
-            allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
+    }
+
+    #[test]
+    fn policy_aid_lists_every_allowed_entry_even_when_discovery_sorts_last() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut allow: Vec<_> = (1..=31)
+            .map(|i| format!("default/a::capability::f{i:02}"))
+            .collect();
+        allow.push("engine::functions::info".into());
+        let expected = allow.join(", ");
+        allow.reverse();
+        let policy = FunctionPolicy {
+            allow,
             ..Default::default()
         };
-        let aid = super::policy_aid(Some(&long)).unwrap();
-        assert!(aid.contains("w00::fn"));
-        assert!(!aid.contains("w39::fn"));
-        assert!(aid.contains("…"));
+
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains(&format!("ONLY these functions: {expected}, harness::todo.")));
+    }
+
+    #[test]
+    fn policy_aid_bounds_large_lists_and_reports_effective_discovery_permissions() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut allow: Vec<_> = (0..1000).map(|i| format!("default/a::f{i:04}")).collect();
+        allow.push("engine::functions::*".into());
+        let policy = FunctionPolicy {
+            allow,
+            deny: vec!["engine::functions::list".into()],
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        let shown = aid.matches("default/a::f").count();
+        assert!((1..1000).contains(&shown));
+        assert!(aid.contains(&format!("({} omitted). Deny patterns", 1002 - shown)));
+        assert!(aid.contains("[engine::functions::list] (0 omitted)"));
+        assert!(
+            aid.contains(
+                "engine::functions::list is denied and engine::functions::info is allowed"
+            )
+        );
+        assert!(!aid.contains("ONLY these functions"));
+        assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn policy_aid_keeps_direct_calls_available_without_discovery_in_a_partial_preview() {
+        let policy = crate::types::turn::FunctionPolicy {
+            allow: (0..1000).map(|i| format!("default/a::f{i:04}")).collect(),
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        assert!(aid.contains("Allow patterns: [default/a::f0000"));
+        assert!(
+            aid.contains("engine::functions::list is denied and engine::functions::info is denied")
+        );
+        assert!(aid.contains("OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments."));
+        assert!(aid.contains("do not guess contracts or probe denied functions"));
+    }
+
+    #[test]
+    fn policy_aid_does_not_present_omitted_denies_as_allowed() {
+        use crate::types::turn::FunctionPolicy;
+
+        let mut deny: Vec<_> = (0..1000).map(|i| format!("default/a::f{i:04}")).collect();
+        deny.push("engine::functions::info".into());
+        let policy = FunctionPolicy {
+            allow: vec!["engine::functions::*".into()],
+            deny,
+            ..Default::default()
+        };
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        let shown = aid.matches("default/a::f").count();
+        assert!((1..1000).contains(&shown));
+        assert!(aid.contains(&format!("({} omitted). Absence", 1001 - shown)));
+        assert!(
+            aid.contains(
+                "engine::functions::list is allowed and engine::functions::info is denied"
+            )
+        );
+        assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn policy_list_preview_counts_separator_bytes_and_never_splits_a_pattern() {
+        let patterns = ["a", "é"];
+        assert_eq!(super::policy_list_preview(&patterns, 5), ("a, é".into(), 0));
+        assert_eq!(super::policy_list_preview(&patterns, 4), ("a".into(), 1));
+        assert_eq!(super::policy_list_preview(&patterns, 0), (String::new(), 2));
     }
 
     /// Prevents: a turn whose policy denies harness::observe following the
@@ -8280,10 +9124,20 @@ mod tests {
         }))
         .unwrap();
         let builtin = crate::prompt::DEFAULT.to_string();
-        let (denied_stable, denied_full) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
-        let (full_stable, _) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        let (denied_stable, denied_full) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&denies)),
+        );
+        let (full_stable, _) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&full)),
+        );
         assert_eq!(denied_stable, full_stable);
         assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
         let denied_full = denied_full.unwrap();

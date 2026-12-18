@@ -561,6 +561,37 @@ pub async fn speak(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_is_not_followed_so_the_key_stays_home() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::time::{Duration, timeout};
+
+        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = elsewhere.local_addr().unwrap().port();
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", gateway.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut sock, _) = gateway.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 4096]).await;
+            let answer = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://localhost:{port}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(answer.as_bytes()).await;
+        });
+
+        let (voices, http) = (Voices::default(), crate::register::http_client());
+        let (outcome, followed) = tokio::join!(
+            timeout(
+                Duration::from_secs(2),
+                voices.refresh(&http, &url, "sk-test")
+            ),
+            timeout(Duration::from_millis(500), elsewhere.accept()),
+        );
+        assert!(followed.is_err(), "the redirect target was contacted");
+        let err = outcome.expect("answered").expect_err("a redirect fails");
+        assert!(err.to_string().contains("HTTP 307"), "{err}");
+    }
+
     fn word(text: &str, start: f64, end: f64) -> WireWord {
         WireWord {
             text: text.into(),

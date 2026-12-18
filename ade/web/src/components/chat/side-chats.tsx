@@ -6,7 +6,7 @@ import {
   MessagesSquare,
   Sparkles,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ComponentProps,
   type ReactNode,
@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,10 +26,10 @@ import {
 import { Sheet, SheetPortal } from '@/components/shadcn/sheet'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
 import { PortalScope } from '@/lib/ui-scope'
+import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
 import { CATALOG_MODEL_KEY_SEP } from '@/types/chat'
 import { formatModelLabel, modelFamily } from './model-picker-presentation'
@@ -112,18 +113,39 @@ export function forkStripText({
   compact: boolean
 }): string {
   const point = fromUser ? 'your message' : "the agent's reply"
+  // The time never breaks across lines ("03:50 / AM"), and the dot after
+  // it never starts one.
+  const time = clockTime(at).replace(/\s/g, '\u00a0')
   return compact
-    ? `Forked from ${point} at ${clockTime(at)} · same model and effort, cached`
+    ? `Forked from ${point} at ${time}\u00a0· same model and effort, cached`
     : `Knows the conversation up to ${point} at ${clockTime(at)} and runs on its model and effort, so it reuses its cache. Nothing here goes into ${parentTitle}.`
 }
 
-export function SideChatForkStrip({ text }: { text: string }) {
+/**
+ * Where the side chat was forked. In a pane it is a filled note; on a phone
+ * (`compact`) the page header already names the chat it came from, so it
+ * is a quiet centred line at the top of the transcript, like a timestamp.
+ */
+export function SideChatForkStrip({
+  text,
+  compact = false,
+}: {
+  text: string
+  compact?: boolean
+}) {
   return (
     <p
       data-side-chat-strip=""
-      className="mx-2 mb-1 flex shrink-0 items-start gap-2 rounded-lg bg-surface px-3 py-2 font-inter text-xs text-ink-faint"
+      className={cn(
+        'flex shrink-0 font-inter text-xs text-ink-faint',
+        compact
+          ? 'justify-center px-6 pt-3 pb-1 text-center text-balance'
+          : 'mx-2 mb-1 items-start gap-2 rounded-lg bg-surface px-3 py-2',
+      )}
     >
-      <MessagesSquare aria-hidden className="mt-px size-4 shrink-0" />
+      {compact ? null : (
+        <MessagesSquare aria-hidden className="mt-px size-4 shrink-0" />
+      )}
       <span className="min-w-0">{text}</span>
     </p>
   )
@@ -136,15 +158,15 @@ export function SideChatMenu({
   onSummarize,
   onKeep,
   onDelete,
-  size,
+  size = 'icon-sm',
 }: {
   label?: string
   busy?: boolean
   onSummarize: () => void
   onKeep: () => void
   onDelete: () => void
-  /** The trigger's target: `page` in a phone page's header. */
-  size?: ComponentProps<typeof QuietIconButton>['size']
+  /** The trigger's square: `icon-touch` in a phone page's header. */
+  size?: Extract<ComponentProps<typeof Button>['size'], `icon${string}`>
 }) {
   const [confirm, setConfirm] = useState(false)
   return (
@@ -153,9 +175,12 @@ export function SideChatMenu({
         <DropdownMenuTrigger
           aria-label={label}
           data-side-chat-menu=""
-          render={<QuietIconButton size={size} />}
+          render={<Button variant="quiet" size={size} />}
         >
-          <EllipsisVertical aria-hidden className="size-4" />
+          <EllipsisVertical
+            aria-hidden
+            className={size === 'icon-touch' ? 'size-5' : 'size-4'}
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">
           <DropdownMenuItem disabled={busy} onClick={onSummarize}>
@@ -226,15 +251,16 @@ export function SideChatHeader({
       className="flex min-w-0 flex-1 items-center gap-1 self-stretch font-inter"
       data-side-chat-header=""
     >
-      <button
+      <Button
         type="button"
+        variant="quiet"
+        size="sm"
         onClick={onBack}
         aria-label="Back to context"
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-body text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <ArrowLeft aria-hidden className="size-4" />
         Context
-      </button>
+      </Button>
       <MessagesSquare aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <h2
         className="min-w-0 flex-1 truncate text-body font-medium text-ink"
@@ -313,21 +339,23 @@ function SideChatPageContent({
       data-side-chat-page=""
       className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
-      <header className="flex h-14 shrink-0 items-center gap-1 px-1">
+      {/* The phone chat header's grid: 44px icon columns 12px in from
+ each edge (under the app bar's ☰ and search), the title first and
+ the chat it came from under it, one hairline at the foot. */}
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-edge px-3">
         <IconButton
           label={`Back to ${parentTitle}`}
-          className="size-12 shrink-0"
+          size="touch"
           onClick={onBack}
         >
-          <ArrowLeft aria-hidden />
+          <ArrowLeft aria-hidden className="size-5" />
         </IconButton>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1 text-xs text-ink-faint">
-            <MessagesSquare aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">Sidechat of {parentTitle}</span>
-          </span>
-          <span className="truncate text-base font-medium text-ink">
+          <span className="truncate text-base font-semibold text-ink">
             {title}
+          </span>
+          <span className="truncate text-xs text-ink-faint">
+            From {parentTitle}
           </span>
         </div>
         {menu}
@@ -365,20 +393,21 @@ export function SideChatToast({
       <div
         role="status"
         data-side-chat-toast=""
-        className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
+        className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
       >
         <span className="min-w-0 truncate">{toast.text}</span>
         {toast.action ? (
-          <button
+          <Button
             type="button"
-            className="h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-fine:h-8"
+            variant="ghost"
+            size="lg"
             onClick={() => {
               toast.action?.run()
               onDismiss()
             }}
           >
             {toast.action.label}
-          </button>
+          </Button>
         ) : null}
       </div>
     </PortalScope>,

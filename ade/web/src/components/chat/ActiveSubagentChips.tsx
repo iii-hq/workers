@@ -5,8 +5,9 @@ import {
   CircleX,
   type LucideProps,
   MoreHorizontal,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ComponentType, forwardRef, useMemo } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
 import type { Conversation, SubagentIcon } from '@/types/chat'
@@ -111,11 +112,10 @@ export function ActiveSubagentChips({
         const Icon = SUBAGENT_ICON_COMPONENTS[appearance.icon]
         const statusLabel = STATUS_LABELS[status]
         return (
-          <button
-            type="button"
+          <Pressable
             key={sessionId}
             aria-label={`Open ${appearance.name} sub-agent in a new panel (${statusLabel})`}
-            className="active-subagent-chip inline-flex h-11 max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 font-sans text-meta font-medium transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:h-7"
+            className="active-subagent-chip inline-flex h-control-touch max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 font-sans text-meta font-medium transition-colors sm:h-control-sm"
             data-color={appearance.color}
             data-session-id={sessionId}
             data-status={status}
@@ -137,7 +137,7 @@ export function ActiveSubagentChips({
               )}
             />
             <span className="sr-only">{statusLabel}</span>
-          </button>
+          </Pressable>
         )
       })}
 

@@ -99,3 +99,27 @@ Feature: session::set-meta — update title, description and metadata
       { "session_id": "s_404", "title": "x" }
       """
     Then the call fails with code "session/not_found"
+
+  # Prevents: an open tab never learning which harness runs the chat.
+  Scenario: meta events carry the stored harness
+    Given a session created with:
+      """
+      { "title": "chat", "harness": "codex" }
+      """
+    And an observer "b1" of "session::on-meta-updated" delivering to "ui::meta"
+    When I call "session::set-meta" with:
+      """
+      { "session_id": "s_002", "title": "renamed" }
+      """
+    And I call "session::patch-meta" with:
+      """
+      { "session_id": "s_002", "set": { "tag": "x" } }
+      """
+    And I call "session::set-meta" with:
+      """
+      { "session_id": "s_001", "title": "renamed" }
+      """
+    Then function "ui::meta" received 3 "session::on-meta-updated" deliveries
+    And delivery 0 to "ui::meta" has "harness" = "codex"
+    And delivery 1 to "ui::meta" has "harness" = "codex"
+    And delivery 2 to "ui::meta" has no field "harness"

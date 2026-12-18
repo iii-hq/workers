@@ -198,6 +198,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'inactive_after_ms',
       'screenshot_quality',
       'frame_density',
+      'live_view',
       'allowed_schemes',
       'max_snapshot_nodes',
       'default_origin_policy',
@@ -205,10 +206,30 @@ describe('BrowserConfigEditor schema parity', () => {
       'allow_history_access',
       'allow_cookie_import',
       'allow_attach',
+      'allowed_proxies',
       'scrapling',
     ]) {
       expect(html).toContain(`data-field="${field}`)
     }
+  })
+
+  it('edits the proxies a private tab may use as a list, empty by default', () => {
+    // The fixture names no allowed_proxies: the form shows the empty default.
+    const empty = renderToStaticMarkup(
+      <BrowserConfigEditor selection="access" value={value} errors={new Map()} onChange={() => {}} />,
+    )
+    const input = empty.match(/<input[^>]*data-field="allowed_proxies"[^>]*>/)?.[0] ?? ''
+    expect(input).toContain('value=""')
+    expect(input).toContain('placeholder="socks5://127.0.0.1:1080"')
+    const listed = renderToStaticMarkup(
+      <BrowserConfigEditor
+        selection="access"
+        value={{ ...value, allowed_proxies: ['socks5://127.0.0.1:1080', 'http://127.0.0.1:8080'] }}
+        errors={new Map()}
+        onChange={() => {}}
+      />,
+    )
+    expect(listed).toContain('value="socks5://127.0.0.1:1080, http://127.0.0.1:8080"')
   })
 
   it('offers the live view frame density with its range, half steps, default and help', () => {
@@ -227,7 +248,7 @@ describe('BrowserConfigEditor schema parity', () => {
     expect(input).toContain('step="0.5"')
     expect(input).toContain('placeholder="2"')
     expect(input).toContain('inputMode="decimal"')
-    expect(html).toContain('on a small host running many agent tabs, set 1')
+    expect(html).toContain('Use 1 on small hosts with many tabs')
   })
 
   it('stores a number field as a number, decimals only where the field takes them', () => {

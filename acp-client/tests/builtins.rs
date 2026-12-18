@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
-use acp_client::builtin::{BUILTINS, Builtin, CLAUDE_ACP, CLAUDE_ACP_MISSING};
+use acp_client::builtin::{BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING};
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -26,6 +26,8 @@ const TABLE: &[Builtin] = &[Builtin {
     command: "fake-cli",
     args: &[],
     fallback: None,
+    iii_cli_env: &[],
+    protocol: 1,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -166,6 +168,24 @@ async fn a_builtin_found_on_the_path_is_a_harness() {
     assert_eq!(row["harness"], "acp-found");
     let entry = lab.manager.entry("found").await.unwrap();
     assert_eq!(Path::new(&entry.command), dir.path().join("fake-cli"));
+}
+
+#[tokio::test]
+async fn a_builtin_lists_its_sessions_as_a_declared_agent_does() {
+    let folder = tempfile::tempdir().unwrap();
+    let row = json!({"sessionId": "ses_1", "cwd": folder.path(), "title": "t", "updatedAt": "u"});
+    let (_agent, dir) =
+        installed(json!({"answers": {"session/list": {"result": {"sessions": [row]}}}}));
+    let lab = Lab::new(options(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    let answer = lab
+        .host
+        .invoke("acp-found::harness::sessions", json!({}))
+        .await
+        .unwrap();
+    let expected = json!([{"agent_session_id": "ses_1", "cwd": folder.path(), "title": "t", "updated_at": "u"}]);
+    assert_eq!(answer["status"], "ok");
+    assert_eq!(answer["sessions"], expected);
 }
 
 #[tokio::test]
@@ -387,9 +407,9 @@ async fn detection_writes_no_configuration() {
     assert!(written.is_empty(), "{written:?}");
 }
 
-/// The real table's Claude Code row alone.
-fn claude_row() -> &'static [Builtin] {
-    let at = BUILTINS.iter().position(|r| r.key == "claude").unwrap();
+/// The real table's Codex row alone.
+fn codex_row() -> &'static [Builtin] {
+    let at = BUILTINS.iter().position(|r| r.key == "codex").unwrap();
     &BUILTINS[at..=at]
 }
 
@@ -400,9 +420,9 @@ fn executable(file: &Path, body: &str) {
 }
 
 #[tokio::test]
-async fn claude_and_npx_give_claude_code_through_npx() {
+async fn codex_and_npx_give_codex_through_npx() {
     let agent = Scripted::new(says_ok());
-    let (npx_dir, claude_dir, inner) = (
+    let (npx_dir, codex_dir, inner) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -417,153 +437,301 @@ async fn claude_and_npx_give_claude_code_through_npx() {
         wrapper.display()
     );
     executable(&npx, &body);
-    // A fake `claude`, never run.
-    executable(&claude_dir.path().join("claude"), "exit 1");
+    // A fake `codex`, never run.
+    executable(&codex_dir.path().join("codex"), "exit 1");
 
-    let worker = path_of(&[claude_dir.path(), npx_dir.path()]);
+    let worker = path_of(&[codex_dir.path(), npx_dir.path()]);
     let options = ManagerOptions {
-        builtins: claude_row(),
+        builtins: codex_row(),
         ..options(worker)
     };
     let lab = Lab::new(options, json!({"agents": {}})).await;
-    eventually("Claude Code's probe ended", || async {
-        lab.manager.cache("claude").await.is_some()
+    eventually("Codex's probe ended", || async {
+        lab.manager.cache("codex").await.is_some()
     })
     .await;
 
-    let row = lab.row("claude").await;
+    let row = lab.row("codex").await;
     assert_eq!(row["state"], "ready", "{row}");
-    assert_eq!(row["harness"], "acp-claude");
+    assert_eq!(row["harness"], "acp-codex");
     assert_eq!(row["builtin"], true);
-    let entry = lab.manager.entry("claude").await.unwrap();
+    let entry = lab.manager.entry("codex").await.unwrap();
     assert_eq!(Path::new(&entry.command), npx);
     // npm takes the folder above `npx`'s as the project, never the working folder.
     let prefix = format!("--prefix={}", npx_dir.path().parent().unwrap().display());
-    assert_eq!(entry.args, [prefix.as_str(), "-y", CLAUDE_ACP]);
+    assert_eq!(entry.args, [prefix.as_str(), "-y", CODEX_ACP]);
     let args = std::fs::read_to_string(&args_file).unwrap();
     assert_eq!(
         args,
-        format!("{prefix}\n-y\n@agentclientprotocol/claude-agent-acp@0.114.0\n")
+        format!("{prefix}\n-y\n@agentclientprotocol/codex-acp@2.13.0\n")
     );
-    let command = format!("{} {prefix} -y {CLAUDE_ACP}", npx.display());
+    let command = format!("{} {prefix} -y {CODEX_ACP}", npx.display());
     assert_eq!(row["command"], command);
     // `npx`'s folder comes first, so the `node` beside it is found.
     let env = agent.envs()[0].clone();
-    assert_eq!(env["PATH"], path_of(&[npx_dir.path(), claude_dir.path()]));
+    assert_eq!(env["PATH"], path_of(&[npx_dir.path(), codex_dir.path()]));
 }
 
-/// Claude Code's row with only a fake `claude` on the agent PATH, which
-/// leaves a mark when run, once its first probe ended; neither the adapter
-/// nor `npx` is installed. The fake agent is installed by no one yet.
-async fn claude_alone() -> (Lab, Scripted, TempDir, PathBuf) {
+/// Codex's row with only a fake `codex` on the agent PATH, which leaves a
+/// mark when run, once its first probe ended; neither the adapter nor `npx`
+/// is installed. The fake agent is installed by no one yet.
+async fn codex_alone() -> (Lab, Scripted, TempDir, PathBuf) {
     let agent = Scripted::new(says_ok());
     let dir = tempfile::tempdir().unwrap();
     let mark = dir.path().join("ran");
     let body = format!("touch '{}'", mark.display());
-    executable(&dir.path().join("claude"), &body);
+    executable(&dir.path().join("codex"), &body);
     let options = ManagerOptions {
-        builtins: claude_row(),
+        builtins: codex_row(),
         ..options(path_of(&[dir.path()]))
     };
     let lab = Lab::new(options, json!({"agents": {}})).await;
-    eventually("Claude Code's probe ended", || async {
-        lab.manager.cache("claude").await.is_some()
+    eventually("Codex's probe ended", || async {
+        lab.manager.cache("codex").await.is_some()
     })
     .await;
     (lab, agent, dir, mark)
 }
 
-fn claude_ids(lab: &Lab) -> Vec<String> {
+fn ids_of(lab: &Lab, key: &str) -> Vec<String> {
+    let prefix = format!("acp-{key}::");
     let ids = lab.host.registered_ids().into_iter();
-    ids.filter(|id| id.starts_with("acp-claude::")).collect()
+    ids.filter(|id| id.starts_with(&prefix)).collect()
 }
 
 #[tokio::test]
-async fn claude_without_its_adapter_or_npx_says_how_to_install_the_adapter_and_starts_nothing() {
-    let (lab, agent, dir, mark) = claude_alone().await;
+async fn codex_without_its_adapter_or_npx_says_how_to_install_the_adapter_and_starts_nothing() {
+    let (lab, agent, dir, mark) = codex_alone().await;
 
-    let row = lab.row("claude").await;
+    let row = lab.row("codex").await;
     assert_eq!(row["state"], "soon", "{row}");
-    assert_eq!(row["detail"], CLAUDE_ACP_MISSING, "{row}");
+    assert_eq!(row["detail"], CODEX_ACP_MISSING, "{row}");
     assert_eq!(row["builtin"], true);
-    assert_eq!(row["command"], "claude-agent-acp");
-    let describe = "acp-claude::harness::describe";
+    assert_eq!(row["command"], "codex-acp");
+    let describe = "acp-codex::harness::describe";
     let described = lab.host.invoke(describe, json!({})).await.unwrap();
     assert_eq!(described["state"], "soon");
-    assert_eq!(described["detail"], CLAUDE_ACP_MISSING);
+    assert_eq!(described["detail"], CODEX_ACP_MISSING);
 
     // A turn sent to it ends with the same detail.
     let payload = json!({
         "session_id": "s1",
         "turn_id": "t1",
-        "harness": "acp-claude",
+        "harness": "acp-codex",
         "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
         "user_entry_id": "e_t1_user",
         "cwd": lab.folder.path(),
     });
-    let turn = lab.host.invoke("acp-claude::harness::turn", payload);
+    let turn = lab.host.invoke("acp-codex::harness::turn", payload);
     turn.await.unwrap();
     let completed = lab.completed("s1", "t1").await;
     assert_eq!(completed["status"], "failed");
-    assert_eq!(completed["reason"], CLAUDE_ACP_MISSING);
+    assert_eq!(completed["reason"], CODEX_ACP_MISSING);
+    // So does a list of its sessions, and it starts nothing either.
+    let listed = lab
+        .host
+        .invoke("acp-codex::harness::sessions", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        json!({"status": "failed", "message": CODEX_ACP_MISSING})
+    );
 
     // Rechecks start nothing either.
     for _ in 0..3 {
         assert!(lab.manager.recheck().await);
     }
-    assert_eq!(lab.row("claude").await["detail"], CLAUDE_ACP_MISSING);
-    assert!(!mark.exists(), "claude was run");
+    assert_eq!(lab.row("codex").await["detail"], CODEX_ACP_MISSING);
+    assert!(!mark.exists(), "codex was run");
     assert!(agent.log().is_empty());
     let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(files.len(), 1, "{files:?}");
 
-    // `claude` removed: the built-in goes away.
-    std::fs::remove_file(dir.path().join("claude")).unwrap();
+    // `codex` removed: the built-in goes away.
+    std::fs::remove_file(dir.path().join("codex")).unwrap();
     assert!(lab.manager.recheck().await);
-    assert!(claude_ids(&lab).is_empty(), "{:?}", claude_ids(&lab));
+    assert!(
+        ids_of(&lab, "codex").is_empty(),
+        "{:?}",
+        ids_of(&lab, "codex")
+    );
 }
 
 #[tokio::test]
-async fn the_adapter_installed_later_makes_claude_code_ready_at_the_next_recheck() {
-    let (lab, agent, dir, mark) = claude_alone().await;
-    let adapter = agent.wrapper(dir.path(), "claude-agent-acp");
+async fn the_adapter_installed_later_makes_codex_ready_at_the_next_recheck() {
+    let (lab, agent, dir, mark) = codex_alone().await;
+    let adapter = agent.wrapper(dir.path(), "codex-acp");
     assert!(lab.manager.recheck().await);
-    eventually("Claude Code is ready", || async {
-        lab.row("claude").await["state"] == "ready"
+    eventually("Codex is ready", || async {
+        lab.row("codex").await["state"] == "ready"
     })
     .await;
-    let entry = lab.manager.entry("claude").await.unwrap();
+    let entry = lab.manager.entry("codex").await.unwrap();
     assert_eq!(Path::new(&entry.command), adapter);
     assert!(methods(&agent).contains(&"initialize".to_string()));
-    assert!(!mark.exists(), "claude was run");
+    assert!(!mark.exists(), "codex was run");
 }
 
-/// Claude Code without its adapter runs the bare `claude-agent-acp`, as an
-/// entry of the person's may: swapping one for the other is a new agent.
+/// Codex without its adapter runs the bare `codex-acp`, as an entry of the
+/// person's may: swapping one for the other is a new agent.
 #[tokio::test]
-async fn an_own_bare_adapter_entry_and_claude_code_without_it_keep_no_state_of_the_other() {
+async fn an_own_bare_adapter_entry_and_codex_without_it_keep_no_state_of_the_other() {
     let dir = tempfile::tempdir().unwrap();
-    executable(&dir.path().join("claude"), "exit 1");
+    executable(&dir.path().join("codex"), "exit 1");
     let options = ManagerOptions {
-        builtins: claude_row(),
+        builtins: codex_row(),
         ..options(path_of(&[dir.path()]))
     };
-    let own = json!({"agents": {"claude": {"command": "claude-agent-acp", "args": []}}});
+    let own = json!({"agents": {"codex": {"command": "codex-acp", "args": []}}});
     let lab = Lab::new(options, own).await;
     eventually("the own entry's probe ended", || async {
-        lab.manager.cache("claude").await.is_some()
+        lab.manager.cache("codex").await.is_some()
     })
     .await;
-    let row = lab.row("claude").await;
+    let row = lab.row("codex").await;
     assert_eq!(row["builtin"], false, "{row}");
-    assert_ne!(row["detail"], CLAUDE_ACP_MISSING, "{row}");
+    assert_ne!(row["detail"], CODEX_ACP_MISSING, "{row}");
 
     lab.apply(json!({"agents": {}})).await;
     eventually("the built-in says what is missing", || async {
-        let row = lab.row("claude").await;
-        row["builtin"] == true && row["detail"] == CLAUDE_ACP_MISSING
+        let row = lab.row("codex").await;
+        row["builtin"] == true && row["detail"] == CODEX_ACP_MISSING
     })
     .await;
+}
+
+/// Claude Code's ACP adapter, installed and working, under the key `claude`
+/// and under others: never started, never a harness, each entry an issue.
+#[tokio::test]
+async fn the_claude_code_adapter_is_refused_under_any_key_and_never_started() {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["claude-agent-acp", "claude-code-acp", "npx", "claude"] {
+        agent.wrapper(dir.path(), name);
+    }
+    agent.wrapper(dir.path(), "fake-cli");
+    let config = json!({"agents": {
+        "claude": {"name": "Claude Code", "command": "claude-agent-acp", "args": []},
+        "cc": {"command": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp@0.114.0"]},
+        "old": {"command": "claude-code-acp", "disabled": true},
+        "wrapped": {"command": "fake-cli", "env": {"CLAUDE_CODE_EXECUTABLE": "/usr/bin/claude"}},
+    }});
+    let options = ManagerOptions {
+        builtins: BUILTINS,
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, config).await;
+    assert!(lab.manager.recheck().await);
+    for key in ["claude", "cc", "old", "wrapped"] {
+        assert!(
+            ids_of(&lab, key).is_empty(),
+            "{key}: {:?}",
+            ids_of(&lab, key)
+        );
+    }
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]), "{list}");
+    let issues: Vec<&str> = list["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        issues,
+        ["agents.cc", "agents.claude", "agents.old", "agents.wrapped"]
+    );
+    for issue in list["issues"].as_array().unwrap() {
+        let message = issue["message"].as_str().unwrap();
+        assert!(message.contains("Claude Code's ACP adapter"), "{message}");
+        assert!(message.contains("`claude-code` Chat harness"), "{message}");
+    }
+    assert!(agent.log().is_empty(), "{:?}", agent.log());
+
+    // The old way to turn the built-in off still loads, with nothing to turn off.
+    lab.apply(json!({"agents": {"claude": {"disabled": true}}}))
+        .await;
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["issues"], json!([]), "{list}");
+    assert!(ids_of(&lab, "claude").is_empty());
+    assert!(agent.log().is_empty(), "{:?}", agent.log());
+}
+
+#[tokio::test]
+async fn codex_gets_the_engine_address_in_its_shell_while_it_is_told_about_iii() {
+    let at = BUILTINS.iter().position(|r| r.key == "codex").unwrap();
+    // The engine address is filled in, so Codex's shell gets `III_URL` under any environment policy.
+    let shell = r#"{"shell_environment_policy":{"set":{"III_URL":"ws://127.0.0.1:1"}}}"#;
+    for (config, wanted) in [
+        (json!({"agents": {}}), Some(shell)),
+        (json!({"agents": {}, "iii_cli": false}), None),
+        // An own entry is not the built-in: its `env` is all it gets.
+        (
+            json!({"agents": {"codex": {"command": "codex-acp", "env": {"CODEX_CONFIG": "{}"}}}}),
+            Some("{}"),
+        ),
+    ] {
+        let (agent, dir) = (Scripted::new(says_ok()), tempfile::tempdir().unwrap());
+        agent.wrapper(dir.path(), "codex-acp");
+        let options = ManagerOptions {
+            builtins: &BUILTINS[at..=at],
+            engine_url: Some("ws://127.0.0.1:1".into()),
+            ..options(path_of(&[dir.path()]))
+        };
+        let lab = Lab::new(options, config.clone()).await;
+        eventually("Codex's probe ended", || async {
+            lab.manager.cache("codex").await.is_some()
+        })
+        .await;
+        let env = agent.envs()[0].clone();
+        assert_eq!(env["CODEX_CONFIG"].as_str(), wanted, "{config}");
+    }
+}
+
+#[tokio::test]
+async fn an_own_entry_with_the_builtins_command_does_not_reuse_its_process() {
+    const WITH_ENV: &[Builtin] = &[Builtin {
+        iii_cli_env: &[("FOUND_CONFIG", "{III_URL}")],
+        ..TABLE[0]
+    }];
+    let ok =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}});
+    let (agent, dir) = installed(json!({"prompts": [{"updates": [ok]}, {"updates": [ok]}]}));
+    let options = ManagerOptions {
+        builtins: WITH_ENV,
+        engine_url: Some("ws://127.0.0.1:1".into()),
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    lab.probed().await;
+    lab.turn("s1", "t1").await;
+    lab.completed("s1", "t1").await;
+    assert!(agent.envs().last().unwrap()["FOUND_CONFIG"].is_string());
+
+    // The same command, args and env: only the built-in identity changes.
+    let builtin = lab.manager.entry("found").await.unwrap();
+    let own = json!({"agents": {"found": {"command": builtin.command}}});
+    lab.apply(own).await;
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert!(!entry.builtin);
+    assert_eq!(entry.fingerprint(), builtin.fingerprint());
+    // The changed entry is probed again: the built-in's probe, its turn, this probe.
+    eventually("the own entry is probed", || async {
+        agent.envs().len() == 3
+    })
+    .await;
+    lab.probed().await;
+    let started = agent.envs().len();
+    lab.turn("s1", "t2").await;
+    lab.completed("s1", "t2").await;
+    let envs = agent.envs();
+    assert_eq!(
+        envs.len(),
+        started + 1,
+        "the turn reused the built-in's process"
+    );
+    assert!(envs.last().unwrap().get("FOUND_CONFIG").is_none());
 }
 
 #[test]

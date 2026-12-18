@@ -14,7 +14,10 @@ pub struct SetMetaRequest {
     pub title: Option<String>,
     /// New description (omit to keep the current one).
     pub description: Option<String>,
-    /// New metadata object — **replaces** the stored one wholesale.
+    /// New metadata object — **replaces** the stored one wholesale, except
+    /// `archived_at`: only `session::archive` / `session::unarchive` change
+    /// it, so the stored value (or its absence) is kept whatever this map
+    /// holds.
     pub metadata: Option<JsonMap>,
 }
 

@@ -1,5 +1,5 @@
 import { type Host, PageHeader, type PageRenderProps, PageShell } from '@iii-dev/console-ui'
-import { Eye } from 'lucide-react'
+import { Eye } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createEvalApi } from '../api'
 import { MonitorView } from './monitor/MonitorView'

@@ -1,10 +1,12 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
 // The real components are supplied by the Console import map, not Node.
 vi.mock('@iii-dev/console-ui', () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
+  TooltipTrigger: ({ render }: { render?: ReactElement }) => render ?? null,
+  TooltipContent: () => null,
   Toolbar: ({ children, end }: { children: ReactNode; end?: ReactNode }) => (
     <div role="toolbar">
       {children}

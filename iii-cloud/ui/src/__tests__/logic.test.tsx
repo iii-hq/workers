@@ -29,7 +29,7 @@ import {
   whoLine,
   workerError,
 } from '../model'
-import type { ChangeEvent, CloudDeployment, Deploy, Run, Status } from '../types'
+import type { ChangeEvent, Check, CloudDeployment, Deploy, Run, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
@@ -64,7 +64,7 @@ describe('the header who-line (P5)', () => {
     expect(whoLine(named)).toBe('Ana · team iii')
     const key = { secret: 'K', team_id: base.connection.teams[0].id, environment_id: 'e' }
     expect(whoLine({ ...base, connection: { ...base.connection, api_key: key } })).toBe('API key · iii')
-    expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not connected')
+    expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not signed in')
     expect(whoLine({ ...base, connection: { ...base.connection, status: 'expired' } })).toBe('Sign-in expired')
   })
 })
@@ -169,7 +169,7 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     const con = dep({ id: 'c', type: 'manual', from_console: true, checked_ready: false })
     const bruno = cloud(con, { triggered_by: { user_id: 'u-bruno', api_key_id: null } })
     const members = { members: [{ user: { id: 'u-bruno', email: 'b@x.y', name: 'bruno' } }] }
-    expect(deployOrigin(at(con), con, bruno, members).line).toBe('bruno, from the console, not checked')
+    expect(deployOrigin(at(con), con, bruno, members).line).toBe("bruno, from iii cloud's website, not checked")
   })
 
   it('an older live deployment is Replaced, the one serving is Live, in the local record and in iii cloud', () => {
@@ -190,7 +190,9 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     expect(spy.mock.calls.every((c) => c[0] === 'en-GB')).toBe(true)
     spy.mockRestore()
     const time = vi.spyOn(Date.prototype, 'toLocaleTimeString')
-    expect(clock('2026-11-25T12:00:00Z')).toMatch(/^\d{2}:\d{2}$/)
+    // Another day than today carries its date; today's is the time alone.
+    expect(clock('2026-11-25T12:00:00Z')).toBe('25 Nov 09:00')
+    expect(clock(new Date().toISOString())).toMatch(/^\d{2}:\d{2}$/)
     expect(time.mock.calls.every((c) => c[0] === 'en-GB')).toBe(true)
     time.mockRestore()
   })
@@ -234,7 +236,7 @@ describe('check events', () => {
 
 describe('final core fields', () => {
   it('the new codes read as plain sentences', () => {
-    for (const code of ['NO_COMMITS', 'WRONG_WORKTREE', 'NEEDS_BROWSER_SIGN_IN']) {
+    for (const code of ['NO_COMMITS', 'NEEDS_BROWSER_SIGN_IN']) {
       const m = plainMessage({ code, message: `${code}: raw` })
       expect(m).not.toContain(code)
       expect(m.length).toBeGreaterThan(30)
@@ -307,8 +309,7 @@ describe("codes that keep the worker's own words", () => {
   it("its plain sentence when it sends one; the page's own when it is empty or raw", () => {
     const own = {
       PROJECT_DELETED: 'billing no longer exists in iii cloud.',
-      MERGE_IN_PROGRESS: 'A merge is still open in the worktree ~/w.',
-      WORKTREE_PATH_TAKEN: '~/w-iii-cloud is already a folder of another repository.',
+      MERGE_IN_PROGRESS: 'A merge is still open in ~/w.',
       NO_ACCESS: 'You are not a member of team acme.',
       OWN_BRANCH_TAKEN:
         "GitHub already has a branch iii-cloud/test with other commits. Delete it, or set test's branch in iii cloud. Nothing changed.",
@@ -328,7 +329,10 @@ describe("codes that keep the worker's own words", () => {
 describe('live data', () => {
   it('upserts a deploy event into the page and observes once per tab', async () => {
     const h = await mount(base, ctx({ at: 'deploy', env: ENV.id, deploy: following.id }))
-    expect(h.observed).toEqual([{ source: 'iii-cloud::on-change', target: 'iii::iii-cloud-ui::events::console-test' }])
+    // The header's bell observes the alerts book too: that is its own listener.
+    expect(h.observed.filter((o) => o.source === 'iii-cloud::on-change')).toEqual([
+      { source: 'iii-cloud::on-change', target: 'iii::iii-cloud-ui::events::console-test' },
+    ])
     expect(text()).not.toContain('7a1f3b2')
     const ev: ChangeEvent = {
       kind: 'deploy',
@@ -440,12 +444,12 @@ describe('board 11: chat cards', () => {
     expect(text()).not.toContain('Not ready')
   })
 
-  it('secret card never shows a value and opens Secrets and variables', async () => {
+  it('secret card never shows a value and opens Secrets & variables', async () => {
     const { h, renderer } = await registered()
     await show(renderer.tryRender(env(wrap(cardRecords.secret), 'iii-cloud::secret')))
     expect(text()).toContain('SESSION_SECRET')
     expect(text()).toContain('type it on the iii cloud page; the value never comes back to this chat')
-    await click(btn('Secrets and variables'))
+    await click(btn('Secrets & variables'))
     expect(h.open).toHaveBeenCalledWith({
       pageId: 'iii-cloud',
       context: { at: 'secrets', env: cardRecords.secret.environment_id },
@@ -694,6 +698,44 @@ describe('the hub keeps what a page that is gone cannot', () => {
     // another check's run, not the shown one: left alone
     const other = { ...ended, id: 'run-other', check_id: 'chk-other' }
     expect(applyChange(s, ev(other)).check?.run?.id).toBe('run-old')
+  })
+
+  it("a new check keeps the values lock until the worker's status says whether it is after the saved values", async () => {
+    const shown = { ...base.check!, id: 'chk-1', checked_at: '2026-12-01T10:00:00.000Z' }
+    const newer = { ...shown, id: 'chk-2', checked_at: '2026-12-01T10:05:00.000Z' }
+    let answer: Status = { ...base, check: shown, check_values_changed: true }
+    const h = fakeHost(() => answer)
+    const hub = hubOf(h.host)
+    const off = hub.subscribe(() => undefined)
+    await act(async () => hub.refresh(false))
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    const before = reads()
+    const ev = (c: Check) => ({ kind: 'check', id: c.id, terminal: true, summary: '', record: c }) as ChangeEvent
+    const send = (c: Check) => h.handlers.get('iii::iii-cloud-ui::events::console-test')?.(ev(c))
+    // The same check again: nothing to ask.
+    await act(async () => send({ ...shown, ready: true }))
+    expect(reads()).toBe(before)
+    // The worker still says the new check is before the saved values: Deploy stays locked.
+    answer = { ...base, check: newer, check_values_changed: true }
+    let seen: Status | null = null
+    await act(async () => {
+      send(newer)
+      seen = hub.get().status
+    })
+    expect(seen!.check?.id).toBe('chk-2')
+    expect(seen!.check_values_changed).toBe(true)
+    await flush()
+    expect(reads()).toBe(before + 1)
+    expect(hub.get().status?.check_values_changed).toBe(true)
+    // A check after the save: the status read it brings unlocks it.
+    const after = { ...shown, id: 'chk-3', checked_at: '2026-12-01T10:10:00.000Z' }
+    answer = { ...base, check: after, check_values_changed: false }
+    await act(async () => send(after))
+    await flush()
+    expect(reads()).toBe(before + 2)
+    expect(hub.get().status?.check?.id).toBe('chk-3')
+    expect(hub.get().status?.check_values_changed).toBe(false)
+    off()
   })
 
   it("with iii cloud's list read and no current row, no deployment is named as serving", () => {

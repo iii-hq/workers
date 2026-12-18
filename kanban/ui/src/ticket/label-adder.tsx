@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger, ShadcnButton } from '@iii-dev/console-ui'
-import { Plus, Search } from 'lucide-react'
+import { Plus, Search } from '@iii-workers/icons'
 import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
 import { toneOf } from '../ui/tone'
 
@@ -104,7 +104,13 @@ export function LabelAdder({
             </button>
           ))}
           {canCreate ? (
-            <button aria-selected={false} className="kb-picker__row" onClick={() => pick(typed)} role="option" type="button">
+            <button
+              aria-selected={false}
+              className="kb-picker__row"
+              onClick={() => pick(typed)}
+              role="option"
+              type="button"
+            >
               <Plus size={16} />
               <span className="kb-picker__label">Create label “{typed}”</span>
             </button>

@@ -28,6 +28,7 @@ pub mod spawn;
 pub mod status;
 pub mod stop;
 pub mod sweep_pending;
+pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -62,11 +63,14 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
      failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
      poll. `harness::status` gives child health; a child transcript read while its status \
-     is running is partial. Children are leaves unless options.orchestrator is true.";
+     is running is partial. Children are leaves unless options.orchestrator is true. To run \
+     the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
+     `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+     person approves each such spawn, and its permission questions go to the person, never to you.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
-     the UI adds a free-text \"Other\" choice, so do not include one. The questions are shown \
+     the UI adds a free-text \"Something else\" choice, so do not include one. The questions are shown \
      as a clickable card in the chat and stay open while you do other work. The answer arrives as a \
      user message (one `Header: answer` line per question; a skipped question reads `(skipped)`, and \
      a dismissed card sends a notice instead of answers), so do not repeat the questions in \
@@ -109,7 +113,9 @@ pub const METRICS_DESC: &str = "Aggregate durable model usage, function outcomes
      for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, \
      and a sub-agent id is resolved to its root). `complete` is true only after every session \
      in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only \
-     need the counters and cost: each session's context snapshot is then left out.";
+     need the counters and cost: each session's context snapshot is then left out. A forked \
+     session (a side chat) does not count the history it copied: its row reports it apart \
+     as `forked`, and `totals` leave it out.";
 
 pub const TEARDOWN_ID: &str = "harness::teardown";
 pub const TEARDOWN_DESC: &str =
@@ -120,6 +126,9 @@ pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked qu
 
 pub const EDIT_QUEUED_ID: &str = "harness::edit_queued";
 pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked queued message in place by entry_id, preserving its queue position.";
+
+pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
+pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
 
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
 pub const FILESYSTEM_GRANT_DESC: &str =
@@ -308,7 +317,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { delete_session_tree::run(&d, r).await },
     );
     register_internal(iii, deps, SEND_ID, SEND_DESC, |d, r| async move {
-        send::handle(&d, r).await
+        send::handle_call(&d, r).await
     });
     register_internal(iii, deps, COMPACT_ID, COMPACT_DESC, |d, r| async move {
         compact::handle(&d, r).await
@@ -336,6 +345,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::agent_extend::EXTEND_ID,
         crate::agent_extend::TOOL_DESC,
         |_d, r| async move { crate::agent_extend::direct_handle(r).await },
+    );
+    // Same pattern: the turn loop answers it with the turn's own session.
+    register(
+        iii,
+        deps,
+        crate::todo::TODO_ID,
+        crate::todo::TOOL_DESC,
+        |_d, r| async move { crate::todo::direct_handle(r).await },
     );
     register_internal(
         iii,
@@ -365,6 +382,25 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "List durable asks, including closed entries, with optional session and state filters.",
         |d, r| async move { crate::ask_store::list(&d, r).await },
     );
+    // The worker an answer went to reports its relay; the caller is checked
+    // in the handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::RELAY_ID,
+        crate::ask_store::RELAY_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::ask_store::relay(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::needs_you::LIST_ID,
+        crate::needs_you::LIST_DESC,
+        |d, r| async move { crate::needs_you::list(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -373,25 +409,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { link_card::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
-    // intercepts the calls, and these handlers only answer direct calls
-    // (always an error).
+    // intercepts the calls, and these handlers answer direct calls, which
+    // name the session they act for.
     register(
         iii,
         deps,
         observe::OBSERVE_ID,
-        observe::OBSERVE_TOOL_DESC,
-        |_d, _r: observe::ObserveRequest| async move {
-            observe::direct_handle::<observe::ObserveResponse>(observe::OBSERVE_ID).await
-        },
+        observe::OBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_observe(&d, r).await },
     );
     register(
         iii,
         deps,
         observe::UNOBSERVE_ID,
-        observe::UNOBSERVE_TOOL_DESC,
-        |_d, _r: observe::UnobserveRequest| async move {
-            observe::direct_handle::<observe::UnobserveResponse>(observe::UNOBSERVE_ID).await
-        },
+        observe::UNOBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
@@ -471,6 +503,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_DISPOSE_DESC,
         |d, r| async move { observers_list::dispose(&d, r).await },
     );
+    // The chat list's "waiting on an observer" mark — console control plane.
+    register_internal(
+        iii,
+        deps,
+        observers_list::OBSERVERS_WAITING_ID,
+        observers_list::OBSERVERS_WAITING_DESC,
+        |d, r| async move { observers_list::waiting(&d, r).await },
+    );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
     register_internal(iii, deps, UNQUEUE_ID, UNQUEUE_DESC, |d, r| async move {
@@ -482,6 +522,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         EDIT_QUEUED_ID,
         EDIT_QUEUED_DESC,
         |d, r| async move { send::edit_queued(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        MOVE_QUEUED_ID,
+        MOVE_QUEUED_DESC,
+        |d, r| async move { send::move_queued(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(
@@ -672,6 +719,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::accounts::ACCOUNT_SPLIT_DESC,
         |d, r| async move { crate::accounts::account_split(&d, r).await },
     );
+    // Usage over a window, from the daily ledger (chat-ux W1.9): the
+    // settings page's usage part, found by presence.
+    register_internal(
+        iii,
+        deps,
+        crate::usage_daily::USAGE_ID,
+        crate::usage_daily::USAGE_DESC,
+        |d, r| async move { crate::usage_daily::usage(&d, r).await },
+    );
 
     // Autocompact (chat-projects phase 3, D165, D166): control-plane for the
     // settings page, denied to agents. `harness::autocompact::models` is how
@@ -701,6 +757,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        budget::RAISE_ID,
+        budget::RAISE_DESC,
+        |d, r| async move { budget::raise(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         budget::DELETE_ID,
         budget::DELETE_DESC,
         |d, r| async move { budget::delete(&d, r).await },
@@ -726,6 +789,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        harnesses::COMMANDS_ID,
+        harnesses::COMMANDS_DESC,
+        |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -736,6 +806,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ext_turn::ASK_OPEN_ID,
         ext_turn::ASK_OPEN_DESC,
         |d, r| async move { ext_turn::ask_open(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::handoff::RENDER_ID,
+        crate::handoff::RENDER_DESC,
+        |d, r| async move { crate::handoff::render(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        switch::SWITCH_ID,
+        switch::SWITCH_DESC,
+        |d, r| async move { switch::handle(&d, r).await },
     );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
@@ -866,10 +950,11 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description` and
-    /// `harness::agent::extend`, which the model must find. The sidechat
-    /// functions of phase 2 are control-plane too (D37), and so are phase
-    /// 4's `harness::retry` and `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::set-description`,
+    /// `harness::agent::extend` and `harness::todo`, which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37),
+    /// and so are phase 4's `harness::retry` and
+    /// `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -894,12 +979,18 @@ mod tests {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
             "harness::harnesses::list",
             "harness::harnesses::models",
+            "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::ask::relay",
+            "harness::needs-you::list",
+            "harness::handoff::render",
+            "harness::switch",
         ] {
             assert_eq!(
                 seen.get(id),
@@ -928,6 +1019,7 @@ mod tests {
                 "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::todo",
                 "harness::unobserve",
             ]
         );
@@ -943,7 +1035,10 @@ mod tests {
              the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
              failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
              poll. `harness::status` gives child health; a child transcript read while its status \
-             is running is partial. Children are leaves unless options.orchestrator is true."
+             is running is partial. Children are leaves unless options.orchestrator is true. To run \
+             the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
+             `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
+             person approves each such spawn, and its permission questions go to the person, never to you."
         );
     }
 }

@@ -1,4 +1,4 @@
-import { Blocks, Check, ChevronDown } from 'lucide-react'
+import { Blocks, Check, ChevronDown } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { listSkills } from '@/lib/backend/directory-prompts'
 import type { IiiClient } from '@/lib/iii-client'
@@ -57,21 +58,21 @@ export function SessionAddonsPickerPanel({
         className="w-full min-w-0 max-w-full divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
       >
         <legend className="sr-only">Session skills</legend>
-        <button
-          type="button"
+        <Pressable
           aria-pressed={selected.size === 0}
           disabled={disabled}
           onClick={onClear}
           className={cn(
             'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
-            selected.size === 0 && 'bg-surface-selected',
+            selected.size === 0 &&
+              'bg-surface-selected hover:bg-surface-active',
           )}
         >
           <span className="min-w-0 flex-1 font-medium">All skills</span>
           {selected.size === 0 ? (
             <Check className="size-5 shrink-0 text-ink" aria-hidden />
           ) : null}
-        </button>
+        </Pressable>
 
         {entries === null ? (
           <div className="px-3 py-3 font-inter text-sm text-ink-faint">
@@ -85,15 +86,14 @@ export function SessionAddonsPickerPanel({
           entries.map((entry) => {
             const checked = selected.has(entry.name)
             return (
-              <button
+              <Pressable
                 key={entry.name}
-                type="button"
                 aria-pressed={checked}
                 disabled={disabled}
                 onClick={() => onToggle(entry.name)}
                 className={cn(
                   'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
-                  checked && 'bg-surface-selected',
+                  checked && 'bg-surface-selected hover:bg-surface-active',
                 )}
               >
                 <span className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -107,7 +107,7 @@ export function SessionAddonsPickerPanel({
                 {checked ? (
                   <Check className="size-5 shrink-0 text-ink" aria-hidden />
                 ) : null}
-              </button>
+              </Pressable>
             )
           })
         )}
@@ -182,7 +182,7 @@ export function SessionAddonsPicker({
   const triggerClassName = cn(
     appearance === 'inline'
       ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-input sm:text-sm'
-      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm border border-transparent bg-bg px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-active',
+      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-selected',
     disabled && 'pointer-events-none opacity-40',
     className,
   )
@@ -211,8 +211,7 @@ export function SessionAddonsPicker({
   if (mobileSheet) {
     return (
       <>
-        <button
-          type="button"
+        <Pressable
           aria-label={
             count > 0
               ? `add skills to this session, ${count} selected`
@@ -226,7 +225,7 @@ export function SessionAddonsPicker({
           className={triggerClassName}
         >
           {triggerContent}
-        </button>
+        </Pressable>
         <BottomSheet open={open} onOpenChange={handleOpenChange}>
           <BottomSheetContent heading="Skills" closeLabel="Close skills picker">
             <SessionAddonsPickerPanel

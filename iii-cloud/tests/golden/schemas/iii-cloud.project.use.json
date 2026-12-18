@@ -1,5 +1,5 @@
 {
-  "description": "Select the environment and prepare a worktree for you to work in.",
+  "description": "Select the environment and prepare a worktree for you to work in. `path` and `mode` (`worktree`, recommended, or `checkout`) are required.",
   "function_id": "iii-cloud::project::use",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

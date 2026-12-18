@@ -7,7 +7,9 @@ use iii_sdk::{IIIClient, InitOptions, ObserverHandle, register_worker};
 use mcp_client::host::EngineHost;
 use mcp_client::server::{Manager, ManagerOptions, Timings};
 use mcp_client::translate::ScrubWriter;
-use mcp_client::{configuration, functions, log_directives, stdio_allowed, ui};
+use mcp_client::{
+    configuration, functions, log_directives, public_callback_allowed, stdio_allowed, ui,
+};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -44,6 +46,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // Installed before boot, so a signal during boot shuts down instead of
     // waiting for boot to end.
     let mut shutdown = pin!(shutdown_signal()?);
+    // Where the browser comes back after a sign-in: without it, the address
+    // is 127.0.0.1, which a browser on another machine must paste back. A
+    // value that is not an origin stops the worker before it connects: sign-ins
+    // would fail.
+    let public_url = match std::env::var("III_MCP_CLIENT_PUBLIC_URL") {
+        Ok(value) if !value.trim().is_empty() => {
+            Some(mcp_client::auth::public_url_from(&value).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
+    // The callback route on the restricted listener too, only with a public
+    // URL: without one, no sign-in comes back through it.
+    let mut public_callback = public_callback_allowed(
+        std::env::var("III_MCP_CLIENT_PUBLIC_CALLBACK")
+            .ok()
+            .as_deref(),
+    );
+    if public_callback && public_url.is_none() {
+        tracing::warn!(
+            "III_MCP_CLIENT_PUBLIC_CALLBACK=on is ignored without III_MCP_CLIENT_PUBLIC_URL: sign-ins return to 127.0.0.1"
+        );
+        public_callback = false;
+    }
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
@@ -64,13 +89,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         EngineHost::new(iii.clone()),
         ManagerOptions {
             stdio_enabled: stdio_allowed(std::env::var("III_MCP_CLIENT_STDIO").ok().as_deref()),
+            public_url,
             timings: Timings::default(),
             worker_cwd: std::env::current_dir()?,
         },
     );
     // The callback route's handle is held until shutdown.
     let route = tokio::select! {
-        route = boot(&iii, &manager) => Some(route),
+        route = boot(&iii, &manager, public_callback) => Some(route),
         () = &mut shutdown => None,
     };
     if route.is_some() {
@@ -81,7 +107,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) -> ObserverHandle {
+async fn boot(
+    iii: &Arc<IIIClient>,
+    manager: &Arc<Manager>,
+    public_callback: bool,
+) -> ObserverHandle {
     // Interface capture boots with no configuration worker: go on with no servers.
     if let Err(error) = configuration::register_config(iii).await {
         tracing::warn!(%error, "could not register the configuration entry");
@@ -89,7 +119,7 @@ async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) -> ObserverHandle {
     functions::register_all(iii, manager);
     ui::register(iii);
     iii_console_ui::register_configuration_identity(iii, "mcp-client", configuration::config_id());
-    let route = functions::observe_callback_route(iii);
+    let route = functions::observe_callback_route(iii, public_callback);
     match configuration::fetch_config(iii).await {
         Ok(raw) => manager.apply_config(raw).await,
         Err(error) => tracing::warn!(%error, "could not read the configuration entry; no servers"),

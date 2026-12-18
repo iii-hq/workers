@@ -7,6 +7,7 @@ export const CONTEXT_GROUPS = CONTEXT_PANEL_GROUPS
 export type ContextGroup = (typeof CONTEXT_GROUPS)[number]
 
 const GROUP_LABELS: Record<ContextGroup, string> = {
+  checklists: 'Checklists',
   sidechats: 'Sidechats',
   // Every session this conversation opened, of its own harness or another
   // (chat harnesses D8); the id stays `subagents` for the saved layout.
@@ -17,6 +18,7 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   images: 'Images',
   tracking: 'Tracking',
   project: 'Project',
+  changes: 'Changes',
   tickets: 'Tickets',
   observers: 'Observers',
 }
@@ -197,7 +199,9 @@ export function useContextSections(): ContextSectionInfo[] {
       ).map(({ id, index }) => ({
         id,
         label: GROUP_LABELS[id],
-        rank: (index + 1) * 100,
+        // Checklists came later and takes 0: the sections after it keep
+        // the ranks a worker's `order` is placed against.
+        rank: index * 100,
       })),
       ...workers.map((section) => ({
         id: section.id,

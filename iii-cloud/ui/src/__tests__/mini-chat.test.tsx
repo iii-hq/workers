@@ -5,7 +5,9 @@
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
-import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, T } from '../fixtures/base'
+import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, signedOut, T } from '../fixtures/base'
+import { hubOf } from '../hub'
+import { drafts } from '../model'
 import type { AgentFeed, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
@@ -44,6 +46,8 @@ const answers = (feed: AgentFeed | (() => AgentFeed), more: Record<string, unkno
 })
 const region = () => el.querySelector('section[aria-label^="Your agent"].iii-cloud-mini')
 const pill = () => el.querySelector('.iii-cloud-mini-pill')
+/** The pill's words, without its key hint. */
+const pillWords = () => pill()?.textContent?.replace(/A$/, '')
 const box = () => el.querySelector('.iii-cloud-mini textarea') as HTMLTextAreaElement
 const feedCalls = (h: Awaited<ReturnType<typeof mount>>) => h.calls.filter((c) => c.id === 'iii-cloud::agent::feed')
 
@@ -63,7 +67,7 @@ describe('the mini chat on a place that is not the Check', () => {
   it('is there with no agent: the pill "Ask your agent…", and no read of any chat', async () => {
     const h = await mount(idle, place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
     expect(region()).toBeNull()
     expect(feedCalls(h)).toHaveLength(0)
   })
@@ -76,16 +80,63 @@ describe('the mini chat on a place that is not the Check', () => {
     const chips = [...el.querySelectorAll('.iii-cloud-mini-chips button')].map((b) => b.textContent)
     expect(chips).toContain('What blocks this deploy?')
     await click(btn('What blocks this deploy?'))
-    expect(box().value).toContain('what blocks this environment')
+    expect(box().value).toContain('What blocks this environment')
     expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
     await write('Fix the compose file and tell me what you changed')
     await click(btn('Start the agent'))
     await settle()
+    // The worker reads the words (only "fix" words fix) with where the person is; the page never picks a fix itself.
     const made = h.calls.find((c) => c.id === 'iii-cloud::handoff')
-    expect(made?.payload).toMatchObject({ kind: 'ready' })
-    expect(String(made?.payload?.text)).toContain('Fix the compose file and tell me what you changed')
-    // The page sends it itself: the person already wrote it.
-    expect(made?.payload).not.toHaveProperty('draft')
+    expect(made?.payload).toEqual({
+      kind: 'ask',
+      text: 'Fix the compose file and tell me what you changed',
+      context: { place: 'overview' },
+    })
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+  })
+})
+
+describe('where an agent does not exist yet', () => {
+  it('shows no agent after sign-out', async () => {
+    const draft = Symbol('draft')
+    drafts.add(draft)
+    try {
+      const signedOutHost = await mount({ ...idle, connection: signedOut }, place, answers(feedOf()))
+      await settle()
+      expect(pill()).toBeNull()
+      expect(region()).toBeNull()
+      expect(feedCalls(signedOutHost)).toEqual([])
+    } finally {
+      drafts.delete(draft)
+    }
+  })
+
+  it('shows no agent on a stale environment route', async () => {
+    const staleRouteHost = await mount(idle, ctx({ at: 'env', env: 'another-environment' }), answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(staleRouteHost)).toEqual([])
+  })
+
+  it('shows no agent while the selected check still belongs elsewhere', async () => {
+    const staleCheck = { ...idle, check: { ...ready, environment_id: 'another-environment' } }
+    const staleCheckHost = await mount(staleCheck, place, answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(staleCheckHost)).toEqual([])
+  })
+
+  it('does not show an agent record from another project', async () => {
+    const status = withAgent('working', {
+      agent: { ...agent('working'), cloud_project_id: 'another-project' },
+    })
+    const h = await mount(status, place, answers(feedOf()))
+    await settle()
+    expect(pill()).toBeNull()
+    expect(region()).toBeNull()
+    expect(feedCalls(h)).toEqual([])
   })
 })
 
@@ -107,7 +158,9 @@ describe('the agent at work', () => {
     await key('Enter')
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::agent::send')?.payload).toEqual({
+      handoff_id: 'ho-1',
       text: 'Use the managed Postgres',
+      context: { place: 'overview' },
     })
     expect(box().value).toBe('')
   })
@@ -172,14 +225,26 @@ describe('the agent at work', () => {
     expect(h.calls.length).toBeGreaterThan(0)
   })
 
-  it('reads the feed again every 3 s while it works', async () => {
+  it('reads the feed again every 8 s at the latest while it works, for the hand-off it shows', async () => {
     const h = await mount(withAgent('working'), place, answers(feedOf()))
     await settle()
     const n = feedCalls(h).length
     expect(n).toBeGreaterThan(0)
-    await act(async () => void (await new Promise((r) => setTimeout(r, 3200))))
+    expect(feedCalls(h)[0].payload).toEqual({ handoff_id: 'ho-1' })
+    await act(async () => void (await new Promise((r) => setTimeout(r, 8200))))
     expect(feedCalls(h).length).toBeGreaterThan(n)
-  }, 10_000)
+  }, 15_000)
+
+  it('reads the feed at once when the worker publishes a change of the agent', async () => {
+    let st = withAgent('working')
+    const h = await mount(() => st, place, answers(feedOf()))
+    await settle()
+    const n = feedCalls(h).length
+    st = withAgent('working', { agent: { ...agent('working'), steps: 9 } })
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(feedCalls(h).length).toBeGreaterThan(n)
+  })
 })
 
 describe('the agent asks', () => {
@@ -189,7 +254,7 @@ describe('the agent asks', () => {
         {
           question_id: 'q1',
           question: 'Use the managed Postgres or your own database?',
-          answerable: true,
+
           choices: [
             { label: 'Managed Postgres', recommended },
             { label: 'My own database', recommended: false },
@@ -200,17 +265,19 @@ describe('the agent asks', () => {
   const asking = () =>
     withAgent('waiting_for_you', { agent: { ...agent('waiting_for_you'), question_source: 'agent' } })
 
-  it('shows its choices as buttons, only the recommended one the ink primary, and a click answers', async () => {
+  it('shows its choices as outline buttons (b09), none filled, and a click answers', async () => {
     const h = await mount(asking(), place, answers(ask(true)))
     await settle()
     const buttons = [...el.querySelectorAll('.iii-cloud-mini-ask button')]
+    // The agent's preferred choice says so.
     expect(buttons.map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([
-      ['Managed Postgres', 'primary'],
+      ['Managed PostgresRecommended', 'secondary'],
       ['My own database', 'secondary'],
     ])
     await click(buttons[1])
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::agent::answer')?.payload).toEqual({
+      handoff_id: 'ho-1',
       question_id: 'q1',
       choice: 'My own database',
     })
@@ -228,6 +295,7 @@ describe('the agent asks', () => {
     await key('Enter')
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::agent::answer')?.payload).toEqual({
+      handoff_id: 'ho-1',
       question_id: 'q1',
       text: 'Neither: use Neon',
     })
@@ -249,27 +317,27 @@ describe('the agent is done', () => {
   it('is the pill "Done · PR #12", then the card of the pull request and the next action; it stays until closed', async () => {
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done · PR #12')
+    expect(pillWords()).toBe('Done · PR #12')
     await click(pill())
     expect(el.querySelector('.iii-cloud-mini-card')?.textContent).toContain('Pull request #12')
     expect(btn('Merge and deploy on the Check')?.getAttribute('data-variant')).toBe('primary')
     expect(box().placeholder).toBe('Ask for more…')
     await click(el.querySelector('.iii-cloud-mini-head button[aria-label=Close]'))
     expect(region()).toBeNull()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 
   it('stays across a reload, and goes when its pull request merges', async () => {
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done · PR #12')
+    expect(pillWords()).toBe('Done · PR #12')
     await mount(done({ ...open, state: 'MERGED' }), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
-    ui.panes['iii-cloud:mini:closed:ho-1'] = true
+    expect(pillWords()).toBe('Ask your agent…')
+    ui.panes['iii-cloud:mini:closed'] = { 'ho-1': true }
     await mount(done(), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 })
 
@@ -284,7 +352,7 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
     expect(labels()).not.toContain('Do it for me')
   })
 
-  it('on the Check itself, done leaves no "Open the Check" or "Merge and deploy on the Check": its head is the next action', async () => {
+  it('on the Check itself, done leaves no "Open the check" or "Merge and deploy on the Check": its head is the next action', async () => {
     await mount(
       withAgent('done', { pr: open }),
       ctx({ at: 'deploy', env: base.project!.environment!.id }),
@@ -292,19 +360,19 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
     )
     await settle()
     const page = [...el.querySelectorAll('.iii-cloud-place button')].map((b) => b.textContent)
-    expect(page).not.toContain('Open the Check')
+    expect(page).not.toContain('Open the check')
     expect(page).not.toContain('Merge and deploy on the Check')
   })
 
-  it('done with no pull request: "Open the Check"; closing the window gives the buttons back', async () => {
+  it('done with no pull request: "Open the check"; closing the window gives the buttons back', async () => {
     await mount(withAgent('done'), place, answers(feedOf()))
     await settle()
-    expect(labels()).toContain('Open the Check')
+    expect(labels()).toContain('Open the check')
     expect(labels()).not.toContain('Do it for me')
     await click(pill())
     await click(el.querySelector('.iii-cloud-mini-head button[aria-label=Close]'))
     expect(labels()).toContain('Do it for me')
-    expect(labels()).not.toContain('Open the Check')
+    expect(labels()).not.toContain('Open the check')
   })
 })
 
@@ -319,7 +387,7 @@ describe('the pull request that closes Done is the one this hand-off made', () =
   it('a merged pull request from another branch does not close it', async () => {
     await mount(withAgent('done', { pr: { ...open, state: 'MERGED', head: 'someone/else' } }), place, answers(feedOf()))
     await settle()
-    expect(pill()?.textContent).toBe('Done')
+    expect(pillWords()).toBe('Done')
   })
 
   it("one merged from the same branch before the agent began (its head is the hand-off's starting commit) does not either", async () => {
@@ -329,14 +397,14 @@ describe('the pull request that closes Done is the one this hand-off made', () =
       answers(feedOf()),
     )
     await settle()
-    expect(pill()?.textContent).toBe('Done')
+    expect(pillWords()).toBe('Done')
     await mount(
       withAgent('done', { pr: { ...open, state: 'MERGED' }, handoff_brief: brief('0'.repeat(40)) }),
       place,
       answers(feedOf()),
     )
     await settle()
-    expect(pill()?.textContent).toBe('Ask your agent…')
+    expect(pillWords()).toBe('Ask your agent…')
   })
 })
 
@@ -421,7 +489,7 @@ describe('the status dot', () => {
   it('is a solid dot, not the live ring', async () => {
     await mount(withAgent('working'), place, answers(feedOf()))
     await settle()
-    expect(el.querySelector('.iii-cloud-mini-head .iii-cloud-mini-dot')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-mini-head .cl-pill .cl-dot')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-head [data-ring], .iii-cloud-mini-head .iii-cloud-mark')).toBeNull()
   })
 })
@@ -444,39 +512,109 @@ describe('the full chat', () => {
   })
 })
 
-describe('the full chat placed beside the page by a start', () => {
-  it('hides the mini chat the same way once Start the agent put its chat there', async () => {
-    await mount(idle, place, answers(feedOf()))
+describe('the full chat on a phone', () => {
+  it('leaves the sheet where it is: nothing may have opened', async () => {
+    ui.narrow = true
+    const openScreen = vi.fn()
+    const h = fakeHost(withAgent('working'), answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    ui.panes[keyOf] = { 'ho-1': true }
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
     await settle()
-    await click(pill())
-    await write('Fix the compose file')
-    await click(btn('Start the agent'))
-    await settle()
-    expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    await click(btn('Open full chat'))
+    delete ui.panes[keyOf]
+    expect(openScreen).toHaveBeenCalled()
+    expect(region()).toBeTruthy()
+    ui.narrow = false
   })
 })
 
-describe('the full chat placed beside the page by a draft chat', () => {
-  it('hides the mini chat when the start moved a new chat beside the page', async () => {
+describe('a start with no model to run it on', () => {
+  // The worker starts a question's chat on the model of the person's newest chat, under its read-only policy. With
+  // none, nothing goes through the console's own send: the words stay, and the page says how to give it a model.
+  it('sends nothing, keeps the words, and asks again through the worker once there is a model', async () => {
     const openScreen = vi.fn()
-    const h = fakeHost(idle, answers(feedOf()))
-    Object.assign(h.host.chat as object, { openDraft: () => 'draft-1', requestWorkingDirectoryChange: () => true })
+    const openDraft = vi.fn(() => 'draft-1')
+    const openPalette = vi.fn()
+    let model = false
+    const h = fakeHost(
+      idle,
+      answers(feedOf(), {
+        'iii-cloud::handoff': () =>
+          model ? { id: 'ho-1', marker: 'm', delivered: true, session_id: 's-new' } : { id: 'ho-1', marker: 'm' },
+      }),
+    )
+    Object.assign(h.host.chat as object, { openDraft, requestWorkingDirectoryChange: () => true })
+    Object.assign(h.host as object, { palette: { open: openPalette } })
     ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
     await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
     await settle()
     await click(pill())
-    await write('Fix the compose file')
+    await write('Why does the deploy wait?')
     await click(btn('Start the agent'))
     await settle()
-    expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:draft-1', relativeTo: 'ext:iii-cloud' })
-    expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    expect(h.compose).not.toHaveBeenCalled()
+    expect(openDraft).not.toHaveBeenCalled()
+    expect(openScreen).not.toHaveBeenCalled()
+    expect(box().value).toBe('Why does the deploy wait?')
+    expect(el.querySelector('.iii-cloud-mini-error')?.textContent).toBe(
+      'Not sent: set up a model in the Harness, then send this again. Check and deploy stay available.',
+    )
+    expect(el.textContent).toContain('Set up a model for your agent')
+    await click(btn('Set up models'))
+    expect(openPalette).toHaveBeenCalledWith({ query: 'Set up models and keys' })
+    expect(openDraft).not.toHaveBeenCalled()
+    model = true
+    await click(btn('Ask again'))
+    await settle()
+    const asks = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
+    expect(asks).toHaveLength(2)
+    expect(asks[1]).toEqual(asks[0])
+    expect(el.textContent).not.toContain('Set up a model for your agent')
+    expect(h.compose).not.toHaveBeenCalled()
+  })
+
+  it('a chat that did not take the message is not "sent": the words stay, with why', async () => {
+    const h = await mount(
+      idle,
+      place,
+      answers(feedOf(), { 'iii-cloud::handoff': { id: 'ho-1', marker: 'm', delivered: false, session_id: 's-old' } }),
+    )
+    await settle()
+    await click(pill())
+    await write('Why does the deploy wait?')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(h.compose).not.toHaveBeenCalled()
+    expect(box().value).toBe('Why does the deploy wait?')
+    expect(el.querySelector('.iii-cloud-mini-error')?.textContent).toBe(
+      "Your agent's chat didn't take the message. Try again, or open the full chat.",
+    )
+  })
+
+  it('an agent with a question open gets nothing new: the words stay, and its chat opens to answer it', async () => {
+    const openScreen = vi.fn()
+    const h = fakeHost(
+      idle,
+      answers(feedOf(), { 'iii-cloud::handoff': { id: 'ho-1', marker: 'm', asks: true, session_id: 's-old' } }),
+    )
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    await click(pill())
+    await write('Why does the deploy wait?')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(box().value).toBe('Why does the deploy wait?')
+    expect(el.querySelector('.iii-cloud-mini-error')?.textContent).toBe(
+      'Not sent: your agent has a question open. Answer it in its chat first.',
+    )
+    expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:s-old', relativeTo: 'ext:iii-cloud', reuseBeside: true })
   })
 })
 
 describe('the unread dot', () => {
-  // The feed grows while the window is a pill: the pill reads it every 10 s.
+  // The feed grows while the window is a pill: the pill reads it every 20 s at the latest.
   const grows = async (seen: string | null) => {
     ui.panes['iii-cloud:mini:seen:sess-1'] = seen
     let now = feedOf()
@@ -489,7 +627,7 @@ describe('the unread dot', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await click(btn('Minimize'))
     now = feedOf({ lines: [...feedOf().lines, { id: 'a2', role: 'agent', text: 'Done with the file.' }] })
-    await act(async () => void (await vi.advanceTimersByTimeAsync(10_100)))
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_100)))
     vi.useRealTimers()
   }
 
@@ -508,5 +646,329 @@ describe('the unread dot', () => {
     await click(btn('Minimize'))
     expect(pill()).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-unread')).toBeNull()
+  })
+})
+
+// S3: the window never hides the page's main action, and the person can always answer, or is sent to where they can.
+const keyOf = 'iii-cloud:mini:open'
+const asking = () => withAgent('waiting_for_you', { agent: { ...agent('waiting_for_you'), question_source: 'agent' } })
+const oneAsk = (over: Partial<AgentFeed['asks'][number]> = {}) => ({
+  question_id: 'q1',
+  question: 'Use the managed Postgres or your own database?',
+
+  choices: [
+    { label: 'Managed Postgres', description: "iii cloud's own, nothing to run", recommended: true },
+    { label: 'My own database', recommended: false },
+  ],
+  ...over,
+})
+
+describe('open or minimized is kept per hand-off (UX-04)', () => {
+  it("a new hand-off opens the window; a reload with the person's choice keeps it a pill", async () => {
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    expect(region()).toBeTruthy()
+    ui.panes[keyOf] = { 'ho-1': false }
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    delete ui.panes[keyOf]
+    expect(region()).toBeNull()
+    expect(pillWords()).toContain('Working')
+  })
+
+  it('on a phone it starts as the pill, and a question badges it', async () => {
+    ui.narrow = true
+    await mount(asking(), place, answers(feedOf({ asks: [oneAsk()] })))
+    await settle()
+    ui.narrow = false
+    expect(region()).toBeNull()
+    expect(pillWords()).toContain('Asks you')
+    expect(el.querySelector('.iii-cloud-mini-unread')).toBeTruthy()
+  })
+})
+
+describe('a question the person can always answer, or is sent to where they can (GP-02, N2)', () => {
+  it('an ask with several questions is answered here, together: picks per question, the rest skipped', async () => {
+    const grouped = oneAsk({
+      header: 'Database',
+      more: [
+        {
+          header: 'Workers',
+          question: 'Which workers deploy?',
+          multi_select: true,
+          choices: [
+            { label: 'api', recommended: true },
+            { label: 'jobs', recommended: false },
+          ],
+        },
+        { header: 'Region', question: 'Which region?', choices: [{ label: 'eu', recommended: false }] },
+      ],
+    })
+    const h = await mount(asking(), place, answers(feedOf({ asks: [grouped] })))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')
+    expect(card?.querySelectorAll('fieldset')).toHaveLength(3)
+    expect(card?.textContent).toContain('Which workers deploy?')
+    expect(card?.textContent).toContain('Pick any')
+    expect(box().disabled).toBe(true)
+    expect(box().placeholder).toBe('Answer the questions above')
+    const send = () => btn('Send answers') as HTMLButtonElement
+    expect(send().disabled).toBe(true)
+    const choice = (label: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('.iii-cloud-mini-choice')].find((b) =>
+        b.textContent?.startsWith(label),
+      ) as HTMLButtonElement
+    await click(choice('My own database'))
+    await click(choice('Managed Postgres'))
+    await click(choice('api'))
+    await click(choice('jobs'))
+    await click(choice('jobs'))
+    expect(choice('Managed Postgres').getAttribute('aria-pressed')).toBe('true')
+    expect(choice('My own database').getAttribute('aria-pressed')).toBe('false')
+    await click(send())
+    await settle()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::agent::answer')?.payload).toEqual({
+      handoff_id: 'ho-1',
+      question_id: 'q1',
+      answers: [
+        { header: 'Database', choice: 'Managed Postgres' },
+        { header: 'Workers', choices: ['api'] },
+        { header: 'Region', skipped: true },
+      ],
+    })
+  })
+
+  it('when the feed has no ask at all, the card still sends the person to the full chat and Enter sends nothing', async () => {
+    const h = await mount(asking(), place, answers(feedOf()))
+    await settle()
+    expect(el.querySelector('.iii-cloud-mini-ask')?.textContent).toContain('Your agent asks')
+    expect(box().disabled).toBe(true)
+    expect(h.calls.some((c) => c.id === 'iii-cloud::agent::send')).toBe(false)
+  })
+
+  it("says it can't read the agent's chat after a few failed reads, with Open full chat", async () => {
+    const h = fakeHost(
+      withAgent('working'),
+      answers(() => {
+        throw new Error('down')
+      }),
+    )
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = vi.fn()
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    expect(el.textContent).not.toContain("Can't read your agent's chat")
+    // Reads at 0 s, 8 s and 16 s fail.
+    await act(async () => void (await new Promise((r) => setTimeout(r, 16_400))))
+    expect(el.querySelector('.iii-cloud-mini')?.textContent).toContain("Can't read your agent's chat right now.")
+    expect(el.querySelector('.iii-cloud-mini-body button')?.textContent).toBe('Open full chat')
+  }, 25_000)
+})
+
+describe('the ask card (UX-10, GP-04, GP-11, GP-18)', () => {
+  it('does not cut a long question: it is clamped with "Show all"', async () => {
+    const long = 'Which database should the service use? '.repeat(20).trim()
+    // jsdom has no layout: the text is "cut" when the test says it is.
+    const cut = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(120)
+    await mount(asking(), place, answers(feedOf({ asks: [oneAsk({ question: long })] })))
+    await settle()
+    cut.mockRestore()
+    const p = el.querySelector('.iii-cloud-mini-ask > p') as HTMLElement
+    expect(p.textContent).toBe(long)
+    expect(p.hasAttribute('data-clamped')).toBe(true)
+    await click(btn('Show all'))
+    expect(p.hasAttribute('data-clamped')).toBe(false)
+    expect(btn('Show less')).toBeTruthy()
+  })
+
+  it('a choice shows its description as a second line, not a title; the card is a status', async () => {
+    await mount(asking(), place, answers(feedOf({ asks: [oneAsk()] })))
+    await settle()
+    const b = el.querySelector('.iii-cloud-mini-choice') as HTMLElement
+    expect(b.querySelector('small')?.textContent).toBe("iii cloud's own, nothing to run")
+    expect(b.hasAttribute('title')).toBe(false)
+    expect(el.querySelector('.iii-cloud-mini-ask')?.getAttribute('role')).toBe('status')
+  })
+
+  it('says "Answer sent" after a pick, keyed by the question, and "1 of 2" with two open', async () => {
+    let now = feedOf({ asks: [oneAsk(), oneAsk({ question_id: 'q2', question: 'Which region?' })] })
+    const h = await mount(
+      asking(),
+      place,
+      answers(() => now),
+    )
+    await settle()
+    expect(el.querySelector('.iii-cloud-mini-asklead')?.textContent).toContain('1 of 2')
+    await click(el.querySelector('.iii-cloud-mini-choice'))
+    now = feedOf()
+    await settle()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::agent::answer')?.payload).toMatchObject({ question_id: 'q1' })
+    expect(el.querySelector('.iii-cloud-mini-ask')?.textContent).toContain('Answer sent')
+    expect(el.querySelector('.iii-cloud-mini-choice')).toBeNull()
+  })
+
+  it('a newer question is not hidden by "Answer sent" for the older one', async () => {
+    let now = feedOf({ asks: [oneAsk()] })
+    await mount(
+      asking(),
+      place,
+      answers(() => now),
+    )
+    await settle()
+    // The answer's own re-read finds the agent already asking something else.
+    now = feedOf({
+      asks: [oneAsk({ question_id: 'q2', question: 'Which region should it run in?' })],
+    })
+    await click(el.querySelector('.iii-cloud-mini-choice'))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')?.textContent ?? ''
+    expect(card).toContain('Which region should it run in?')
+    expect(card).not.toContain('Answer sent')
+  })
+
+  it("with the composer off, the card's button takes the focus and Esc still minimizes", async () => {
+    await mount(
+      withAgent('waiting_for_you', { agent: { ...agent('waiting_for_you'), question_source: 'agent' } }),
+      place,
+      {
+        ...answers(feedOf()),
+        'iii-cloud::agent::feed': () => feedOf(),
+      },
+    )
+    await settle()
+    expect(box().disabled).toBe(true)
+    await act(async () => void region()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(region()).toBeNull()
+    await click(pill())
+    const focused = document.activeElement as HTMLElement
+    expect(focused).not.toBe(document.body)
+    expect(region()?.contains(focused)).toBe(true)
+    await act(async () => void focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(region()).toBeNull()
+  })
+
+  it('on a phone, opening the pill does not focus the composer', async () => {
+    ui.narrow = true
+    ui.panes[keyOf] = { 'ho-1': false }
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    await click(pill())
+    delete ui.panes[keyOf]
+    ui.narrow = false
+    expect(region()).toBeTruthy()
+    expect(document.activeElement).not.toBe(box())
+  })
+
+  it('"Show all" appears only when the question is really cut', async () => {
+    await mount(asking(), place, answers(feedOf({ asks: [oneAsk({ question: 'x '.repeat(150).trim() })] })))
+    await settle()
+    // jsdom measures nothing, so the text is not cut: no button, however long it is.
+    expect(el.querySelector('.iii-cloud-mini-more')).toBeNull()
+  })
+
+  it('Esc minimizes to the pill, and the focus goes to the pill; opening the pill focuses the composer', async () => {
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    await act(async () => void box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(region()).toBeNull()
+    expect(document.activeElement).toBe(pill())
+    await click(pill())
+    expect(document.activeElement).toBe(box())
+  })
+})
+
+describe('one window per hand-off', () => {
+  it("a second hand-off reads its own open state, not the first one's", async () => {
+    // ho-2 was minimized on an earlier visit; ho-1 is new
+    ui.panes['iii-cloud:mini:open'] = { 'ho-2': false }
+    let st = withAgent('working')
+    const h = await mount(() => st, place, answers(feedOf()))
+    await settle()
+    expect(region()).toBeTruthy()
+    st = { ...st, agent: { ...agent('working'), handoff_id: 'ho-2' } }
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    delete ui.panes['iii-cloud:mini:open']
+    expect(region()).toBeNull()
+    expect(pillWords()).toContain('Working')
+  })
+})
+
+describe('a new hand-off keeps the page under the window', () => {
+  it('does not remount the page when the hand-off changes', async () => {
+    let st = withAgent('working')
+    const h = await mount(() => st, place, answers(feedOf()))
+    await settle()
+    const before = el.querySelector('.iii-cloud-main')
+    expect(before).toBeTruthy()
+    st = { ...st, agent: { ...agent('working'), handoff_id: 'ho-2' } }
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(el.querySelector('.iii-cloud-main')).toBe(before)
+  })
+})
+
+describe("an agent whose chat can't be reached (stale state)", () => {
+  it('says so with the last heard time, and stops saying it asks you', async () => {
+    const s = withAgent('waiting_for_you', {
+      agent: { ...agent('waiting_for_you'), question_source: 'agent', unreachable: true },
+    })
+    await mount(s, place, answers(feedOf({ asks: [oneAsk()] })))
+    await settle()
+    const text = region()?.textContent ?? ''
+    expect(text).toContain("Can't reach your agent's chat · last heard")
+    expect(text).not.toContain('Asks you')
+    expect(el.querySelector('.iii-cloud-mini-ask')).toBeNull()
+  })
+
+  it('says it once, in relative time, with one way on: no second note, no second Open full chat', async () => {
+    const s = withAgent('working', {
+      agent: {
+        ...agent('working'),
+        unreachable: true,
+        last_activity_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+      },
+    })
+    const h = fakeHost(s, answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = vi.fn()
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    const text = region()?.textContent ?? ''
+    expect(text).toContain("Can't reach your agent's chat · last heard 12 min ago.")
+    expect(text).toContain('Open its chat to see if it still runs, or stop it.')
+    expect(text).not.toContain("Can't read your agent's chat right now")
+    expect(text.split('Open full chat').length - 1).toBe(1)
+  })
+})
+
+describe("an agent in a harness that can't show chats", () => {
+  it('gives one note and reads the feed no more', async () => {
+    const s = withAgent('waiting_for_you', {
+      agent: { ...agent('waiting_for_you'), question_source: 'agent', chat_unsupported: true },
+    })
+    const h = await mount(s, place, answers(feedOf()))
+    await settle()
+    const text = region()?.textContent ?? ''
+    expect(text).toContain("This machine's harness can't show your agent's chat here. Update the harness worker.")
+    expect(text).not.toContain("Can't reach")
+    expect(feedCalls(h)).toEqual([])
+  })
+})
+
+describe('a tapped choice', () => {
+  it('says Sending… while the answer goes', async () => {
+    let release!: () => void
+    const ask = oneAsk()
+    await mount(
+      asking(),
+      place,
+      answers(feedOf({ asks: [ask] }), {
+        'iii-cloud::agent::answer': () => new Promise((r) => (release = () => r({ session_id: 'sess-1' }))),
+      }),
+    )
+    await settle()
+    const choice = el.querySelector('.iii-cloud-mini-choice') as HTMLButtonElement
+    await click(choice)
+    expect(choice.textContent).toContain('Sending…')
+    await act(async () => release())
   })
 })

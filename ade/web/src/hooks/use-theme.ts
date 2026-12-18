@@ -8,8 +8,14 @@ export type ThemePreference = Theme | 'system'
 const KEY = 'iii-theme'
 const DARK_QUERY = '(prefers-color-scheme: dark)'
 const THEME_COLORS: Record<Theme, string> = {
-  light: '#f5f5f5',
-  dark: '#000000',
+  light: '#ffffff',
+  dark: '#0a0a0a',
+}
+/** The phone's status bar and browser chrome take the colour at the very top
+ *  of the page: the menu bar (`--sidebar`), not the canvas below it. */
+const CHROME_COLORS: Record<Theme, string> = {
+  light: '#fafafa',
+  dark: '#171717',
 }
 
 function readTheme(): Theme {
@@ -47,30 +53,17 @@ export function applyDocumentTheme(theme: Theme): void {
   root.style.backgroundColor = color
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-    ?.setAttribute('content', color)
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-  )
+    ?.setAttribute('content', CHROME_COLORS[theme])
 }
 
 /**
- * Paint a theme, crossfading the whole page when the browser can (the view
- * transition's timing lives in index.css) and the reader has not asked for
- * reduced motion; otherwise the swap is instant, as it always was.
+ * Paint a theme at once. The page used to crossfade through a view
+ * transition, but capturing the page first held the flip back 180–300ms on a
+ * busy workspace; the toggle's own glyph turn is the feedback now.
  */
 function paintTheme(theme: Theme): void {
   if (readTheme() === theme) return
-  const transition =
-    !prefersReducedMotion() &&
-    typeof document.startViewTransition === 'function'
-      ? document.startViewTransition.bind(document)
-      : null
-  if (transition) transition(() => applyDocumentTheme(theme))
-  else applyDocumentTheme(theme)
+  applyDocumentTheme(theme)
 }
 
 /** Store a preference and paint the theme it resolves to. */

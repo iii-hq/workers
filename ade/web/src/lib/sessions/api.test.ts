@@ -16,6 +16,7 @@ vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
 describe('listSessions', () => {
   // The Projects tab counts from this one page: "N+" when more are left.
+  // Archived conversations never reach the sidebar (chat-archive §7).
   it('says whether the page stopped short of the whole list', async () => {
     const call = vi.fn()
     vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
@@ -23,7 +24,7 @@ describe('listSessions', () => {
     await listSessions()
     expect(call).toHaveBeenCalledWith(
       'session::list',
-      { limit: 200, order: 'updated_desc' },
+      { limit: 200, order: 'updated_desc', archived: 'exclude' },
       { timeoutMs: 10_000 },
     )
     expect(sessionListHasMore()).toBe(true)

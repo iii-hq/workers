@@ -1750,6 +1750,9 @@ async fn a_run_does_not_start_while_a_value_it_needs_is_missing() {
     let e = start(&h.ctx, "chk".into()).await.unwrap_err();
     assert_eq!(e.code, "RUN_WAITS_FOR_VALUES");
     assert!(e.message.contains("API_TOKEN"), "{}", e.message);
+    // It names the stored check, so a caller can read it with check::get.
+    assert!(e.message.contains("chk"), "{}", e.message);
+    assert!(e.message.contains("check::get"), "{}", e.message);
     // Nothing started: no run, and the slot is free.
     assert!(
         h.ctx

@@ -1,4 +1,4 @@
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
@@ -18,6 +18,7 @@ import {
 import { cn } from '@/lib/utils'
 import { fetchRegistryProviders } from '@/lib/workers-registry'
 import { Button, Checkbox } from './controls'
+import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import { ProviderMark } from './ProviderMark'
 import {
   CommandLine,
@@ -58,6 +59,45 @@ const ROUTER_KEY_STORES = ['vault', 'env'] as const
  * nothing to type.
  */
 export function ModelsStep({
+  onboarding,
+  onBack,
+  onNext,
+}: {
+  onboarding: OnboardingController
+  onBack: () => void
+  onNext: () => void
+}) {
+  // Decided once the first scan has answered, then kept: a provider that
+  // connects (or blinks while it re-registers) must not swap the screen.
+  const [view, setView] = useState<'detected' | 'choose' | null>(null)
+  const { snapshot } = onboarding
+  const ready = snapshot.tools !== null && snapshot.waitingFor.length === 0
+  const detected = ready ? detectedProviders(snapshot) : null
+  useEffect(() => {
+    if (view !== null || !ready) return
+    setView(detected ? 'detected' : 'choose')
+  }, [view, ready, detected])
+  if (view === 'detected' && detected) {
+    return (
+      <DetectedProviders
+        onboarding={onboarding}
+        setup={detected}
+        onBack={onBack}
+        onNext={onNext}
+        onChoose={() => setView('choose')}
+      />
+    )
+  }
+  return (
+    <ProviderChooser onboarding={onboarding} onBack={onBack} onNext={onNext} />
+  )
+}
+
+/**
+ * The full provider list, for a machine with nothing found (or someone who
+ * wants another provider than the one found).
+ */
+export function ProviderChooser({
   onboarding,
   onBack,
   onNext,
@@ -315,7 +355,7 @@ export function ModelsStep({
       }
     >
       <StepHeader
-        title="Connect a model"
+        title="Connect a provider"
         lead="Bring a subscription you already use, or connect with an API key."
         action={
           <ScanButton
@@ -511,7 +551,7 @@ function DeviceRow({
       data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
-        selected && 'bg-muted ',
+        selected && 'bg-surface-selected',
       )}
     >
       <div className="flex items-start gap-3">
@@ -631,7 +671,7 @@ function KeyCard({
     <div
       ref={ref}
       data-setup-target={choice.providerId}
-      className="flex flex-col rounded-lg border border-input bg-muted @sm:col-span-2"
+      className="flex flex-col rounded-lg border border-input bg-surface-selected @sm:col-span-2"
     >
       <Checkbox
         aria-label={`Connect ${choice.title}`}
@@ -743,9 +783,9 @@ function ProviderTile({
       disabled={disabled}
       onChange={(event) => onToggle(event.currentTarget.checked)}
       className={cn(
-        'flex h-10 flex-row-reverse rounded-lg border px-3 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
-        selected ? 'border-input bg-muted  ' : 'border-border bg-card  ',
-        !disabled && !selected && 'hover:bg-muted',
+        'flex h-10 flex-row-reverse rounded-md border px-3 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
+        selected ? 'border-input bg-surface-selected' : 'border-border bg-card',
+        !disabled && !selected && 'hover:bg-surface-hover',
       )}
       label={
         <span className="flex min-w-0 items-center gap-2.5">
@@ -800,7 +840,7 @@ function SubscriptionRow({
       data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
-        selected && 'bg-muted ',
+        selected && 'bg-surface-selected',
       )}
     >
       <div className="flex items-start gap-3">

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -15,6 +15,7 @@ use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::turn_loop;
+use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -133,6 +134,17 @@ pub struct SendOptions {
     /// Per-turn override of the validation-retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_validation_retries: Option<u32>,
+    /// Run this request in parallel (chat-ux W3.5): the turn's first step
+    /// asks the agent to split it into the parts it names, one sub-agent
+    /// each (a `parallel-request` notice). Ignored on a session that may not
+    /// start sub-agents, and on `/compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<bool>,
+    /// Only with a `/compact` message: compact even when the conversation
+    /// still fits, keeping only the last exchange verbatim. Ignored on a
+    /// prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -175,12 +187,14 @@ pub struct SendRequest {
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
     /// Omit it to run in the session's own harness, else in `iii`, this
-    /// worker's own loop; a conversation keeps the harness it started in.
-    /// Another described harness runs in its worker, which writes the
-    /// replies. Refused with `unsupported_harness` when nobody describes the
-    /// id, `harness_unavailable` when its worker is not running,
+    /// worker's own loop; only `harness::switch` moves a conversation to
+    /// another harness. Another described harness runs in its worker, which
+    /// writes the replies. Refused with `unsupported_harness` when nobody
+    /// describes the id, `harness_unavailable` when its worker is not running,
     /// `harness_mismatch` when the session runs in another harness, and
-    /// `unsupported_by_harness` for `/compact` outside `iii`.
+    /// `unsupported_by_harness` for `/compact` on a harness whose
+    /// capabilities do not name `compact` (one that does gets the command as
+    /// its turn's message).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
@@ -321,7 +335,112 @@ pub struct StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, false).await
+}
+
+/// The registered `harness::send`: [`handle`], then a person's message
+/// settles the open cards of the iii model it answers
+/// ([`crate::ask_store::settle_by_message`]), in the background: the send's
+/// result and latency never depend on the ask store. Every client answers
+/// such a card with an ordinary send of its `Header: answer` lines, the way
+/// the card's tool result tells the agent its answer arrives. Which sends
+/// are a person's: [`person_text`].
+pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
+    Ok(send_and_settle(deps, req).await?.0)
+}
+
+/// [`handle_call`], with the handle of the settle it started (tests await it).
+pub(crate) async fn send_and_settle(
+    deps: &Deps,
+    req: SendRequest,
+) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
+    let sent_at = AgentMessage::now_ms();
+    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
+    // Boxed: a send's future is deep, and this one wraps it.
+    let response = Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        false,
+        answer.is_some(),
+    ))
+    .await?;
+    // A deduplicated retry appended nothing: its card, if any, was the
+    // original send's to settle, and a card asked since is not its own.
+    let settle = match answer {
+        Some(text) if response.deduplicated.is_none() => {
+            let (deps, session_id) = (deps.clone(), response.session_id.clone());
+            Some(tokio::spawn(async move {
+                crate::ask_store::note_message(&deps, &session_id, sent_at, &text).await;
+            }))
+        }
+        _ => None,
+    };
+    Ok((response, settle))
+}
+
+/// The workers of this repository that send into conversations on their
+/// own, with an idempotency key: none of their sends is a person's answer.
+/// The engine names the calling connection's worker (`caller.worker_name`),
+/// which a caller cannot set. Person relays send keyed too and are not here:
+/// `slack` and `telegram-bot` (people's messages; Slack's bot messages are
+/// dropped), `harness-tui` (a person's terminal client) and
+/// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
+/// own sessions, which hold no card of the iii model).
+pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
+    // A surface action, as a custom row (never text).
+    "a2ui",
+    // Another agent's task (`<ns>::task`).
+    "acp-client",
+    // Guest code: an agent could answer its own card.
+    "code-runner",
+    // The writer's summaries and the controller's status prompts.
+    "control-plane",
+    // Evaluation runs.
+    "eval",
+    // A hand-off into a chat.
+    "iii-cloud",
+    // A board card's dispatch.
+    "kanban",
+    "security-scan",
+    // Investigations.
+    "sentinel",
+    // Workflow nodes and their corrections.
+    "workflow",
+];
+
+/// The text of a send that is a person's own message to an existing
+/// session, `None` for anything else. A person's client always sends with an
+/// `idempotency_key` (the apps, the ADE, the terminal client), so a send
+/// without one is no person's: the iii CLI or a script an agent runs, or a
+/// worker it triggers (a nested call carries no session stamp). Nor is an
+/// observer's activation, a call an agent made (its harness stamps the
+/// session it calls for: a send to another session, a child's report, a
+/// binding's wake), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
+/// or a message with no text (attachments only, or a custom row).
+fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+    let automated = ctx.is_some_and(|ctx| {
+        ctx.activation.is_some()
+            || ctx
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+                .is_some()
+            || ctx
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.worker_name.as_deref())
+                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
+    });
+    if automated
+        || req.session_id.is_none()
+        || req.idempotency_key.is_none()
+        || compact_command(&req.message).is_some()
+    {
+        return None;
+    }
+    Some(message_text(&req.message)).filter(|text| !text.is_empty())
 }
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
@@ -339,7 +458,16 @@ pub(crate) async fn handle_ask(
             "internal ask delivery requires an ask: or ask-expiry: idempotency key".into(),
         ));
     }
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true).await
+    // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
+    Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        true,
+        false,
+    ))
+    .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -361,6 +489,7 @@ pub(crate) async fn handle_from_invoke(
         caller_holds_target_session_lock,
         DeliveryChannel::InvokedAgent,
         false,
+        false,
     )
     .await
 }
@@ -371,6 +500,7 @@ async fn handle_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
+    person: bool,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -386,7 +516,9 @@ async fn handle_with_delivery_lock(
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
     if let super::harnesses::Route::Foreign(target) = route {
-        if compact_command(&req.message).is_some() {
+        // A harness that takes `/compact` gets it as its turn's message: its
+        // agent compacts its own conversation.
+        if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
                 format!("{} does not support /compact.", target.name),
@@ -399,7 +531,8 @@ async fn handle_with_delivery_lock(
         return start_compaction(deps, req, command).await;
     }
     let out =
-        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel).await?;
+        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel, person)
+            .await?;
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -414,6 +547,17 @@ async fn handle_with_delivery_lock(
 
 fn is_ask_idempotency_key(key: &str) -> bool {
     key.starts_with("ask:") || key.starts_with("ask-expiry:")
+}
+
+/// The text a person typed, as the `command` row keeps it.
+fn message_text(message: &MessageInput) -> String {
+    match message {
+        MessageInput::Text(text) => text.trim().to_string(),
+        MessageInput::Message(message) => match message.as_ref() {
+            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            _ => String::new(),
+        },
+    }
 }
 
 /// The `/compact` command, whatever client typed it.
@@ -462,37 +606,103 @@ async fn start_compaction(
         None,
     )?;
     let compaction_id = ids::new_compaction_id();
+    // The person's command stays in the transcript as a `command` row, under
+    // the sender's `e_idem_` id so its optimistic row reconciles into it;
+    // the model never reads it (window.rs). The start notice has its own id.
     let entry_id = req
         .idempotency_key
         .as_deref()
         .map(ids::idem_user_entry_id)
-        .unwrap_or_else(|| ids::compaction_started_entry_id(&compaction_id));
+        .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
+    let session = deps.session().await;
+    // A retry whose first send wrote its row but not its idempotency record:
+    // the row is there, so this is the same command, already answered.
+    let existing = match req.idempotency_key {
+        Some(_) => session
+            .entry(&session_id, &entry_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(session_id, %error, "could not look for the /compact row");
+                None
+            }),
+        None => None,
+    };
+    if let Some(existing) = existing {
+        let turn_id = prev.map(|record| record.turn_id).unwrap_or_else(|| {
+            existing["custom"]["data"]["compaction_id"]
+                .as_str()
+                .unwrap_or(&compaction_id)
+                .to_string()
+        });
+        remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+        return Ok(SendResponse {
+            session_id,
+            turn_id,
+            accepted: true,
+            merged: None,
+            queued: None,
+            deduplicated: Some(true),
+            reasoning: None,
+            compaction: None,
+        });
+    }
+    let request = crate::compaction::Request {
+        instructions: command.instructions.clone(),
+        mark_working: true,
+        force: req
+            .options
+            .as_ref()
+            .and_then(|options| options.force)
+            .unwrap_or(false),
+        ..crate::compaction::Request::command(session_id.clone(), model, provider)
+    };
     // No turn starts: answer with the session's current one.
     let turn_id = prev
         .map(|record| record.turn_id)
         .unwrap_or_else(|| compaction_id.clone());
-    if let Some(key) = &req.idempotency_key {
-        let record = IdemRecord {
-            session_id: session_id.clone(),
-            turn_id: turn_id.clone(),
-            entry_id: entry_id.clone(),
-            ts: AgentMessage::now_ms(),
-        };
-        let _ = crate::state::put_idem(&deps.iii, key, &record, cfg.session_timeout_ms).await;
-    }
-    let request = crate::compaction::Request {
-        instructions: command.instructions,
-        entry_id: Some(entry_id.clone()),
-        mark_working: true,
-        ..crate::compaction::Request::command(session_id.clone(), model, provider)
-    };
     let background = deps.clone();
     let id = compaction_id.clone();
-    tokio::spawn(async move {
-        // The account is resolved in the background: tmux may take a while.
-        let request = request.on_conversation_account(&background).await;
-        crate::compaction::run(&background, request, id).await;
-    });
+    // The command row is written only for a compaction that starts. One
+    // already running answers `busy` under the command's id instead, so the
+    // sender's optimistic row becomes that notice.
+    match deps.compactions.begin(&session_id, &compaction_id) {
+        Some(running) => {
+            let written = session
+                .append_custom(
+                    &session_id,
+                    crate::compaction::COMMAND_ROW,
+                    crate::compaction::command_data(
+                        &message_text(&req.message),
+                        command.instructions.as_deref(),
+                        &compaction_id,
+                        AgentMessage::now_ms(),
+                    ),
+                    &entry_id,
+                    Some(&json!({ "compaction_id": compaction_id })),
+                )
+                .await;
+            if let Err(error) = written {
+                drop(running);
+                return Err(error);
+            }
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            tokio::spawn(async move {
+                // The account is resolved in the background: tmux may take a while.
+                let request = request.on_conversation_account(&background).await;
+                crate::compaction::run_claimed(&background, request, id, running).await;
+            });
+        }
+        None => {
+            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            let request = crate::compaction::Request {
+                entry_id: Some(entry_id.clone()),
+                ..request
+            };
+            tokio::spawn(async move {
+                crate::compaction::run_busy(&background, request, id).await;
+            });
+        }
+    }
     Ok(SendResponse {
         session_id,
         turn_id,
@@ -508,9 +718,34 @@ async fn start_compaction(
     })
 }
 
+/// The idempotency record of a `/compact` send, so a retry is answered as a
+/// duplicate. Best effort: a retry that misses it finds the row instead.
+async fn remember_compact_send(
+    deps: &Deps,
+    req: &SendRequest,
+    session_id: &str,
+    turn_id: &str,
+    entry_id: &str,
+) {
+    let Some(key) = &req.idempotency_key else {
+        return;
+    };
+    let record = IdemRecord {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        entry_id: entry_id.to_string(),
+        ts: AgentMessage::now_ms(),
+        person: false,
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
+        tracing::warn!(session_id, %error, "the /compact send's idempotency record was not written");
+    }
+}
+
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
 }
 
 async fn start_with_delivery_lock(
@@ -518,6 +753,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    person: bool,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -719,8 +955,24 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
+        turn_loop::mark_parallel_request(&mut options);
+    }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
+    }
+    // A conversation in a folder starts with the folder functions'
+    // contracts preloaded (chat-ux W3.1), as many as fit its model's share
+    // (`subagent::folder_preload_budget`); later sends carry them with the
+    // prompt.
+    if prev.is_none() && options.filesystem_root().is_some() && !cfg.folder_preload.is_empty() {
+        let lookup = deps
+            .router()
+            .await
+            .model_lookup(options.provider.as_deref(), &options.model)
+            .await;
+        let model = folder_preload_model(&options.model, lookup);
+        seed_folder_contracts(deps, &cfg, &mut options, model.as_ref()).await;
     }
     if let (true, Some(prev)) = (
         reasoning_fields_omitted(req.options.as_ref()),
@@ -809,6 +1061,19 @@ async fn start_with_delivery_lock(
         .unwrap_or((None, None, None));
     let metadata = session_metadata_with_agent(metadata, agent.as_ref());
     let metadata = session_metadata_with_language(metadata, options.response_language.as_ref());
+    // A session another client starts (a workflow node, a kit, the CLI) has
+    // no console draft naming its folder and model, so the Chat read
+    // "Choose folder" and "Choose model" on it: both lived on the turn record
+    // only. Mirror them into the session's metadata, under the keys the
+    // console writes for its own chats, the way `harness::spawn` does for a
+    // child. Keys the session already names are kept.
+    let mirror = session_route_mirror(
+        &options,
+        prev.as_ref().map(|record| &record.options),
+        cfg.resolved_default_filesystem_root().as_deref(),
+        is_side_chat,
+    );
+    let metadata = session_metadata_with_mirror(metadata, &mirror);
     let topology = deps.topology.lock().await;
     if let Some(parent) = metadata
         .as_ref()
@@ -846,7 +1111,14 @@ async fn start_with_delivery_lock(
                 .as_ref()
                 .map(crate::language::metadata_value)
                 .filter(|value| ensured.metadata.get(crate::language::METADATA_KEY) != Some(value));
-            if agent_snapshot.is_some() || language.is_some() {
+            // The folder and model mirror, for a session created by the
+            // caller's own `session::create` (a workflow node) before this
+            // send: `ensure` keeps its metadata as stored.
+            let missing_mirror: Vec<(&String, &Value)> = mirror
+                .iter()
+                .filter(|(key, _)| !ensured.metadata.contains_key(key.as_str()))
+                .collect();
+            if agent_snapshot.is_some() || language.is_some() || !missing_mirror.is_empty() {
                 let mut stored = ensured.metadata;
                 let agent_stale = agent_snapshot.is_some();
                 if let Some(snapshot) = agent_snapshot {
@@ -855,14 +1127,18 @@ async fn start_with_delivery_lock(
                 if let Some(language) = language {
                     stored.insert(crate::language::METADATA_KEY.into(), language);
                 }
+                for (key, value) in missing_mirror {
+                    stored.insert(key.clone(), value.clone());
+                }
                 match session.set_metadata(id, stored).await {
                     Err(error) if agent_stale => return Err(error),
-                    // The turn record carries the language too; only its
-                    // durable mirror is missing, so the send goes on.
+                    // The turn record carries the language, folder and
+                    // model too; only their durable mirror is missing, so
+                    // the send goes on.
                     Err(error) => tracing::warn!(
                         session_id = %id,
                         error = %error,
-                        "could not store the response language in session metadata"
+                        "could not store the response language, folder or model in session metadata"
                     ),
                     Ok(()) => {}
                 }
@@ -970,13 +1246,16 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
-    // Record the idempotency mapping (TTL-bound by contract).
+    // Record the idempotency mapping (TTL-bound by contract). It also stamps
+    // a person's message: the transcript row itself cannot say (any origin
+    // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
         let rec = IdemRecord {
             session_id: session_id.clone(),
             turn_id: outcome.turn_id.clone(),
             entry_id: entry,
             ts: AgentMessage::now_ms(),
+            person,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
@@ -1037,8 +1316,9 @@ fn caller_holds_target_session_lock(
 ///
 /// Unlike [`start`], this never creates a session. It errors if the session has
 /// no prior turn to inherit options from — in practice a session always has a
-/// turn before it subscribes. A deterministic `entry_id` makes a redelivered
-/// identical fire idempotent.
+/// turn before it subscribes. A session another harness runs gets the message
+/// as a turn there ([`super::ext_turn::inject`]). A deterministic `entry_id`
+/// makes a redelivered identical fire idempotent.
 pub async fn inject(
     deps: &Deps,
     session_id: &str,
@@ -1048,7 +1328,11 @@ pub async fn inject(
 ) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
-        super::harnesses::refuse_iii_turn(session_id, stored.harness.as_deref())?;
+        if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
+            != super::harnesses::III
+        {
+            return super::ext_turn::inject(deps, session_id, message, entry_id, origin).await;
+        }
     }
     let cfg = deps.cfg().await;
 
@@ -1084,7 +1368,7 @@ pub async fn inject(
     .map(|(outcome, _)| outcome)
 }
 
-fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {
     metadata.get("read_only").and_then(Value::as_bool) == Some(true)
 }
 
@@ -1170,20 +1454,41 @@ pub struct UnqueueResponse {
     pub removed: bool,
 }
 
+/// A drain can append a row and fail to delete it. Hold its guard while
+/// checking the transcript and through the edit or withdrawal. If the
+/// session worker cannot answer, leave the row and its receipt untouched.
+async fn claim_parked(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+        return Ok(None);
+    };
+    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
+        return Ok(None);
+    };
+    let session = deps.session().await;
+    if session.entry(session_id, entry_id).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some((row, guard)))
+}
+
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
 /// keyed by an internal row id, so match on the client-visible `entry_id` and
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, cfg.session_timeout_ms)
-        .await?;
+    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
     Ok(UnqueueResponse { removed: true })
 }
 
@@ -1219,25 +1524,142 @@ pub async fn edit_queued(
             "/compact cannot replace a queued message; send it on its own".into(),
         ));
     }
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(mut row) = rows
-        .into_iter()
-        .find(|r| r.session_id == req.session_id && r.entry_id == req.entry_id)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((mut row, guard)) =
+        claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    let message = normalize_message(req.message)?;
-    crate::hooks::recall::edit_direct(deps, &req.session_id, &row.entry_id, &row.message, &message)
-        .await;
-    row.message = message;
-    // Same `id` → same state key → overwrite in place (position preserved).
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
+    crate::hooks::recall::edit_direct(
+        deps,
+        &req.session_id,
+        &row.entry_id,
+        &original,
+        &row.message,
+    )
+    .await;
+    drop(guard);
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
         .await;
     Ok(EditQueuedResponse { updated: true })
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct MoveQueuedRequest {
+    pub session_id: String,
+    /// The queued row to move (its client-visible `entry_id`).
+    pub entry_id: String,
+    /// The row it should go just before; absent moves it to the end of the
+    /// queue. The console's "send next" passes the first row.
+    #[serde(default)]
+    pub before_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MoveQueuedResponse {
+    /// False when the row (or the row it goes before) is no longer parked.
+    pub moved: bool,
+}
+
+/// The queue in its new order, each row given a `queued_at` that sorts it
+/// there. The rows keep the same timestamps the queue already had, handed
+/// out in the new order and nudged up where two would tie, so the moved
+/// row needs no clock and the rest stay where they were relative to each
+/// other. `None` when either row is not in `rows`.
+fn reorder_queued(
+    mut rows: Vec<crate::state::QueuedMessage>,
+    entry_id: &str,
+    before_entry_id: Option<&str>,
+) -> Option<Vec<crate::state::QueuedMessage>> {
+    if before_entry_id == Some(entry_id) {
+        return rows.iter().any(|r| r.entry_id == entry_id).then_some(rows);
+    }
+    let mut stamps: Vec<i64> = rows.iter().map(|r| r.queued_at).collect();
+    stamps.sort_unstable();
+    let from = rows.iter().position(|r| r.entry_id == entry_id)?;
+    let moving = rows.remove(from);
+    let to = match before_entry_id {
+        Some(before) => rows.iter().position(|r| r.entry_id == before)?,
+        None => rows.len(),
+    };
+    rows.insert(to, moving);
+    let mut last: Option<i64> = None;
+    for (row, stamp) in rows.iter_mut().zip(stamps) {
+        let at = match last {
+            Some(prev) if stamp <= prev => prev + 1,
+            _ => stamp,
+        };
+        row.queued_at = at;
+        last = Some(at);
+    }
+    Some(rows)
+}
+
+/// Move a still-parked queued message to another place in the queue (the
+/// console's drag to reorder, and its "send next"). Rewrites the rows whose
+/// position changed under their own state keys, as `edit_queued` does, so
+/// nothing is removed and re-added. A row that drains meanwhile is skipped,
+/// never written back.
+///
+/// The rewrites are one swap per row, not one transaction. The moved row is
+/// written last, and when a write fails the rows already rewritten are put
+/// back, so a failure leaves the queue in its old order and the call
+/// reports the error rather than a half-done move.
+pub async fn move_queued(
+    deps: &Deps,
+    req: MoveQueuedRequest,
+) -> Result<MoveQueuedResponse, HarnessError> {
+    let cfg = deps.cfg().await;
+    let timeout = cfg.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
+    let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
+        rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
+    let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
+        return Ok(MoveQueuedResponse { moved: false });
+    };
+    // The rows whose stamp changed, the moved row last.
+    let mut changes: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = next
+        .iter()
+        .filter_map(|row| {
+            let old = before.get(&row.id)?;
+            (old.queued_at != row.queued_at).then_some((old, row))
+        })
+        .collect();
+    changes.sort_by_key(|(_, row)| row.entry_id == req.entry_id);
+    let target_in_place = !changes.iter().any(|(_, row)| row.entry_id == req.entry_id);
+    // Each changed row is swapped from exactly what was read: one a drain
+    // delivered meanwhile fails the swap and is never written back.
+    let mut applied: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = Vec::new();
+    let mut moved = target_in_place;
+    for (old, row) in changes {
+        match crate::state::swap_queued(&deps.iii, old, Some(row), timeout).await {
+            Ok(swapped) => {
+                if swapped {
+                    applied.push((old, row));
+                }
+                if row.entry_id == req.entry_id {
+                    moved = swapped;
+                    if swapped {
+                        deps.events
+                            .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+                            .await;
+                    }
+                }
+            }
+            Err(error) => {
+                // Put back what this call already rewrote, newest first. A row
+                // that drained since is gone and stays gone.
+                for (old, row) in applied.into_iter().rev() {
+                    let _ = crate::state::swap_queued(&deps.iii, row, Some(old), timeout).await;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(MoveQueuedResponse { moved })
 }
 
 /// The queue path: while a turn step is `Running` a stream may be in flight,
@@ -1467,7 +1889,7 @@ async fn delivery_guard(
     locks: &crate::locks::SessionLocks,
     session_id: &str,
     caller_holds_session_lock: bool,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+) -> Option<crate::locks::LockGuard> {
     if caller_holds_session_lock {
         None
     } else {
@@ -1836,6 +2258,82 @@ pub(crate) fn session_metadata_with_agent(
     Some(Value::Object(object))
 }
 
+/// The keys a session's stored metadata should carry of the turn it starts
+/// on, for clients that read a chat's folder and model from the session and
+/// not from its turns (the console's `fs_scope.root` and `model`): the root
+/// the turn runs in (the send's own, else the prior turn's, else the stack's
+/// default for a brand-new session; a send that clears `fs_scope` on purpose
+/// mirrors no root), and the model as the console's catalog key
+/// (`provider::model`, or the router id alone when routing is automatic). A
+/// side chat is locked to its conversation's model and names none itself.
+fn session_route_mirror(
+    options: &TurnOptions,
+    prev: Option<&TurnOptions>,
+    default_root: Option<&str>,
+    is_side_chat: bool,
+) -> serde_json::Map<String, Value> {
+    let mut mirror = serde_json::Map::new();
+    let names_fs_scope = options
+        .metadata
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key(crate::types::turn::FS_SCOPE_KEY));
+    let root = options.filesystem_root().or_else(|| {
+        if names_fs_scope {
+            None
+        } else if let Some(prev) = prev {
+            prev.filesystem_root()
+        } else {
+            default_root
+        }
+    });
+    if let Some(root) = root {
+        mirror.extend(
+            crate::types::turn::fs_scope_metadata(root)
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    if !is_side_chat && !options.model.is_empty() {
+        mirror.insert(
+            "model".into(),
+            Value::String(session_model_key(
+                &options.model,
+                options.provider.as_deref(),
+            )),
+        );
+    }
+    mirror
+}
+
+/// A model as the console's catalog key, the value its `model` metadata
+/// holds: `provider::model`, or the router id alone when routing is
+/// automatic.
+pub(crate) fn session_model_key(model: &str, provider: Option<&str>) -> String {
+    match provider {
+        Some(provider) => format!("{provider}::{model}"),
+        None => model.to_string(),
+    }
+}
+
+/// Merge `mirror` into session metadata under the keys it does not name yet.
+pub(crate) fn session_metadata_with_mirror(
+    metadata: Option<Value>,
+    mirror: &serde_json::Map<String, Value>,
+) -> Option<Value> {
+    if mirror.is_empty() {
+        return metadata;
+    }
+    let mut object = metadata
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (key, value) in mirror {
+        object.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    Some(Value::Object(object))
+}
+
 /// Mirror the pinned response language into session metadata (applied when
 /// the session is created; `start` merges it into an existing one), so it
 /// outlives the turn record and clients can read it.
@@ -2037,6 +2535,87 @@ pub(crate) async fn prepare_skill_context(
         options.skills_prompt = None;
     }
     Ok(())
+}
+
+/// The catalog row a folder conversation's preload is sized by: the model's,
+/// else for an id several providers serve (a send that names no provider)
+/// the row with the smallest input window, so the block fits whichever
+/// answers. A model the router does not list, or a lookup that failed, has
+/// none and gets no preload; a failure is a warning, the router being
+/// absent or stalled.
+pub(crate) fn folder_preload_model(
+    model_id: &str,
+    lookup: crate::clients::router::ModelLookup,
+) -> Option<Model> {
+    use crate::clients::router::ModelLookup;
+    match lookup {
+        ModelLookup::Found(model) => Some(*model),
+        ModelLookup::Shared(rows) => {
+            let smallest = rows.into_iter().min_by_key(crate::subagent::input_window)?;
+            tracing::info!(
+                model = %model_id,
+                provider = %smallest.provider,
+                "folder preload sized by the smallest window of the providers serving this model id"
+            );
+            Some(smallest)
+        }
+        ModelLookup::Unlisted => {
+            tracing::info!(model = %model_id, "no folder preload: the router does not list the model");
+            None
+        }
+        ModelLookup::Failed(error) => {
+            tracing::warn!(
+                model = %model_id,
+                %error,
+                "no folder preload: the model's catalog lookup failed"
+            );
+            None
+        }
+    }
+}
+
+/// Seed a folder conversation's first turn with the `folder_preload`
+/// contracts present on the engine and allowed by its policy, next to a
+/// profile's own preload (chat-ux W3.1). `model` is the conversation's
+/// catalog row: the block takes at most
+/// [`folder_preload_budget`](crate::subagent::folder_preload_budget) of its
+/// window, the list's last contracts left out first. Best effort: nothing
+/// resolvable, or nothing that fits, seeds nothing.
+pub(crate) async fn seed_folder_contracts(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    options: &mut TurnOptions,
+    model: Option<&Model>,
+) {
+    let ids = crate::subagent::folder_contract_ids(
+        &cfg.folder_preload,
+        options.functions.as_ref(),
+        options.preloaded_contracts.as_ref(),
+    );
+    let budget = crate::subagent::folder_preload_budget(model);
+    if budget == 0 && !ids.is_empty() && model.is_some() {
+        tracing::debug!(
+            model = %options.model,
+            "no folder preload: the model's input window is under 32,000 tokens"
+        );
+    }
+    let policy = crate::policy::CompiledPolicy::from(options.functions.as_ref());
+    let (block, digests) = crate::subagent::seed_contracts_within(
+        deps,
+        ids,
+        &policy,
+        crate::subagent::FOLDER_SEED_SCOPE,
+        Some(budget),
+    )
+    .await;
+    if block.is_none() {
+        return;
+    }
+    options.seeded_contracts = block;
+    options
+        .preloaded_contracts
+        .get_or_insert_with(BTreeMap::new)
+        .extend(digests);
 }
 
 /// True when the send names neither `system_prompt` nor
@@ -2420,6 +2999,9 @@ pub(crate) async fn seed_new(
         exchange_finished: false,
         continues: false,
         owes_completion: false,
+        reseed_queue_id: prior
+            .filter(|r| r.continues)
+            .and_then(|r| r.reseed_queue_id.clone()),
         took_wakes: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
@@ -2451,6 +3033,8 @@ pub(crate) async fn seed_new(
         validation_retries: 0,
         transient_resumes: 0,
         transient_resumes_total: 0,
+        length_cuts: 0,
+        native_json_refused: false,
         ask_step: None,
         ask_seen_step: None,
         kept_reply: None,
@@ -2494,6 +3078,61 @@ mod tests_delivery;
 mod tests {
     use super::*;
 
+    // Prevents: a send that is no person's message settling the cards of the
+    // iii model (only a person's own text answers one).
+    #[test]
+    fn only_a_persons_text_to_an_existing_session_answers_a_card() {
+        let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
+            iii_sdk::InvocationCtx {
+                function_id: crate::functions::SEND_ID.into(),
+                invocation_id: "inv".into(),
+                caller: worker.map(|name| iii_sdk::protocol::Caller {
+                    worker_name: Some(name.into()),
+                    ..Default::default()
+                }),
+                activation: activation.then(|| iii_sdk::protocol::Activation {
+                    observer_id: "obs".into(),
+                    activation_id: None,
+                }),
+                observe_depth: 0,
+                metadata,
+                traceparent: None,
+                baggage: None,
+            }
+        };
+        let text = send(serde_json::json!({"session_id": "s",
+            "message": " Builds: Isolate \n", "idempotency_key": "msg-1"}));
+        assert_eq!(person_text(None, &text).as_deref(), Some("Builds: Isolate"));
+        let app = ctx(Some(serde_json::json!({"k": 1})), false, Some("iii-app"));
+        assert_eq!(
+            person_text(Some(&app), &text).as_deref(),
+            Some("Builds: Isolate")
+        );
+        let stamped = ctx(
+            Some(crate::clients::engine::session_stamp("agent")),
+            false,
+            None,
+        );
+        assert_eq!(person_text(Some(&stamped), &text), None);
+        assert_eq!(person_text(Some(&ctx(None, true, None)), &text), None);
+        for worker in AUTOMATED_SENDERS {
+            let automated = ctx(None, false, Some(worker));
+            assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
+        }
+        for other in [
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
+            serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "idempotency_key": "msg-1",
+                "message": {"role": "custom", "custom_type": "note",
+                "content": [{"type": "text", "text": "x"}], "timestamp": 1}}),
+        ] {
+            assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
+        }
+    }
+
     fn catalog_model(row: serde_json::Value) -> Model {
         let mut base = serde_json::json!({
             "id": "m", "provider": "p", "context_window": 1000, "max_output_tokens": 100
@@ -2502,6 +3141,38 @@ mod tests {
             .unwrap()
             .extend(row.as_object().unwrap().clone());
         serde_json::from_value(base).unwrap()
+    }
+
+    /// chat-ux W3.1: the folder preload is sized by the model's row; an id
+    /// two providers serve by the smaller window; an unlisted model, or a
+    /// lookup that failed, has no row and gets no preload.
+    #[test]
+    fn the_folder_preload_is_sized_by_the_smallest_serving_window() {
+        use crate::clients::router::ModelLookup;
+        let kimi = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "kimi",
+            "context_window": 262_144, "max_output_tokens": 32_768
+        }));
+        let opencode = catalog_model(serde_json::json!({
+            "id": "kimi-k2.6", "provider": "opencode-go",
+            "context_window": 262_144, "max_output_tokens": 65_536
+        }));
+        assert_eq!(
+            folder_preload_model("kimi-k2.6", ModelLookup::Found(Box::new(kimi.clone()))),
+            Some(kimi.clone())
+        );
+        assert_eq!(
+            folder_preload_model(
+                "kimi-k2.6",
+                ModelLookup::Shared(vec![kimi.clone(), opencode.clone()])
+            ),
+            Some(opencode)
+        );
+        assert_eq!(folder_preload_model("m", ModelLookup::Unlisted), None);
+        assert_eq!(
+            folder_preload_model("m", ModelLookup::Failed("timed out".into())),
+            None
+        );
     }
 
     #[test]
@@ -2688,6 +3359,58 @@ mod tests {
             crate::language::from_metadata(merged.as_object().unwrap()),
             Some(english)
         );
+    }
+
+    #[test]
+    fn a_new_session_mirrors_its_folder_and_model_into_its_metadata() {
+        // A workflow node: the folder on the send, a provider-routed model.
+        let mut options = options_with(None);
+        options.model = "claude-code/claude-haiku-5-5".into();
+        options.provider = Some("claude-code".into());
+        options.set_filesystem_root("/home/u/proj");
+        let mirror = session_route_mirror(&options, None, Some("/default"), false);
+        assert_eq!(
+            Value::Object(mirror.clone()),
+            serde_json::json!({
+                "fs_scope": { "root": "/home/u/proj" },
+                "model": "claude-code::claude-code/claude-haiku-5-5",
+            })
+        );
+        let merged = session_metadata_with_mirror(
+            Some(serde_json::json!({ "parent_session_id": "s_parent", "model": "kept" })),
+            &mirror,
+        )
+        .unwrap();
+        // A key the session already names (a console draft) is kept.
+        assert_eq!(merged["parent_session_id"], "s_parent");
+        assert_eq!(merged["model"], "kept");
+        assert_eq!(merged["fs_scope"]["root"], "/home/u/proj");
+        assert_eq!(
+            session_metadata_with_mirror(None, &serde_json::Map::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_mirrored_folder_is_the_one_the_turn_runs_in() {
+        // No folder on the send: a brand-new session runs in the stack's
+        // default folder, a later send in the prior turn's.
+        let mut options = options_with(None);
+        options.provider = None;
+        let mirror = session_route_mirror(&options, None, Some("/default"), false);
+        assert_eq!(mirror["fs_scope"]["root"], "/default");
+        assert_eq!(mirror["model"], "m");
+        let mut prior = options_with(None);
+        prior.set_filesystem_root("/prior");
+        let mirror = session_route_mirror(&options, Some(&prior), Some("/default"), false);
+        assert_eq!(mirror["fs_scope"]["root"], "/prior");
+        // An explicit empty `fs_scope` clears the folder on purpose.
+        options.metadata = Some(serde_json::json!({ "fs_scope": {} }));
+        let mirror = session_route_mirror(&options, Some(&prior), Some("/default"), false);
+        assert!(!mirror.contains_key("fs_scope"));
+        // A side chat runs on its conversation's model and names none.
+        let mirror = session_route_mirror(&options, None, None, true);
+        assert!(mirror.is_empty());
     }
 
     #[test]
@@ -3149,6 +3872,45 @@ mod tests {
     }
 
     #[test]
+    fn move_queued_reorders_by_handing_out_the_existing_stamps() {
+        fn row(entry: &str, at: i64) -> crate::state::QueuedMessage {
+            crate::state::QueuedMessage {
+                id: format!("q_{entry}"),
+                session_id: "s_1".into(),
+                message: AgentMessage::user_text(entry),
+                entry_id: entry.into(),
+                origin: None,
+                channel: None,
+                turn_opts: None,
+                queued_at: at,
+            }
+        }
+        let order = |rows: &[crate::state::QueuedMessage]| {
+            let mut sorted = rows.to_vec();
+            sorted.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+            sorted.into_iter().map(|r| r.entry_id).collect::<Vec<_>>()
+        };
+        let rows = vec![row("a", 10), row("b", 20), row("c", 30)];
+        // Send next: c before a.
+        let next = reorder_queued(rows.clone(), "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        assert_eq!(
+            next.iter().map(|r| r.queued_at).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        // To the end.
+        let next = reorder_queued(rows.clone(), "a", None).unwrap();
+        assert_eq!(order(&next), ["b", "c", "a"]);
+        // Tied stamps still come out strictly in the new order.
+        let tied = vec![row("a", 5), row("b", 5), row("c", 5)];
+        let next = reorder_queued(tied, "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        // A row that is gone moves nothing.
+        assert!(reorder_queued(rows.clone(), "z", None).is_none());
+        assert!(reorder_queued(rows, "a", Some("z")).is_none());
+    }
+
+    #[test]
     fn edit_queued_preserves_position_fields_and_only_swaps_message() {
         // Editing in place keeps id / entry_id / queued_at / origin (position
         // is `(queued_at, id)`) and replaces only the message — so re-writing
@@ -3276,6 +4038,7 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -3307,6 +4070,8 @@ mod tests {
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -3862,6 +4627,7 @@ mod tests {
             turn_id: "t_original".into(),
             entry_id: "e_original".into(),
             ts: 1,
+            person: false,
         };
 
         let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)
@@ -4159,6 +4925,71 @@ mod tests {
             icon: None,
             color: None,
         }
+    }
+
+    /// chat-ux W1.4: `options.force` belongs to `/compact`; on a prompt it
+    /// starts an ordinary turn and is frozen nowhere.
+    #[test]
+    fn force_ignored_on_a_prompt() {
+        let req: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "Explain the retry policy.",
+            "options": { "force": true }
+        }))
+        .unwrap();
+        assert_eq!(req.options.as_ref().and_then(|o| o.force), Some(true));
+        assert!(
+            compact_command(&req.message).is_none(),
+            "a prompt, not the command"
+        );
+        let options = build_options(
+            &WorkerConfig::default(),
+            &req,
+            "claude-haiku-5-5".into(),
+            Some("anthropic".into()),
+            None,
+            crate::prompt::DEFAULT,
+        );
+        let frozen = serde_json::to_value(&options).unwrap();
+        assert!(frozen.get("force").is_none(), "{frozen}");
+        // The command itself takes it.
+        let command: SendRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "message": "/compact", "options": { "force": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&command.message).is_some());
+    }
+
+    /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`
+    /// beside it reaches nothing; on a prompt it marks the turn.
+    #[test]
+    fn parallel_ignored_for_compact() {
+        let compact: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "/compact", "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&compact.message).is_some());
+        let prompt: SendRequest = serde_json::from_value(json!({
+            "session_id": "s_1", "message": "Review send.ts, list the TODOs and check Node 26",
+            "options": { "parallel": true }
+        }))
+        .unwrap();
+        assert!(compact_command(&prompt.message).is_none());
+        assert_eq!(prompt.options.as_ref().unwrap().parallel, Some(true));
+        let cfg = WorkerConfig::default();
+        let options = build_options(
+            &cfg,
+            &prompt,
+            "m".into(),
+            None,
+            None,
+            crate::prompt::DEFAULT,
+        );
+        assert_eq!(
+            options.metadata, None,
+            "build_options leaves it to the send, which marks only a prompt's turn"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(SendOptions)).unwrap();
+        assert!(schema["properties"]["parallel"].is_object(), "the probe");
     }
 
     fn agent_send_request(options: SendOptions) -> SendRequest {

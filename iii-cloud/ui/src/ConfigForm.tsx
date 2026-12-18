@@ -7,6 +7,7 @@ import type { Status } from './types'
 const DEFAULTS = {
   cloud_url: 'https://cloud.iii.dev',
   iii_bin: 'iii',
+  gh_bin: 'gh',
   merge_method: 'squash',
   run_timeout_s: 900,
   data_dir: 'data/iii-cloud',
@@ -48,16 +49,16 @@ export function createConfigForm(host: Host) {
           ? 'Not signed in'
           : failed
             ? "Couldn't read whether you're signed in. Reopen this page to try again."
-            : 'Checking…'
+            : 'Checking'
     return (
       <>
-        <SettingsSection title="iii cloud" description="Where you sign in and which iii the local run uses.">
+        <SettingsSection title="iii cloud" description="Where you sign in and which iii runs locally.">
           <SettingsList>
             <SettingsField
               id="iii-cloud-url"
               field="cloud_url"
               label="Cloud URL"
-              description="The address of iii cloud's website. A change signs you out: the token belongs to one cloud."
+              description="iii cloud's web address. Changing it signs you out."
               error={errors?.get('/cloud_url')}
               renderControl={(p) => <Input {...p} value={text('cloud_url')} onChange={(v) => set('cloud_url', v)} />}
             />
@@ -65,15 +66,25 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-bin"
               field="iii_bin"
               label="iii binary"
-              description="The iii the local run uses. It must report the cloud's engine version."
+              description="The iii for local runs. Must match the cloud's engine version."
               meta={
                 status
-                  ? `detected ${status.worker.iii_version ?? 'none'} · cloud engine ${status.worker.cloud_engine ?? 'unknown'}`
+                  ? `this worker ${status.worker.version} · detected ${status.worker.iii_version ?? 'none'} · cloud engine ${status.worker.cloud_engine ?? 'unknown'}`
                   : undefined
               }
               error={errors?.get('/iii_bin')}
               renderControl={(p) => (
                 <Input {...p} className="iii-cloud-mono" value={text('iii_bin')} onChange={(v) => set('iii_bin', v)} />
+              )}
+            />
+            <SettingsField
+              id="iii-cloud-gh"
+              field="gh_bin"
+              label="GitHub CLI"
+              description="Used to check your GitHub sign-in."
+              error={errors?.get('/gh_bin')}
+              renderControl={(p) => (
+                <Input {...p} className="iii-cloud-mono" value={text('gh_bin')} onChange={(v) => set('gh_bin', v)} />
               )}
             />
             <SettingsRow label="Account" description={signedIn} />
@@ -104,7 +115,7 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-timeout"
               field="run_timeout_s"
               label="Run timeout"
-              description="Seconds for the whole local run, from install to healthcheck."
+              description="Seconds a local run may take, from install to health check."
               error={errors?.get('/run_timeout_s')}
               renderControl={(p) => (
                 <Input
@@ -127,7 +138,7 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-data"
               field="data_dir"
               label="Data directory"
-              description="Records and run logs, relative to the compose directory."
+              description="Where records and run logs live. Move the folder before you change it; restart needed."
               error={errors?.get('/data_dir')}
               renderControl={(p) => (
                 <Input
@@ -142,7 +153,7 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-auto-fix"
               field="auto_fix"
               label="Hand problems to the agent"
-              description="A check you start hands your agent every problem that is its to fix. Off: you choose on the check, one problem or all."
+              description="Checks you start send every fixable problem to your agent."
               error={errors?.get('/auto_fix')}
               renderControl={(p) => (
                 <Select

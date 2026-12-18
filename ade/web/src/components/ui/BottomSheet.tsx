@@ -1,5 +1,5 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import * as React from 'react'
 import {
   Sheet,
@@ -214,7 +214,7 @@ export const BottomSheetContent = React.forwardRef<
         <PortalScope>
           <SheetOverlay
             className={cn(
-              'iii-ui-motion-sheet-overlay z-40 bg-black/55 md:hidden',
+              'iii-ui-motion-sheet-overlay z-40 bg-scrim md:hidden',
               overlayClassName,
             )}
           />

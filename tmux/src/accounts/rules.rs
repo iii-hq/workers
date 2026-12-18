@@ -480,6 +480,7 @@ mod tests {
             after_turn: vec![],
             at_ms: 1_000,
             back_at_ms: Some(9_000),
+            sessions_error: None,
         });
         assert!(decide(&registry, &low, 5_000).is_none(), "not yet");
         assert!(

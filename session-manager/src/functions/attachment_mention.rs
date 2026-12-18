@@ -3,7 +3,8 @@
 //!
 //! A file attached to a chat is mentioned by its attachment id; the pill shows
 //! its name. Search lists only the asking chat's attachments
-//! (`context.session_id`; nothing without it), newest first for an empty
+//! (`context.session_id`; nothing without it, nor for a chat that counts as
+//! archived, chat-archive D18), newest first for an empty
 //! query, then by name. Get resolves an id alone to the pill, the preview
 //! card and the agent's one-line summary, and declares the provider, whose
 //! details call is `session::read-attachment`. Both are internal plumbing;
@@ -48,6 +49,15 @@ pub async fn search(
     else {
         return Ok(MentionSearchResponse { items: Vec::new() });
     };
+    // D18: an archived conversation's files are never offered (the asking
+    // chat, a sub-agent or a side chat of it, counts through its root).
+    let metas = deps.service.all_metas().await?;
+    if crate::archive::Forest::new(&metas)
+        .archived_ids()
+        .contains(session_id)
+    {
+        return Ok(MentionSearchResponse { items: Vec::new() });
+    }
     let attachments = deps.service.session_attachments(session_id).await?;
     Ok(MentionSearchResponse {
         items: search_attachments(&attachments, req.trimmed_query(), req.effective_limit())

@@ -265,11 +265,27 @@
           "null"
         ]
       },
+      "model": {
+        "default": null,
+        "description": "The model that served an `assistant` message, as the provider named it. Same rules as `provider`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "origin": {
         "additionalProperties": true,
         "description": "Opaque correlation echoed on the event.",
         "type": [
           "object",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "description": "Who served an `assistant` message: the provider the router resolved. The final write of a streamed reply sends it, because the placeholder appended before generation may not know it (a turn that names only a model). Omit or send empty to keep the stored value.",
+        "type": [
+          "string",
           "null"
         ]
       },

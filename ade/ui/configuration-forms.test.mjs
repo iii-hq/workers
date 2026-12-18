@@ -200,11 +200,11 @@ test('acp-client states the checks an agent entry must pass', async () => {
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const agents = spec.sections[0].fields[0]
   assert.match(agents.description, /`client` is reserved/)
-  assert.match(agents.description, /at most 60 characters/)
-  assert.match(agents.description, /starts with a lowercase letter/)
+  assert.match(agents.description, /Up to 60 characters/)
+  assert.match(agents.description, /starting with a letter/)
   const field = (path) => agents.fields.find((f) => f.path.join('.') === path)
-  assert.match(field('name').description, /At most 48 characters/)
-  assert.match(field('cwd').description, /`~` is not expanded/)
+  assert.match(field('name').description, /Up to 48 characters/)
+  assert.match(field('cwd').description, /`~` isn’t expanded/)
   for (const timeout of spec.sections[1].fields.filter((f) => f.kind === 'number')) {
     assert.equal(timeout.max, 604800, timeout.path.join('.'))
   }
@@ -215,10 +215,10 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const iiiCli = spec.sections[1].fields.find((f) => f.path.join('.') === 'iii_cli')
   assert.equal(iiiCli.kind, 'switch')
-  assert.equal(iiiCli.label, 'Tell agents about the iii command line tool')
+  assert.equal(iiiCli.label, 'Tell agents about the iii CLI')
   assert.equal(
     iiiCli.description,
-    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
+    'Agents learn to call iii functions with `iii call`. Applies to agents started after the change.',
   )
   assert.equal(iiiCli.defaultValue, true)
   assert.ok(spec.expectedFields.includes('iii_cli'))
@@ -234,7 +234,7 @@ test('acp-client has a switch, on by default, that allows every permission reque
   assert.equal(autoAllow.label, 'Allow every permission request')
   assert.equal(
     autoAllow.description,
-    'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+    'Agents run commands and change files on this computer without asking you.',
   )
   assert.equal(autoAllow.defaultValue, true)
   assert.ok(spec.expectedFields.includes('auto_allow'))
@@ -246,6 +246,26 @@ test('acp-client has a switch, on by default, that allows every permission reque
   const values = await loadConfigurationValues()
   const saved = values.setAtPath(shown, autoAllow.path, false)
   assert.deepEqual(saved, { agents: {}, auto_allow: false })
+})
+
+test('acp-client has a switch, on by default, for ACP version 2 with Codex', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
+  assert.equal(paths.indexOf('protocol_v2'), paths.indexOf('auto_allow') + 1)
+  const protocolV2 = spec.sections[1].fields.find((f) => f.path.join('.') === 'protocol_v2')
+  assert.equal(protocolV2.kind, 'switch')
+  assert.equal(protocolV2.label, 'Speak ACP version 2 with Codex')
+  assert.equal(protocolV2.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('protocol_v2'))
+
+  // The worker's default entry has no key, so the switch shows its default.
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('protocol_v2' in shown, false)
+  const values = await loadConfigurationValues()
+  const saved = values.setAtPath(shown, protocolV2.path, false)
+  assert.deepEqual(saved, { agents: {}, protocol_v2: false })
 })
 
 test('acp-client has the switches, on by default, that find agent CLIs', async () => {
@@ -262,14 +282,14 @@ test('acp-client has the switches, on by default, that find agent CLIs', async (
   assert.equal(autoDetect.label, 'Find installed agent CLIs')
   assert.equal(
     autoDetect.description,
-    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
+    'Adds every agent CLI found on this computer. To hide one, add its id with Disabled on.',
   )
   assert.equal(autoDetect.defaultValue, true)
   assert.equal(loginShellPath.kind, 'switch')
   assert.equal(loginShellPath.label, 'Read PATH from the login shell')
   assert.equal(
     loginShellPath.description,
-    "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+    'Also looks in the folders your login shell adds to PATH.',
   )
   assert.equal(loginShellPath.defaultValue, true)
   assert.deepEqual(spec.expectedFields.slice(-2), ['auto_detect', 'login_shell_path'])
@@ -647,7 +667,7 @@ test('memory and memory-consolidate model fields are automatic pickers', async (
     assert.equal(field.kind, 'model', `${id}.${path}`)
     assert.equal(field.automatic, true, `${id}.${path}`)
     assert.equal(field.thinkingKey, undefined, `${id}.${path} declares one leaf`)
-    assert.match(field.description, /Automatic uses the default model of the first usable provider\./)
+    assert.match(field.description, /Automatic uses your first available provider's default model\./)
   }
   assert.doesNotMatch(JSON.stringify(manifest.workerConfigurationManifest), /first router model/)
 })

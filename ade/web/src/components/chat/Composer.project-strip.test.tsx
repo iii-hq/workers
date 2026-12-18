@@ -53,7 +53,7 @@ function renderComposer(
 }
 
 describe('composer controls placement', () => {
-  it('keeps project controls beside the folder inside the composer', () => {
+  it('keeps project controls beside the folder in the tray above the card', () => {
     const offs = [
       registerExtComposerControl(control('ide-worktree', 'project')),
       registerExtComposerControl(control('judge-provider')),
@@ -68,26 +68,32 @@ describe('composer controls placement', () => {
     for (const off of offs) off()
 
     const html = renderComposer(controls)
+    // Wider panes: the folder and a project control (the branch) sit in the
+    // tray above the card; a footer control (the judge) sits in the card's
+    // toolbar, after attach, folding to its icon there (never into a menu).
+    const tray = html.indexOf('composer-tray')
     const card = html.indexOf('composer-card')
-    const context = html.indexOf('composer-project-context')
-    const toolbar = html.indexOf('composer-mobile-toolbar')
-    expect(context).toBeGreaterThan(card)
-    const project = html.slice(context, toolbar)
-    expect(project).toContain('data-control="ide-worktree" data-dir="/repo"')
-    expect(project).not.toContain('judge-provider')
-    // A footer control sits in the toolbar row itself, beside the model
-    // (it folds to its icon there, never into a menu); never in the strip.
-    const desktop = html.slice(html.indexOf('composer-desktop-toolbar'))
-    expect(desktop).toContain('data-fold="controls"')
-    expect(desktop).toContain('data-control="judge-provider"')
-    expect(desktop).not.toContain('>Options<')
-    const folder = project.indexOf(
+    const desktop = html.indexOf('composer-desktop-toolbar')
+    expect(tray).toBeGreaterThan(-1)
+    expect(card).toBeGreaterThan(tray)
+    expect(desktop).toBeGreaterThan(card)
+    expect(html).not.toContain('composer-project-context')
+    const above = html.slice(tray, card)
+    const folder = above.indexOf(
       'aria-label="select folder, current folder: repo"',
     )
-    const worktree = project.indexOf('data-control="ide-worktree"')
+    const worktree = above.indexOf(
+      'data-control="ide-worktree" data-dir="/repo"',
+    )
     expect(folder).toBeGreaterThan(-1)
     expect(worktree).toBeGreaterThan(folder)
-    expect(project.indexOf('collapse composer')).toBeGreaterThan(worktree)
+    expect(above).not.toContain('judge-provider')
+    const toolbar = html.slice(desktop)
+    const attach = toolbar.indexOf('aria-label="attach files"')
+    const judge = toolbar.indexOf('data-control="judge-provider"')
+    expect(toolbar).toContain('data-fold="controls"')
+    expect(judge).toBeGreaterThan(attach)
+    expect(toolbar).not.toContain('>Options<')
 
     // No strip, no project controls.
     expect(renderComposer(controls, false)).not.toContain('ide-worktree')

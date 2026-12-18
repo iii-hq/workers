@@ -3,14 +3,18 @@
 //! come, and answers the agent's model, effort and mode options from them.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+use crate::describe::EFFORTS;
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
 
 const MAX_SIGN_IN_LINE_CHARS: usize = 300;
 const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
+const MAX_COMMANDS: usize = 200;
+const MAX_COMMAND_NAME_CHARS: usize = 64;
+const MAX_COMMAND_TEXT_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +35,17 @@ pub struct AgentCaps {
     /// The agent answers `auth/status`; a cache stored before this reads false.
     #[serde(default)]
     pub auth_status: bool,
+    /// `session/new`, `load` and `resume` take `additionalDirectories`; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub additional_directories: bool,
+    /// v1 `auth.logout`; v2 has no such marker. A cache stored before this reads false.
+    #[serde(default)]
+    pub logout: bool,
+    /// The agent deletes a session on `session/delete`; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub delete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,10 +88,46 @@ pub struct AgentCache {
     pub context_size: Option<u64>,
     pub auth_methods: Vec<Value>,
     pub probed_at_ms: u64,
+    /// Raw ACP `availableCommands`, from the last `available_commands_update`;
+    /// a cache stored before this reads none.
+    #[serde(default)]
+    pub available_commands: Option<Vec<Value>>,
+    /// An offer of ACP v2 was answered with v1 or an error, so turns offer
+    /// v1; a cache stored before this reads false.
+    #[serde(default)]
+    pub v2_refused: bool,
+}
+
+/// An agent's slash command as the menu can show and send it: a name that
+/// is one token, a description and hint on one line, nothing else. None for
+/// a name that is not one token or too long to be a real command.
+fn command_row(command: &Value) -> Option<Value> {
+    let name = command.get("name")?.as_str()?.trim_start_matches('/');
+    if name.is_empty()
+        || name.chars().count() > MAX_COMMAND_NAME_CHARS
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let text = |v: Option<&Value>| {
+        single_line(
+            v.and_then(Value::as_str).unwrap_or(""),
+            MAX_COMMAND_TEXT_CHARS,
+        )
+    };
+    let hint = text(command.get("input").and_then(|i| i.get("hint")));
+    let input = if hint.is_empty() {
+        Value::Null
+    } else {
+        serde_json::json!({"hint": hint})
+    };
+    Some(
+        serde_json::json!({"name": name, "description": text(command.get("description")), "input": input}),
+    )
 }
 
 /// Agents disagree on the case of some keys (`agy` sends both), so both are read.
-fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
     v.get(camel)
         .or_else(|| v.get(snake))
         .filter(|v| !v.is_null())
@@ -93,8 +144,11 @@ fn advertised(v: Option<&Value>) -> bool {
     v.is_some_and(|v| v != &Value::Bool(false))
 }
 
-/// "Run `<line>` in a terminal" for a terminal sign-in method, or None when
-/// it is not one or its command cannot be shown on one line. Neither the
+/// What to do for a terminal sign-in method: sign in from Settings, where
+/// the app runs it, or run its command; only the command where the app
+/// cannot run it (on Windows, or a method the sign-in cannot read).
+/// The command stays named: a chat can be read outside the ADE. None when it
+/// is not one or its command cannot be shown on one line. Neither the
 /// method's `env` nor the entry's is shown: they may hold keys.
 fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<String> {
     if method.get("type").and_then(Value::as_str) != Some("terminal") {
@@ -120,7 +174,12 @@ fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<St
     if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
         return None;
     }
-    let mut text = format!("Run `{line}` in a terminal");
+    let runs = !crate::sign_in::usable(std::slice::from_ref(method), &[]).is_empty();
+    let mut text = if runs {
+        format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+    } else {
+        format!("Run `{line}` in a terminal")
+    };
     let description = method
         .get("description")
         .and_then(Value::as_str)
@@ -198,13 +257,21 @@ impl AgentCache {
             context_size: None,
             auth_methods: Vec::new(),
             probed_at_ms: 0,
+            available_commands: None,
+            v2_refused: false,
         }
     }
 
     pub fn absorb_initialize(&mut self, result: &Value) {
         self.protocol_version =
             field(result, "protocolVersion", "protocol_version").and_then(Value::as_u64);
-        self.agent_info = field(result, "agentInfo", "agent_info").and_then(|info| {
+        // A v1 answer may carry stray v2 keys: only a 2 without v1 caps is v2.
+        let v2 = self.protocol_version == Some(2)
+            && field(result, "agentCapabilities", "agent_capabilities").is_none();
+        // v2 renames `agentInfo` to `info`.
+        let info = field(result, "agentInfo", "agent_info")
+            .or_else(|| result.get("info").filter(|v| v2 && !v.is_null()));
+        self.agent_info = info.and_then(|info| {
             Some(AgentInfo {
                 name: info.get("name")?.as_str()?.to_string(),
                 title: info
@@ -217,6 +284,13 @@ impl AgentCache {
                     .map(str::to_string),
             })
         });
+        self.auth_methods = field(result, "authMethods", "auth_methods")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if v2 {
+            return self.absorb_v2_caps(&result["capabilities"]);
+        }
         let none = Value::Null;
         let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
         let session = field(agent, "sessionCapabilities", "session_capabilities").unwrap_or(&none);
@@ -226,7 +300,14 @@ impl AgentCache {
             resume: advertised(session.get("resume")),
             close: advertised(session.get("close")),
             list: advertised(session.get("list")),
+            additional_directories: advertised(
+                session
+                    .get("additionalDirectories")
+                    .or_else(|| session.get("additional_directories"))
+                    .filter(|v| !v.is_null()),
+            ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
+            delete: advertised(session.get("delete").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -234,11 +315,31 @@ impl AgentCache {
                     .and_then(|a| a.get("status"))
                     .filter(|v| !v.is_null()),
             ),
+            logout: advertised(
+                agent
+                    .get("auth")
+                    .and_then(|a| a.get("logout"))
+                    .filter(|v| !v.is_null()),
+            ),
         };
-        self.auth_methods = field(result, "authMethods", "auth_methods")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+    }
+
+    /// v2 markers are objects, `null` is none; a `session` marker brings
+    /// resume, list and close as baseline, and resume replays history.
+    fn absorb_v2_caps(&mut self, caps: &Value) {
+        let marked = |path: &str| advertised(caps.pointer(path).filter(|v| !v.is_null()));
+        let session = marked("/session");
+        self.caps = AgentCaps {
+            load_session: session,
+            resume: session,
+            close: session,
+            list: session,
+            prompt_image: marked("/session/prompt/image"),
+            auth_status: marked("/auth/status"),
+            additional_directories: marked("/session/additionalDirectories"),
+            logout: false,
+            delete: marked("/session/delete"),
+        };
     }
 
     /// A `session/new`, `session/load` or `session/resume` result. A field it
@@ -254,7 +355,7 @@ impl AgentCache {
     }
 
     /// One `session/update`'s `update`; kinds that say nothing about the
-    /// agent's options or window are ignored.
+    /// agent's options, window or slash commands are ignored.
     pub fn absorb_update(&mut self, update: &Value) {
         match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
             Some("config_option_update") => self.absorb_config_options(update),
@@ -266,6 +367,19 @@ impl AgentCache {
             Some("usage_update") => {
                 if let Some(size) = update.get("size").and_then(Value::as_u64) {
                     self.context_size = Some(size);
+                }
+            }
+            Some("available_commands_update") => {
+                if let Some(commands) = field(update, "availableCommands", "available_commands")
+                    .and_then(Value::as_array)
+                {
+                    self.available_commands = Some(
+                        commands
+                            .iter()
+                            .filter_map(command_row)
+                            .take(MAX_COMMANDS)
+                            .collect(),
+                    );
                 }
             }
             _ => {}
@@ -299,7 +413,7 @@ impl AgentCache {
     }
 
     pub fn effort(&self) -> Option<SelectOption> {
-        self.config_option("thought_level")
+        self.select_at(self.effort_index()?, "thought_level")
     }
 
     pub fn mode(&self) -> Option<SelectOption> {
@@ -318,18 +432,18 @@ impl AgentCache {
     /// Records `value` as the current one of `kind`, in the config option
     /// and in the legacy field alike.
     pub fn set_current(&mut self, kind: OptionKind, value: &str) {
-        let (category, legacy) = match kind {
+        let (index, legacy) = match kind {
             OptionKind::Model => (
-                "model",
+                self.option_index("model"),
                 Some((
                     &mut self.legacy_models,
                     "currentModelId",
                     "current_model_id",
                 )),
             ),
-            OptionKind::Effort => ("thought_level", None),
+            OptionKind::Effort => (self.effort_index(), None),
             OptionKind::Mode => (
-                "mode",
+                self.option_index("mode"),
                 Some((&mut self.legacy_modes, "currentModeId", "current_mode_id")),
             ),
         };
@@ -337,7 +451,7 @@ impl AgentCache {
             raw.remove(snake);
             raw.insert(camel.into(), Value::String(value.into()));
         }
-        if let Some(option) = self.option_mut(category) {
+        if let Some(option) = index.and_then(|i| self.config_options[i].as_object_mut()) {
             option.remove("current_value");
             option.insert("currentValue".into(), Value::String(value.into()));
         }
@@ -360,6 +474,14 @@ impl AgentCache {
             .find_map(|m| terminal_sign_in(m, command, args))
         {
             return text;
+        }
+        if let Some(method) = crate::sign_in::usable(&self.auth_methods, &[]).first() {
+            let hint = [&method.description, &method.name, &method.id]
+                .map(|text| single_line(text, MAX_SIGN_IN_DESCRIPTION_CHARS))
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or_default();
+            return format!("Sign in from Settings › Harnesses in the ADE ({hint})");
         }
         let first = self.auth_methods.first();
         let nonempty = |key| {
@@ -394,13 +516,32 @@ impl AgentCache {
         by("category").or_else(|| by("id"))
     }
 
-    fn option_mut(&mut self, category: &str) -> Option<&mut Map<String, Value>> {
-        let i = self.option_index(category)?;
-        self.config_options[i].as_object_mut()
+    /// The `thought_level` option, else a select of category `thinking`
+    /// with an effort level other than `off` (a `thinking` switch, on/off
+    /// or auto, is no effort). `effort` and `set_current` both ask here, so
+    /// a change moves the option that was read.
+    fn effort_index(&self) -> Option<usize> {
+        self.option_index("thought_level").or_else(|| {
+            self.config_options.iter().position(|o| {
+                let mut values = Vec::new();
+                let options = o.get("options").and_then(Value::as_array);
+                flatten(options.map_or(&[], Vec::as_slice), &mut values);
+                o.get("category").and_then(Value::as_str) == Some("thinking")
+                    && o.get("type").and_then(Value::as_str) == Some("select")
+                    && values
+                        .iter()
+                        .any(|(v, _)| v != "off" && EFFORTS.contains(&v.as_str()))
+            })
+        })
     }
 
     fn config_option(&self, category: &str) -> Option<SelectOption> {
-        let option = &self.config_options[self.option_index(category)?];
+        self.select_at(self.option_index(category)?, category)
+    }
+
+    /// The option at `index`; `fallback` is its id when it has none.
+    fn select_at(&self, index: usize, fallback: &str) -> Option<SelectOption> {
+        let option = &self.config_options[index];
         let mut values = Vec::new();
         flatten(
             option
@@ -413,7 +554,7 @@ impl AgentCache {
             id: option
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or(category)
+                .unwrap_or(fallback)
                 .to_string(),
             current: text(option, "currentValue", "current_value"),
             values,
@@ -468,6 +609,9 @@ mod tests {
                 list: false,
                 prompt_image: true,
                 auth_status: false,
+                additional_directories: false,
+                logout: false,
+                delete: false,
             }
         );
         assert_eq!(
@@ -482,7 +626,7 @@ mod tests {
             "agent_capabilities": {
                 "load_session": true,
                 "prompt_capabilities": {"image": false},
-                "session_capabilities": {"close": {}},
+                "session_capabilities": {"close": {}, "delete": {}},
             },
             "auth_methods": [],
         }));
@@ -504,6 +648,9 @@ mod tests {
                 list: false,
                 prompt_image: false,
                 auth_status: false,
+                additional_directories: false,
+                logout: false,
+                delete: true,
             }
         );
 
@@ -516,6 +663,100 @@ mod tests {
         assert!(!auth(json!({})));
         assert!(!auth(json!({"auth": {"status": null}})));
         assert!(!auth(json!({"auth": {"status": false}})));
+
+        let delete = |session_caps: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(
+                &json!({"agentCapabilities": {"sessionCapabilities": session_caps}}),
+            );
+            cache.caps.delete
+        };
+        assert!(!delete(json!({"delete": null})));
+        assert!(!delete(json!({"delete": false})));
+        assert!(!delete(json!({})));
+    }
+
+    #[test]
+    fn initialize_reads_the_v2_answer_shape() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.13.0"},
+            "capabilities": {
+                "session": {"prompt": {"image": {}, "embeddedContext": {}}, "mcp": {"stdio": {}},
+                    "delete": {}, "additionalDirectories": {}},
+                "auth": {"status": {}},
+            },
+            "authMethods": [{"methodId": "chat-gpt", "name": "ChatGPT", "type": "agent"}],
+        }));
+        assert_eq!(cache.protocol_version, Some(2));
+        assert_eq!(
+            cache.agent_info,
+            Some(AgentInfo {
+                name: "@agentclientprotocol/codex-acp".into(),
+                title: Some("Codex".into()),
+                version: Some("2.13.0".into()),
+            })
+        );
+        assert_eq!(
+            cache.caps,
+            AgentCaps {
+                load_session: true,
+                resume: true,
+                close: true,
+                list: true,
+                prompt_image: true,
+                auth_status: true,
+                additional_directories: true,
+                logout: false,
+                delete: true,
+            }
+        );
+        assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
+
+        // No `session` marker: no session baseline, and `null` is no marker.
+        let mut bare = AgentCache::new("fp");
+        bare.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "a", "version": "1"},
+            "capabilities": {"session": null, "auth": {"status": null}},
+        }));
+        assert_eq!(bare.caps, AgentCaps::default());
+    }
+
+    #[test]
+    fn a_v1_answer_with_stray_v2_keys_is_read_as_v1() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_initialize(&json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "kiro", "version": "1"},
+            "info": {"name": "stray"},
+            "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}},
+            "capabilities": {},
+        }));
+        assert_eq!(cache.agent_info.unwrap().name, "kiro");
+        assert!(cache.caps.load_session && cache.caps.prompt_image);
+        // A 2 that still carries v1 caps is read as v1 too.
+        let mut echoed = AgentCache::new("fp");
+        echoed.absorb_initialize(&json!({
+            "protocolVersion": 2,
+            "info": {"name": "stray"},
+            "agentCapabilities": {"loadSession": true},
+            "capabilities": {},
+        }));
+        assert!(echoed.caps.load_session);
+        assert_eq!(echoed.agent_info, None);
+    }
+
+    #[test]
+    fn a_cache_stored_without_v2_refused_reads_false() {
+        let mut cache = AgentCache::new("fp");
+        cache.v2_refused = true;
+        let mut stored = serde_json::to_value(&cache).unwrap();
+        assert_eq!(stored["v2_refused"], true);
+        stored.as_object_mut().unwrap().remove("v2_refused");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.v2_refused);
     }
 
     #[test]
@@ -525,8 +766,32 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("auth_status");
+        stored["caps"].as_object_mut().unwrap().remove("delete");
         let back: AgentCache = serde_json::from_value(stored).unwrap();
         assert!(!back.caps.auth_status);
+        assert!(!back.caps.delete);
+    }
+
+    #[test]
+    fn logout_is_read_from_v1_auth_only() {
+        let logout = |answer: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(&answer);
+            cache.caps.logout
+        };
+        let v1 = |auth: Value| json!({"protocolVersion": 1, "agentCapabilities": {"auth": auth}});
+        assert!(logout(v1(json!({"logout": {}}))));
+        assert!(!logout(v1(json!({"logout": null}))));
+        assert!(!logout(v1(json!({"logout": false}))));
+        assert!(!logout(v1(json!({}))));
+        assert!(!logout(
+            json!({"protocolVersion": 2, "capabilities": {"auth": {"logout": {}}}})
+        ));
+
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored["caps"].as_object_mut().unwrap().remove("logout");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.caps.logout);
     }
 
     #[test]
@@ -640,11 +905,58 @@ mod tests {
 
         // Kinds the cache does not know change nothing.
         let before = cache.clone();
-        cache.absorb_update(
-            &json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
-        );
         cache.absorb_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}));
         assert_eq!(cache, before);
+    }
+
+    #[test]
+    fn an_available_commands_update_replaces_the_commands() {
+        let mut cache = AgentCache::new("fp");
+        assert_eq!(cache.available_commands, None);
+        let commands = vec![json!({"name": "review", "description": "Review", "input": null})];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}),
+        );
+        assert_eq!(cache.available_commands, Some(commands));
+
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "available_commands": []}),
+        );
+        assert_eq!(cache.available_commands, Some(vec![]));
+
+        // Only a one-token name, a one-line description and hint are kept.
+        let long = "x".repeat(65);
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "/init", "description": "Write\nAGENTS.md", "input": {"hint": " what to cover "}, "_meta": {"big": true}},
+            {"name": "foo bar", "description": "two tokens"},
+            {"name": long, "description": "too long"},
+            {"name": "", "description": "no name"},
+            {"name": "bare", "input": {"hint": ""}},
+        ]}));
+        assert_eq!(
+            cache.available_commands,
+            Some(vec![
+                json!({"name": "init", "description": "Write AGENTS.md", "input": {"hint": "what to cover"}}),
+                json!({"name": "bare", "description": "", "input": null}),
+            ])
+        );
+        let many: Vec<Value> = (0..300).map(|i| json!({"name": format!("c{i}")})).collect();
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": many}),
+        );
+        assert_eq!(cache.available_commands.as_ref().map(Vec::len), Some(200));
+
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "available_commands": []}),
+        );
+        // An update without a list says nothing.
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update"}));
+        assert_eq!(cache.available_commands, Some(vec![]));
+
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored.as_object_mut().unwrap().remove("available_commands");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert_eq!(back.available_commands, None);
     }
 
     #[test]
@@ -700,24 +1012,71 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_detail_uses_the_first_auth_methods_description() {
-        let mut cache = AgentCache::new("fp");
+    fn effort_falls_back_to_a_thinking_select_without_a_thought_level_option() {
+        let levels = json!([{"value": "off"}, {"value": "low"}, {"value": "high"}]);
+        let thinking = select("thinking", "thinking", "low", levels.clone());
+
+        let mut alone = AgentCache::new("fp");
+        alone.absorb_session(&json!({"configOptions": [thinking.clone()]}));
+        assert_eq!(alone.effort().map(|e| e.id), Some("thinking".into()));
+        alone.set_current(OptionKind::Effort, "high");
+        assert_eq!(alone.effort().and_then(|e| e.current), Some("high".into()));
+
+        // A `thinking` toggle is not an effort.
+        let mut toggle = AgentCache::new("fp");
+        toggle.absorb_session(&json!({"configOptions": [
+            {"id": "thinking", "name": "Thinking", "category": "thinking", "type": "boolean", "currentValue": true}
+        ]}));
+        assert_eq!(toggle.effort(), None);
+        toggle.set_current(OptionKind::Effort, "high");
+        assert_eq!(toggle.config_options[0]["currentValue"], true);
+
+        // A `thinking` select with no effort level but `off` is not an effort either.
+        for values in [
+            json!([{"value": "auto"}, {"value": "on"}, {"value": "off"}]),
+            json!([{"value": "enabled"}, {"value": "disabled"}]),
+        ] {
+            let mut switch = AgentCache::new("fp");
+            switch.absorb_session(
+                &json!({"configOptions": [select("thinking", "thinking", "off", values.clone())]}),
+            );
+            assert_eq!(switch.effort(), None, "{values}");
+        }
+
+        // A `thought_level` option wins, by category or by id, and only it moves.
+        for (id, category) in [("effort", "thought_level"), ("thought_level", "other")] {
+            let mut both = AgentCache::new("fp");
+            both.absorb_session(&json!({"configOptions": [
+                thinking.clone(),
+                select(id, category, "low", levels.clone()),
+            ]}));
+            assert_eq!(both.effort().map(|e| e.id), Some(id.into()));
+            both.set_current(OptionKind::Effort, "high");
+            assert_eq!(both.effort().and_then(|e| e.current), Some("high".into()));
+            assert_eq!(both.config_options[0]["currentValue"], "low");
+        }
+    }
+
+    #[test]
+    fn sign_in_detail_names_settings_and_a_method_it_can_run() {
+        let detail = |methods| with_methods(methods).sign_in_detail("fake", &[]);
+        assert_eq!(detail(json!([])), "Sign in to the agent in a terminal");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in to the agent in a terminal"
+            detail(json!([{"id": "login", "name": "Login with opencode"}])),
+            "Sign in from Settings › Harnesses in the ADE (Login with opencode)"
         );
-        cache.auth_methods = vec![json!({"id": "login", "name": "Login with opencode"})];
+        // A key is not asked for there, so its words are not the hint.
+        let key = json!({"id": "key", "name": "API key", "description": "Use a key", "_meta": {"api-key": {}}});
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in: Login with opencode"
+            detail(
+                json!([key, {"id": "login", "name": "Log in", "description": "Use\nyour account"}])
+            ),
+            "Sign in from Settings › Harnesses in the ADE (Use your account)"
         );
-        cache.auth_methods = vec![
-            json!({"id": "login", "name": "Login with opencode", "description": "Run `opencode auth login` in the terminal"}),
-            json!({"id": "key", "name": "API key", "description": "Use a key"}),
-        ];
+        assert_eq!(detail(json!([key])), "Use a key");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Run `opencode auth login` in the terminal"
+            detail(json!([{"id": "key", "name": "API key", "type": "env_var"}])),
+            "Sign in: API key"
         );
     }
 
@@ -731,17 +1090,26 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// What a signed-out agent says of a terminal method that runs `line`.
+    fn run(line: &str) -> String {
+        if cfg!(unix) {
+            format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+        } else {
+            format!("Run `{line}` in a terminal")
+        }
+    }
+
     #[test]
     fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
         let cache = with_methods(json!([
             {"id": "c", "name": "Console", "description": "Use Console"},
-            {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
-             "args": ["--cli", "auth", "login", "--claudeai"]},
+            {"id": "subscription-login", "name": "Subscription", "type": "terminal",
+             "args": ["--cli", "auth", "login", "--subscription"]},
         ]));
-        let args = strings(&["-y", "@agentclientprotocol/claude-agent-acp"]);
+        let args = strings(&["-y", "@example/agent-acp"]);
         assert_eq!(
             cache.sign_in_detail("npx", &args),
-            "Run `npx -y @agentclientprotocol/claude-agent-acp --cli auth login --claudeai` in a terminal"
+            run("npx -y @example/agent-acp --cli auth login --subscription")
         );
     }
 
@@ -750,7 +1118,7 @@ mod tests {
         let cache = with_methods(json!([{"id": "t", "type": "terminal", "args": ["it's", ""]}]));
         assert_eq!(
             cache.sign_in_detail("/opt/my agent/acp", &[]),
-            r"Run `'/opt/my agent/acp' 'it'\''s' ''` in a terminal"
+            run(r"'/opt/my agent/acp' 'it'\''s' ''")
         );
     }
 
@@ -758,20 +1126,23 @@ mod tests {
     fn a_terminal_methods_description_follows_its_command() {
         let method = |description: &str| {
             with_methods(json!([{"id": "t", "type": "terminal", "args": ["--cli"], "description": description}]))
-                .sign_in_detail("claude-agent-acp", &[])
+                .sign_in_detail("example-agent-acp", &[])
         };
         assert_eq!(
-            method("Run `claude /login` in the terminal"),
-            "Run `claude-agent-acp --cli` in a terminal (Run `claude /login` in the terminal)"
+            method("Run `example /login` in the terminal"),
+            format!(
+                "{} (Run `example /login` in the terminal)",
+                run("example-agent-acp --cli")
+            )
         );
-        assert_eq!(method("  "), "Run `claude-agent-acp --cli` in a terminal");
+        assert_eq!(method("  "), run("example-agent-acp --cli"));
 
         let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
         let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
         assert_eq!(shown.chars().count(), 200);
         assert_eq!(
             method(&long),
-            format!("Run `claude-agent-acp --cli` in a terminal ({shown})")
+            format!("{} ({shown})", run("example-agent-acp --cli"))
         );
     }
 
@@ -788,13 +1159,29 @@ mod tests {
             let cache = with_methods(json!([first, unusable]));
             assert_eq!(
                 cache.sign_in_detail("fake", &[]),
-                "Use Console",
+                "Sign in from Settings › Harnesses in the ADE (Use Console)",
                 "{unusable}"
             );
         }
         // 300 characters is still shown.
         let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
-        assert!(cache.sign_in_detail("fake", &[]).starts_with("Run `fake x"));
+        let shown = run(&format!("fake {}", "x".repeat(295)));
+        assert_eq!(cache.sign_in_detail("fake", &[]), shown);
+    }
+
+    #[test]
+    fn a_terminal_method_the_app_cannot_run_names_only_its_command() {
+        for method in [
+            json!({"id": "t", "type": "terminal", "env": "A=1"}),
+            json!({"type": "terminal"}),
+        ] {
+            let cache = with_methods(json!([method]));
+            assert_eq!(
+                cache.sign_in_detail("fake", &[]),
+                "Run `fake` in a terminal",
+                "{method}"
+            );
+        }
     }
 
     #[test]

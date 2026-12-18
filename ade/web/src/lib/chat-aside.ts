@@ -890,6 +890,78 @@ export interface GitSummary {
   removed: number
   /** `owner/name` of the GitHub `origin`, when there is one. */
   repo: string | null
+  /** The repository's top folder: the key two folders of one repository share. */
+  root: string | null
+  /** Each file `git status` lists, with what happened to it. */
+  files: GitFileChange[]
+}
+
+/** What happened to a file since HEAD, as the Context panel words it. */
+export type GitFileStatus = 'created' | 'modified' | 'deleted' | 'renamed'
+
+export interface GitFileChange {
+  /** Relative to the repository's top folder. */
+  path: string
+  /** A rename's old path. */
+  from?: string
+  status: GitFileStatus
+  /** Lines against HEAD; null for an untracked or binary file. */
+  added: number | null
+  removed: number | null
+}
+
+/** A path as porcelain prints it: quoted (C-style) when it has odd characters. */
+function unquotePath(path: string): string {
+  if (!(path.startsWith('"') && path.endsWith('"'))) return path
+  try {
+    return JSON.parse(path) as string
+  } catch {
+    return path.slice(1, -1)
+  }
+}
+
+/** The file lines of `git status --porcelain=v1` (no `## ` header). */
+export function parseStatusFiles(lines: readonly string[]): GitFileChange[] {
+  const files: GitFileChange[] = []
+  for (const line of lines) {
+    if (line.length < 4 || line.startsWith('## ')) continue
+    const code = line.slice(0, 2)
+    const rest = line.slice(3)
+    const arrow = rest.indexOf(' -> ')
+    const path = unquotePath(arrow === -1 ? rest : rest.slice(arrow + 4))
+    const from = arrow === -1 ? undefined : unquotePath(rest.slice(0, arrow))
+    const status: GitFileStatus =
+      code === '??' || code.includes('A')
+        ? 'created'
+        : code.includes('D')
+          ? 'deleted'
+          : code.includes('R') || code.includes('C')
+            ? 'renamed'
+            : 'modified'
+    files.push({
+      path,
+      ...(from ? { from } : {}),
+      status,
+      added: null,
+      removed: null,
+    })
+  }
+  return files
+}
+
+/** `git diff --numstat` per path; a rename's line (`a => b`) is skipped. */
+export function parseNumstatFiles(
+  stdout: string,
+): Map<string, { added: number; removed: number }> {
+  const byPath = new Map<string, { added: number; removed: number }>()
+  for (const line of stdout.split('\n')) {
+    const [plus, minus, ...pathParts] = line.split('\t')
+    const path = pathParts.join('\t')
+    if (!path || path.includes(' => ')) continue
+    if (!/^\d+$/.test(plus ?? '') || !/^\d+$/.test(minus ?? '')) continue
+    byPath.set(path, { added: Number(plus), removed: Number(minus) })
+  }
+  return byPath
 }
 
 /** Branch and ahead count from `git status --branch`'s `## ` header. */
@@ -941,21 +1013,28 @@ export async function readGitSummary(
       cwd,
       timeout_ms: 15_000,
     })
-  const [status, diff, remote] = await Promise.allSettled([
+  const [status, diff, remote, top] = await Promise.allSettled([
     // Files one by one, as the IDE's Source control (where the row leads)
     // counts them.
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
     git(['remote', 'get-url', 'origin']),
+    git(['rev-parse', '--show-toplevel']),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
   const lines = status.value.stdout.split('\n').filter(Boolean)
   const header = lines[0]?.startsWith('## ') ? lines[0] : ''
   const { branch, ahead } = parseStatusHeader(header)
-  const lineCounts =
+  const diffOut =
     diff.status === 'fulfilled' && diff.value.exit_code === 0
-      ? parseNumstat(diff.value.stdout)
-      : { added: 0, removed: 0 }
+      ? diff.value.stdout
+      : ''
+  const lineCounts = parseNumstat(diffOut)
+  const perFile = parseNumstatFiles(diffOut)
+  const files = parseStatusFiles(lines).map((file) => {
+    const counts = perFile.get(file.path)
+    return counts ? { ...file, ...counts } : file
+  })
   return {
     branch,
     ahead,
@@ -965,6 +1044,11 @@ export async function readGitSummary(
       remote.status === 'fulfilled' && remote.value.exit_code === 0
         ? parseGithubRemote(remote.value.stdout)
         : null,
+    root:
+      top.status === 'fulfilled' && top.value?.exit_code === 0
+        ? top.value.stdout.trim() || null
+        : null,
+    files,
   }
 }
 

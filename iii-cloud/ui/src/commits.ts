@@ -1,6 +1,6 @@
 // The commits an environment's branch has that another place doesn't, from iii cloud's `GET /commits` (newest first).
 
-import { clock } from './asked'
+import { hhmm } from './asked'
 import { shortDate } from './model'
 import type { CloudCommit, Status } from './types'
 
@@ -26,7 +26,7 @@ export function authorOf(c: CloudCommit, s: Status): string {
 }
 
 /** `28 Nov 17:58`. */
-export const stampOf = (iso: string) => `${shortDate(iso)} ${clock(iso)}`
+export const stampOf = (iso: string) => `${shortDate(iso)} ${hhmm(iso)}`
 
 /** GitHub's own comparison of two commits of the repository. */
 export const compareUrl = (s: Status, base: string, head: string): string | null =>

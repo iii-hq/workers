@@ -210,6 +210,11 @@ pub struct ChatOutcome {
     pub retried_usage: Option<crate::types::event::Usage>,
 }
 
+/// The router's code for a provider's own permanent error event.
+const PROVIDER_REJECTED: &str = "router/provider_rejected";
+/// A provider's code for a request it refused before sending it.
+const PROVIDER_INVALID_REQUEST: &str = "provider/invalid_request";
+
 impl ChatOutcome {
     /// The provider refused the request before it took it: a sign-in, rate
     /// or context-size refusal that came alone, with no output and no usage
@@ -217,6 +222,32 @@ impl ChatOutcome {
     /// none). It spent nothing, so it releases its budget reservation instead
     /// of charging it.
     pub fn refused_before_generation(&self) -> bool {
+        self.failed_with_nothing_produced()
+            && matches!(
+                self.error.as_ref().and_then(|error| error.kind),
+                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
+            )
+    }
+
+    /// The provider refused the request as invalid before producing anything:
+    /// a permanent refusal that came alone, with no output and no usage, from
+    /// the provider itself (its error before the stream opened, or its own
+    /// refusal before sending). On a provider-native JSON step it is the
+    /// schema the provider will not take. The router's own permanent errors
+    /// (a stream past its time limit, which the provider may have run) carry
+    /// other codes and are not refusals.
+    pub fn refused_as_invalid(&self) -> bool {
+        self.failed_with_nothing_produced()
+            && self.error.as_ref().is_some_and(|error| {
+                error.kind == Some(ErrorKind::Permanent)
+                    && matches!(
+                        error.code.as_deref(),
+                        Some(PROVIDER_REJECTED | PROVIDER_INVALID_REQUEST)
+                    )
+            })
+    }
+
+    fn failed_with_nothing_produced(&self) -> bool {
         !self.ok
             && !self.streamed
             && self.retried_usage.is_none()
@@ -226,10 +257,6 @@ impl ChatOutcome {
                 .as_ref()
                 .is_none_or(|usage| *usage == crate::types::event::Usage::default())
             && self.message.content.is_empty()
-            && matches!(
-                self.error.as_ref().and_then(|error| error.kind),
-                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
-            )
     }
 }
 
@@ -420,6 +447,44 @@ const COUNT_TOKENS_TIMEOUT_MS: u64 = 10_000;
 /// is already failing: a stalled catalog must not hold the session for a
 /// whole generation timeout. Past it the answer is unknown.
 const MODEL_LISTED_TIMEOUT_MS: u64 = 5_000;
+
+/// What the catalog says of one model, for a caller that must tell a model
+/// it does not list from a lookup that failed ([`RouterClient::model_lookup`]).
+#[derive(Debug, Clone)]
+pub enum ModelLookup {
+    /// The model's row.
+    Found(Box<Model>),
+    /// A provider-less id several providers serve (`models::get` answers
+    /// `null` for it): every row that has it.
+    Shared(Vec<Model>),
+    /// The router answered: it does not list the model.
+    Unlisted,
+    /// No answer: the router is absent, timed out, or answered something
+    /// unreadable.
+    Failed(String),
+}
+
+/// The rows of a `router::models::list` page whose id is `id`, as the
+/// router's provider-less lookup matches them: one is the model's, several a
+/// shared id, none an unlisted one.
+fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
+    let matching: Vec<&Value> = models
+        .iter()
+        .filter(|m| m.get("id").and_then(Value::as_str) == Some(id))
+        .collect();
+    if matching.is_empty() {
+        return ModelLookup::Unlisted;
+    }
+    let mut rows: Vec<Model> = matching
+        .into_iter()
+        .filter_map(|m| serde_json::from_value(m.clone()).ok())
+        .collect();
+    match rows.len() {
+        0 => ModelLookup::Failed(format!("unreadable catalog rows for {id}")),
+        1 => ModelLookup::Found(Box::new(rows.remove(0))),
+        _ => ModelLookup::Shared(rows),
+    }
+}
 
 /// Whether a `router::models::list` page holds `id`, bare or as
 /// `provider/model`.
@@ -933,7 +998,46 @@ impl RouterClient {
         Some(catalog_lists(resp.get("models")?.as_array()?, id))
     }
 
+    /// [`Self::models_get`] for a caller that must tell a model the catalog
+    /// does not list from a lookup that failed, and wants every row of a
+    /// provider-less id several providers serve. Capped like
+    /// [`Self::model_listed`]: it runs before a send's first turn.
+    pub async fn model_lookup(&self, provider: Option<&str>, id: &str) -> ModelLookup {
+        let mut payload = json!({ "id": id });
+        if let Some(p) = provider {
+            payload["provider"] = json!(p);
+        }
+        let resp = match self.catalog_request("router::models::get", payload).await {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        if let Some(model) = resp.get("model").filter(|m| !m.is_null()) {
+            return match serde_json::from_value::<Model>(model.clone()) {
+                Ok(model) => ModelLookup::Found(Box::new(model)),
+                Err(error) => ModelLookup::Failed(format!("unreadable catalog row: {error}")),
+            };
+        }
+        if provider.is_some() {
+            return ModelLookup::Unlisted;
+        }
+        let resp = match self
+            .catalog_request("router::models::list", json!({ "modality": "any" }))
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => return ModelLookup::Failed(error),
+        };
+        match resp.get("models").and_then(Value::as_array) {
+            Some(models) => rows_serving(models, id),
+            None => ModelLookup::Failed("router::models::list answered no models".into()),
+        }
+    }
+
     async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
+        self.catalog_request(function_id, payload).await.ok()
+    }
+
+    async fn catalog_request(&self, function_id: &str, payload: Value) -> Result<Value, String> {
         self.iii
             .call(CallRequest {
                 function_id: function_id.into(),
@@ -942,7 +1046,7 @@ impl RouterClient {
                 timeout_ms: Some(self.timeout_ms.min(MODEL_LISTED_TIMEOUT_MS)),
             })
             .await
-            .ok()
+            .map_err(|error| format!("{function_id}: {error}"))
     }
 
     /// One provider's declared starting point (`None` when the router is
@@ -1722,6 +1826,106 @@ mod error_contract_tests {
     /// usage limit, context too large) charging its worst-case reservation
     /// to the run's ceiling, while a failure that may have generated (a frame
     /// arrived first, output or usage came back) still does.
+    /// A permanent refusal with nothing produced is a refusal of the request
+    /// itself (a native JSON schema the provider will not take); output,
+    /// usage, a frame first or another kind is not.
+    #[test]
+    fn only_a_lone_permanent_refusal_is_refused_as_invalid() {
+        let coded =
+            |code: &str, kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+                let mut terminal = error_message(None);
+                terminal.error_kind = Some(kind);
+                edit(&mut terminal);
+                let response = Ok(json!({
+                    "ok": false,
+                    "error": { "code": code, "message": "m" }
+                }));
+                let (failed, message, error) =
+                    settle_outcome(Some(terminal), None, &response, "anthropic", "claude");
+                ChatOutcome {
+                    generation_id: None,
+                    ok: !failed,
+                    stop_reason: Some(message.stop_reason),
+                    message,
+                    error,
+                    streamed,
+                    retried_usage: None,
+                }
+            };
+        let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+            coded("router/provider_rejected", kind, streamed, edit)
+        };
+        let none = |_: &mut AssistantMessage| {};
+        assert!(outcome(ErrorKind::Permanent, false, &none).refused_as_invalid());
+        // A provider's own refusal before sending counts too.
+        assert!(
+            coded(
+                "provider/invalid_request",
+                ErrorKind::Permanent,
+                false,
+                &none
+            )
+            .refused_as_invalid()
+        );
+        // The router's own permanent errors do not: a stream past its time
+        // limit may have run at the provider.
+        for code in [
+            "router/stream_timeout",
+            "router/stream_incomplete",
+            "router/not_configured",
+        ] {
+            assert!(
+                !coded(code, ErrorKind::Permanent, false, &none).refused_as_invalid(),
+                "{code}"
+            );
+        }
+        assert!(!outcome(ErrorKind::Permanent, true, &none).refused_as_invalid());
+        for kind in [
+            ErrorKind::Transient,
+            ErrorKind::AuthExpired,
+            ErrorKind::RateLimited,
+            ErrorKind::ContextOverflow,
+        ] {
+            assert!(
+                !outcome(kind, false, &none).refused_as_invalid(),
+                "{kind:?}"
+            );
+        }
+        let with_text = |m: &mut AssistantMessage| {
+            m.content = vec![crate::types::content::ContentBlock::Text {
+                text: "partial".into(),
+            }]
+        };
+        assert!(!outcome(ErrorKind::Permanent, false, &with_text).refused_as_invalid());
+    }
+
+    /// A provider's own refusal before sending (`refuse_unsendable`) reaches
+    /// the harness as a failed dispatch carrying its code, with the router's
+    /// permanent terminal frame giving the kind: a refusal as invalid.
+    #[test]
+    fn a_provider_refusal_on_a_failed_dispatch_is_refused_as_invalid() {
+        let mut terminal = error_message(None);
+        terminal.error_kind = Some(ErrorKind::Permanent);
+        let response = Err(Error::Remote {
+            code: "provider/invalid_request".into(),
+            message: "response_format without a schema".into(),
+            stacktrace: None,
+        });
+        let (failed, message, error) =
+            settle_outcome(Some(terminal), None, &response, "anthropic", "claude");
+        let outcome = ChatOutcome {
+            generation_id: None,
+            ok: !failed,
+            stop_reason: Some(message.stop_reason),
+            message,
+            error,
+            streamed: false,
+            retried_usage: None,
+        };
+        assert!(outcome.refused_as_invalid());
+        assert!(!outcome.refused_before_generation());
+    }
+
     #[test]
     fn only_a_lone_refusal_is_refused_before_generation() {
         let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
@@ -2056,5 +2260,37 @@ mod catalog_tests {
         assert!(catalog_lists(&models, "openrouter/m1"));
         assert!(!catalog_lists(&models, "m2"));
         assert!(!catalog_lists(&[], "m1"));
+    }
+
+    fn row(provider: &str, id: &str, context_window: u64) -> Value {
+        json!({
+            "id": id, "provider": provider,
+            "context_window": context_window, "max_output_tokens": 8_192,
+        })
+    }
+
+    /// chat-ux W3.1: a provider-less id two providers serve gives both
+    /// rows, so the folder preload can be sized by the smaller window.
+    #[test]
+    fn a_shared_id_gives_every_row_that_serves_it() {
+        let models = vec![
+            row("kimi", "kimi-k2.6", 262_144),
+            row("opencode-go", "kimi-k2.6", 131_072),
+            row("zai", "glm-5.2", 1_000_000),
+        ];
+        let ModelLookup::Shared(rows) = rows_serving(&models, "kimi-k2.6") else {
+            panic!("two providers serve it");
+        };
+        let providers: Vec<&str> = rows.iter().map(|m| m.provider.as_str()).collect();
+        assert_eq!(providers, ["kimi", "opencode-go"]);
+        assert!(matches!(
+            rows_serving(&models, "glm-5.2"),
+            ModelLookup::Found(model) if model.provider == "zai"
+        ));
+        assert!(matches!(rows_serving(&models, "m2"), ModelLookup::Unlisted));
+        assert!(matches!(
+            rows_serving(&[json!({ "id": "m1", "provider": "p" })], "m1"),
+            ModelLookup::Failed(_)
+        ));
     }
 }

@@ -23,7 +23,7 @@ A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. C
 
 ## 1. Connect
 
-Call `iii-cloud::status`. When `connection.status` is `connected`, go on.
+Call `iii-cloud::status`. When `connection.status` is `connected`, go on. (The ids for `iii-cloud::api` paths, `team_id` and `environment_id`, come from the brief, not from status.)
 
 Otherwise call `iii-cloud::connect {method: "browser"}`. The answer has
 `device.user_code`. Tell the person to type it at the cloud's device page. Never
@@ -48,7 +48,7 @@ or send `team_id` and `environment_id` with the key.
 ## 2. Resolve the project
 
 Call `iii-cloud::project::resolve {path}` with the project's folder. Read
-`project`, `environment` and `importable`.
+`cloud_project`, `environment` and `importable`.
 
 - Found: go to step 3.
 - Several teams and no match: `team` is null. Ask the person which team.
@@ -91,7 +91,9 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
     ONE subagent for the app code, as the "Fix loop" of `iii-cloud` says.
   - A Postgres: the managed database, as "Databases" in `iii-cloud` says.
   - A credential the app reads (a password, a key, a token) becomes
-    `${NAME}`. Never copy its value from the files it runs with today: the
+    `${NAME}`, or stays `secret://NAME` where the app already resolves it
+    through the `secrets` worker (iii cloud gives the value to that worker for
+    the containers that name it). Never copy its value from the files it runs with today: the
     page asks the person for it. A setting that is not secret stays a
     literal or `${NAME:-default}`.
 
@@ -186,11 +188,11 @@ if the environment is public or team only, and which path is the health path.
 
 A database URL is not a secret. Follow the "Databases" rule of `iii-cloud`: add the `database` worker and bind `DATABASE_URL: ${DATABASE_PRIMARY_URL}`. Never ask for it (`DATABASE_FROM_CLOUD`).
 
-Values are the person's, set on the page (Secrets and variables, and its
+Values are the person's, set on the page (Secrets & variables, and its
 "values need you" row). Do not ask for them or list them: say in one sentence that the page waits for values. A secret the person types goes to iii cloud and
-to the local `.env`; you only see `set`, `left_empty` or `failed`.
+to the local `.env` (not a name read only through the `secrets` worker: the run here takes that one from the person's own `secrets` worker); you only see `set`, `left_empty` or `failed`.
 
-With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state stays `waiting`: the person signs in with the browser on the page, or sets the value on iii cloud's website. `local: "skipped"` means nothing was written to the `.env`: git tracks it, or the cloud took the value and the compose file does not read `${NAME}`; a multi-line value is stored in iii cloud and skips the `.env` too. Never ask for a value in chat, even when the person offers, and never repeat one.
+With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state stays `waiting`: the person signs in with the browser on the page, or sets the value on iii cloud's website. `local: "skipped"` means nothing was written to the `.env`: `local_skipped` says why (git tracks it, the compose file does not read `${NAME}`, or `vault`: it is read only through the `secrets` worker); a multi-line value is stored in iii cloud and skips the `.env` too. Never ask for a value in chat, even when the person offers, and never repeat one.
 
 ## 8. The local run
 
@@ -206,7 +208,7 @@ harness::observe {function_id: "iii-cloud::on-change",
   lifecycle: {expires_in_ms: 900000}}
 ```
 
-On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-cloud/plan-codes` ("Local run failures"). Fix in the worktree and run again. The run copy moves every engine, http and ade port to a free one, and never uses 3111, 3112, 3113 or 49134. One run per workspace: a run of the same environment and inputs attaches to the going one, and any other answers `RUN_BUSY` ("A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page."): wait for it, you cannot stop it.
+On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-cloud/plan-codes` ("Local run failures"). Fix in the worktree and run again. The run copy moves every engine, http and ade port to a free one, and never uses 3111, 3112, 3113 or 49134. One run per workspace: a run of the same environment and inputs attaches to the going one, and any other answers `RUN_BUSY` ("A local run of <env> is going since HH:MM: stop it, or wait for it to end."; the message's `Fix:` part names the run to wait on): wait for it, you cannot stop it.
 
 ## 9. Commit, push, and for production open the pull request
 
@@ -245,7 +247,7 @@ is pinned to what you checked: the merged tree must equal the checked commit's
 tree, and its first parent must be the base. If the person merges on GitHub
 instead, tell them to confirm the waiting deployment on the page ("Confirm
 deploy"). When the page reports `MAIN_MOVED`, `PR_HEAD_CHANGED`,
-`SOURCE_CHANGED` or `PLAN_CHANGED`, the plan is old: check again. `PUSH_STILL_RUNNING` means the
+`SOURCE_CHANGED`, `VALUES_CHANGED` or `PLAN_CHANGED`, the plan is old: check again. `PUSH_STILL_RUNNING` means the
 plan changed but iii cloud could not cancel the merged commit's deployment:
 watch it.
 
@@ -269,7 +271,8 @@ that filter never sees it. Observe it for the environment instead, without the i
 
 ```
 harness::observe {function_id: "iii-cloud::on-change",
-  filters: {"input.kind": {"$eq": "deploy"}, "input.record.status": {"$eq": "needs_action"}}}
+  filters: {"input.kind": {"$eq": "deploy"}, "input.record.status": {"$eq": "needs_action"}},
+  lifecycle: {expires_in_ms: 900000}}
 ```
 
 When it fires, tell the person to confirm it on the page ("Confirm deploy").

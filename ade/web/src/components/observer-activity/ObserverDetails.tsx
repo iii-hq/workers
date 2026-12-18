@@ -1,5 +1,6 @@
-import { ArrowDown, ArrowRight, Braces, Check, Copy } from 'lucide-react'
+import { ArrowDown, ArrowRight, Braces, Check, Copy } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { CardHighlight } from '@/components/ui/Surface'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
@@ -33,9 +34,9 @@ export function ObserverEyebrow({
 export type ObserverGlyphTone = 'neutral' | 'accent' | 'warn'
 
 const glyphTone: Record<ObserverGlyphTone, string> = {
-  neutral: 'bg-surface [&_svg]:stroke-ink-faint',
-  accent: 'bg-accent-muted [&_svg]:stroke-accent',
-  warn: 'bg-warn-muted [&_svg]:stroke-warn',
+  neutral: 'bg-surface [&_svg]:text-ink-faint',
+  accent: 'bg-accent-muted [&_svg]:text-accent-ink',
+  warn: 'bg-warn-muted [&_svg]:text-warn',
 }
 
 /** 32 px tile holding one 16 px glyph. Neutral by default; `accent` marks
@@ -174,11 +175,11 @@ function ObserverTraceConnector() {
       className="flex min-w-0 items-center px-3 @xl:items-start @xl:px-0 @xl:pt-4"
     >
       <div className="flex size-8 shrink-0 items-center justify-center @xl:hidden">
-        <ArrowDown className="size-4 shrink-0 stroke-ink-ghost" />
+        <ArrowDown className="size-4 shrink-0 text-ink-ghost" />
       </div>
       <div className="hidden h-8 min-w-0 flex-1 items-center @xl:flex">
         <span className="h-px min-w-0 flex-1 border-t border-dashed border-edge" />
-        <ArrowRight className="size-4 shrink-0 stroke-ink-ghost" />
+        <ArrowRight className="size-4 shrink-0 text-ink-ghost" />
         <span className="h-px min-w-0 flex-1 border-t border-dashed border-edge" />
       </div>
     </div>
@@ -210,7 +211,7 @@ export function ObserverJsonPane({
       <div
         className={cn(
           'max-h-64 overflow-auto',
-          secondary && 'rounded-md bg-bg',
+          secondary && 'rounded-md bg-muted',
         )}
       >
         <JsonHighlight code={json} wrap />
@@ -238,11 +239,10 @@ function ObserverPaneHeader({
     >
       <Braces
         aria-hidden
-        className="size-5 shrink-0 stroke-ink-ghost sm:size-4"
+        className="size-5 shrink-0 text-ink-ghost sm:size-4"
       />
       <div className="min-w-0 flex-1 truncate">{label}</div>
-      <button
-        type="button"
+      <Pressable
         onClick={() => {
           void copyTextToClipboard(copyText).then((ok) => {
             if (!ok) return
@@ -264,7 +264,7 @@ function ObserverPaneHeader({
           <Copy aria-hidden className="size-5 shrink-0 sm:size-4" />
         )}
         <span>{copied ? 'Copied' : 'Copy'}</span>
-      </button>
+      </Pressable>
     </div>
   )
 }

@@ -1,5 +1,6 @@
 //! The functions the worker registers: each agent's own in its namespace
-//! `acp-<key>`, and the worker's `acp-client::agents::*`.
+//! `acp-<key>` (the harness's `harness::*` and the agents' `task`), and the
+//! worker's `acp-client::agents::*` and `acp-client::sessions::preview`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -14,11 +15,21 @@ use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
+use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
-use crate::runtime::{CancelRequest, TurnRequest};
+use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
+use crate::sessions::SessionsRequest;
+use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
+pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
+pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
+pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
+pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
+pub const SIGN_IN_INPUT: &str = "acp-client::sign_in::input";
+pub const SIGN_IN_CANCEL: &str = "acp-client::sign_in::cancel";
+pub const SIGN_OUT: &str = "acp-client::sign_out";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
@@ -27,6 +38,53 @@ pub struct EmptyRequest {}
 pub struct ProbeRequest {
     /// The key of the agent's entry.
     pub agent: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StartRequest {
+    /// The key of the agent's entry.
+    pub agent: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SignInRequest {
+    /// The sign-in's id.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChooseRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// The id of one of the methods its state lists.
+    pub method: String,
+    /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StatusRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// The version of the state the caller holds.
+    pub version: u64,
+    /// The position after the last byte of output the caller holds; asks for what comes after it.
+    pub output_offset: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InputRequest {
+    /// The sign-in's id.
+    pub id: String,
+    /// What the person typed, at most 65 536 bytes of UTF-8.
+    pub secret_data: Option<String>,
+    /// The terminal's size: columns and rows, only both together.
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    /// The id of the window that asks, 1 to 64 bytes: it owns the terminal from now on, sets its size and answers its program's queries. Not a permission.
+    pub owner: Option<String>,
 }
 
 /// The harness finds these in its registry snapshot's internal ids, so they
@@ -77,7 +135,7 @@ fn no_fields() -> Value {
 
 /// The functions of one enabled agent.
 pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
-    WantedSet::from([
+    let mut functions = WantedSet::from([
         wanted(
             entry,
             "describe",
@@ -95,6 +153,15 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             no_fields(),
             handler(manager, &entry.key, |m, key, _| async move {
                 m.models(&key).await
+            }),
+        ),
+        wanted(
+            entry,
+            "commands",
+            "The slash commands this ACP agent last reported: {commands: [{name, description, input_hint?}]}, names without the slash; empty when none are known.".to_string(),
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
+                m.commands(&key).await
             }),
         ),
         wanted(
@@ -133,7 +200,80 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 Ok(json!(m.answer(&key, request).await))
             }),
         ),
-    ])
+        wanted(
+            entry,
+            "release",
+            // Names no agent, so a rename keeps it registered.
+            "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
+            serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, _, input| async move {
+                let request: ReleaseRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a release request: {e}"))?;
+                Ok(json!(m.release(request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "adopt",
+            // Names no agent, so a rename keeps it registered.
+            "Before a Chat session's first turn, name the session this ACP agent already has, started outside iii, that the turn resumes. Answers refused with a reason when it cannot. With history: true, it first copies the session's earlier messages, as the agent replays them on ACP session/load, into a chat that has no message yet (up to about 2.5 minutes), and answers history: loaded | none | failed with messages and first_message.".to_string(),
+            serde_json::to_value(schemars::schema_for!(AdoptRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: AdoptRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an adopt request: {e}"))?;
+                Ok(json!(m.adopt(&key, request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "sessions",
+            // Names no agent, so a rename keeps it registered.
+            "The sessions this ACP agent lists over ACP session/list, for the ADE's import dialog: {status: ok, sessions: [{agent_session_id, cwd, title, updated_at}], truncated} or {status: unsupported | sign_in | failed, message}. Starts the agent for the call (up to 60 s, plus the time to stop the agent) and stops it; opens no session. With cwd (an absolute folder), only that folder's sessions, and the agent starts there.".to_string(),
+            serde_json::to_value(schemars::schema_for!(SessionsRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: SessionsRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a sessions request: {e}"))?;
+                Ok(json!(m.sessions(&key, request).await?))
+            }),
+        ),
+        task(manager, entry),
+    ]);
+    // Only ACP v2 lets a message reach the agent while it works.
+    if entry.protocol == 2 {
+        functions.extend([wanted(
+            entry,
+            "steer",
+            "Hand a message the person sent while a turn of this ACP agent runs to that turn: {accepted: true} once the agent gets it, else {accepted: false, reason} and the harness queues it.".to_string(),
+            serde_json::to_value(schemars::schema_for!(SteerRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: SteerRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a steer request: {e}"))?;
+                Ok(json!(m.steer(&key, request).await))
+            }),
+        )]);
+    }
+    functions
+}
+
+/// `<ns>::task`, for agents to list and call: not internal.
+fn task(manager: &Arc<Manager>, entry: &AgentEntry) -> (String, Wanted) {
+    let id = format!("{}::task", entry.harness_id());
+    let def = FunctionDef {
+        id: id.clone(),
+        // Names the agent, so a rename registers it again.
+        description: crate::task::description(entry),
+        request_format: serde_json::to_value(schemars::schema_for!(TaskRequest))
+            .expect("a schema serializes"),
+        response_format: serde_json::to_value(schemars::schema_for!(TaskResponse))
+            .expect("a schema serializes"),
+        metadata: json!({}),
+    };
+    let handler = handler(manager, &entry.key, |m, key, input| async move {
+        let request: TaskRequest =
+            serde_json::from_value(input).map_err(|e| format!("Not a task request: {e}"))?;
+        Ok(json!(m.task(&key, request).await?))
+    });
+    (id, Wanted { def, handler })
 }
 
 pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
@@ -164,4 +304,137 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         )
         .metadata(internal()),
     );
+    let m = manager.clone();
+    iii.register_function(
+        SESSIONS_PREVIEW,
+        RegisterFunction::new_async(move |request: PreviewRequest| {
+            let m = m.clone();
+            async move {
+                let answer = m.preview(request).await.map_err(Error::Handler)?;
+                Ok::<PreviewResponse, Error>(answer)
+            }
+        })
+        .description(
+            "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}. harness is acp-<agent>. Starts the agent in the session's folder for the call (up to 60 s, plus the time to stop it) and stops it; one at a time per agent; a session a chat already continues answers continued without starting it.",
+        )
+        .metadata(internal()),
+    );
+    register_sign_in(iii, manager);
+}
+
+/// For the person's app: what the agent writes travels under `secret`,
+/// which traces mask, and nobody may observe these calls.
+fn register_sign_in(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_START,
+        RegisterFunction::new_async(move |request: StartRequest| {
+            let m = m.clone();
+            async move {
+                let state = m.sign_in_start(&request.agent, request.owner).await;
+                state.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner handles (the last one that start, choose or input named); its output (base64, from position output_start) comes only from status. It ends after 15 minutes.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_CHOOSE,
+        RegisterFunction::new_async(move |request: ChooseRequest| {
+            let m = m.clone();
+            async move {
+                let state = m.sign_in_choose(&request.id, &request.method, request.owner);
+                state.await.map_err(Error::Handler)
+            }
+        })
+        .description("Pick the method of a sign-in in state choose; answers its state after that.")
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_STATUS,
+        RegisterFunction::new_async(move |request: StatusRequest| {
+            let m = m.clone();
+            async move {
+                let (id, version) = (&request.id, request.version);
+                let state = m.sign_in_status(id, version, request.output_offset).await;
+                state.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "A sign-in's state once its version is newer than the one given, or there is output after output_offset, or after 25 s. With output_offset, the output after it (from the oldest kept, the last 256 KiB, when it is older) is in secret.output, base64, starting at secret.output_start.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_INPUT,
+        RegisterFunction::new_async(move |request: InputRequest| {
+            let m = m.clone();
+            async move {
+                let size = request.cols.zip(request.rows);
+                let (data, owner) = (request.secret_data, request.owner);
+                let state = m.sign_in_input(&request.id, data, size, owner);
+                state.await.map_err(Error::Handler)
+            }
+        })
+        .description(
+            "Type secret_data (UTF-8, at most 65 536 bytes; at most 1 MiB waits for the program to read it) into the terminal of a sign-in in state terminal, set its size with cols (2 to 500) and rows (2 to 300) together, and with owner (1 to 64 bytes) make that window the terminal's owner; the same size again makes the program repaint. Answers its state at once.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_IN_CANCEL,
+        RegisterFunction::new_async(move |request: SignInRequest| {
+            let m = m.clone();
+            async move { m.sign_in_cancel(&request.id).await.map_err(Error::Handler) }
+        })
+        .description("End a sign-in and stop its agent; answers its state once it ended.")
+        .metadata(internal())
+        .observable(false),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        SIGN_OUT,
+        RegisterFunction::new_async(move |request: ProbeRequest| {
+            let m = m.clone();
+            async move {
+                let row = m.sign_out(&request.agent).await.map_err(Error::Handler)?;
+                Ok::<AgentRow, Error>(row)
+            }
+        })
+        .description(
+            "Sign the agent out over ACP, then probe it; answers its row as acp-client::agents::list does. Refused while a sign-in to it runs.",
+        )
+        .metadata(internal())
+        .observable(false),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every route that has rules refuses agents this prefix.
+    #[test]
+    fn the_sign_in_functions_are_the_persons() {
+        for id in [
+            SIGN_IN_START,
+            SIGN_IN_CHOOSE,
+            SIGN_IN_STATUS,
+            SIGN_IN_INPUT,
+            SIGN_IN_CANCEL,
+            SIGN_OUT,
+        ] {
+            assert!(id.starts_with("acp-client::"), "{id}");
+        }
+    }
 }

@@ -723,6 +723,8 @@ pub async fn run_semantic_tier<T: ConsolidationTransport + ?Sized>(
             return;
         }
     };
+    // Before the cap: a tier that stops pass after pass must not look idle.
+    report.semantic_pending = rows.iter().filter(|r| progress.cursor.is_before(r)).count();
     let todo: Vec<MemoryRow> = pending(&rows, &progress.cursor, opts.max_per_run)
         .into_iter()
         .cloned()

@@ -1,5 +1,5 @@
+import { Box, Cpu } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Box, Cpu } from 'lucide-react'
 import { Chip } from './Chip'
 import {
   CollapsibleCard,

@@ -28,6 +28,7 @@ fn price(input: f64, output: f64) -> Pricing {
         output: Some(output),
         cache_read: Some(input * 0.25), // xAI cached-input discount
         cache_write: None,
+        tiers: None,
     }
 }
 

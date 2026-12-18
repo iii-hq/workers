@@ -148,12 +148,12 @@ export function SlashCommandPill({ command, selected, pillRef }: PillProps) {
       contentEditable={false}
       data-slash-command={command}
       className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-[20px] -mt-[2px] rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
+        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
         selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
         pillRef && 'cursor-pointer',
       )}
     >
-      <span aria-hidden className="text-accent font-semibold leading-none">
+      <span aria-hidden className="text-accent-ink font-semibold leading-none">
         /
       </span>
       <span className="leading-none">{slashCommandLabel(command)}</span>

@@ -19,13 +19,18 @@
 
 import { useSyncExternalStore } from 'react'
 
-/** Traces → chat: land the transcript on one turn's messages. */
+/** Traces → chat: land the transcript on one turn's messages. Context pane
+ * → another chat: land on one entry ("Show in conversation" for a row a
+ * sub-agent gathered). */
 export interface ChatMessageFocusEvent {
   id: number
   /** engine session_id (= `Conversation.id`) */
   sessionId: string
-  /** harness turn id (`t_<uuid>`) — the spans' `iii.message.id` */
+  /** harness turn id (`t_<uuid>`) — the spans' `iii.message.id`; `''` when
+   * the request names an entry instead */
   turnId: string
+  /** A transcript entry to land on (`e_…`), which wins over `turnId`. */
+  entryId?: string
 }
 
 let nextEventId = 1
@@ -41,15 +46,19 @@ function subscribeChatMessageFocus(listener: () => void): () => void {
   return () => chatMessageFocusListeners.delete(listener)
 }
 
-/** Ask the chat to land on one turn's messages once its session is open. */
-export function requestChatMessageFocus(request: {
-  sessionId: string
-  turnId: string
-}): ChatMessageFocusEvent {
+/** Ask the chat to land on one turn's messages, or on one entry, once its
+ * session is open. */
+export function requestChatMessageFocus(
+  request:
+    | { sessionId: string; turnId: string }
+    | { sessionId: string; entryId: string },
+): ChatMessageFocusEvent {
   chatMessageFocus = {
     id: nextEventId++,
     sessionId: request.sessionId,
-    turnId: request.turnId,
+    ...('entryId' in request
+      ? { turnId: '', entryId: request.entryId }
+      : { turnId: request.turnId }),
   }
   emit()
   return chatMessageFocus

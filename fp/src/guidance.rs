@@ -44,14 +44,14 @@ the context window; fetching a whole document "to look at it" floods the context
 `fp::pipe` runs the move in ONE call: each step calls a function and its result lands
 in the next step's payload at `into` (default "/value"). Pure transforms run inline as steps —
 `fp::{get, pick, omit, take, drop, map, filter, split, join, uniq, uniqBy, differenceBy, size,
-compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy}` with lodash
+compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy, coverage}` with lodash
 semantics; `fp::when` is the comparison guard described below. Their input arrives at `value`,
 and what they thread onward is the transformed value itself. The `{value}` wrapper appears only on direct calls,
 never between steps.
 Transform args beyond `value` (no schema lookup needed): get{path} getOr{path,default}
 pick/omit{paths} take/drop{n} nth{n, -1=last} map{path} filter{matches: partial object}
-split/join{separator} sortBy/uniqBy/differenceBy{path} sum/mean/min/max{path?} groupBy/countBy{path}
-when{path?,op,to?} — the rest take only `value`.
+split/join{separator} sortBy{path} uniqBy/differenceBy{path, fold?} sum/mean/min/max{path?} groupBy/countBy{path}
+when{path?,op,to?} coverage{path, ordered?, fold?: value is [expected, got]} — the rest take only `value`.
 The numeric reductions ARE the arithmetic: `sum`/`mean`/`min`/`max` fold an array to one
 number, and `path` plucks the addend from each element (`sum{path:"/amount"}` over rows).
 Integer inputs fold to an integer, a non-numeric element errors instead of being skipped,
@@ -107,7 +107,9 @@ payload?, timeout_ms? }] }` instead of one call per turn — a status read besid
 beside a function info. Every call runs (at once, or `concurrency` at a time) and answers in
 place: `results: [{ id, function, status: "ok", result, chars } | { id, function, status:
 "error", code, message }]`, `ok` false when any failed. Defaults: 10 s per call, 16 KB per
-result (a bigger one comes back cut as text with `truncated: true` — use a pipe to move it),
+result (a bigger one comes back cut as text ending in `… [truncated: N chars in all; call
+<function> directly for the whole result]`, with `truncated: true`: it is not the whole result,
+so call the function directly to read it, or use a pipe to move it),
 12 calls (more runs but warns: the whole response must still fit through the chat). In a batch
 give each `session::read-attachment` `max_chars: 4000` (its default window is larger than 16 KB)
 and read the rest of a long file with direct calls from its `next_offset`. Nothing is
@@ -293,7 +295,7 @@ mod tests {
             "fp::pipe",
             "`into` (default \"/value\")",
             "fp::{get, pick, omit, take, drop, map, filter, split, join, uniq, uniqBy, differenceBy, size,",
-            "compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy}",
+            "compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy, coverage}",
             "`fp::when` is the comparison guard described below",
             "gives `{key: [rows]}`; it only groups rows",
             // The reductions ARE the worker's arithmetic — agents reached for
@@ -316,6 +318,7 @@ mod tests {
             "fp::get {path:\"/content_matches\"}",
             "a pipe is not a batch call",
             "give each `session::read-attachment` `max_chars: 4000`",
+            "<function> directly for the whole result]",
         ] {
             assert!(GUIDANCE.contains(needle), "missing: {needle}");
         }

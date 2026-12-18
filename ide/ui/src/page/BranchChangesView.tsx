@@ -6,7 +6,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { EmptyState, IconButton, Skeleton } from '@iii-dev/console-ui'
-import { ChevronsDownUp, ChevronsUpDown, RefreshCw, X } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, RefreshCw, X } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { ChangesTree } from './ChangesTree'
 import { type ChangeGroup, changeRows, expandableKeys, rowKey } from './commit-tree'

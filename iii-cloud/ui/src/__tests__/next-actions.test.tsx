@@ -116,7 +116,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-20',
     })
-    expect(path()).toContain('Deployment #20')
+    expect(path()).toContain('#20')
   })
 
   it('Read #20’s logs opens Logs, filtered by the deployment', async () => {
@@ -166,7 +166,7 @@ describe('Env8: retry #20', () => {
       'Commit 2be71d0',
       'Compose file api/worker-compose.yaml',
       'Config version 6',
-      'Secrets and variables, as they are now',
+      'Secrets & variables, as they are now',
     ])
       expect(d).toContain(t)
     for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder'])

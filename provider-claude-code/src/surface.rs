@@ -48,7 +48,7 @@ fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
         .into_root_schema_for::<T>()
 }
 
-fn spec<Req, Resp>(function_id: &'static str, description: &'static str) -> FunctionSpec
+pub(crate) fn spec<Req, Resp>(function_id: &'static str, description: &'static str) -> FunctionSpec
 where
     Req: schemars::JsonSchema,
     Resp: schemars::JsonSchema,

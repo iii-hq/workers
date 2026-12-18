@@ -2,7 +2,9 @@
 //! console's TypeScript parser runs too.
 
 use mention_contract::token::MAX_ID_LEN;
-use mention_contract::{MentionRef, format_mention, parse_mentions, parse_prose_mentions};
+use mention_contract::{
+    MentionRef, format_mention, parse_mentions, parse_prose_mention_spans, parse_prose_mentions,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -57,6 +59,20 @@ fn parse_fixtures() {
             })
             .collect();
         assert_eq!(got, want, "case {:?}", case.name);
+        if case.prose {
+            // The spans find the same tokens, each where it is written.
+            let spans = parse_prose_mention_spans(&case.text);
+            for (range, mention) in &spans {
+                assert_eq!(
+                    &case.text[range.clone()],
+                    mention.token,
+                    "case {:?}",
+                    case.name
+                );
+            }
+            let found: Vec<MentionRef> = spans.into_iter().map(|(_, m)| m).collect();
+            assert_eq!(found, want, "case {:?}", case.name);
+        }
     }
 }
 

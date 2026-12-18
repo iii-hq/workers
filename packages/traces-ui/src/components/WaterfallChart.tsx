@@ -22,7 +22,6 @@
  * slow one). Reduced motion paints everything at rest.
  */
 
-import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -33,7 +32,8 @@ import {
   Inbox,
   Loader2,
   Send,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   memo,
@@ -230,18 +230,21 @@ const WaterfallRow = memo(function WaterfallRow({
           <span className="size-5 shrink-0" aria-hidden />
         )}
 
-        {/* The glyph tile: the worker's dark badge — `*-900` fill, `*-800`
-            edge, the hue's `*-50` ink on it. */}
+        {/* The glyph tile: a soft wash of the worker's hue with the icon in
+            the hue itself, so the row reads by colour without a solid block
+            beside every name. The bars on the right keep the solid fill. */}
         <span
           aria-hidden
           title={kindLabel}
           className="relative z-10 flex size-5 shrink-0 items-center justify-center rounded-md"
           style={{
-            backgroundColor: isError ? 'var(--color-alert-muted)' : color,
-            color: isError ? 'var(--color-trace-error)' : inkOnFill(color),
+            backgroundColor: isError
+              ? 'var(--color-alert-muted)'
+              : `color-mix(in oklab, ${color} 16%, transparent)`,
+            color: isError ? 'var(--color-trace-error)' : color,
             boxShadow: isError
               ? undefined
-              : `inset 0 0 0 1px ${borderOnFill(color)}`,
+              : `inset 0 0 0 1px color-mix(in oklab, ${color} 28%, transparent)`,
           }}
         >
           <Icon className="size-4" />

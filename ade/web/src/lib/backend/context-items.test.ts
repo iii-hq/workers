@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  badgeCount,
-  contextItemCount,
-  parseContextItems,
-} from './context-items'
+import { contextItemCount, parseContextItems } from './context-items'
 
 const wire = {
   session_id: 's1',
@@ -90,9 +86,22 @@ describe('harness::context-items parsing (§1.2.4)', () => {
     expect(contextItemCount(items, new Set(['acme/web#479']))).toBe(6)
   })
 
-  it('caps the badge at 99+', () => {
-    expect(badgeCount(16)).toBe('16')
-    expect(badgeCount(100)).toBe('99+')
+  it("keeps the sub-agent a fetched link's entry belongs to (W3.4)", () => {
+    const items = parseContextItems({
+      links: [
+        {
+          url: 'https://nodejs.org/en/about/previous-releases',
+          host: 'nodejs.org',
+          source: 'fetched',
+          session_id: 's_child',
+          entry_id: 'e_t_ebf9_toolu_f866',
+          count: 1,
+        },
+        { url: 'https://docs.example.com/x', entry_id: 'e3', count: 2 },
+      ],
+    })
+    expect(items.links[0].session_id).toBe('s_child')
+    expect(items.links[1]).not.toHaveProperty('session_id')
   })
 
   it('survives an empty or malformed answer', () => {

@@ -15,6 +15,7 @@ import {
   UNSENT,
   unsent,
   waitsFor,
+  when,
 } from './model'
 import type { AgentRun, Status } from './types'
 
@@ -56,6 +57,13 @@ const PHASE = {
   starting: { mark: 'ring', title: () => 'Your agent is starting', chat: 'Open chat' },
   working: { mark: 'live', title: () => 'Your agent is working', chat: 'Open chat' },
 } as const satisfies Record<string, { mark: BarMark; title: (a: AgentRun) => string; chat: string }>
+
+/** The worker could not read the agent's chat: what it last said is old, and the bar says so instead of repeating it. */
+function unreachableBar(host: Host, status: Status, a: AgentRun): AgentBarView {
+  return phaseBar(host, status, a, 'stalled', {
+    title: `Can't reach your agent's chat${a.last_activity_at ? ` · last heard ${when(a.last_activity_at)}` : ''}`,
+  })
+}
 
 /** One bar of a phase both of them know: the table's words, with the bar's own `title`, `sub` and chat button. */
 function phaseBar(
@@ -101,7 +109,7 @@ export function agentNudge(
   if (x.running && a.state === 'waiting') return { line: 'Your agent goes on when the check ends.', chat: false }
   if (!x.lines && x.missing)
     return {
-      line: 'The local run failed, and values are still missing: set them in Secrets and variables below, then check again.',
+      line: 'The local run failed, and values are still missing: set them in Secrets & variables below, then check again.',
       chat: false,
     }
   return a.session_id && canOpenChat(host)
@@ -137,6 +145,7 @@ export function checkBar(x: {
   const { host, status: s, now, replaced, engaged, asks, problems, folder, nudge, float } = x
   const a = s.agent
   if (replaced || !a) return null
+  if (a.unreachable) return unreachableBar(host, s, a)
   const idle = a.last_activity_at ? now - Date.parse(a.last_activity_at) : 0
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, s, a, phase, own)
   if (engaged || asks) {
@@ -212,6 +221,7 @@ export function checkBar(x: {
 export function failureBar(host: Host, status: Status, now: number): AgentBarView | null {
   const a = status.agent
   if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
+  if (a.unreachable) return unreachableBar(host, status, a)
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, status, a, phase, own)
   if (agentAsks(status)) return bar('asks', { sub: a.question ?? 'It has a question in its chat.' })
   switch (a.state) {

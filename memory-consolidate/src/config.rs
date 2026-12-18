@@ -103,13 +103,15 @@ pub struct WorkerConfig {
     pub semantic_max_per_run: usize,
 
     /// Run the promote tier after the semantic tier: a `router::complete`
-    /// judge sorts each live, unpinned line that names a ticket key into
-    /// status (left alone; memory stops giving it to turns after 7 days) or
-    /// durable (a decision, pitfall, how-to or fact that outlives the
-    /// ticket). A durable line is rewritten through `memory::correct`
-    /// without the key, the key kept as an entity, only when the rewrite
-    /// drops nothing but the keys and the connector words next to them. Off
-    /// by default; costs one LLM call per 10 new lines that name a key.
+    /// judge sorts each live, unpinned line that names a ticket key, and
+    /// that extraction wrote or an agent saved from a turn (never one a
+    /// person saved by hand), into status (left alone; memory stops giving
+    /// it to turns after 7 days) or durable (a decision, pitfall, how-to or
+    /// fact that outlives the ticket). A durable line is rewritten through
+    /// `memory::correct` without the key, the key kept as an entity, only
+    /// when the rewrite drops nothing but the keys and the connector words
+    /// next to them. Off by default; costs one LLM call per 10 new such
+    /// lines.
     #[serde(default)]
     pub promote_decisions_enabled: bool,
 

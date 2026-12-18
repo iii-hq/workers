@@ -1,4 +1,4 @@
-import { Brain, ChevronDown } from 'lucide-react'
+import { Brain, ChevronDown } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -8,6 +8,7 @@ import {
 } from '@/components/shadcn/popover'
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
+import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { getMemory, type MemoryItem } from '@/lib/memory'
 import { cn } from '@/lib/utils'
@@ -78,7 +79,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
 
   const label = `Memory fed this reply: ${counts.join(', ')} from ${memory.bank}`
   const chipClass =
-    'inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-surface pr-1 pl-1.5 font-sans text-xs text-ink-faint outline-none transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected aria-expanded:text-ink'
+    'inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-surface pr-1 pl-1.5 font-sans text-xs text-ink-faint outline-none transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-active hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected aria-expanded:text-ink'
   const chip = (
     <>
       <Brain aria-hidden className="size-4 shrink-0" />
@@ -106,8 +107,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
   if (phone) {
     return (
       <>
-        <button
-          type="button"
+        <Pressable
           data-memory-chip
           aria-label={label}
           aria-expanded={open}
@@ -115,7 +115,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
           className={chipClass}
         >
           {chip}
-        </button>
+        </Pressable>
         <BottomSheet open={open} onOpenChange={onOpenChange}>
           <BottomSheetContent
             heading="What memory fed this reply"
@@ -197,7 +197,7 @@ export function MemoryChipPanel({
   return (
     <>
       <header className="flex min-w-0 flex-col gap-0.5">
-        <h3 className="font-sans text-[13px] font-medium text-ink">
+        <h3 className="font-sans text-body font-medium text-ink">
           What memory fed this reply
         </h3>
         <MemoryMeta bank={bank} semantic={semantic} truncated={truncated} />

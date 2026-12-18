@@ -1,7 +1,7 @@
 import { Button, CodeEditor, EmptyState, Input, Select, StatusPanel, type Host } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, Copy, Info, Paperclip, Send, X } from 'lucide-react'
+import { ChevronDown, Copy, Info, Paperclip, Send, X } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type SetStateAction } from 'react'
 import { cloudRecipient, cloudTextError, templateInputs, templateSendComponents, templateStarterComponents, templateText, type CloudSent, type CloudTemplate, type TemplatePage } from './cloud-model'
 import type { ChatTarget } from './inbox-model'

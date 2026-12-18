@@ -100,8 +100,9 @@ type SessionMeta = {
   status: SessionStatus; status_reason?: string;
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
-  harness?: string;                       // the harness that runs it ("iii", "claude-code"); fixed
-                                          // at creation; absent = metadata.agent, else "iii"
+  harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
+                                          // creation, changed only by session::set-harness;
+                                          // absent = metadata.agent, else "iii"
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
@@ -141,19 +142,55 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_id } -> { meta } | null
 
 // session::list — pagination + filters.
-{ limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots? } -> { sessions: SessionMeta[], next_cursor? }
+{ limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
+  archived?, include_size?, include_totals? }
+  -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
+//          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
+//            unarchived last) | "size_desc" (tree size largest first, then id)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
 //   roots: true keeps sessions without a metadata.spawned_by key; omit/false includes sub-agents
-//   all filters apply before ordering and pagination
+//   side_chats: false leaves out sessions with metadata.side_chat_of
+//   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
+//             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
+//             metadata.archived_at
+//   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
+//                 plus attachment files); only the page's trees are read unless size_desc or
+//                 include_totals needs every tree
+//   include_totals: totals over the whole filtered set (bytes, the union of the trees, only with
+//                   include_size); limit 0 with include_totals returns no rows, only totals
+//   all filters apply before ordering and pagination; a cursor carries its order's keys as
+//   they were: in size_desc / archived_desc, pages can skip or repeat a session whose size or
+//   archive date changed between calls (dedupe by id)
 
-// session::set-meta — supplied fields replace; metadata replaces WHOLESALE.
+// session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
+// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
 { session_id, title?, description?, metadata? } -> { meta }
+
+// session::archive / session::unarchive — set or remove a ROOT conversation's
+// metadata.archived_at (epoch ms; archive's `at`, at most now, dates an import; default now)
+// under the session's write lock, keeping updated_at. The only writers of archived_at:
+// patch-meta (set/unset), create, ensure (creating) and set-harness (unset) refuse the key
+// with session/invalid_request.
+// A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
+// session/invalid_request; unknown is session/not_found. Archive keeps the first date.
+// Calls session::on-meta-updated only when changed; its timestamp is read under the
+// session's write lock (equal times in one millisecond: a client re-reads to order them).
+{ session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
+// SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
+// stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
+{ session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
+
+// session::set-harness — internal (harness::switch). Validates harness like create, removes the
+// `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+{ session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
 // read back as SessionMeta.draft on get/list. Written at keystroke cadence,
@@ -213,10 +250,17 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // bulk: assistant content is only its function_call blocks (arguments: null),
 // other roles' content is [] and details null, origin is left out — what
 // harness::metrics reads. kind:"custom" entries come back as stored.
+// start_at opens the first page at the latest / first entry of a custom
+// type (none on the path: the root) or at an entry (off the path: the
+// root too, never an error), found over summaries with no body read; that
+// page answers start_offset (path entries before it). Ignored with cursor
+// or after_entry_id; an older session-manager ignores it and omits
+// start_offset.
 { session_id, limit?, cursor?, after_entry_id?, roles?, from_entry_id?, include_custom?,
-  custom_types?, include_image_data?, content?: "full" | "usage" }
+  custom_types?, include_image_data?, content?: "full" | "usage",
+  start_at?: { latest_custom_type } | { first_custom_type } | { entry_id } }
   -> { messages: [{ entry_id, message?: AgentMessage,
-                    custom?: { custom_type, data } }], next_cursor? }
+                    custom?: { custom_type, data } }], next_cursor?, start_offset? }
 
 // session::get-message — null when session or entry is unknown.
 // include_image_data as for session::messages.
@@ -425,7 +469,7 @@ match.
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):

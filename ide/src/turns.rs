@@ -58,6 +58,9 @@ const SNAPSHOT_TIMEOUT_MS: u64 = 60_000;
 const HOOK_FUNCTIONS: &[&str] = &["shell::*", "coder::*"];
 const HOOK_TIMEOUT_MS: u64 = 3_000;
 
+/// The longest turn title kept, in characters (a cut on a char boundary).
+const TURN_TITLE_MAX_CHARS: usize = 120;
+
 pub const MAX_TURNS_PER_SESSION: usize = 40;
 pub const MAX_FILES_PER_TURN: usize = 400;
 pub const MAX_PRE_IMAGE_BYTES: usize = 64 * 1024;
@@ -1157,10 +1160,12 @@ impl TurnLog {
             return Ok(());
         }
         let at = now_ms();
+        // The first characters of the prompt, as the timeline and the
+        // launcher show them: a whole multi-paragraph prompt is never a title.
         let title = title
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .map(str::to_string);
+            .map(|t| t.chars().take(TURN_TITLE_MAX_CHARS).collect::<String>());
         self.update(session_id, |record| {
             let turn = turn_mut(record, turn_id, at);
             if turn.title.is_none() {

@@ -1,7 +1,7 @@
 import type { Decorator, Preview } from '@storybook/react-vite'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import '../src/index.css'
 
 /* Mirror main.tsx so every story sees the same data-layer + tooltip context
@@ -19,7 +19,7 @@ const queryClient = new QueryClient({
 
 const withProviders: Decorator = (Story) => (
   <QueryClientProvider client={queryClient}>
-    <TooltipProvider delayDuration={150}>
+    <TooltipProvider delay={150}>
       <Story />
     </TooltipProvider>
   </QueryClientProvider>

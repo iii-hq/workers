@@ -37,6 +37,8 @@ struct Store {
     /// Queued when a failed turn is first written: a send that enqueued
     /// between the failing turn's first drain and its terminal write.
     queue_on_failed_write: Option<(String, Value)>,
+    /// While set, every call on this state scope fails: an unreadable store row.
+    fail_scope: Option<String>,
 }
 
 impl Store {
@@ -66,6 +68,9 @@ impl Store {
         }
         let scope = data["scope"].as_str().unwrap_or_default();
         let key = data["key"].as_str().unwrap_or_default();
+        if self.fail_scope.as_deref() == Some(scope) {
+            return Err("store unavailable".into());
+        }
         match function {
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" | "harness::state::set" => {
@@ -547,6 +552,34 @@ async fn status(stack: &Stack) -> harness::functions::status::StatusReport {
         .await
         .unwrap()
         .unwrap()
+}
+
+/// A parent or a UI reads the session's list through status; an unreadable
+/// list never fails the status read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_returns_the_stored_todo_list() {
+    let stack = Stack::new().await;
+    let list = json!({ "items": [{ "label": "A", "status": "pending" }], "updated_at_ms": 5 });
+    {
+        let mut store = stack.store.lock().unwrap();
+        store.put(
+            "harness_turn",
+            "s_owner",
+            json!({
+                "session_id": "s_owner", "turn_id": "t1", "status": "completed",
+                "step": 1, "turn_count": 1, "depth": 0,
+                "options": { "model": "fake", "max_turns": 16 },
+                "created_at": 1, "updated_at": 1
+            }),
+        );
+        store.put("harness_todo", "s_owner", list.clone());
+    }
+
+    let expected: harness::todo::TodoList = serde_json::from_value(list).unwrap();
+    assert_eq!(status(&stack).await.todo, Some(expected));
+
+    stack.store.lock().unwrap().fail_scope = Some("harness_todo".into());
+    assert_eq!(status(&stack).await.todo, None);
 }
 
 /// The live regression: a wake fired while its session's lock was held (a

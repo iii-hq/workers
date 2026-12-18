@@ -32,6 +32,7 @@
  * read-backs as the source of truth.
  */
 
+import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -55,6 +56,7 @@ import type {
   UserMessage,
 } from '@/types/chat'
 import {
+  directCallEnvelope,
   isAgentCall,
   isObserverFiredType,
   OBSERVER_FIRED_CUSTOM_TYPE,
@@ -116,6 +118,14 @@ function accountFailureFields(
   }
 }
 
+/**
+ * The person's `/compact`, kept in the transcript (harness 1.15, chat-ux
+ * W1.3): `{ text, name: "compact", instructions?, compaction_id,
+ * timestamp }`, under the sender's `e_idem_<key>` id, the id of the
+ * composer's optimistic row. The model never reads it.
+ */
+export const COMMAND_CUSTOM_TYPE = 'command'
+
 /** Harness turn-failure record (`{ reason }`) — `finalize_failed`. */
 export const ERROR_CUSTOM_TYPE = 'error'
 /** Harness informational record (`{ reason, message }`) — e.g. max_turns. */
@@ -125,6 +135,8 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
+/** Written by `harness::switch` (`{ from, to }`, harness ids). */
+const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
@@ -163,6 +175,10 @@ function customSegments(
       return modelNotice(entryId, data, timestamp)
     case COMPACTION_CUSTOM_TYPE:
       return [compactionMarker(entryId, data, timestamp)]
+    case HARNESS_SWITCH_CUSTOM_TYPE:
+      return harnessSwitchDivider(entryId, data, timestamp)
+    case COMMAND_CUSTOM_TYPE:
+      return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
     // error the chat never shows (the session flips to "error" silently).
     case ERROR_CUSTOM_TYPE:
@@ -180,6 +196,31 @@ function customSegments(
     default:
       return null
   }
+}
+
+/** The person's command as the composer showed it when they sent it: the
+ * same `command` user row, so the optimistic row and the harness's record
+ * are one row, live or re-read. Its time is the record's, when it carries
+ * one: a re-read would otherwise date it when it was read. */
+function commandRow(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): UserMessage[] {
+  const d = (data ?? {}) as { text?: unknown; timestamp?: unknown }
+  if (typeof d.text !== 'string' || !d.text.trim()) return []
+  return [
+    {
+      id: entryId,
+      role: 'user',
+      content: d.text,
+      createdAt:
+        typeof d.timestamp === 'number' && Number.isFinite(d.timestamp)
+          ? d.timestamp
+          : timestamp,
+      command: true,
+    },
+  ]
 }
 
 /** A reader's name for a note: the wrapper tag a hook put around it
@@ -558,6 +599,16 @@ function unwrapFunctionCall(
       unresolvedTarget: true,
     }
   }
+  // A direct call with the wrapper's arguments, recorded before the harness
+  // recorded it as the `agent_call` it ran as.
+  const envelope = directCallEnvelope(block.function_id, block.arguments)
+  if (envelope) {
+    return {
+      functionId: block.function_id,
+      input: envelope.payload,
+      ...(envelope.description ? { description: envelope.description } : {}),
+    }
+  }
   return { functionId: block.function_id, input: block.arguments }
 }
 
@@ -567,6 +618,42 @@ function textOf(blocks: ContentBlock[]): string {
     if (block.type === 'text') out += block.text
   }
   return out
+}
+
+/** The picture types drawn from their bytes: PNG, JPEG, GIF and WebP. */
+export function isDrawableImage(mime: string): boolean {
+  return SUPPORTED_IMAGE_MIME.has(mime.toLowerCase())
+}
+
+/**
+ * An `image` block as the attachment it is drawn from, the `index`-th picture
+ * of its message. The bytes, when present, are what it is drawn from: an old
+ * worker that ignored `include_image_data` lands here and renders as it
+ * always did. The id rides along either way: it pairs a user's picture with
+ * its `file` reference, and when the bytes were left out it is all the
+ * picture has to fetch them by. A `data:` url is built only for a type every
+ * browser draws as a plain picture (PNG, JPEG, GIF, WebP): never for an SVG,
+ * whatever the block claims.
+ */
+export function imageBlockAttachment(
+  block: { mime?: string; data?: string; attachment_id?: string },
+  index: number,
+): Attachment {
+  const mime = block.mime || 'image/png'
+  const attachmentId = block.attachment_id || undefined
+  return {
+    id: attachmentId ?? `image-${index}`,
+    name: `image ${index}`,
+    // Base64 inflates by a third; the original byte count is what a person
+    // recognises, so report that rather than the encoded length.
+    size: Math.floor((block.data?.length ?? 0) * 0.75),
+    type: mime,
+    dataUrl:
+      block.data && isDrawableImage(mime)
+        ? `data:${mime};base64,${block.data}`
+        : undefined,
+    ...(attachmentId ? { attachmentId } : {}),
+  }
 }
 
 /**
@@ -589,7 +676,8 @@ function textOf(blocks: ContentBlock[]): string {
  * A `file` block is a reference to the original bytes session-manager kept.
  * The console sends it ALONGSIDE the expansion of the same file, so a message
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
- * pair into the one chip that can hand the original back out.
+ * pair into the one chip that can hand the original back out. Where a
+ * reference sits among the text blocks is where its chip sat in the words.
  */
 function splitUserContent(blocks: ContentBlock[]): {
   text: string
@@ -601,25 +689,9 @@ function splitUserContent(blocks: ContentBlock[]): {
   for (const block of blocks) {
     if (block.type === 'image') {
       imageIndex += 1
-      const mime = block.mime || 'image/png'
-      // The bytes, when present, are still what the chip is drawn from — an
-      // old worker that ignored `include_image_data` lands here and renders
-      // as it always did. The id rides along either way: it pairs the block
-      // with its `file` reference below, and when the bytes were left out it
-      // is all the chip has to fetch them by.
-      const attachmentId = block.attachment_id || undefined
       slots.push({
         kind: 'image',
-        chip: {
-          id: attachmentId ?? `image-${imageIndex}`,
-          name: `image ${imageIndex}`,
-          // Base64 inflates by a third; the original byte count is what a
-          // person recognises, so report that rather than the encoded length.
-          size: Math.floor((block.data?.length ?? 0) * 0.75),
-          type: mime,
-          dataUrl: block.data ? `data:${mime};base64,${block.data}` : undefined,
-          ...(attachmentId ? { attachmentId } : {}),
-        },
+        chip: imageBlockAttachment(block, imageIndex),
       })
       continue
     }
@@ -633,6 +705,11 @@ function splitUserContent(blocks: ContentBlock[]): {
           size: block.size,
           type: block.mime,
           attachmentId: block.attachment_id,
+          // The send lays a reference among the text blocks where its chip
+          // sat (`placement.ts`), so the words read so far are its place.
+          // One after all the words (every reference, on a message sent
+          // before that) reads as the end.
+          offset: text.length,
         },
       })
       continue
@@ -780,6 +857,30 @@ function compactionMarker(
     ...(facts ? { compaction: facts } : {}),
     createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
   }
+}
+
+/** The divider a harness switch leaves in the chat. The ids in `content`
+ * serve export and any reader without the catalogue. */
+function harnessSwitchDivider(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): Message[] {
+  const { from, to } = (data ?? {}) as { from?: unknown; to?: unknown }
+  if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) {
+    return []
+  }
+  return [
+    {
+      id: entryId,
+      role: 'system',
+      kind: 'harness-switch',
+      tone: 'info',
+      content: `Switched from ${from} to ${to}`,
+      harnessSwitch: { from, to },
+      createdAt: timestamp,
+    },
+  ]
 }
 
 /**
@@ -1056,6 +1157,7 @@ function assistantSegments(
   elided = false,
 ): Message[] {
   const out: Message[] = []
+  let pictures = 0
   for (const [i, block] of message.content.entries()) {
     const id = `${entryId}:${i}`
     // A placeholder call: the page kept the block's id and function id and
@@ -1129,7 +1231,31 @@ function assistantSegments(
         out.push(msg)
         break
       }
-      case 'image':
+      case 'image': {
+        // A picture of the reply (an ACP agent's): it follows the prose it
+        // came after, in that segment, so text, picture, text reads in order
+        // (the text after it is a segment of its own). One that opens the
+        // message, or follows a call or a thought, is a segment of its own.
+        pictures += 1
+        const picture = imageBlockAttachment(block, pictures)
+        const last = out[out.length - 1]
+        if (last?.role === 'assistant') {
+          last.pictures = [...(last.pictures ?? []), picture]
+          break
+        }
+        out.push({
+          id,
+          role: 'assistant',
+          content: '',
+          pictures: [picture],
+          agent: message.agent,
+          model: message.model,
+          ...(message.provider ? { provider: message.provider } : {}),
+          stopReason: message.stop_reason,
+          createdAt: message.timestamp,
+        })
+        break
+      }
       case 'function_result':
         break
     }
@@ -1182,6 +1308,7 @@ export type FcallPatch = Partial<
     | 'functionId'
     | 'unresolvedTarget'
     | 'unloaded'
+    | 'failed'
     | 'resultEntryId'
   >
 >
@@ -1271,6 +1398,7 @@ export function applyEntryUpsert(
                 unloaded: true,
                 functionId: result.function_id,
                 unresolvedTarget: false,
+                ...(result.is_error ? { failed: true } : {}),
               }
       : (row: FunctionCallMessage): FcallPatch =>
           row.unloaded && row.input === undefined
@@ -1427,6 +1555,54 @@ export function applyEntryUpsert(
     .slice(firstIdx)
     .filter((m) => !belongsToEntry(m.id, item.entry_id))
   return [...before, ...segments, ...after]
+}
+
+/**
+ * Put the rows around `entryId`, just upserted, in the stored order: the rows
+ * of its ancestors, its own, then those of its descendants. Live events are
+ * unordered (two entries written within a few ms often swap), so an entry can
+ * land after its child. `parents` maps every live entry to its parent, also
+ * those without a row of their own (a function result). Nothing moves when the
+ * events came in order.
+ */
+export function inChainOrder(
+  messages: Message[],
+  entryId: string,
+  parents: ReadonlyMap<string, string>,
+): Message[] {
+  const before = new Set<string>()
+  for (
+    let id = parents.get(entryId);
+    id && id !== entryId && !before.has(id);
+    id = parents.get(id)
+  )
+    before.add(id)
+  const children = new Map<string, string[]>()
+  for (const [id, parent] of parents) {
+    const siblings = children.get(parent)
+    if (siblings) siblings.push(id)
+    else children.set(parent, [id])
+  }
+  // Grows while it is walked: children, then their children.
+  const after = new Set([entryId])
+  for (const id of after)
+    for (const child of children.get(id) ?? []) after.add(child)
+
+  const rank = (m: Message) => {
+    const id = entryIdOfMessage(m.id)
+    return before.has(id) ? 0 : id === entryId ? 1 : 2
+  }
+  // The stretch to mend: from the first row of the entry or a descendant to
+  // the last one of the entry or an ancestor.
+  const first = messages.findIndex((m) => after.has(entryIdOfMessage(m.id)))
+  let last = messages.length - 1
+  while (last > first && rank(messages[last]) === 2) last--
+  if (first === -1 || last === first) return messages
+  return [
+    ...messages.slice(0, first),
+    ...messages.slice(first, last + 1).sort((a, b) => rank(a) - rank(b)),
+    ...messages.slice(last + 1),
+  ]
 }
 
 /** Full hydration: fold the active path into an ordered message list. */

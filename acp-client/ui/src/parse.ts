@@ -7,7 +7,7 @@
  * generic card.
  */
 
-/** ACP's tool kinds, plus the worker's own `plan`. */
+/** ACP's tool kinds, plus the worker's own `plan` and `subagent`. */
 export const KINDS = [
   'read',
   'edit',
@@ -20,6 +20,7 @@ export const KINDS = [
   'switch_mode',
   'other',
   'plan',
+  'subagent',
 ] as const
 
 /** Output or result text rendered: head and tail kept past this. */
@@ -59,6 +60,8 @@ export interface CallArgs {
   kind: string
   locations: { path: string; line?: number }[]
   input: Record<string, unknown>
+  /** What the call has shown so far while it runs. */
+  progress?: string
 }
 
 export function argsOf(input: unknown): CallArgs | null {
@@ -70,11 +73,32 @@ export function argsOf(input: unknown): CallArgs | null {
       locations.push(typeof item.line === 'number' ? { path: item.path, line: item.line } : { path: item.path })
     }
   }
-  return {
+  const args: CallArgs = {
     title: typeof input.title === 'string' ? input.title : '',
     kind: typeof input.kind === 'string' ? input.kind : '',
     locations,
     input: isPlainObject(input.input) ? input.input : {},
+  }
+  if (nonBlank(input.progress)) args.progress = input.progress
+  return args
+}
+
+/** An `agent::subagent` card: the agent's own sub-agent, and its iii session. */
+export interface Subagent {
+  title: string
+  description?: string
+  sessionId?: string
+}
+
+export function subagentOf(input: unknown): Subagent | null {
+  if (!isPlainObject(input)) return null
+  const title = firstText(input.title) ?? 'Sub-agent'
+  const description = firstText(input.description)
+  const sessionId = firstText(input.session_id)
+  return {
+    title,
+    ...(description !== undefined && description.trim() !== title.trim() ? { description } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
   }
 }
 
@@ -120,18 +144,28 @@ function textOf(blocks: unknown[]): string {
   return text
 }
 
-/** A settled call's result text and whether the call failed. */
+/** A settled call's result text, whether the call failed, and how many
+    pictures (`image` blocks) its result holds: the console draws those. */
 export interface CallResult {
   text: string
   failed: boolean
+  pictures: number
+}
+
+function picturesOf(content: unknown[]): number {
+  return content.filter((block) => isPlainObject(block) && block.type === 'image').length
 }
 
 /** The result, from either output shape. */
 export function resultOf(output: unknown): CallResult | null {
   if (!isPlainObject(output)) return null
-  if (Array.isArray(output.content)) return { text: textOf(output.content), failed: false }
+  if (Array.isArray(output.content)) {
+    return { text: textOf(output.content), failed: false, pictures: picturesOf(output.content) }
+  }
   const error = output.error
-  if (isPlainObject(error) && Array.isArray(error.content)) return { text: textOf(error.content), failed: true }
+  if (isPlainObject(error) && Array.isArray(error.content)) {
+    return { text: textOf(error.content), failed: true, pictures: picturesOf(error.content) }
+  }
   return null
 }
 

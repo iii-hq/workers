@@ -1126,6 +1126,32 @@ async fn registered_receiver_caps_full_join_and_path_before_copying_without_pref
     );
 }
 
+#[tokio::test]
+async fn history_import_keeps_user_attestation_after_large_assistant_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let stack = Stack::new(dir.path()).await;
+    let reply = "a".repeat(96 * 1024);
+    let mut path: Vec<_> = (0..48)
+        .map(|index| {
+            json!({"entry_id":format!("assistant-{index}"),
+                "message":{"role":"assistant","content":[{"type":"text","text":reply}]}})
+        })
+        .collect();
+    path.push(source());
+    stack.fixture.lock().unwrap().path = path;
+
+    stack
+        .invoke(input("large-replies"), "owner-one", Some(stack.handle.id()))
+        .await;
+
+    let store = Store::open(dir.path().into()).unwrap();
+    let rows = store
+        .extraction_plan(&key())
+        .unwrap()
+        .expect("the user attestation should be persisted");
+    assert_eq!(rows[0]["attestation"]["entry_id"], "opaque-entry");
+}
+
 /// A later turn: its request and its stamped reply, under `new-bank`.
 fn next_turn(stack: &Stack, mut path: Vec<Value>) -> memory::hooks::ExtractJobInput {
     path.push(json!({"entry_id":"next-request","message":{"role":"user","timestamp":1700000001000u64,"content":[{"type":"text","text":"The next request belongs only to the next bank."}]}}));

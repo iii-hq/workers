@@ -32,6 +32,8 @@ export type DeclaredContainer = {
   source: 'path' | 'package' | 'unknown'
   ref: string
   version: string | null
+  /** The version the compose lock resolved `version` to, while it still matches. */
+  resolved: string | null
   start_after: string[]
   environment: string[]
   run: string | null

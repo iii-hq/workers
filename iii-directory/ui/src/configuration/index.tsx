@@ -129,16 +129,13 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
 
   return (
     <div className="dir-ui-form" ref={rootRef}>
-      <SettingsSection
-        title="Content locations"
-        description="Choose the project and user-level folders scanned for skills and reusable agent profiles."
-      >
+      <SettingsSection title="Content locations" description="Folders scanned for skills and agent profiles.">
         <SettingsList>
           <TextField
             field="skills_folder"
             label="Skills folder"
             placeholder="skills"
-            hint="Global root scanned by every read and used for downloads. Paths may be absolute, start with ~/, or be relative to III_COMPOSE_DIR."
+            hint="Main skills folder, also used for downloads. Relative paths start at III_COMPOSE_DIR."
             value={asString(value.skills_folder)}
             onChange={setString}
             errors={props.errors}
@@ -147,7 +144,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="local_skills_folder"
             label="Local skills folder"
             placeholder="skills/iii"
-            hint="Project-scoped overrides relative to III_COMPOSE_DIR. A namespace here takes precedence over the global folder."
+            hint="Project skills. These win over the main folder."
             value={asString(value.local_skills_folder)}
             onChange={setString}
             errors={props.errors}
@@ -156,7 +153,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="agents_folder"
             label="Agent profiles folder"
             placeholder="agents"
-            hint="Read-write root for reusable agent profile Markdown files."
+            hint="Where agent profiles are saved."
             value={asString(value.agents_folder)}
             onChange={setString}
             errors={props.errors}
@@ -165,7 +162,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="global_agents_folder"
             label="Global agent profiles folder"
             placeholder="~/.iii/agents"
-            hint="User-level profiles shared by every project. A project profile with the same ID takes precedence."
+            hint="Profiles shared by every project. Project profiles win."
             value={asString(value.global_agents_folder)}
             onChange={setString}
             errors={props.errors}
@@ -174,7 +171,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="agents_skills_folder"
             label="External agent skills folder"
             placeholder=".agents/skills"
-            hint="Project-level, read-only skills scanned as <skill>/SKILL.md relative to III_COMPOSE_DIR."
+            hint="Read-only project skills, as <skill>/SKILL.md."
             value={asString(value.agents_skills_folder)}
             onChange={setString}
             errors={props.errors}
@@ -183,7 +180,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="global_agents_skills_folder"
             label="Global external agent skills folder"
             placeholder="~/.agents/skills"
-            hint="User-level, read-only skills shared by every project. Project and iii skill roots take precedence."
+            hint="Read-only skills shared by every project."
             value={asString(value.global_agents_skills_folder)}
             onChange={setString}
             errors={props.errors}
@@ -191,16 +188,13 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Worker registry"
-        description="Configure downloads, registry requests, and cached responses."
-      >
+      <SettingsSection title="Worker registry">
         <SettingsList>
           <TextField
             field="registry_url"
             label="Registry URL"
             placeholder="https://api.workers.iii.dev"
-            hint="Registry used by download and proxy functions."
+            hint="Where workers and skills are downloaded from."
             value={asString(value.registry_url)}
             onChange={setString}
             errors={props.errors}
@@ -209,7 +203,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="download_timeout_ms"
             label="Download timeout (ms)"
             placeholder="60000"
-            hint="Applies to each HTTP request or git clone and to registry proxy requests."
+            hint="Per request or git clone."
             value={value.download_timeout_ms}
             onChange={setNumber}
             errors={props.errors}
@@ -218,7 +212,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="registry_cache_ttl_ms"
             label="Registry cache TTL (ms)"
             placeholder="60000"
-            hint="How long registry list and info responses stay cached in process. Set to 0 to disable caching."
+            hint="How long registry results stay cached. 0 turns caching off."
             value={value.registry_cache_ttl_ms}
             onChange={setNumber}
             errors={props.errors}
@@ -226,7 +220,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           <CheckField
             field="registry_search"
             label="Include installable workers"
-            hint="Search the private workers registry and include matching workers under installable results."
+            hint="Also lists matching workers you can install."
             checked={booleanWithDefault(value.registry_search, true)}
             onChange={setBool}
             errors={props.errors}
@@ -234,15 +228,12 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Skill availability"
-        description="Control which installed content is visible and how new workers acquire their skills."
-      >
+      <SettingsSection title="Skill availability">
         <SettingsList>
           <CheckField
             field="filter_unregistered"
             label="Hide skills from uninstalled workers"
-            hint="Show only namespaces that match a registered worker. Turn this off to include everything on disk."
+            hint="Shows only skills of installed workers."
             checked={booleanWithDefault(value.filter_unregistered, true)}
             onChange={setBool}
             errors={props.errors}
@@ -250,7 +241,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           <CheckField
             field="auto_download"
             label="Download skills when workers connect"
-            hint="Download a connecting worker's missing skill bundle, and reconcile missing bundles at startup."
+            hint="Fetches missing skills when a worker connects and at startup."
             checked={booleanWithDefault(value.auto_download, true)}
             onChange={setBool}
             errors={props.errors}
@@ -258,10 +249,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Function search"
-        description="Choose how function contracts are ranked. Mode changes and judge options apply without restarting iii-directory."
-      >
+      <SettingsSection title="Function search" description="How functions are ranked. Changes apply without a restart.">
         <SettingsList>
           <SearchModeField
             value={functionSearchModeWithDefault(value.function_search_mode)}
@@ -271,9 +259,9 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_timeout_ms"
-            label="Judge timeout (ms)"
+            label="Decision model timeout (ms)"
             placeholder="3000"
-            hint="1–30000 ms for all judge requests in one search, excluding Hybrid fallback and registry requests. A search that misses it, or a judge that is not running or fails, falls back to Hybrid (Lexical without the model); a valid empty result stays empty. Local judges take longer: with laya or SemIf as the judge's provider, about 6000 ms keeps the slowest searches judged. The provider is chosen in the judge worker settings; its model and credentials live in the provider's worker (judge-typesafe, judge-semif, judge-laya)."
+            hint="1–30000 ms per search. On timeout or error, search falls back to Hybrid (Lexical without the model). Local models need about 6000 ms."
             min={1}
             max={30000}
             step={1}
@@ -283,9 +271,9 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_min_relevance"
-            label="Judge minimum relevance"
+            label="Minimum relevance"
             placeholder="0.5"
-            hint="Finite value from 0 to 1, inclusive. Higher values admit fewer functions. The default 0.5 is a starting point for calibration."
+            hint="0 to 1. Higher admits fewer functions."
             max={1}
             step="any"
             inputMode="decimal"
@@ -295,9 +283,9 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           />
           <NumberField
             field="function_search_judge_side_lane_min_relevance"
-            label="Judge minimum relevance for skills and observers"
+            label="Minimum relevance for skills and observers"
             placeholder="0.3"
-            hint="Finite value from 0 to 1, inclusive, for the installed-skills and observers sections. Those documents score lower than functions for the same capability, so the default 0.3 sits under the function floor."
+            hint="0 to 1. Keep it below the function minimum: these score lower."
             max={1}
             step="any"
             inputMode="decimal"
@@ -314,7 +302,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="function_search_judge_choice_min_probability"
             label="Choice minimum probability"
             placeholder="0.1"
-            hint="With one choice per capability (and in a tournament's final round), the best function is always kept and every other one needs this probability. Measured: 0.05–0.1 kept a correct function in every test search with both JEV and SemIf."
+            hint="The best function is always kept. Others need this probability. 0.05–0.1 works well."
             max={1}
             step="any"
             inputMode="decimal"
@@ -326,7 +314,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
             field="function_search_model_path"
             label="Semantic model directory"
             placeholder="not set — e.g. ~/.cache/iii/all-MiniLM-L6-v2-<revision>"
-            hint="Directory holding the pinned MiniLM bundle for Hybrid and the judge's fallback (default under ~/.cache/iii). If unavailable, fallback uses Lexical. Changing this path requires a worker restart."
+            hint="Folder with the MiniLM model Hybrid uses. Without it, search is Lexical."
             value={asString(value.function_search_model_path)}
             onChange={setString}
             errors={props.errors}
@@ -334,7 +322,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           <CheckField
             field="function_search_model_download"
             label="Download the model on first run"
-            hint="When Hybrid or Judge is on and the bundle is missing at startup, fetch the pinned files from Hugging Face once, each verified by length and SHA-256. Turn off for air-gapped stacks."
+            hint="Fetches the model from Hugging Face if it’s missing. Turn off for offline stacks."
             checked={booleanWithDefault(value.function_search_model_download, true)}
             onChange={setBool}
             errors={props.errors}
@@ -342,24 +330,21 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Search guidance"
-        description="Decide when the model receives a hint about directory search."
-      >
+      <SettingsSection title="Search guidance">
         <SettingsList>
           <CheckField
             field="inject_hint"
-            label="Inject the search hint"
-            hint="Bind the directory::pre-generate hook. When off, the model finds search_functions only through normal discovery."
+            label="Add a search hint"
+            hint="Tells the model it can search for functions."
             checked={booleanWithDefault(value.inject_hint, false)}
             onChange={setBool}
             errors={props.errors}
           />
           <NumberField
             field="hint_min_workers"
-            label="Minimum worker surface"
+            label="Minimum workers for the hint"
             placeholder="2"
-            hint="Inject the hint only when the session exposes at least this many distinct non-engine workers. Set to 0 to hint on every surface."
+            hint="Hints only when a chat can reach this many workers. 0 always hints."
             value={value.hint_min_workers}
             onChange={setNumber}
             errors={props.errors}
@@ -372,9 +357,7 @@ export function DirectoryConfigForm(props: ConfigFormProps) {
           <StatusPanel
             variant="alert"
             headline={
-              props.errors.size === 1
-                ? 'There is 1 configuration error. Review the highlighted setting.'
-                : `There are ${props.errors.size} configuration errors. Review the highlighted settings.`
+              props.errors.size === 1 ? '1 setting needs fixing.' : `${props.errors.size} settings need fixing.`
             }
             detail={
               unassociatedErrors.length > 0
@@ -551,7 +534,7 @@ function SearchModeField({
   errors?: ConfigFormProps['errors']
 }) {
   const field = 'function_search_mode'
-  const hint = 'Judge (default) ranks with the judge worker whenever it is running and otherwise behaves as Hybrid. Hybrid fuses BM25 with the local semantic model. Lexical uses BM25.'
+  const hint = 'Decision model falls back to Hybrid when it’s not running.'
   const presentation = fieldPresentation(field, hint, errors)
   const needsModel = semanticModeNeedsModel(value, modelPath)
   const noticeId = needsModel ? `${presentation.id}-model-notice` : undefined
@@ -560,8 +543,8 @@ function SearchModeField({
     <span className="dir-ui-config-notice" id={noticeId}>
       <Chip tone="warning">Model required</Chip>
       <span>
-        {modeLabel} requires a local semantic model, but the model directory is cleared. Set it below (or remove the
-        override to use the default bundle) and restart iii-directory; searches use lexical fallback until then.
+        {modeLabel} requires a local semantic model, but no model folder is set. Set one below and restart
+        iii-directory. Until then, search is Lexical.
       </span>
     </span>
   ) : null
@@ -591,7 +574,7 @@ function SearchModeField({
           aria-invalid={presentation.invalid || undefined}
           aria-describedby={describedBy(presentation.describedBy, noticeId)}
           sheetTitle="Function search mode"
-          sheetDescription="Choose the ranking lane used by directory::search_functions."
+          sheetDescription="How functions are ranked."
           onChange={onChange}
         />
       }
@@ -610,12 +593,12 @@ function JudgeQuestionField({
 }) {
   const field = 'function_search_judge_question'
   const hint =
-    'How the judge is asked about each capability. Choice asks one question over the 16-function Hybrid shortlist and lets the functions compete (16× fewer questions than yes/no). A judge that advertises a context window under 4096 tokens (laya) is handled automatically under Choice: it plays a tournament over the whole catalog, with compact options (function id and the first eight words of its description), because the shortlist\'s near-duplicates confuse it. SemIf and hosted judges (JEV) keep the shortlist. Tournament skips the shortlist for any judge: compact rounds over the whole catalog (groups of 128 with three survivors each; 16 with one winner each for small-window judges; never more than the judge’s advertised option limit), then a final Choice over the survivors with their full descriptions; it needs no local semantic model.'
+    'How the decision model compares functions. Small models like Laya play a tournament over the whole catalog.'
   const presentation = fieldPresentation(field, hint, errors)
   return (
     <SettingsRow
       data-field={field}
-      label={<FieldLabel field={field} htmlFor={presentation.id} label="Judge question" />}
+      label={<FieldLabel field={field} htmlFor={presentation.id} label="Decision model question" />}
       description={presentation.description}
       meta={presentation.meta}
       control={
@@ -626,11 +609,11 @@ function JudgeQuestionField({
           className="dir-ui-config-control dir-ui-config-select"
           value={value}
           options={[...JUDGE_QUESTION_OPTIONS]}
-          aria-label="Judge question"
+          aria-label="Decision model question"
           aria-invalid={presentation.invalid || undefined}
           aria-describedby={presentation.describedBy}
-          sheetTitle="Judge question"
-          sheetDescription="Choose how directory::search_functions asks the judge."
+          sheetTitle="Decision model question"
+          sheetDescription="How the decision model compares functions."
           onChange={onChange}
         />
       }

@@ -1,5 +1,5 @@
+import { FileText, Plus } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { FileText, Plus } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import { Button } from './Button'
 import { IconButton } from './IconButton'

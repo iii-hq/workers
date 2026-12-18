@@ -72,6 +72,26 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
     let mut stopping = false;
     for node in tree.sessions {
+        // A sub-agent another harness runs (chat-harnesses H32): its worker
+        // cancels the agent, and the Stop deadline ends the turn.
+        if node.session_id != req.session_id {
+            let foreign = StopRequest {
+                session_id: node.session_id.clone(),
+                turn_id: None,
+                quiet_deadlines: req.quiet_deadlines,
+            };
+            match super::ext_turn::stop(deps, &foreign).await {
+                Ok(Some(answer)) => {
+                    stopping |= answer.stopping;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    errors.push(error.to_string());
+                    continue;
+                }
+            }
+        }
         match stop_one(
             deps,
             StopRequest {

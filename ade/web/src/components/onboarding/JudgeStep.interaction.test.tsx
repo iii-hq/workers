@@ -58,7 +58,7 @@ const button = (label: string) =>
     (entry) => entry.textContent?.trim() === label,
   )
 
-describe('JudgeStep, ticking a hosted judge without its key', () => {
+describe('JudgeStep, ticking a hosted decision model without its key', () => {
   it('says what Apply waits on, keeps Skip, and puts the focus on the primary action', async () => {
     await act(async () =>
       root.render(
@@ -77,16 +77,16 @@ describe('JudgeStep, ticking a hosted judge without its key', () => {
     expect(jev?.checked).toBe(false)
     await act(async () => jev?.click())
     expect(container.textContent).toContain('Paste your TypeSafe key to apply')
-    expect(button('Set up Judge')?.disabled).toBe(true)
+    expect(button('Set up a decision model')?.disabled).toBe(true)
     expect(button('Skip')?.disabled).toBe(false)
     // Laya as well: it answers, Jev's missing key still holds Apply.
     const laya = container.querySelector<HTMLInputElement>(
       'input[aria-label="Answer with Laya"]',
     )
     await act(async () => laya?.click())
-    expect(button('Set up Judge')?.disabled).toBe(true)
+    expect(button('Set up a decision model')?.disabled).toBe(true)
     await act(async () => jev?.click())
     expect(container.textContent).not.toContain('Paste your TypeSafe key')
-    expect(button('Set up Judge')?.disabled).toBe(false)
+    expect(button('Set up a decision model')?.disabled).toBe(false)
   })
 })

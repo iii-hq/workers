@@ -2,8 +2,9 @@
 //! (binary-worker.md § manifest; same shape as llm-router/src/manifest.rs).
 use serde::Serialize;
 
-const DESCRIPTION: &str =
-    "Claude Code (Pro/Max subscription) Messages API provider worker behind llm-router.";
+const DESCRIPTION: &str = "Claude Code (Pro/Max subscription) for iii: the Messages API provider \
+     behind llm-router, and the Chat harness `claude-code`, which runs the Claude Code CLI itself \
+     in background sessions.";
 
 #[derive(Serialize)]
 pub struct ModuleManifest {
@@ -15,7 +16,9 @@ pub struct ModuleManifest {
 }
 
 /// Build the manifest for the currently-compiled binary. `default_config` is
-/// empty: operator configuration lives in the router's `llm-router` entry.
+/// empty: the provider's configuration lives in the router's `llm-router`
+/// entry, and the harness runs with its defaults until a `harness` block says
+/// otherwise.
 pub fn build_manifest() -> ModuleManifest {
     ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),

@@ -135,8 +135,9 @@ pub struct ResponseLanguage {
 }
 
 /// A budget ledger several root sessions share, keyed by an opaque id (the
-/// workflow worker sends `wf:<run id>`). Created by the first send that names
-/// it; its limits are frozen then.
+/// workflow worker sends `wf:<run id>`, or `wfo:<objective>` for runs that share
+/// one). Created by the first send that names it; only `harness::budget::raise`
+/// changes its limits after that.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetLedger {
@@ -149,6 +150,11 @@ pub struct BudgetLedger {
     /// advertise catalog pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Objective ledgers (`wfo:`) only: how many generations of every session
+    /// on the ledger, sub-agents included, may be in flight at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_parallel: Option<u32>,
 }
 
 /// Per-send options frozen onto the turn record when it is created; they
@@ -218,11 +224,15 @@ pub struct TurnOptions {
     /// the frozen block itself is the shared cache prefix and never changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preloaded_contracts: Option<BTreeMap<String, Option<String>>>,
-    /// A spawned child's `<preloaded_functions>` block, rendered once at spawn
-    /// from its narrowed allow-list and the function ids its task names
-    /// (`subagent::child_contract_ids`). It rides AFTER the cache seam, in the
-    /// runtime aid, so default-identity sessions keep sharing the stable
-    /// prefix; its digests are merged into `preloaded_contracts`.
+    /// A seeded `<preloaded_functions>` block: a spawned child's, rendered once
+    /// at spawn from its narrowed allow-list and the function ids its task
+    /// names (`subagent::child_contract_ids`), or a folder conversation's,
+    /// rendered at its first send (`folder_preload`). It rides AFTER the cache
+    /// seam, so default-identity sessions keep sharing the stable prefix, and
+    /// before the per-session runtime aid, as a cache section of its own that
+    /// sessions with the same block share (a session from before 1.15 keeps
+    /// it at the end of its aid); its digests are merged into
+    /// `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_contracts: Option<String>,
     /// The directory profiles this session added to its frozen prompt with
@@ -482,6 +492,11 @@ pub struct TurnRecord {
     /// reseeded turn replaces this record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
+    /// One delivered queue row whose cleanup failed. The promised next
+    /// turn inherits its id so failing on that same row at startup cannot
+    /// start another turn indefinitely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reseed_queue_id: Option<String>,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -602,6 +617,17 @@ pub struct TurnRecord {
     /// recovery and nudge transcript entries, which the store dedupes by id.
     #[serde(default)]
     pub transient_resumes_total: u32,
+    /// Replies in a row cut at the output limit before any call or text that
+    /// the turn went on after. Any other reply resets it; a failed generation
+    /// is no reply and leaves it, so a retried error gives no more cuts.
+    #[serde(default)]
+    pub length_cuts: u32,
+    /// The provider refused this turn's provider-native JSON schema before
+    /// producing anything (a `oneOf` Anthropic does not take, say): the
+    /// turn's later steps use `submit_result`. Set once, so a refused schema
+    /// is retried that way at most once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_json_refused: bool,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -694,6 +720,11 @@ pub struct IdemRecord {
     pub turn_id: String,
     pub entry_id: String,
     pub ts: i64,
+    /// The message was a person's own (`harness::send`'s registered entry
+    /// classed it so): the boot heal takes such a message, whatever its
+    /// text, as the answer to the iii model's card it follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 #[cfg(test)]
@@ -744,6 +775,7 @@ pub(crate) mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -797,6 +829,8 @@ pub(crate) mod tests {
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -1107,6 +1141,7 @@ pub(crate) mod tests {
         assert_eq!(r.options.max_validation_retries, 2);
         assert_eq!(r.options.max_transient_resumes, 3);
         assert_eq!(r.transient_resumes, 0);
+        assert_eq!(r.length_cuts, 0);
         assert_eq!(r.options.output, OutputContract::Text);
         assert_eq!(r.options.skill_context, None);
         assert_eq!(r.skill_ack, None);

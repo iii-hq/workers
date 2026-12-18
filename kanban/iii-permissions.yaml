@@ -48,6 +48,7 @@ rules:
   - kanban::board::get
   - kanban::ticket::list
   - kanban::ticket::get
+  - kanban::ticket::lookup
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update

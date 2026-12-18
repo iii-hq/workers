@@ -11,7 +11,7 @@ use std::time::Duration;
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
 use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
-use acp_client::turn::III_CLI_NOTE;
+use acp_client::turn::iii_cli_note;
 use serde_json::{Value, json};
 use support::{Started, boot_with_options, eventually, fake_shell, fast_run, options, path_folder};
 
@@ -152,7 +152,7 @@ async fn iii_only_on_the_shell_path_gets_the_note() {
         .filter(|frame| frame["method"] == "session/prompt")
         .map(|frame| frame["params"]["prompt"].clone())
         .collect();
-    let note = json!({"type": "text", "text": III_CLI_NOTE});
+    let note = json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())});
     let hi = json!({"type": "text", "text": "hi"});
     assert_eq!(prompts, [json!([note, hi])]);
 }

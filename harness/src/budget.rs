@@ -8,17 +8,26 @@
 //! the router, then reconciles the reservation with the provider's actual
 //! usage. The existing per-key in-process lock serializes sibling sessions
 //! against the same ledger; the state worker makes the counters durable.
+//! Each reservation is listed by id until settled, so a second settle
+//! charges nothing; on an objective ledger (`wfo:`) the ones nothing can
+//! settle any more (a dead process's, a failed settle's) are charged in full.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::budget::{BudgetReport, CostAmounts, TokenAmounts};
+use crate::functions::budget::{BudgetReport, CostAmounts, StrandedAmounts, TokenAmounts};
 use crate::types::event::Usage;
 use crate::types::model::Pricing;
 use crate::types::turn::{BudgetLedger, TurnOptions, TurnRecord};
 
 const BUDGET_SCOPE: &str = "harness_budget";
+/// Run ledgers named so live across runs (objectives): only they charge
+/// reservations stranded by a restart.
+const OBJECTIVE_PREFIX: &str = "wfo:";
 /// Apart from `harness_budget`: a session whose id equals a ledger id must
 /// never join that ledger.
 const LEDGER_SCOPE: &str = "harness_budget_ledger";
@@ -29,6 +38,9 @@ const MAX_LEDGER_ID_CHARS: usize = 128;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 /// How often a generation waiting on a run ledger re-reads it.
 const RESERVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// The ids of this process's [`BudgetReservation`]s still alive: only their
+/// turns can settle them.
+static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct BudgetState {
@@ -41,6 +53,30 @@ struct BudgetState {
     max_cost_microusd: Option<u64>,
     used_cost_microusd: u64,
     reserved_cost_microusd: u64,
+    /// The reservations not settled yet, by id. `reserved_*` stay the
+    /// authoritative counters.
+    #[serde(default)]
+    open: BTreeMap<String, OpenReservation>,
+    /// Charged in full from reservations an earlier harness process left
+    /// open; already part of `used_*`.
+    #[serde(default)]
+    stranded_tokens: u64,
+    #[serde(default)]
+    stranded_cost_microusd: u64,
+    /// How many times `harness::budget::raise` changed the limits.
+    #[serde(default)]
+    limits_rev: u32,
+    /// Objective ledgers only: at most this many entries in `open`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_parallel: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OpenReservation {
+    tokens: u64,
+    cost_microusd: u64,
+    /// The harness process that made it ([`boot_id`]).
+    boot: String,
 }
 
 /// One ledger a turn charges: where it is stored and the limits it was
@@ -51,6 +87,7 @@ struct Target<'a> {
     key: &'a str,
     max_total_tokens: Option<u64>,
     max_cost_microusd: Option<u64>,
+    max_parallel: Option<u32>,
 }
 
 impl BudgetState {
@@ -63,12 +100,23 @@ impl BudgetState {
             max_cost_microusd: target.max_cost_microusd,
             used_cost_microusd: 0,
             reserved_cost_microusd: 0,
+            open: BTreeMap::new(),
+            stranded_tokens: 0,
+            stranded_cost_microusd: 0,
+            limits_rev: 0,
+            max_parallel: target.max_parallel,
         }
     }
 
     fn verify_limits(&self, target: &Target<'_>) -> Result<(), HarnessError> {
-        if self.max_total_tokens == target.max_total_tokens
-            && self.max_cost_microusd == target.max_cost_microusd
+        // Once raised, a session frozen with the older limits keeps working.
+        let fits = |frozen: Option<u64>, stored: Option<u64>| {
+            frozen == stored
+                || self.limits_rev > 0 && matches!((frozen, stored), (Some(f), Some(s)) if f <= s)
+        };
+        if fits(target.max_total_tokens, self.max_total_tokens)
+            && fits(target.max_cost_microusd, self.max_cost_microusd)
+            && (self.limits_rev > 0 || target.max_parallel == self.max_parallel)
         {
             return Ok(());
         }
@@ -83,11 +131,11 @@ impl BudgetState {
         ))
     }
 
-    fn reserve(
-        &mut self,
-        requested_tokens: u64,
-        requested_cost_microusd: u64,
-    ) -> Result<(), BudgetRejection> {
+    fn reserve(&mut self, reservation: &BudgetReservation) -> Result<(), BudgetRejection> {
+        let (requested_tokens, requested_cost_microusd) = (
+            reservation.reserved_tokens,
+            reservation.reserved_cost_microusd,
+        );
         if let Some(limit) = self.max_total_tokens {
             let committed = self.used_tokens.saturating_add(self.reserved_tokens);
             if committed.saturating_add(requested_tokens) > limit {
@@ -114,6 +162,14 @@ impl BudgetState {
         self.reserved_cost_microusd = self
             .reserved_cost_microusd
             .saturating_add(requested_cost_microusd);
+        self.open.insert(
+            reservation.id.clone(),
+            OpenReservation {
+                tokens: requested_tokens,
+                cost_microusd: requested_cost_microusd,
+                boot: boot_id().to_string(),
+            },
+        );
         Ok(())
     }
 
@@ -129,24 +185,97 @@ impl BudgetState {
             })
     }
 
+    /// A reservation already settled, or never held here, changes nothing:
+    /// false.
     fn reconcile(
         &mut self,
         reservation: &BudgetReservation,
         actual_tokens: u64,
         actual_cost_microusd: u64,
-    ) {
-        self.release(reservation);
-        self.used_tokens = self.used_tokens.saturating_add(actual_tokens);
-        self.used_cost_microusd = self.used_cost_microusd.saturating_add(actual_cost_microusd);
+    ) -> bool {
+        let open = self.release(reservation);
+        if open {
+            self.used_tokens = self.used_tokens.saturating_add(actual_tokens);
+            self.used_cost_microusd = self.used_cost_microusd.saturating_add(actual_cost_microusd);
+        }
+        open
     }
 
-    fn release(&mut self, reservation: &BudgetReservation) {
-        self.reserved_tokens = self
-            .reserved_tokens
-            .saturating_sub(reservation.reserved_tokens);
+    /// False when the reservation is not open here.
+    fn release(&mut self, reservation: &BudgetReservation) -> bool {
+        let Some(open) = self.open.remove(&reservation.id) else {
+            return false;
+        };
+        self.reserved_tokens = self.reserved_tokens.saturating_sub(open.tokens);
         self.reserved_cost_microusd = self
             .reserved_cost_microusd
-            .saturating_sub(reservation.reserved_cost_microusd);
+            .saturating_sub(open.cost_microusd);
+        true
+    }
+
+    /// On an objective ledger, charge in full each reservation another
+    /// harness process left open, or this one no longer holds (its settle
+    /// failed): nothing will settle it now, and the provider may have billed
+    /// it. True when anything moved.
+    // shortcut: "another process" means a dead one: one harness process per
+    // engine, as the in-process lock already assumes; key entries by a live
+    // process list if harnesses ever share an engine.
+    fn recover_stranded(&mut self, scope: &str) -> bool {
+        if scope != LEDGER_SCOPE || !self.root_session_id.starts_with(OBJECTIVE_PREFIX) {
+            return false;
+        }
+        let before = self.open.len();
+        let boot = boot_id();
+        let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut tokens, mut cost) = (0u64, 0u64);
+        self.open.retain(|id, open| {
+            let mine = open.boot == boot && live.contains(id);
+            if !mine {
+                tokens = tokens.saturating_add(open.tokens);
+                cost = cost.saturating_add(open.cost_microusd);
+            }
+            mine
+        });
+        self.reserved_tokens = self.reserved_tokens.saturating_sub(tokens);
+        self.reserved_cost_microusd = self.reserved_cost_microusd.saturating_sub(cost);
+        self.used_tokens = self.used_tokens.saturating_add(tokens);
+        self.used_cost_microusd = self.used_cost_microusd.saturating_add(cost);
+        self.stranded_tokens = self.stranded_tokens.saturating_add(tokens);
+        self.stranded_cost_microusd = self.stranded_cost_microusd.saturating_add(cost);
+        self.open.len() != before
+    }
+
+    /// Lift capped limits; a lower value or an uncapped dimension is refused
+    /// and nothing changes. `max_parallel` is set as given.
+    fn raise(
+        &mut self,
+        max_total_tokens: Option<u64>,
+        max_cost_microusd: Option<u64>,
+        max_parallel: Option<u32>,
+    ) -> Result<(), HarnessError> {
+        for (name, stored, value) in [
+            ("max_total_tokens", self.max_total_tokens, max_total_tokens),
+            ("max_cost_usd", self.max_cost_microusd, max_cost_microusd),
+        ] {
+            match (stored, value) {
+                (None, Some(_)) => {
+                    return Err(HarnessError::InvalidRequest(format!(
+                        "{name} cannot be raised: the ledger has no {name} cap"
+                    )));
+                }
+                (Some(stored), Some(value)) if value < stored => {
+                    return Err(HarnessError::InvalidRequest(format!(
+                        "{name} cannot be lowered: a raise must be at least the stored limit"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        self.max_total_tokens = max_total_tokens.or(self.max_total_tokens);
+        self.max_cost_microusd = max_cost_microusd.or(self.max_cost_microusd);
+        self.max_parallel = max_parallel.or(self.max_parallel);
+        self.limits_rev = self.limits_rev.saturating_add(1);
+        Ok(())
     }
 
     fn report(&self) -> BudgetReport {
@@ -177,16 +306,35 @@ impl BudgetState {
                 )
                 .map(usd),
             },
+            stranded: StrandedAmounts {
+                tokens: self.stranded_tokens,
+                cost_usd: usd(self.stranded_cost_microusd),
+            },
+            max_parallel: self.max_parallel,
+            open: self
+                .root_session_id
+                .starts_with(OBJECTIVE_PREFIX)
+                .then_some(self.open.len()),
         }
     }
 }
 
 /// What one generation holds: the same amounts on every ledger it charges.
-#[derive(Debug, Clone)]
+/// Not `Clone`: its drop tells the ledgers nothing will settle it any more.
+#[derive(Debug)]
 pub struct BudgetReservation {
+    id: String,
     held: Vec<(&'static str, String)>,
     reserved_tokens: u64,
     reserved_cost_microusd: u64,
+}
+
+impl Drop for BudgetReservation {
+    fn drop(&mut self) {
+        LIVE.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +351,7 @@ impl BudgetRejection {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum ReserveOutcome {
     Unlimited,
     Reserved(BudgetReservation),
@@ -217,6 +365,13 @@ enum Refusal {
     /// A run ledger whose room other sessions' reservations hold: wait.
     Busy,
     Rejected(BudgetRejection),
+}
+
+/// This harness process's id, on every reservation it opens.
+fn boot_id() -> &'static str {
+    static BOOT: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+    &BOOT
 }
 
 /// True for the workflow worker's own call (the engine stamps the caller
@@ -389,21 +544,23 @@ fn pricing_unavailable(model: &str) -> String {
     )
 }
 
-/// Reserve one generation's maximum possible charge on the per-session
-/// ledger and the run ledger; both must have room. Cost budgets fail closed
+/// Reserve one generation's maximum possible charge on the run ledger, then
+/// on the per-session ledger; both must have room. Cost budgets fail closed
 /// when the selected model lacks usable catalog pricing. A run ledger whose
 /// room only other reservations hold is polled, holding nothing, until they
-/// settle or the turn is stopped.
+/// settle or the turn is stopped. The handle must live until it is settled.
 pub async fn reserve(
     deps: &Deps,
     record: &TurnRecord,
     input_tokens: u64,
     output_tokens: u64,
 ) -> Result<ReserveOutcome, HarnessError> {
-    let mut targets: Vec<Target<'_>> = session_target(&record.options)?.into_iter().collect();
+    // The run ledger first: a wait for it must not hold room on the session's own.
+    let mut targets = Vec::new();
     if let Some(ledger) = record.options.budget_ledger.as_ref() {
         targets.push(run_target(ledger)?);
     }
+    targets.extend(session_target(&record.options)?);
     if targets.is_empty() {
         return Ok(ReserveOutcome::Unlimited);
     }
@@ -431,7 +588,12 @@ pub async fn reserve(
         0
     };
 
+    let id = uuid::Uuid::new_v4().to_string();
+    LIVE.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id.clone());
     let mut reservation = BudgetReservation {
+        id,
         held: Vec::new(),
         reserved_tokens: requested_tokens,
         reserved_cost_microusd: requested_cost_microusd,
@@ -439,14 +601,16 @@ pub async fn reserve(
     loop {
         let mut refused = None;
         for target in &targets {
-            match reserve_on(deps, target, &reservation).await {
-                Ok(None) => reservation
+            let outcome = reserve_on(deps, target, &reservation).await;
+            // An error may come after the write landed: release that one too.
+            if !matches!(outcome, Ok(Some(_))) {
+                reservation
                     .held
-                    .push((target.scope, target.key.to_string())),
-                outcome => {
-                    refused = Some(outcome);
-                    break;
-                }
+                    .push((target.scope, target.key.to_string()));
+            }
+            if !matches!(outcome, Ok(None)) {
+                refused = Some(outcome);
+                break;
             }
         }
         let Some(refused) = refused else {
@@ -454,9 +618,11 @@ pub async fn reserve(
         };
         // The other ledger must not keep what this one refused, nor hold it
         // while this one waits.
-        release(deps, &reservation).await?;
+        let released = release(deps, &reservation).await;
         reservation.held.clear();
-        if let Some(Refusal::Rejected(rejection)) = refused? {
+        let refused = refused?;
+        released?;
+        if let Some(Refusal::Rejected(rejection)) = refused {
             // A stop that landed during this attempt's I/O is a cancellation,
             // not a budget failure.
             if deps.cancels.is_fired(&record.turn_id) {
@@ -490,21 +656,31 @@ async fn reserve_on(
         return Err(missing(target.key));
     };
     state.verify_limits(target)?;
-    let (tokens, cost) = (
+    let recovered = state.recover_stranded(target.scope);
+    let fits_once_settled = state.fits_once_settled(
         reservation.reserved_tokens,
         reservation.reserved_cost_microusd,
     );
-    if let Err(rejection) = state.reserve(tokens, cost) {
-        // shortcut: a session's own ledger still fails at once (a crash-leaked
-        // reservation would hang its every later turn); wait there too if
-        // parallel sub-agents need it.
-        if target.scope == LEDGER_SCOPE && state.fits_once_settled(tokens, cost) {
-            return Ok(Some(Refusal::Busy));
+    let slots_full = state
+        .max_parallel
+        .is_some_and(|max| state.open.len() >= max as usize);
+    // What can never fit falls through to `reserve`, refused before it waits for a slot.
+    let refusal = if slots_full && fits_once_settled {
+        Some(Refusal::Busy)
+    } else {
+        match state.reserve(reservation) {
+            Ok(()) => None,
+            // shortcut: a session's own ledger still fails at once (a crash-leaked
+            // reservation would hang its every later turn); wait there too if
+            // parallel sub-agents need it.
+            Err(_) if target.scope == LEDGER_SCOPE && fits_once_settled => Some(Refusal::Busy),
+            Err(rejection) => Some(Refusal::Rejected(rejection)),
         }
-        return Ok(Some(Refusal::Rejected(rejection)));
+    };
+    if refusal.is_none() || recovered {
+        save_state(deps, target.scope, &state).await?;
     }
-    save_state(deps, target.scope, &state).await?;
-    Ok(None)
+    Ok(refusal)
 }
 
 /// Release a reservation when generation never reached the provider.
@@ -530,13 +706,15 @@ pub async fn reconcile(
 }
 
 /// Settle a send's reservation by how the send ended: a refusal that spent
-/// nothing releases it, anything else is charged.
+/// nothing releases it (a sign-in, rate or context-size refusal, or a request
+/// refused as invalid, such as a native JSON schema the provider will not
+/// take, before any frame), anything else is charged.
 pub async fn settle_send(
     deps: &Deps,
     reservation: &BudgetReservation,
     outcome: &crate::clients::router::ChatOutcome,
 ) -> Result<(), HarnessError> {
-    if outcome.refused_before_generation() {
+    if outcome.refused_before_generation() || outcome.refused_as_invalid() {
         return release(deps, reservation).await;
     }
     reconcile(
@@ -580,16 +758,23 @@ fn charge(
 }
 
 /// Apply `change` once to every ledger the reservation holds: one that fails
-/// must not strand the hold on the others. The error names the ledgers left
-/// unsettled; the settled ones are not touched again.
+/// must not strand the hold on the others. One that times out is tried once
+/// more: left open, the hold fails the turn and is charged in full, and its
+/// id makes a second settle of the same ledger change nothing. The error
+/// names the ledgers left unsettled; the settled ones are not touched again.
 async fn settle(
     deps: &Deps,
     reservation: &BudgetReservation,
-    change: impl Fn(&mut BudgetState),
+    change: impl Fn(&mut BudgetState) -> bool,
 ) -> Result<(), HarnessError> {
     let mut failed = Vec::new();
     for (scope, key) in &reservation.held {
-        if let Err(error) = update(deps, scope, key, &change).await {
+        let mut settled = update(deps, scope, key, &change).await;
+        if settled.as_ref().is_err_and(crate::state::is_timeout) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            settled = update(deps, scope, key, &change).await;
+        }
+        if let Err(error) = settled {
             failed.push(format!("{scope}/{key}: {error}"));
         }
     }
@@ -602,11 +787,43 @@ async fn settle(
     )))
 }
 
-/// A run ledger's totals, or `None` when it does not exist.
+/// A run ledger's totals, or `None` when it does not exist. Under the lock:
+/// an objective's stranded reservations are charged before it is read.
 pub async fn report(deps: &Deps, id: &str) -> Result<Option<BudgetReport>, HarnessError> {
-    Ok(load_state(deps, LEDGER_SCOPE, id)
-        .await?
-        .map(|state| state.report()))
+    let _guard = deps.locks.guard(&lock_key(LEDGER_SCOPE, id)).await;
+    let Some(mut state) = load_state(deps, LEDGER_SCOPE, id).await? else {
+        return Ok(None);
+    };
+    if state.recover_stranded(LEDGER_SCOPE) {
+        save_state(deps, LEDGER_SCOPE, &state).await?;
+    }
+    Ok(Some(state.report()))
+}
+
+/// Raise a run ledger's limits; `None` when it does not exist.
+pub async fn raise(
+    deps: &Deps,
+    id: &str,
+    max_total_tokens: Option<u64>,
+    max_cost_usd: Option<f64>,
+    max_parallel: Option<u32>,
+) -> Result<Option<BudgetReport>, HarnessError> {
+    if max_total_tokens.is_none() && max_cost_usd.is_none() && max_parallel.is_none() {
+        return Err(HarnessError::InvalidRequest(
+            "a raise needs max_total_tokens, max_cost_usd or max_parallel".into(),
+        ));
+    }
+    check_max_parallel(id, max_parallel).map_err(HarnessError::InvalidRequest)?;
+    // In stored units: $0.2500001 and $0.25 are the same cap.
+    let max_cost_microusd = max_cost_usd.map(cost_limit_microusd).transpose()?;
+    let _guard = deps.locks.guard(&lock_key(LEDGER_SCOPE, id)).await;
+    let Some(mut state) = load_state(deps, LEDGER_SCOPE, id).await? else {
+        return Ok(None);
+    };
+    state.raise(max_total_tokens, max_cost_microusd, max_parallel)?;
+    state.recover_stranded(LEDGER_SCOPE);
+    save_state(deps, LEDGER_SCOPE, &state).await?;
+    Ok(Some(state.report()))
 }
 
 /// Delete a run ledger; `false` when there was none.
@@ -641,6 +858,7 @@ fn session_target(options: &TurnOptions) -> Result<Option<Target<'_>>, HarnessEr
         key: root,
         max_total_tokens: options.max_total_tokens,
         max_cost_microusd: options.max_cost_usd.map(cost_limit_microusd).transpose()?,
+        max_parallel: None,
     }))
 }
 
@@ -652,9 +870,17 @@ fn run_target(ledger: &BudgetLedger) -> Result<Target<'_>, HarnessError> {
             "options.budget_ledger.id must be 1 to {MAX_LEDGER_ID_CHARS} characters"
         )));
     }
-    if ledger.max_total_tokens.is_none() && ledger.max_cost_usd.is_none() {
+    check_max_parallel(&ledger.id, ledger.max_parallel).map_err(|reason| {
+        HarnessError::InvalidRequest(format!("options.budget_ledger.{reason}"))
+    })?;
+    if ledger.max_total_tokens.is_none()
+        && ledger.max_cost_usd.is_none()
+        && ledger.max_parallel.is_none()
+    {
         return Err(HarnessError::InvalidRequest(
-            "options.budget_ledger needs max_total_tokens or max_cost_usd".into(),
+            "options.budget_ledger needs max_total_tokens or max_cost_usd, or max_parallel on \
+             an objective ledger"
+                .into(),
         ));
     }
     if ledger.max_total_tokens == Some(0) {
@@ -667,7 +893,21 @@ fn run_target(ledger: &BudgetLedger) -> Result<Target<'_>, HarnessError> {
         key: &ledger.id,
         max_total_tokens: ledger.max_total_tokens,
         max_cost_microusd: ledger.max_cost_usd.map(cost_limit_microusd).transpose()?,
+        max_parallel: ledger.max_parallel,
     })
+}
+
+/// At least 1, and only on an objective ledger: a run's own ledger is not
+/// shared across runs.
+fn check_max_parallel(id: &str, max_parallel: Option<u32>) -> Result<(), String> {
+    match max_parallel {
+        Some(0) => Err("max_parallel must be at least 1".into()),
+        Some(_) if !id.starts_with(OBJECTIVE_PREFIX) => Err(format!(
+            "max_parallel is accepted only on an objective ledger (an id starting with \
+             {OBJECTIVE_PREFIX}), not on {id}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn validate_options(options: &TurnOptions) -> Result<(), HarnessError> {
@@ -757,12 +997,13 @@ fn lock_key(scope: &str, key: &str) -> String {
     format!("{scope}:{key}")
 }
 
-/// Apply `change` to an existing ledger under its lock.
+/// Apply `change` to an existing ledger under its lock; a change that found
+/// nothing to do (false) writes nothing.
 async fn update(
     deps: &Deps,
     scope: &'static str,
     key: &str,
-    change: impl FnOnce(&mut BudgetState),
+    change: impl FnOnce(&mut BudgetState) -> bool,
 ) -> Result<(), HarnessError> {
     let _guard = deps.locks.guard(&lock_key(scope, key)).await;
     let Some(mut state) = load_state(deps, scope, key).await? else {
@@ -773,7 +1014,9 @@ async fn update(
         }
         return Err(missing(key));
     };
-    change(&mut state);
+    if !change(&mut state) {
+        return Ok(());
+    }
     save_state(deps, scope, &state).await
 }
 
@@ -811,27 +1054,34 @@ mod tests {
     use super::*;
 
     fn state(tokens: Option<u64>, cost_microusd: Option<u64>) -> BudgetState {
-        BudgetState {
-            root_session_id: "root".into(),
+        BudgetState::new(&Target {
+            scope: BUDGET_SCOPE,
+            key: "root",
             max_total_tokens: tokens,
-            used_tokens: 0,
-            reserved_tokens: 0,
             max_cost_microusd: cost_microusd,
-            used_cost_microusd: 0,
-            reserved_cost_microusd: 0,
+            max_parallel: None,
+        })
+    }
+
+    fn hold(id: &str, tokens: u64, cost_microusd: u64) -> BudgetReservation {
+        BudgetReservation {
+            id: id.into(),
+            held: vec![(BUDGET_SCOPE, "root".into())],
+            reserved_tokens: tokens,
+            reserved_cost_microusd: cost_microusd,
         }
     }
 
     #[test]
     fn concurrent_reservations_cannot_exceed_the_shared_limit() {
         let mut ledger = state(Some(100), Some(1_000));
-        assert!(ledger.reserve(60, 700).is_ok());
+        assert!(ledger.reserve(&hold("a", 60, 700)).is_ok());
         assert!(matches!(
-            ledger.reserve(41, 100),
+            ledger.reserve(&hold("b", 41, 100)),
             Err(BudgetRejection::Exceeded(_))
         ));
         assert!(matches!(
-            ledger.reserve(20, 301),
+            ledger.reserve(&hold("c", 20, 301)),
             Err(BudgetRejection::Exceeded(_))
         ));
     }
@@ -839,29 +1089,90 @@ mod tests {
     #[test]
     fn reconciliation_replaces_reserved_with_actual_usage() {
         let mut ledger = state(Some(100), Some(1_000));
-        ledger.reserve(60, 700).unwrap();
-        let reservation = BudgetReservation {
-            held: vec![(BUDGET_SCOPE, "root".into())],
-            reserved_tokens: 60,
-            reserved_cost_microusd: 700,
-        };
+        let reservation = hold("a", 60, 700);
+        ledger.reserve(&reservation).unwrap();
         ledger.reconcile(&reservation, 25, 300);
         assert_eq!(ledger.reserved_tokens, 0);
         assert_eq!(ledger.reserved_cost_microusd, 0);
         assert_eq!(ledger.used_tokens, 25);
         assert_eq!(ledger.used_cost_microusd, 300);
-        assert!(ledger.reserve(75, 700).is_ok());
+        assert!(ledger.reserve(&hold("b", 75, 700)).is_ok());
+    }
+
+    /// Prevents: a completion delivered twice charging its generation twice.
+    #[test]
+    fn settling_a_reservation_twice_charges_it_once() {
+        let mut ledger = state(Some(100), Some(1_000));
+        let reservation = hold("a", 60, 700);
+        ledger.reserve(&reservation).unwrap();
+        ledger.reconcile(&reservation, 25, 300);
+        ledger.reconcile(&reservation, 25, 300);
+        assert_eq!(
+            (ledger.used_tokens, ledger.reserved_tokens),
+            (25, 0),
+            "tokens"
+        );
+        assert_eq!(
+            (ledger.used_cost_microusd, ledger.reserved_cost_microusd),
+            (300, 0),
+            "cost"
+        );
+        assert!(ledger.open.is_empty());
+    }
+
+    #[test]
+    fn a_release_after_a_reconcile_changes_nothing() {
+        let mut ledger = state(Some(100), None);
+        let (settled, other) = (hold("a", 30, 0), hold("b", 20, 0));
+        ledger.reserve(&settled).unwrap();
+        ledger.reserve(&other).unwrap();
+        ledger.reconcile(&settled, 25, 0);
+        ledger.release(&settled);
+        // The other generation's hold stays whole.
+        assert_eq!((ledger.used_tokens, ledger.reserved_tokens), (25, 20));
+        assert_eq!(ledger.open.keys().collect::<Vec<_>>(), ["b"]);
+    }
+
+    /// Prevents: an upgrade failing every ledger row today's harness stored,
+    /// or loosening its frozen limits.
+    #[test]
+    fn a_ledger_row_stored_before_open_reservations_still_parses() {
+        let row = serde_json::json!({
+            "root_session_id": "wf:r1",
+            "max_total_tokens": 100,
+            "used_tokens": 30,
+            "reserved_tokens": 20,
+            "max_cost_microusd": null,
+            "used_cost_microusd": 0,
+            "reserved_cost_microusd": 0
+        });
+        let ledger: BudgetState = serde_json::from_value(row).unwrap();
+        assert!(ledger.open.is_empty());
+        assert_eq!(
+            (
+                ledger.limits_rev,
+                ledger.stranded_tokens,
+                ledger.stranded_cost_microusd
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!((ledger.used_tokens, ledger.reserved_tokens), (30, 20));
+        let frozen = |tokens| Target {
+            scope: LEDGER_SCOPE,
+            key: "wf:r1",
+            max_total_tokens: Some(tokens),
+            max_cost_microusd: None,
+            max_parallel: None,
+        };
+        assert!(ledger.verify_limits(&frozen(100)).is_ok());
+        assert!(ledger.verify_limits(&frozen(50)).is_err());
     }
 
     /// Prevents: a send charging its final attempt alone when the router
     /// retried one that reported usage.
     #[test]
     fn the_usage_of_a_retried_attempt_is_charged_on_top() {
-        let reservation = BudgetReservation {
-            held: Vec::new(),
-            reserved_tokens: 60,
-            reserved_cost_microusd: 700_000,
-        };
+        let reservation = hold("a", 60, 700_000);
         let usage = |input, output, cost_usd| Usage {
             input,
             output,
@@ -973,7 +1284,37 @@ mod tests {
                 "id": "root",
                 "tokens": {"total": 100, "used": 30, "reserved": 20, "remaining": 50},
                 "cost_usd": {"total": null, "used": 1.5, "reserved": 0.0, "remaining": null},
+                "stranded": {"tokens": 0, "cost_usd": 0.0},
             })
+        );
+    }
+
+    /// Prevents: an upgrade changing the JSON a send carries or a ledger row
+    /// and report hold for a ledger without max_parallel.
+    #[test]
+    fn a_send_and_a_row_without_max_parallel_keep_todays_json() {
+        let send = serde_json::json!({"id": "wf:r1", "max_total_tokens": 100});
+        let ledger: BudgetLedger = serde_json::from_value(send.clone()).unwrap();
+        assert_eq!(ledger.max_parallel, None);
+        assert_eq!(serde_json::to_value(&ledger).unwrap(), send);
+
+        let row = serde_json::json!({
+            "root_session_id": "wfo:o1",
+            "max_total_tokens": 100,
+            "used_tokens": 30,
+            "reserved_tokens": 0,
+            "max_cost_microusd": null,
+            "used_cost_microusd": 0,
+            "reserved_cost_microusd": 0
+        });
+        let stored: BudgetState = serde_json::from_value(row).unwrap();
+        assert_eq!(stored.max_parallel, None);
+        let saved = serde_json::to_value(&stored).unwrap();
+        assert!(saved.get("max_parallel").is_none(), "{saved}");
+        let report = serde_json::to_value(state(Some(100), None).report()).unwrap();
+        assert!(
+            report.get("max_parallel").is_none() && report.get("open").is_none(),
+            "{report}"
         );
     }
 
@@ -983,6 +1324,7 @@ mod tests {
             id: id.into(),
             max_total_tokens: tokens,
             max_cost_usd: cost,
+            max_parallel: None,
         };
         for (bad, text) in [
             (ledger("", Some(1), None), "1 to 128 characters"),

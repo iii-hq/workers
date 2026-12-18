@@ -2,6 +2,7 @@
 //! credentials ([`Material`]).
 
 use super::s3::{S3Backend, S3BackendOpts, S3StaticCreds};
+use super::worker::{FunctionCaller, WorkerBackend};
 use super::{Backend, BackendError};
 use crate::config::{BucketConfig, ProvidersConfig};
 use crate::material::Material;
@@ -21,12 +22,14 @@ pub enum Purpose {
 }
 
 /// Every credential field comes from `material` (its references already
-/// resolved), never from `cfg`.
+/// resolved), never from `cfg`. `caller` reaches the worker behind a
+/// `provider: worker` bucket.
 pub async fn build(
     name: &str,
     cfg: &BucketConfig,
     _providers: &ProvidersConfig,
     local_ctx: Option<&LocalBackendCtx>,
+    caller: Option<&Arc<dyn FunctionCaller>>,
     material: &Material,
     purpose: Purpose,
 ) -> Result<Arc<dyn Backend>, BackendError> {
@@ -98,6 +101,19 @@ pub async fn build(
                 message: "local backend requested but no native local context".into(),
             })?;
             super::local::build(ctx, name.to_string(), bucket)
+        }
+        BucketConfig::Worker(w) => {
+            let caller = caller.ok_or_else(|| BackendError::Provider {
+                inner_code: Some("WORKER_NO_CALLER".into()),
+                message: "worker bucket requested but no engine connection to call it through"
+                    .into(),
+            })?;
+            Ok(Arc::new(WorkerBackend::new(
+                caller.clone(),
+                w.worker.clone(),
+                bucket,
+                w.timeout_ms,
+            )))
         }
     }
 }

@@ -9,6 +9,7 @@ import {
   hiddenPerson,
   isDatabaseVar,
   isFailedDeploy,
+  plural,
   problemDetail,
   problemTitle,
   VALUE_CODES,
@@ -320,6 +321,16 @@ export function valuesPlan(v: Values | null) {
   }
 }
 
+/** The two sentences every screen uses for missing values: one per measure. */
+export const cloudMissing = (n: number) => `${plural(n, 'value')} iii cloud doesn't have yet`
+export const localMissing = (n: number) =>
+  `${plural(n, 'name')} ${n === 1 ? 'has' : 'have'} no value for the run on this machine`
+/** Both measures in one line, each only when it is above zero. */
+export const valuesLine = (you: { cloud: unknown[]; local: unknown[] }) =>
+  [you.cloud.length ? cloudMissing(you.cloud.length) : null, you.local.length ? localMissing(you.local.length) : null]
+    .filter(Boolean)
+    .join(' and ')
+
 /**
  * What only the person can do before this check can pass: its blocking problems (a warning is not one) and the
  * console settings still to decide. The one list the Deploy screen's title and the environment's next action count.
@@ -331,15 +342,36 @@ export function needsYou(s: Status, read: Values | null = null) {
   // A name the read says is set (and the run has) is not missing, whatever the check's problems or the agent's waiting
   // request still say.
   const fine = new Set(plan.set.map((i) => i.name))
-  const names = new Set(
-    [
-      ...plan.required.map((i) => i.name),
-      ...plan.local.map((i) => i.name),
-      ...plan.asked.map((i) => i.name),
-      ...findings(s).values.map((i) => valueName(i) ?? i.key),
-    ].filter((n) => !fine.has(n)),
-  )
-  const items = findings(s).person.filter((i) => !i.fixed && i.severity === 'block' && !configAction(i))
+  // iii cloud has a value for these (the run here may still lack it: that is `local`, never `cloud`).
+  const inCloud = new Set(plan.items.filter((i) => i.in_cloud === 'set').map((i) => i.name))
+  // Two measures, never one: what iii cloud lacks (required and asked), and what only this machine lacks. A name
+  // iii cloud lacks is counted there alone, whatever the run here says about it.
+  const cloud = new Set([...plan.required, ...plan.asked].map((i) => i.name).filter((n) => !fine.has(n)))
+  const local = new Set(plan.local.map((i) => i.name).filter((n) => !fine.has(n)))
+  // The agent's open asks count even with no check on screen (Home reads them before a check exists).
+  const env = s.check?.environment_id ?? s.project?.environment?.id
+  for (const r of s.secrets)
+    if (
+      r.state === 'waiting' &&
+      r.environment_id === env &&
+      (r.external || !isDatabaseVar(r.name)) &&
+      !fine.has(r.name) &&
+      !inCloud.has(r.name)
+    )
+      cloud.add(r.name)
+  for (const i of findings(s).values) {
+    const n = valueName(i) ?? i.key
+    if (fine.has(n)) continue
+    if (i.code === 'LOCAL_VARIABLE_UNSET') local.add(n)
+    else if (!inCloud.has(n)) cloud.add(n)
+  }
+  for (const n of cloud) local.delete(n)
+  // With Deploy open a name only this machine lacks locks nothing: it is the values card's line, not a need.
+  if (s.check && deployableCheck(s.check)) local.clear()
+  const names = new Set([...cloud, ...local])
+  // A problem of the run on this machine locks nothing once the check is deployable: it is listed once, as a warning.
+  const runOnly = (i: Item) => i.problem?.source === 'check_here' && !!s.check && deployableCheck(s.check)
+  const items = findings(s).person.filter((i) => !i.fixed && i.severity === 'block' && !configAction(i) && !runOnly(i))
   const chosen = s.override_choices ?? {}
   const decide = (s.check?.plan.confirmations.overrides ?? []).filter((o) => !chosen[o.setting])
   // The agent's question is one more thing for the person, counted here for every screen. Not twice: a question that
@@ -354,6 +386,11 @@ export function needsYou(s: Status, read: Values | null = null) {
   return {
     items,
     decide,
+    /** Names iii cloud doesn't have yet (required by the file, or asked by the agent). */
+    cloud: [...cloud],
+    /** Names iii cloud has that the run on this machine lacks. */
+    local: [...local],
+    /** Both, for the screens that only need to know whether any value waits. */
     values: [...names],
     asks,
     count: items.length + decide.length + (names.size ? 1 : 0) + (asks ? 1 : 0),

@@ -1,6 +1,6 @@
 import type { LexicalEditor } from 'lexical'
 import { describe, expect, it } from 'vitest'
-import { slashTriggerFn } from './SlashCommandsPlugin'
+import { agentSlashTriggerFn, slashTriggerFn } from './SlashCommandsPlugin'
 
 const editor = {} as LexicalEditor
 
@@ -32,5 +32,29 @@ describe('slashTriggerFn', () => {
     expect(slashTriggerFn('/home/x', editor)).toBeNull()
     expect(slashTriggerFn('/compact ', editor)).toBeNull()
     expect(slashTriggerFn('a / b', editor)).toBeNull()
+  })
+})
+
+describe('agentSlashTriggerFn', () => {
+  it("follows another harness's namespaced command names", () => {
+    expect(agentSlashTriggerFn('/plugin:', editor)?.matchingString).toBe(
+      'plugin:',
+    )
+    expect(
+      agentSlashTriggerFn('/mcp:server:prompt', editor)?.matchingString,
+    ).toBe('mcp:server:prompt')
+    expect(agentSlashTriggerFn('please /a.b', editor)).toEqual({
+      leadOffset: 7,
+      matchingString: 'a.b',
+      replaceableString: '/a.b',
+    })
+    // iii conversations keep the slug.
+    expect(slashTriggerFn('/plugin:', editor)).toBeNull()
+  })
+
+  it('keeps the boundary and still stays out of a typed path', () => {
+    expect(agentSlashTriggerFn('either/or', editor)).toBeNull()
+    expect(agentSlashTriggerFn('/home/x', editor)).toBeNull()
+    expect(agentSlashTriggerFn('/plugin:cmd ', editor)).toBeNull()
   })
 })

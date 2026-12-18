@@ -94,9 +94,10 @@ export type SessionMeta = {
    */
   kind?: SessionKind
   /**
-   * The harness that runs the session (`iii`, `claude-code`), fixed at
-   * creation (session-manager 1.4.0). Absent from older sessions and older
-   * session-managers: read `metadata.agent`, else `iii` (`sessionHarnessId`).
+   * The harness that runs the session (`iii`, `claude-code`), set at
+   * creation (session-manager 1.4.0) and changed only by `harness::switch`.
+   * Absent from older sessions and older session-managers: read
+   * `metadata.agent`, else `iii` (`sessionHarnessId`).
    */
   harness?: string
   /** App-defined; console keys coexist with harness linkage/presentation. */
@@ -132,6 +133,8 @@ export type SessionMeta = {
  */
 export type TranscriptItem = {
   entry_id: string
+  /** Known for a live entry; a read is already in chain order. */
+  parent_id?: string | null
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
@@ -194,6 +197,14 @@ export type MetaUpdatedEvent = {
   description: string
   metadata?: Record<string, unknown>
   timestamp: number
+  /**
+   * The session's stored harness after this write, on every meta write and
+   * not only on a switch. When it is absent, keep the harness you hold: an
+   * older session-manager omits it, and a session without a recorded harness
+   * omits it too. Clear the local model, effort and speed only when `harness`
+   * is present and differs from the harness you hold.
+   */
+  harness?: string
 }
 
 export type SessionDeletedEvent = {

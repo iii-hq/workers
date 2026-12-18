@@ -12,8 +12,8 @@ import {
   type TracesSettingsStore,
   TracesView,
 } from '@iii-dev/traces-ui'
+import { Traces } from '@iii-workers/icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { GitBranch } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
 import { useFunctionCallRenderers } from '@/components/function-call/renderer-registry'
 import { PageHeader } from '@/components/ui/PageChrome'
@@ -100,11 +100,7 @@ export function TracesV2({
       // not styling. Do not remove.
       className="learn-iii-traces font-inter"
       header={
-        <PageHeader
-          icon={<GitBranch />}
-          title="Traces"
-          onClose={onRequestClose}
-        />
+        <PageHeader icon={<Traces />} title="Traces" onClose={onRequestClose} />
       }
     />
   )

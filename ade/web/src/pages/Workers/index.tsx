@@ -12,8 +12,9 @@ import {
   Layers,
   Plus,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LiveRegion } from '@/components/ui/LiveRegion'
@@ -42,6 +43,7 @@ import {
   composeApi,
   type MutationOutcome,
   type OperationSnapshot,
+  type PackageVersion,
   type Snapshot,
 } from './compose-api'
 import {
@@ -50,7 +52,13 @@ import {
   WorkerView,
 } from './container'
 import { followOperation } from './follow-operation'
-import { groupContainers, hasSettingsChanges } from './model'
+import {
+  groupContainers,
+  hasSettingsChanges,
+  isCurrent,
+  outdatedVersion,
+  selectedVersion,
+} from './model'
 import { takePendingWorkerSearch } from './pending-selection'
 import { ProjectView } from './project'
 import './workers.css'
@@ -575,31 +583,16 @@ function WorkersPage({
         }
         actions={
           <>
-            <span
-              className="wk-live mr-1 inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-muted-foreground"
-              role="status"
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  'size-2 rounded-full',
-                  live.error
-                    ? 'bg-warn'
-                    : live.live
-                      ? 'bg-ok pulse-dot'
-                      : 'bg-ink-ghost ',
-                )}
-              />
-              {live.error
-                ? 'daemon unreachable'
-                : live.live
-                  ? 'live'
-                  : 'polling'}
-            </span>
+            <LiveBadge
+              live={live.live}
+              error={Boolean(live.error)}
+              label={live.error ? 'Daemon unreachable' : undefined}
+              className="mr-1"
+            />
             <Button
-              variant="outline"
+              variant="secondary"
               size="default"
-              className="wk-add-worker wk-press font-inter"
+              className="wk-add-worker wk-press"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
               onClick={() => setAdding(true)}
@@ -619,7 +612,7 @@ function WorkersPage({
               {narrow ? (
                 <Button
                   variant="ghost"
-                  className="wk-back wk-press font-inter"
+                  className="wk-back wk-press"
                   onClick={() => setDrilled(false)}
                 >
                   <ChevronLeft data-icon="inline-start" />
@@ -641,7 +634,7 @@ function WorkersPage({
                   action={
                     <Button
                       variant="outline"
-                      className="wk-press font-inter"
+                      className="wk-press"
                       onClick={live.refresh}
                     >
                       Retry
@@ -700,7 +693,7 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          className="wk-press font-inter"
+                          className="wk-press"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }
@@ -739,7 +732,7 @@ function WorkersPage({
                   declared={declared.get(selected.container) ?? null}
                   project={data.project}
                   status={data.status}
-                  latest={latest.of(selected.container)}
+                  newer={latest.outdated(selected.container)}
                   onSelect={select}
                   onRemoved={() => {
                     setSettingsByWorker((previous) => {
@@ -806,13 +799,15 @@ function WorkersPage({
 }
 
 export type Latest = {
-  /** The registry's latest version for a package container, once known. */
+  /** What a package container's selector picks today, once the registry answers. */
   of: (container: string) => string | null
-  /** The latest version when the container pins an older exact one. */
+  /** That version when what runs is behind it (see `outdatedVersion`). */
   outdated: (container: string) => string | null
+  /** Whether what runs is known to be what its selector picks today. */
+  current: (container: string) => boolean
 }
 
-/** Registry `latest` for every declared package, fetched once per set of packages. */
+/** Registry versions for every declared package, fetched once per set of packages. */
 function useLatest(
   api: ReturnType<typeof composeApi>,
   data: Snapshot | null,
@@ -821,7 +816,7 @@ function useLatest(
     (c) => c.source === 'package',
   )
   const key = packages.map((c) => c.name).join(',')
-  const [versions, setVersions] = useState<Record<string, string>>({})
+  const [versions, setVersions] = useState<Record<string, PackageVersion[]>>({})
   useEffect(() => {
     if (!key) return
     let cancelled = false
@@ -829,13 +824,10 @@ function useLatest(
       key.split(',').map((name) => api.versions(name)),
     ).then((results) => {
       if (cancelled) return
-      const next: Record<string, string> = {}
+      const next: Record<string, PackageVersion[]> = {}
       for (const result of results) {
-        if (result.status !== 'fulfilled') continue
-        const found =
-          result.value.versions.find((v) => v.tags.includes('latest')) ??
-          result.value.versions[0]
-        if (found) next[result.value.container] = found.version
+        if (result.status === 'fulfilled')
+          next[result.value.container] = result.value.versions
       }
       setVersions(next)
     })
@@ -843,15 +835,22 @@ function useLatest(
       cancelled = true
     }
   }, [api, key])
-  const declared = new Map(packages.map((c) => [c.name, c.version]))
+  const declared = new Map(packages.map((c) => [c.name, c]))
   return {
-    of: (container) => versions[container] ?? null,
+    of: (container) => {
+      const c = declared.get(container)
+      const listed = versions[container]
+      return c && listed ? selectedVersion(c.version, listed) : null
+    },
     outdated: (container) => {
-      const pinned = declared.get(container)
-      const newest = versions[container]
-      return pinned && newest && /^\d/.test(pinned) && pinned !== newest
-        ? newest
-        : null
+      const c = declared.get(container)
+      const listed = versions[container]
+      return c && listed ? outdatedVersion(c, listed) : null
+    },
+    current: (container) => {
+      const c = declared.get(container)
+      const listed = versions[container]
+      return !!c && !!listed && isCurrent(c, listed)
     },
   }
 }

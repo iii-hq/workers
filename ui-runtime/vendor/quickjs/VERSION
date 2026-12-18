@@ -1,0 +1,11 @@
+QuickJS (Fabrice Bellard and Charlie Gordon), release 2026-06-04
+
+Archive: https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
+sha256:  b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
+Fetched: 2026-10-22
+License: MIT (LICENSE)
+
+Kept: the library sources only (quickjs, libregexp, libunicode, dtoa, cutils, list.h) and the Changelog.
+Left out: quickjs-libc (the std/os modules), qjs/qjsc/repl, run-test262, tests/, doc/, examples/,
+unicode_gen and the Makefile. The build defines CONFIG_VERSION="2026-06-04" (the upstream Makefile reads it
+from its VERSION file, which this note replaces). No local changes to the sources.

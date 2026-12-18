@@ -1,6 +1,6 @@
 import { StatusDot } from '@iii-dev/console-ui'
 import { useMemo } from 'react'
-import { FolderGit2, GitBranch, GitMerge } from 'lucide-react'
+import { FolderGit2, GitBranch, GitMerge } from '@iii-workers/icons'
 import { layoutWorktreeGraph } from './layout'
 import {
   cn,

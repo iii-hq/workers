@@ -40,11 +40,38 @@ pub fn idem_user_entry_id(key: &str) -> String {
     format!("e_idem_{}", sanitize(key))
 }
 
+/// The idempotency key of an [`idem_user_entry_id`], `None` for any other id.
+pub fn idem_key_of(entry_id: &str) -> Option<String> {
+    let encoded = entry_id.strip_prefix("e_idem_")?.as_bytes();
+    let mut key = Vec::with_capacity(encoded.len());
+    let mut at = 0;
+    while at < encoded.len() {
+        match encoded[at] {
+            b'~' => {
+                let hex = std::str::from_utf8(encoded.get(at + 1..at + 3)?).ok()?;
+                key.push(u8::from_str_radix(hex, 16).ok()?);
+                at += 3;
+            }
+            byte if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => {
+                key.push(byte);
+                at += 1;
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(key).ok()
+}
+
 /// The opening task entry of a direct (agent-called) spawn (`e_spawn_<uuid>`).
 /// Same pattern as `e_spawned_`: the prefix survives transcript reads so the
 /// console renders the task as machine-sent, not something the human typed.
 pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
+}
+
+/// The marker entry of a harness switch (`e_switch_<uuid>`).
+pub fn switch_entry_id() -> String {
+    format!("e_switch_{}", short_uuid())
 }
 
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
@@ -116,6 +143,12 @@ pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_transient_resume_{attempt}")
 }
 
+/// The note after step `step`'s reply was cut at the output limit before any
+/// call or text: `e_<turn_id>_<step>_length_cut`.
+pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_length_cut")
+}
+
 /// User-visible lifecycle entries for one transient recovery attempt.
 pub fn transient_recovery_entry_id(turn_id: &str, attempt: u32, outcome: &str) -> String {
     format!(
@@ -145,6 +178,12 @@ pub fn model_key(provider: &str, model: &str) -> String {
 /// request names the entry (the sender's `e_idem_` row).
 pub fn compaction_started_entry_id(compaction_id: &str) -> String {
     format!("e_{}_started", sanitize(compaction_id))
+}
+
+/// The `command` row a `/compact` sent without an idempotency key writes
+/// (`e_cmd_<compaction id>`); with a key it is the sender's `e_idem_` id.
+pub fn compaction_command_entry_id(compaction_id: &str) -> String {
+    format!("e_cmd_{}", sanitize(compaction_id))
 }
 
 /// The row an explicit compaction ends with: the `compaction` record, or the
@@ -210,6 +249,22 @@ mod tests {
         assert_eq!(function_result_entry_id("t_1", "a/b c"), "e_t_1_a~2Fb~20c");
         assert_ne!(sanitize("a/"), sanitize("a~2F"));
         assert_ne!(sanitize("é"), sanitize("__"));
+    }
+
+    #[test]
+    fn an_idempotency_key_comes_back_from_its_entry_id() {
+        for key in ["msg-1", "ask:s/q", "é ~2F", ""] {
+            assert_eq!(idem_key_of(&idem_user_entry_id(key)).as_deref(), Some(key));
+        }
+        for id in [
+            "e_q_1",
+            "e_idem_a~2",
+            "e_idem_a~ZZ",
+            "e_idem_a b",
+            "e_idem_~FF",
+        ] {
+            assert_eq!(idem_key_of(id), None, "{id}");
+        }
     }
 
     #[test]

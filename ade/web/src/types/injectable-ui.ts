@@ -300,6 +300,12 @@ export interface PaletteSource {
   prefix?: string
   /** Fewest characters before the source is asked without its prefix. Default 1. */
   minQuery?: number
+  /**
+   * Answer a typed query in the unfiltered palette too, beside pages and
+   * commands. For a small inventory people look up by name (agents, skills);
+   * a large one (tables, files) stays behind its prefix. Default false.
+   */
+  bare?: boolean
   search(
     query: string,
     context: PaletteSearchContext,
@@ -333,6 +339,12 @@ export interface FunctionCallRowSummary {
   title: string
   /** Replaces the line under the title, including a failed call's error digest. */
   subtitle?: string
+  /**
+   * The settled call failed though its output is no `{ error }` envelope (a
+   * command that exited nonzero): the row shows the error status. Ignored
+   * while the call is pending or running.
+   */
+  failed?: boolean
 }
 
 /**
@@ -1067,8 +1079,11 @@ declare global {
       ReactDOM: unknown
       ReactDOMClient: unknown
       JsxRuntime: unknown
-      /** The `lucide-react` namespace, served as /vendor/lucide-react.js. */
+      /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
+       *  built outside this repo. Nothing in this repo imports it. */
       Lucide: unknown
+      /** `@iii-workers/icons`, served as /vendor/icons.js. */
+      Icons: unknown
       api: ConsoleApi | null
     }
   }

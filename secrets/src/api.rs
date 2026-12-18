@@ -88,6 +88,10 @@ pub struct SecretMeta {
     /// Worker name of the last successful resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
+    /// The worker that keeps the value, when it is not encrypted in
+    /// vault.json (`backend: worker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,6 +100,10 @@ pub struct SetRequest {
     pub name: String,
     /// The credential. Encrypted in the vault, or written as `NAME=value` to
     /// the project's `.env`; never returned except by `secrets::resolve`.
+    // `skip_serializing` (this struct is never serialized) is how schemars
+    // marks a property `writeOnly`: the contract's mark for a credential,
+    // which `approval-gate` keeps from a policy function.
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// `vault` (default) or `env`.
     #[serde(default)]
@@ -114,7 +122,10 @@ pub struct SetRequest {
 pub struct CompareAndSetRequest {
     pub name: String,
     /// Null means create only if absent; otherwise match the exact current string.
+    // Both credentials are marked `writeOnly`, as `SetRequest::value` is.
+    #[serde(skip_serializing)]
     pub expected: Option<SecretString>,
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// Required on creation and must include the caller. Existing grants are preserved.
     pub consumers: Option<Vec<String>>,
@@ -248,12 +259,95 @@ pub struct StatusResponse {
     pub env_file: Option<String>,
     /// Environment variables shared with at least one worker.
     pub env_count: usize,
+    /// Whether the master key can be used now, and why not.
+    pub key: KeyHealth,
+}
+
+/// Why the master key cannot be used. A `KEY_UNAVAILABLE` error carries the
+/// same value at the end of its message, as `(reason: inside_project)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyReason {
+    /// The key file would sit inside the project directory, where it could
+    /// be committed next to the vault.
+    InsideProject,
+    /// The vault was sealed with a key file that is gone.
+    Missing,
+    /// Nothing has been sealed yet, so there is no key file: the first
+    /// stored secret creates it. Not a fault.
+    NoMasterKey,
+    /// `III_SECRETS_KEY` or the key file does not hold a base64 32-byte key.
+    Malformed,
+    /// No `HOME`, no `XDG_CONFIG_HOME` and no `key_file`: nowhere to keep a
+    /// key file.
+    NoLocation,
+}
+
+impl KeyReason {
+    pub const ALL: [KeyReason; 5] = [
+        KeyReason::InsideProject,
+        KeyReason::Missing,
+        KeyReason::NoMasterKey,
+        KeyReason::Malformed,
+        KeyReason::NoLocation,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeyReason::InsideProject => "inside_project",
+            KeyReason::Missing => "missing",
+            KeyReason::NoMasterKey => "no_master_key",
+            KeyReason::Malformed => "malformed",
+            KeyReason::NoLocation => "no_location",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.as_str() == text)
+    }
+}
+
+/// `secrets::status.key`: the master key's health, read without creating a
+/// key file or touching the vault.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct KeyHealth {
+    /// The key loads and matches the vault.
+    pub ok: bool,
+    /// Why it cannot be used; absent when `ok`, and when the cause is none of
+    /// these (an unreadable key file, a key that does not match the vault).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<KeyReason>,
+    /// The key file in use or expected, when the key does not come from
+    /// `III_SECRETS_KEY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
+    /// The environment variable that supplies the key instead of a file.
+    pub env_var: String,
+    /// One shell line for the engine's host that repairs the cause, when one
+    /// line does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The credentials a request carries are marked `writeOnly` in its
+    /// contract, so a reader of the contract (`approval-gate`, before it asks
+    /// a policy function) can keep them out of what it forwards.
+    #[test]
+    fn request_credentials_are_marked_write_only() {
+        let set = serde_json::to_value(schemars::schema_for!(SetRequest)).unwrap();
+        assert_eq!(set["properties"]["value"]["writeOnly"], json!(true));
+        assert!(set["properties"]["name"].get("writeOnly").is_none());
+        let swap = serde_json::to_value(schemars::schema_for!(CompareAndSetRequest)).unwrap();
+        assert_eq!(swap["properties"]["value"]["writeOnly"], json!(true));
+        assert_eq!(swap["properties"]["expected"]["writeOnly"], json!(true));
+        let required = swap["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("expected")), "{required:?}");
+    }
 
     #[test]
     fn compare_and_set_redacts_both_values_and_hides_caller() {

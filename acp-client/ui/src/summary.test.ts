@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ANTIGRAVITY_OK,
+  ANTIGRAVITY_TEXT,
   CLAUDE_FAILED,
   CLAUDE_OK,
   CLAUDE_REFUSED,
@@ -77,6 +78,22 @@ describe('rowSummary', () => {
       title: 'List connected iii workers',
       subtitle: 'exit 0 · iii call engine::workers::list',
     })
+  })
+
+  it('a command that exited nonzero says the call failed, a zero exit does not', () => {
+    // Antigravity reports a failed command as a completed tool call.
+    const failed = rowSummary({
+      ...ANTIGRAVITY_OK,
+      output: okOutput(ANTIGRAVITY_TEXT.replace('code 0.', 'code 1.')),
+    })
+    expect(failed).toEqual({
+      title: 'List connected iii workers',
+      subtitle: 'exit 1 · iii call engine::workers::list',
+      failed: true,
+    })
+    expect(rowSummary(CLAUDE_FAILED)?.failed).toBe(true)
+    expect(rowSummary(ANTIGRAVITY_OK)).not.toHaveProperty('failed')
+    expect(rowSummary({ ...CLAUDE_FAILED, running: true })).not.toHaveProperty('failed')
   })
 
   it('a failed call with no code says failed', () => {

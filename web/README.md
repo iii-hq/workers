@@ -125,6 +125,7 @@ default:
   "response_format": "json",
   "bytes_truncated": false,   // true when body hit max_bytes (NOT an error)
   "redirect_chain": ["https://…/a"],  // omitted when no redirects
+  "final_url": "https://…/b",        // with redirect_chain: the URL the response came from
   "content_type": "text/html",  // page-reading mode only
   "transformed": "markdown",    // only when an HTML transform actually ran
   "links": { "internal": [{ "href": "…", "text": "…" }], "external": [ … ] },  // include_links

@@ -4,6 +4,8 @@
 //! (a raw key passed where a name was expected must not be echoed back).
 use std::fmt;
 
+use crate::api::KeyReason;
+
 /// Wire error codes (`Error::Remote.code`).
 pub mod codes {
     /// The payload does not match the function's request schema.
@@ -25,6 +27,14 @@ pub mod codes {
     pub const DECRYPT_FAILED: &str = "DECRYPT_FAILED";
     /// `engine::workers::list` failed, so the caller's identity is unknown.
     pub const CALLER_LOOKUP_FAILED: &str = "CALLER_LOOKUP_FAILED";
+    /// The worker that keeps a secret's value (`backend: worker`) is not
+    /// running, or did not answer in time.
+    pub const SECRET_BACKEND_UNAVAILABLE: &str = "SECRET_BACKEND_UNAVAILABLE";
+    /// The worker that keeps a secret's value cannot sign in to its store.
+    pub const BACKEND_AUTH_FAILED: &str = "BACKEND_AUTH_FAILED";
+    /// The worker that keeps a secret's value failed otherwise; the message
+    /// names its code (`inner_code`), never its message.
+    pub const BACKEND_ERROR: &str = "BACKEND_ERROR";
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +68,26 @@ impl SecretsError {
 
     pub fn key(message: impl Into<String>) -> Self {
         Self::new(codes::KEY_UNAVAILABLE, message)
+    }
+
+    /// `KEY_UNAVAILABLE` whose message ends with `(reason: <reason>)`, the
+    /// same value `secrets::status.key.reason` reports. The wire error has
+    /// only a code and a message, so clients read the reason from this fixed
+    /// suffix.
+    pub fn key_unavailable(reason: KeyReason, message: impl Into<String>) -> Self {
+        Self::new(
+            codes::KEY_UNAVAILABLE,
+            format!("{} (reason: {})", message.into(), reason.as_str()),
+        )
+    }
+
+    /// The reason a `KEY_UNAVAILABLE` error carries in its suffix.
+    pub fn key_reason(&self) -> Option<KeyReason> {
+        if self.code != codes::KEY_UNAVAILABLE {
+            return None;
+        }
+        let (_, reason) = self.message.strip_suffix(')')?.rsplit_once(" (reason: ")?;
+        KeyReason::parse(reason)
     }
 }
 

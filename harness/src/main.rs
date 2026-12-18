@@ -11,7 +11,7 @@
 //!      events + the six hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events.
+//!      events, and restore the Needs-you index's revision (required).
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -155,6 +155,13 @@ async fn main() -> Result<()> {
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
     harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
+    // Before anything serves or changes the Needs-you index
+    // (`harness::needs-you::list`, the ask writers, recovery): its revision
+    // counts on past the last run's. A harness that cannot read or keep the
+    // kept mark does not start.
+    harness::needs_you::restore_revision_at_boot(&deps)
+        .await
+        .context("restoring the Needs-you index's revision")?;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -198,10 +205,25 @@ async fn main() -> Result<()> {
     harness::ask_store::recover(&deps)
         .await
         .context("recovering durable asks")?;
+    // The Needs-you index's cards, before ready (never ready with saved
+    // cards missing); its held calls follow from approval-gate in the
+    // background (below).
+    harness::needs_you::rebuild_asks_at_boot(&deps)
+        .await
+        .context("rebuilding the Needs-you index's cards")?;
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
+
+    // Cards of the iii model the person already answered by a message, left
+    // open by a harness that did not settle them then (or a settle a restart
+    // cut short): settled from the transcript, so they leave the Needs-you
+    // index. Non-blocking: transcript reads never delay ready.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::ask_store::heal_answered_at_boot(&deps).await });
+    }
 
     // Background GC of durable bindings orphaned across restarts (their owner
     // session may have been deleted while this harness was down), the replay
@@ -230,6 +252,12 @@ async fn main() -> Result<()> {
             harness::functions::ext_turn::run_liveness(deps).await;
         });
     }
+    // The read ledgers a pre-release build kept in one state scope move to a
+    // scope per session. Non-blocking.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
+    }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes
     // or observes its stop instead of wedging the session. One pass after
@@ -241,6 +269,9 @@ async fn main() -> Result<()> {
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // approval-gate's held calls in the Needs-you index: its events, and its
+    // list at boot and on each engine worker change.
+    harness::needs_you::approvals::register(&deps);
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");

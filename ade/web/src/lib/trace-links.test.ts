@@ -20,6 +20,23 @@ describe('chat message focus (traces → chat)', () => {
     expect(event.turnId).toBe('t_abc')
   })
 
+  it('carries an entry instead of a turn (a sub-agent row in the context pane)', () => {
+    const event = requestChatMessageFocus({
+      sessionId: 's_child',
+      entryId: 'e_t_ebf9_toolu_f866',
+    })
+    expect(getChatMessageFocus()).toBe(event)
+    expect(event).toMatchObject({
+      sessionId: 's_child',
+      turnId: '',
+      entryId: 'e_t_ebf9_toolu_f866',
+    })
+    // A turn request names no entry.
+    expect(
+      requestChatMessageFocus({ sessionId: 's_child', turnId: 't_a' }),
+    ).not.toHaveProperty('entryId')
+  })
+
   it('a newer request replaces the pending one', () => {
     const first = requestChatMessageFocus({
       sessionId: 'console-1',

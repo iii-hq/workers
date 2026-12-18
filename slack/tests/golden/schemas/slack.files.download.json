@@ -1,0 +1,71 @@
+{
+  "description": "Download a file.",
+  "function_id": "slack::files::download",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "file": {
+        "description": "File id, e.g. `F0123ABC`.",
+        "type": "string"
+      },
+      "max_bytes": {
+        "default": null,
+        "description": "Refuse a file larger than this many bytes. Defaults to, and cannot exceed, the `max_download_bytes` setting.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "use_user_token": {
+        "default": false,
+        "description": "Download with the configured user token (`xoxp-`), as that person, instead of the bot. Default false; with no `bot_token` the user token is used.",
+        "type": "boolean"
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace the file is in (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "DownloadReq",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "content_base64": {
+        "type": "string"
+      },
+      "mimetype": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "type": "string"
+      },
+      "size": {
+        "description": "Bytes downloaded.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "content_base64",
+      "name",
+      "size"
+    ],
+    "title": "DownloadResponse",
+    "type": "object"
+  }
+}

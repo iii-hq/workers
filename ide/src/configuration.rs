@@ -204,7 +204,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&ShellConfig>) -> Res
     let mut payload = json!({
         "id": config_id(),
         "name": "IDE",
-        "description": "Command denylist, timeout & output caps, and the fs jail.",
+        "description": "Commands, file access and editor limits.",
         "schema": ShellConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

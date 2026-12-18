@@ -1,0 +1,515 @@
+// harness 1.14.0's `src/config.rs` (c5c9e5bbf), without its module docs and tests:
+// the rollback test parses what this harness stores with it. Do not edit.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::types::turn::FunctionPolicy;
+
+/// How [`WorkerConfig::call_reconciliation`] repairs malformed call arguments.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallReconciliation {
+    /// Dispatch arguments exactly as the model wrote them.
+    Off,
+    /// Lossless repairs only: parse stringified JSON the schema rejects.
+    Coerce,
+    /// `coerce`, then ask the judge worker (when deployed) about the rest.
+    #[default]
+    Judge,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    /// Default per-turn generate-step cap when a send omits `max_turns`.
+    #[serde(default = "default_max_turns")]
+    pub default_max_turns: u32,
+
+    /// Default wait guard for a parked pending call (sub-agent / hook hold)
+    /// before the sweep resolves it with an error. Milliseconds.
+    #[serde(default = "default_pending_timeout_ms")]
+    pub default_pending_timeout_ms: u64,
+
+    /// Sub-agent depth budget: `harness::spawn` past this is refused.
+    #[serde(default = "default_max_depth")]
+    pub max_depth: u32,
+
+    /// Fan-out budget: child sessions created by a turn past this are refused;
+    /// appending work to an existing eligible session does not consume a slot.
+    #[serde(default = "default_max_children")]
+    pub max_children: u32,
+
+    /// Output-contract validation retries before a best-effort finalise.
+    #[serde(default = "default_max_validation_retries")]
+    pub max_validation_retries: u32,
+
+    /// Retryable provider/router failures in a row to recover from the
+    /// preserved transcript before the turn is marked failed; a successful
+    /// generation resets the count. Transport retries remain owned by
+    /// llm-router.
+    #[serde(default = "default_max_transient_resumes")]
+    pub max_transient_resumes: u32,
+
+    /// Capture-time byte cap on a function result (`content` + `details`);
+    /// over it, an elision marker replaces the result. 0 disables, values
+    /// under 1 KiB are raised to 1 KiB (MOT-4498).
+    #[serde(default = "default_max_result_bytes")]
+    pub max_result_bytes: usize,
+
+    /// Send the system prompt to `router::chat` as `system_sections` (the
+    /// frozen profile/identity prefix, then the per-session context) plus a
+    /// `cache_intent` digest, so cache-aware providers can route every session
+    /// on the same profile to one prefix entry — where the provider supports it
+    /// and the prefix meets its minimum cacheable size (MOT-4798). `false`
+    /// sends the flat string only.
+    #[serde(default = "default_prompt_cache_sections")]
+    pub prompt_cache_sections: bool,
+
+    /// Tell every agent to end its git commit messages with a
+    /// `Co-authored-by: iii harness (<model>) <noreply@iii.dev>` trailer
+    /// naming the turn's model (MOT-5364). A session-context instruction, so
+    /// best-effort: it reaches every path the agent commits through, but
+    /// nothing rewrites a commit that omits it. `false` drops the line.
+    #[serde(default = "default_co_author")]
+    pub co_author: bool,
+
+    /// Repair malformed function-call arguments against the target's request
+    /// schema before dispatch (MOT-4847). `coerce` parses values the model
+    /// sent as stringified JSON (`"true"`, `"[...]"`, `"{...}"`) where the
+    /// schema wants another type; `judge` also asks `judge::evaluate`, when
+    /// it is deployed, to settle renamed keys, off-enum values and unknown
+    /// fields; `off` dispatches arguments exactly as written.
+    #[serde(default)]
+    pub call_reconciliation: CallReconciliation,
+
+    /// TTL for `harness_idem` webhook-dedupe rows. Seconds.
+    #[serde(default = "default_idem_ttl_secs")]
+    pub idem_ttl_secs: u64,
+
+    /// RPC timeout for `session::*` calls. Milliseconds.
+    #[serde(default = "default_session_timeout_ms")]
+    pub session_timeout_ms: u64,
+
+    /// RPC timeout for `context::assemble`. Milliseconds.
+    #[serde(default = "default_context_timeout_ms")]
+    pub context_timeout_ms: u64,
+
+    /// Outer budget for one `router::chat` stream. Milliseconds.
+    #[serde(default = "default_router_timeout_ms")]
+    pub router_timeout_ms: u64,
+
+    /// RPC timeout for `engine::*` and generic `iii.call` dispatch.
+    /// Milliseconds.
+    #[serde(default = "default_dispatch_timeout_ms")]
+    pub dispatch_timeout_ms: u64,
+
+    /// Minimum interval between streamed `session::update-message` writes
+    /// (delta coalescing). Milliseconds; 0 writes every delta.
+    #[serde(default = "default_stream_coalesce_ms")]
+    pub stream_coalesce_ms: u64,
+
+    /// How many `harness-turn` steps the queue runs at once, across all
+    /// sessions; one session's steps stay in order whatever the value. A step
+    /// holds its slot for its whole model call, so past this many concurrent
+    /// sessions steps wait in the queue. llm-router admits 64 provider calls
+    /// at once, so a value above 64 only moves the wait there. Applies at the
+    /// next harness start: redefining the queue live would abort the steps
+    /// in flight.
+    #[serde(default = "default_turn_queue_concurrency")]
+    pub turn_queue_concurrency: u32,
+
+    /// Cron expression (6-field) for the pending-call expiry sweep. The one
+    /// structural field: a change replaces the `cron::on-tick` observer live.
+    #[serde(default = "default_sweep_expression")]
+    pub sweep_expression: String,
+
+    /// Dispatch policy for a PARENTLESS spawn (a direct/CLI/console
+    /// `harness::spawn`) whose request carries no `options.functions`.
+    /// Children of live turns still inherit/subset the parent policy, and
+    /// explicit options always win; spawned children additionally get the
+    /// leaf control-plane denies unless `options.orchestrator` is set.
+    /// Defaults to allowing every function; set to `null` explicitly to
+    /// restore deny-all.
+    #[serde(default = "default_functions")]
+    pub default_functions: Option<FunctionPolicy>,
+
+    /// Exact function ids allowed as a ceiling on every send to a session
+    /// marked with `metadata.side_chat_question`. Client policies can narrow it.
+    #[serde(default = "default_side_chat_functions")]
+    pub side_chat_functions: Vec<String>,
+
+    /// Working-directory root stamped onto the FIRST turn of a session whose
+    /// send carries no `metadata.fs_scope.root`. Absent/null → the project
+    /// directory: `III_COMPOSE_DIR` under Compose, else the process's working
+    /// directory at boot. Not the cwd under Compose: a `path://` worker runs
+    /// inside its own folder, not the project's (MOT-5340). The literal
+    /// string `"off"` → never default (sessions stay
+    /// unscoped unless the caller supplies a root); any other value → that
+    /// path. Explicit roots on the send always win, and existing sessions are
+    /// never retroactively scoped.
+    #[serde(default)]
+    pub default_filesystem_root: Option<String>,
+
+    /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` →
+    /// `workspace` iff approval-gate's filesystem access watch is bound, else
+    /// `configured_roots`; `workspace` makes `fs_scope.root` plus the
+    /// session's grants the boundary without approval-gate;
+    /// `configured_roots` leaves it to the worker's own roots (the root only
+    /// anchors relative paths).
+    #[serde(default)]
+    pub filesystem_boundary: crate::filesystem_scope::BoundaryMode,
+
+    /// JSON file of the chat projects (`harness::projects`): named, coloured
+    /// groups of folders. Resolved like every other worker path: absolute and
+    /// `~/` paths are kept, relative paths resolve under `III_COMPOSE_DIR` (or
+    /// the process cwd outside Compose). Until chat projects, this file held
+    /// the saved-folder catalogue; at start the harness moves such a file to
+    /// `folders_file_path` once. Changes take effect on the next project
+    /// operation without restarting the worker.
+    #[serde(default = "default_projects_file_path")]
+    pub projects_file_path: String,
+
+    /// JSON file of the saved-folder catalogue (`harness::folders`): the
+    /// folders the IDE, the Chat and the console's folder pickers list.
+    /// Resolved like `projects_file_path`; changes take effect on the next
+    /// folder operation.
+    #[serde(default = "default_folders_file_path")]
+    pub folders_file_path: String,
+
+    /// Conversation descriptions written by agents (`harness::set-description`).
+    /// Read and written by devices through `harness::chat-settings::get|set`.
+    #[serde(default)]
+    pub descriptions: DescriptionsConfig,
+
+    /// The global autocompact setting (chat-projects phase 3): a conversation
+    /// compacts by itself at the end of a turn once its context passes
+    /// `tokens`, or at the model's own limit when that comes first. Projects
+    /// and conversations override it. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out of the stored entry while
+    /// it is the default, so a harness older than 1.13 still boots on it.
+    #[serde(default, skip_serializing_if = "AutocompactConfig::is_default")]
+    pub autocompact: AutocompactConfig,
+}
+
+/// [`WorkerConfig::autocompact`]'s mode.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutocompactMode {
+    /// Compact only at the model's own limit, as before autocompact.
+    #[default]
+    Off,
+    /// Compact at `tokens` (or the model's limit, when smaller).
+    Tokens,
+}
+
+/// [`WorkerConfig::autocompact`]. `tokens` and `instructions` are kept while
+/// the mode is `off`, so turning it back on restores them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocompactConfig {
+    #[serde(default)]
+    pub mode: AutocompactMode,
+    /// The threshold in tokens, 20,000 to 2,000,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// What the summary keeps, up to 1,000 characters: sent with every
+    /// automatic compaction, as the text after `/compact` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+impl AutocompactConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`WorkerConfig::descriptions`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptionsConfig {
+    /// Agents keep each conversation's one-line description up to date with
+    /// `harness::set-description`, inside the turn they are running. Off
+    /// leaves the tool out of every turn's tools.
+    #[serde(default = "default_agent_writes")]
+    pub agent_writes: bool,
+}
+
+impl Default for DescriptionsConfig {
+    fn default() -> Self {
+        Self {
+            agent_writes: default_agent_writes(),
+        }
+    }
+}
+
+fn default_agent_writes() -> bool {
+    true
+}
+
+impl WorkerConfig {
+    /// Parse a seed config from YAML, expanding `${NAME}` against the process
+    /// env FIRST (only the seed path needs this — values from
+    /// `configuration::get` are already env-expanded), then deserializing.
+    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        let expanded = expand_env(yaml);
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+    }
+
+    pub fn from_file(path: &str) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        Self::from_yaml(&raw)
+    }
+
+    /// Parse a config from a JSON value already env-expanded by the
+    /// configuration worker (does NOT re-expand) and tolerant of a zero-field
+    /// object (serde defaults fill in).
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).expect("WorkerConfig serializes")
+    }
+
+    /// The JSON Schema registered with the `configuration` worker. Field
+    /// doc-comments become property descriptions; the shipped defaults are
+    /// attached as a top-level `example`.
+    pub fn json_schema() -> Value {
+        let root = schemars::schema_for!(WorkerConfig);
+        let mut schema =
+            serde_json::to_value(&root.schema).expect("WorkerConfig JSON Schema serializes");
+        if let Some(obj) = schema.as_object_mut() {
+            if !root.definitions.is_empty() {
+                obj.insert(
+                    "definitions".into(),
+                    serde_json::to_value(&root.definitions).expect("definitions serialize"),
+                );
+            }
+            obj.insert("example".into(), WorkerConfig::default().to_json());
+        }
+        schema
+    }
+
+    /// The structural signature: the one field consumed by a live observer
+    /// rather than per call. A change to it replaces the cron sweep observer.
+    pub fn boot_signature(&self) -> BootSignature {
+        BootSignature {
+            sweep_expression: self.sweep_expression.clone(),
+        }
+    }
+
+    /// The effective default working-directory root for new sessions (see
+    /// [`WorkerConfig::default_filesystem_root`]): the configured path, the
+    /// project directory when unset, or `None` when set to `"off"`.
+    pub fn resolved_default_filesystem_root(&self) -> Option<String> {
+        match self.default_filesystem_root.as_deref() {
+            Some("off") => None,
+            Some(path) => Some(path.to_string()),
+            None => boot_project_dir().map(str::to_string),
+        }
+    }
+}
+
+/// The project directory captured once at first use (workers never chdir):
+/// see [`project_dir`].
+fn boot_project_dir() -> Option<&'static str> {
+    static PROJECT_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PROJECT_DIR
+        .get_or_init(|| {
+            let cwd = std::env::current_dir()
+                .inspect_err(|e| tracing::warn!(error = %e, "cannot read process cwd"))
+                .ok();
+            let dir = project_dir(
+                std::env::var_os(iii_worker_paths::COMPOSE_DIR_ENV).as_deref(),
+                cwd,
+            );
+            if dir.is_none() {
+                tracing::warn!("no project directory; no default filesystem root");
+            }
+            dir
+        })
+        .as_deref()
+}
+
+/// `III_COMPOSE_DIR` when Compose sets it, else `current_dir`. This is the
+/// rule every worker path follows (`iii_worker_paths`). The result is
+/// canonicalized so it matches the paths the shell worker echoes.
+fn project_dir(
+    compose_dir: Option<&std::ffi::OsStr>,
+    current_dir: Option<std::path::PathBuf>,
+) -> Option<String> {
+    let dir = compose_dir
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or(current_dir)?;
+    let canon = std::fs::canonicalize(&dir).unwrap_or(dir);
+    Some(canon.to_string_lossy().into_owned())
+}
+
+/// Signature of the structurally-bound config (see
+/// [`WorkerConfig::boot_signature`]). Two configs with an equal signature
+/// differ only in per-call tuning knobs that hot-apply via a snapshot swap.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BootSignature {
+    pub sweep_expression: String,
+}
+
+fn default_max_turns() -> u32 {
+    500
+}
+fn default_pending_timeout_ms() -> u64 {
+    1_800_000
+}
+fn default_max_depth() -> u32 {
+    3
+}
+fn default_max_children() -> u32 {
+    // Per-turn child-session creation total (re-tasking an existing session
+    // does not consume another slot). Live
+    // testing showed 6-wide fan-outs are a mundane ask ("one worker per
+    // planet") that forced workarounds at 5; 8 covers the ordinary case
+    // while the guard still stops runaways.
+    8
+}
+fn default_max_validation_retries() -> u32 {
+    2
+}
+fn default_max_transient_resumes() -> u32 {
+    // Provider overloads can span several generations of the same turn.
+    3
+}
+/// Default for [`WorkerConfig::max_result_bytes`]: 256 KiB, the same ceiling
+/// `database` uses for its history (MOT-4372); the 16 MiB frame limit is the
+/// hard wall, the cap is also session hygiene.
+fn default_max_result_bytes() -> usize {
+    262_144
+}
+/// Default for [`WorkerConfig::turn_queue_concurrency`]: llm-router's
+/// provider-call ceiling. At 10, 32 concurrent sessions waited ~14 s per turn.
+fn default_turn_queue_concurrency() -> u32 {
+    64
+}
+fn default_prompt_cache_sections() -> bool {
+    true
+}
+fn default_co_author() -> bool {
+    true
+}
+fn default_idem_ttl_secs() -> u64 {
+    86_400
+}
+fn default_session_timeout_ms() -> u64 {
+    10_000
+}
+fn default_context_timeout_ms() -> u64 {
+    320_000
+}
+fn default_router_timeout_ms() -> u64 {
+    // llm-router's 1500s stream budget plus its ack margin: the held-open
+    // router::chat call must outlive the longest single provider stream,
+    // and stay under the harness-turn queue's 1800s job timeout.
+    1_520_000
+}
+fn default_dispatch_timeout_ms() -> u64 {
+    300_000
+}
+fn default_stream_coalesce_ms() -> u64 {
+    150
+}
+fn default_sweep_expression() -> String {
+    // 6-field cron (engine cron worker, config key "expression"): once
+    // daily at midnight.
+    "0 0 0 * * *".to_string()
+}
+pub(crate) fn default_projects_file_path() -> String {
+    iii_worker_paths::default_path("data/harness-projects.json")
+}
+pub(crate) fn default_folders_file_path() -> String {
+    iii_worker_paths::default_path("data/harness-folders.json")
+}
+fn default_functions() -> Option<FunctionPolicy> {
+    // Default policy for PARENTLESS spawns that carry no inherited policy
+    // (direct/CLI/console calls). In-turn children inherit their parent
+    // directly; every spawned child additionally gets the leaf
+    // control-plane denies unless the spawn passed `options.orchestrator`.
+    Some(FunctionPolicy {
+        allow: vec!["*".to_string()],
+        deny: vec![],
+        expose: Default::default(),
+    })
+}
+fn default_side_chat_functions() -> Vec<String> {
+    [
+        "session::get",
+        "session::messages-tail",
+        "harness::status",
+        "kanban::ticket::get",
+        "kanban::ticket::list",
+        "kanban::question::list",
+        "coder::read-file",
+        "memory::recall",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+fn expand_env(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => tracing::warn!(var = %name, "config references undefined env var"),
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str("${");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            default_max_turns: default_max_turns(),
+            default_pending_timeout_ms: default_pending_timeout_ms(),
+            max_depth: default_max_depth(),
+            max_children: default_max_children(),
+            max_validation_retries: default_max_validation_retries(),
+            max_transient_resumes: default_max_transient_resumes(),
+            max_result_bytes: default_max_result_bytes(),
+            prompt_cache_sections: default_prompt_cache_sections(),
+            co_author: default_co_author(),
+            call_reconciliation: CallReconciliation::default(),
+            idem_ttl_secs: default_idem_ttl_secs(),
+            session_timeout_ms: default_session_timeout_ms(),
+            context_timeout_ms: default_context_timeout_ms(),
+            router_timeout_ms: default_router_timeout_ms(),
+            dispatch_timeout_ms: default_dispatch_timeout_ms(),
+            stream_coalesce_ms: default_stream_coalesce_ms(),
+            turn_queue_concurrency: default_turn_queue_concurrency(),
+            sweep_expression: default_sweep_expression(),
+            default_functions: default_functions(),
+            side_chat_functions: default_side_chat_functions(),
+            default_filesystem_root: None,
+            filesystem_boundary: Default::default(),
+            projects_file_path: default_projects_file_path(),
+            folders_file_path: default_folders_file_path(),
+            descriptions: DescriptionsConfig::default(),
+            autocompact: AutocompactConfig::default(),
+        }
+    }
+}
+

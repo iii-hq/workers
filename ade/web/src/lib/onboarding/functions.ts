@@ -49,7 +49,7 @@ const OWNERS: readonly {
   { prefix: 'engine::', title: 'the engine' },
   { prefix: 'secrets::', title: 'the secrets worker' },
   { prefix: 'router::', title: 'llm-router' },
-  { prefix: 'judge::', title: 'the judge hub' },
+  { prefix: 'judge::', title: 'the decision worker' },
   { prefix: 'ade::', title: 'the ADE worker' },
 ]
 

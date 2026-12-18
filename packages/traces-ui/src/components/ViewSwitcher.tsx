@@ -1,4 +1,4 @@
-import { GitBranch, Rows3 } from 'lucide-react'
+import { GitBranch, Rows3 } from '@iii-workers/icons'
 import { Tabs, TabsList, TabsTrigger } from '../ui/shadcn/tabs'
 
 export type ViewType = 'timeline' | 'waterfall'

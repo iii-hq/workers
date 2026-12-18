@@ -4,8 +4,8 @@
    front loads anything. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { Tabs, TabsContent, TabsList, TabsTrigger, Tooltip } from '@iii-dev/console-ui'
-import { GitBranch } from 'lucide-react'
+import { Tabs, TabsContent, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { GitBranch } from '@iii-workers/icons'
 import { useState } from 'react'
 import { BranchName } from './BranchName'
 import { CommitView } from './CommitView'
@@ -109,12 +109,17 @@ export function SourceControlTab({
         </TabsList>
         <span className="spacer" />
         {scm.branch ? (
-          <Tooltip label={`On branch ${scm.branch}`}>
-            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the full name's tooltip reaches the keyboard */}
-            <span className="shui-scm-branch" tabIndex={0} aria-label={`On branch ${scm.branch}`}>
-              <GitBranch aria-hidden />
-              <BranchName name={scm.branch} />
-            </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the full name's tooltip reaches the keyboard
+                <span className="shui-scm-branch" tabIndex={0} aria-label={`On branch ${scm.branch}`}>
+                  <GitBranch aria-hidden />
+                  <BranchName name={scm.branch} />
+                </span>
+              }
+            />
+            <TooltipContent side="bottom">{`On branch ${scm.branch}`}</TooltipContent>
           </Tooltip>
         ) : null}
       </div>

@@ -21,6 +21,7 @@ vi.mock('@iii-dev/console-ui', () => ({
     </div>
   ),
   SettingsList: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  uiClasses: { spin: 'spin' },
   SettingsSection: ({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) => (
     <section>
       <h2>{title}</h2>
@@ -130,15 +131,15 @@ describe('JudgeRoutingForm', () => {
   it('keeps an unregistered stored provider selectable and warns that calls will fail', async () => {
     const { container } = await mount({ provider: 'missing' })
     expect(row(container, 'missing').getAttribute('aria-pressed')).toBe('true')
-    expect(description(container, 'missing')).toBe('judge-missing is not running')
+    expect(description(container, 'missing')).toBe('missing is not running')
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')
-    expect(alert?.textContent).toContain('judge-missing is not running')
-    expect(alert?.textContent).toContain('provider_unavailable')
+    expect(alert?.textContent).toContain('missing is not running')
+    expect(alert?.textContent).toContain('Calls fail until it starts')
   })
 
   it('treats an empty entry as the built-in default and reports it against the registry', async () => {
     const { container } = await mount({}, engine({ functions: [] }))
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('judge-typesafe is not running')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Jev is not running')
   })
 
   it('surfaces a listing failure with a retry that asks the engine again', async () => {
@@ -165,7 +166,10 @@ describe('JudgeRoutingForm', () => {
     const { container, onChange, iii } = await mount('${JUDGE_CONFIGURATION}')
     expect(container.textContent).toContain('single value')
     expect(onChange).not.toHaveBeenCalled()
-    expect(iii.call).toHaveBeenCalledTimes(1)
+    // Reads only: the judges running, and whether a hosted one holds a key.
+    for (const [id] of iii.call.mock.calls) {
+      expect(String(id)).toMatch(/^(engine::functions::list|judge-[a-z0-9-]+::status)$/)
+    }
   })
 
   it('shows a provider known only by its configuration id as registered and toggles preload_all', async () => {

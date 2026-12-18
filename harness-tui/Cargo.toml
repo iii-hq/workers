@@ -1,0 +1,41 @@
+[workspace]
+
+[package]
+name = "harness-tui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Terminal UI for the iii agent harness: chat, sessions, sub-agents and traces"
+
+[[bin]]
+name = "harness-tui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+iii-sdk = "=0.27.0"
+# Pasted images: read the size, downscale and re-encode. Only the formats a
+# vision model takes.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Mermaid fences drawn as text, pure Rust and no browser: merman-core
+# parses, merman-ascii draws. Only the families the text renderer draws.
+merman-ascii = { version = "0.12.2", features = ["ascii-diagrams"] }
+merman-core = { version = "0.12.2", default-features = false, features = ["ascii-diagrams"] }
+merman-model = { version = "0.12.2", default-features = false }
+pulldown-cmark = { version = "0.12", default-features = false }
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process"] }
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

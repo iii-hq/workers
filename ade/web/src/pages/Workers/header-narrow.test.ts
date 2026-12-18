@@ -25,7 +25,8 @@ function rule(source: string, selector: string): string {
 // QA 2026-11-16 F13: in a narrow pane "+ Add worker" grew to a 48px block
 // (taller than every other header control, and the bar) and clipped to
 // "Add worl". A narrow desktop pane keeps the button's 32px and folds it to
-// its +; 48px touch targets are the phone's (below 640px) alone.
+// its +. A phone (below 640px) gets the shared Button's 36px touch size,
+// whose invisible ::after makes the 44px hit area.
 describe('Workers header in a narrow pane', () => {
   it('folds Add worker to its icon at its own 32px, never 48px', () => {
     const narrow = narrowPaneRules()
@@ -41,8 +42,10 @@ describe('Workers header in a narrow pane', () => {
     expect(page).toMatch(/className="wk-add-worker-label">Add worker</)
   })
 
-  it('keeps 48px touch targets for phones only', () => {
+  it('gives phones the touch size, never a 48px slab', () => {
     const phone = css.slice(css.indexOf('@media (max-width: 640px)'))
-    expect(phone).toMatch(/\.wk-add-worker\s*{[^}]*height:\s*48px/)
+    const add = rule(phone, '.wk-add-worker')
+    expect(add).toMatch(/height:\s*var\(--spacing-control-lg\)/)
+    expect(add).not.toMatch(/48px/)
   })
 })

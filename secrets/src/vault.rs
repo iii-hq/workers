@@ -18,6 +18,12 @@ use crate::names::{is_valid_name, mask, reference_for};
 
 pub const VAULT_FILE: &str = "vault.json";
 pub const VAULT_VERSION: u32 = 1;
+/// The format version of a vault that holds a record whose value another
+/// worker keeps. A worker that only reads version 1 refuses such a vault
+/// instead of loading it and dropping the records' `backend` on its next
+/// write, which would lose those values. A vault without such a record is
+/// written as version 1, byte for byte as before.
+pub const VAULT_VERSION_WITH_BACKENDS: u32 = 2;
 pub const CIPHER: &str = "xchacha20poly1305";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,10 +77,23 @@ pub struct SecretRecord {
     pub hint: String,
     /// `MasterKey::fingerprint` of the value.
     pub fingerprint: String,
-    /// base64 24-byte nonce.
+    /// base64 24-byte nonce. Empty when another worker keeps the value.
     pub nonce: String,
-    /// base64 ciphertext + Poly1305 tag.
+    /// base64 ciphertext + Poly1305 tag. Empty when another worker keeps the
+    /// value.
     pub ciphertext: String,
+    /// Set when another worker keeps the value (`backend: worker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<RemoteValue>,
+}
+
+/// Where another worker keeps a secret's value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteValue {
+    /// The worker that serves `<worker>::secrets::get`.
+    pub worker: String,
+    /// That worker's id for the value; opaque here.
+    pub reference: String,
 }
 
 impl Default for Vault {
@@ -125,6 +144,21 @@ impl Vault {
         Ok(Some(vault))
     }
 
+    /// Whether any record's value is kept by a worker.
+    pub fn holds_worker_values(&self) -> bool {
+        self.secrets.values().any(|record| record.backend.is_some())
+    }
+
+    /// The format version this vault is written as: 2 while any value is
+    /// kept by another worker, else 1.
+    pub fn format_version(&self) -> u32 {
+        if self.holds_worker_values() {
+            VAULT_VERSION_WITH_BACKENDS
+        } else {
+            VAULT_VERSION
+        }
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), SecretsError> {
         let mut json = serde_json::to_vec_pretty(self)
             .map_err(|_| SecretsError::vault("vault could not be serialized"))?;
@@ -139,9 +173,9 @@ impl Vault {
     }
 
     fn validate(&self, path: &Path) -> Result<(), SecretsError> {
-        if self.version != VAULT_VERSION {
+        if self.version != VAULT_VERSION && self.version != VAULT_VERSION_WITH_BACKENDS {
             return Err(SecretsError::vault(format!(
-                "vault {} has unsupported version {} (this worker reads {VAULT_VERSION})",
+                "vault {} has unsupported version {} (this worker reads {VAULT_VERSION} and {VAULT_VERSION_WITH_BACKENDS})",
                 path.display(),
                 self.version
             )));
@@ -206,6 +240,7 @@ impl SecretRecord {
             updated_at: self.updated_at.clone(),
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
+            backend: self.backend.as_ref().map(|backend| backend.worker.clone()),
         }
     }
 }
@@ -227,6 +262,7 @@ impl EnvGrant {
             updated_at: self.updated_at.clone(),
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
+            backend: None,
         }
     }
 }

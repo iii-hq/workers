@@ -111,6 +111,23 @@ fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(tmp)
 }
 
+/// Make the renames in `dir` durable. An error when the directory cannot be
+/// opened for syncing: then nothing says a rename in it survives a crash.
+#[cfg(unix)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Windows cannot open a directory to sync it, so a rename there is never
+/// known to be durable (README, "Worker backends").
+#[cfg(not(unix))]
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a directory cannot be synced on this platform",
+    ))
+}
+
 /// Persist the rename itself. Best effort: not every platform can open a
 /// directory for syncing.
 fn sync_parent(path: &Path) {
@@ -147,6 +164,21 @@ mod tests {
         assert!(!create_private_exclusive(&path, b"second").unwrap());
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_opened_is_not_synced() {
+        let root = tempfile::tempdir().unwrap();
+        sync_dir(root.path()).unwrap();
+        assert!(sync_dir(&root.path().join("missing")).is_err());
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn a_directory_is_never_taken_as_synced() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(sync_dir(root.path()).is_err());
     }
 
     #[cfg(unix)]

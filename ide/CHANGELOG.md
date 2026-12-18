@@ -171,6 +171,16 @@
 
 ### Changed
 
+- **A `C211` from `coder::*` names where the protected paths are listed.**
+  The text a missing path and a protected path share now ends with
+  "Protected-path globs are in coder::info non_accessible_globs; if this path
+  matches one, tell the person why." An agent refused an env file went looking
+  for the path instead of saying the file is protected. Both cases still read
+  byte-identically, and the code stays `C211`.
+- **A `shell::status` or `shell::kill` `S211` says where the job went.** After
+  `no such job: <id>` the message adds that job records live in this worker's
+  memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
+  default), and every record is forgotten when the worker restarts.
 - **iii observe v2 (iii-sdk 0.26.0).** The worker's event sources are
   private functions whose handler returns the event, observed with
   `iii.observe` (agents use `harness::observe`): `shell::on-changed` (args
@@ -245,6 +255,26 @@
 
 ### Fixed
 
+- **A command no longer inherits the engine the worker was started for.**
+  With `env.inherit: true` (the shipped config), a `shell::exec` or
+  `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,
+  `III_COMPOSE_FILE`, `III_COMPOSE_DIR` and `III_CONFIG_NAME` Compose gave
+  the worker, so a project's own `iii compose --up` attached to the running
+  engine and started none. A command now gets none of them, and an `iii`
+  without `--engine` finds its working folder's compose file, else
+  `ws://127.0.0.1:49134`. To reach an engine on purpose, pass `III_URL` in
+  the call's `env`, or list the key in `env.allow`. The console terminal is
+  unchanged.
+- **`shell::exec` returns when the command exits, even if it left a process
+  running.** A command that started something in the background (`bash -c
+  "cd app && nohup node index.mjs > /tmp/w.log 2>&1 & sleep 3; cat
+  /tmp/w.log"`) left that process holding its output pipe, so the call waited
+  for it: `timeout_ms` had no effect, and after 300 s the engine ended the
+  call with no output and no exit code. The call now returns once the output
+  has been quiet for a second after the command exits, or at `timeout_ms` if
+  that process keeps writing, with its output, exit code and a new
+  `output_open: true`. That process keeps running; what it writes later is
+  not captured. A process that must stay up belongs in `shell::exec_bg`.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the

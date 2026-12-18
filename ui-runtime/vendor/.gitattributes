@@ -1,0 +1,2 @@
+# Byte-for-byte copies of the iii app's native/ (scripts/vendor-iiiui.sh, MANIFEST.sha256): never normalize them.
+* -text

@@ -430,6 +430,7 @@ async fn shape_response(
                 });
                 if !redirect_chain.is_empty() {
                     details["redirect_chain"] = json!(redirect_chain);
+                    details["final_url"] = json!(final_url);
                 }
                 return json!({
                     "content": [
@@ -452,6 +453,7 @@ async fn shape_response(
             });
             if !redirect_chain.is_empty() {
                 out["redirect_chain"] = json!(redirect_chain);
+                out["final_url"] = json!(final_url);
             }
             return out;
         }
@@ -552,6 +554,7 @@ async fn shape_response(
         }
         if !redirect_chain.is_empty() {
             out["redirect_chain"] = json!(redirect_chain);
+            out["final_url"] = json!(final_url);
         }
         return out;
     }
@@ -573,6 +576,7 @@ async fn shape_response(
     });
     if !redirect_chain.is_empty() {
         out["redirect_chain"] = json!(redirect_chain);
+        out["final_url"] = json!(final_url);
     }
     if matches!(response_format, ResponseFormat::Json) && !resp.truncated {
         match try_parse_json(&body) {

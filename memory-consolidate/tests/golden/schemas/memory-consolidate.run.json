@@ -218,6 +218,12 @@
             },
             "type": "array"
           },
+          "semantic_pending": {
+            "description": "Live memories after the semantic cursor when the tier started, counted before its per-run cap: above the cap, later passes have work left. Zero (left out) also when the tier did not read its cursor.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "semantic_rejected": {
             "description": "Judge actions dropped by validation (unknown alias, pinned target, wrong direction, a lost number, ...).",
             "format": "uint",

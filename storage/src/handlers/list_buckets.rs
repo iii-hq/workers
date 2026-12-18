@@ -18,7 +18,8 @@ pub struct ListBucketsReq {}
 pub struct BucketSummary {
     /// The worker-facing name (the key under `buckets`).
     pub name: String,
-    /// `s3` | `r2` | `gcs` | `local` (`unknown` for an entry that names none).
+    /// `s3` | `r2` | `gcs` | `local` | `worker` (`unknown` for an entry that
+    /// names none).
     pub provider: String,
     /// The provider-side bucket.
     pub bucket: String,
@@ -32,6 +33,9 @@ pub struct BucketSummary {
     /// r2 only: the literal account id, or the reference as stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// worker only: the worker that serves the bucket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
     /// How clients draw the bucket (well-formed parts only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
@@ -92,6 +96,7 @@ pub async fn handle(state: &AppState, _req: ListBucketsReq) -> Result<ListBucket
                 region: None,
                 endpoint_url: None,
                 account_id: None,
+                worker: None,
                 display: None,
                 uses_secrets: false,
                 direct_downloads: backend.direct_downloads(),
@@ -126,6 +131,10 @@ fn summarize(
         region: region.filter(|r| !r.is_empty()),
         endpoint_url: bucket.endpoint_url().map(display_url),
         account_id,
+        worker: match bucket {
+            BucketConfig::Worker(v) => Some(v.worker.clone()),
+            _ => None,
+        },
         display: bucket.display().and_then(BucketDisplay::sanitized),
         uses_secrets: bucket.uses_secrets(),
         direct_downloads: backend
@@ -148,6 +157,7 @@ fn display_url(raw: &str) -> String {
 /// Without a live backend: what the entry promises.
 fn static_direct_downloads(bucket: &BucketConfig) -> bool {
     match bucket {
+        BucketConfig::Worker(_) => false,
         BucketConfig::Gcs(g) => {
             g.endpoint_url.is_none()
                 && (g.credentials_json.is_some() || g.credentials_file.is_some())
@@ -197,6 +207,7 @@ fn summarize_invalid(name: &str, invalid: &InvalidBucket) -> BucketSummary {
         region: (provider == "s3").then(|| text("region")).flatten(),
         endpoint_url: text("endpoint_url").map(|u| display_url(&u)),
         account_id: (provider == "r2").then(|| text("account_id")).flatten(),
+        worker: (provider == "worker").then(|| text("worker")).flatten(),
         provider,
         display,
         uses_secrets,

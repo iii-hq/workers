@@ -1,4 +1,4 @@
-import { Blocks } from 'lucide-react'
+import { Blocks } from '@iii-workers/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { EmptyPane } from './EmptyPane'

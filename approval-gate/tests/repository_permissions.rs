@@ -15,7 +15,14 @@ fn repository_permissions() -> Permissions {
 fn permissions_from_yaml(source: &str) -> Permissions {
     let config: RepositoryPermissions =
         serde_yaml_ng::from_str(source).expect("repository permissions should be valid YAML");
+    let entries = config.rules.len();
     let specs = parse_rules_from_config(&Value::Array(config.rules));
+    // The gate reads a list with an entry it cannot read as no list at all.
+    assert_eq!(
+        specs.len(),
+        entries,
+        "every repository rule should be readable"
+    );
     Permissions::compile(&specs).expect("repository permission rules should compile")
 }
 
@@ -334,6 +341,35 @@ fn configuration_set_is_denied() {
 }
 
 #[test]
+fn session_set_harness_is_denied() {
+    assert!(matches!(
+        repository_permissions().check("session::set-harness", &json!({}), PermissionMode::Manual),
+        Decision::Deny { .. }
+    ));
+}
+
+/// Moving a chat to another harness, its hand-off text, the old agent's
+/// release or its adoption of a session are the person's, never an agent's.
+#[test]
+fn switching_a_chat_its_handoff_and_an_agents_release_are_denied() {
+    let permissions = repository_permissions();
+    for id in [
+        "harness::switch",
+        "harness::handoff::render",
+        "acp-codex::harness::release",
+        "acp-codex::harness::adopt",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}
+
+#[test]
 fn configuration_register_is_denied() {
     assert!(matches!(
         repository_permissions().check(
@@ -560,11 +596,15 @@ fn page_written_rules_compile_allow_reads_and_hold_writes() {
 }
 
 /// A workflow run's budget ledger functions (MOT-6023) are the workflow
-/// worker's: agents may call neither.
+/// worker's: agents may call none of them.
 #[test]
 fn agents_cannot_call_the_run_budget_ledger_functions() {
     let permissions = repository_permissions();
-    for id in ["harness::budget::get", "harness::budget::delete"] {
+    for id in [
+        "harness::budget::get",
+        "harness::budget::raise",
+        "harness::budget::delete",
+    ] {
         assert!(
             matches!(
                 permissions.check(id, &json!({ "id": "wf:r1" }), PermissionMode::Manual),
@@ -573,4 +613,17 @@ fn agents_cannot_call_the_run_budget_ledger_functions() {
             "{id} should be denied"
         );
     }
+}
+
+/// Raising an objective's budget lifts a limit a person set (MOT-6192).
+#[test]
+fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {
+    assert_eq!(
+        repository_permissions().check(
+            "workflow::objective::raise",
+            &json!({ "objective": "wf-kan-1", "max_total_tokens": 2_000 }),
+            PermissionMode::Manual,
+        ),
+        Decision::NeedsApproval
+    );
 }

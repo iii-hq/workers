@@ -35,8 +35,10 @@ pub const ON_EVENT_DESCRIPTION: &str = "Durable PR lifecycle, comment, review an
 /// How long one notification call may take: the target's timeout plus slack.
 const NOTIFY_TIMEOUT_MS: u64 = 10_000;
 
-static SELF_LOGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-static SELF_ATTEMPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The login `discover_self` found, and the token epoch it was found under.
+static SELF_LOGIN: std::sync::Mutex<Option<(String, u64)>> = std::sync::Mutex::new(None);
+/// When `discover_self` last failed, and under which token epoch.
+static SELF_ATTEMPT: std::sync::Mutex<(i64, u64)> = std::sync::Mutex::new((0, 0));
 
 #[derive(Debug, thiserror::Error)]
 pub enum Failure {
@@ -418,20 +420,32 @@ impl Service {
     }
     /// Authenticated gh login for ignore_self: one GET /user, cached in memory on
     /// success; a failure (e.g. an App installation token) retries after 5 min.
+    /// Both hold only while gh runs with the same token: when it changes (a
+    /// rotated or switched secret, another configured token) the login is asked
+    /// again, so ignore_self filters the account the next call runs as.
     async fn discover_self(&self) -> Option<String> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if let Some(login) = SELF_LOGIN.get() {
-            return Some(login.clone());
+        let configured = self.cell.read().await.token.clone();
+        let tokens = crate::token::installed();
+        let epoch = tokens.epoch_for(&configured).await;
+        if let Some((login, seen)) = SELF_LOGIN.lock().unwrap().clone()
+            && seen == epoch
+        {
+            return Some(login);
         }
         let now = Utc::now().timestamp();
-        if now - SELF_ATTEMPT.load(Relaxed) < 300 {
-            return None;
+        {
+            let mut attempt = SELF_ATTEMPT.lock().unwrap();
+            if attempt.1 == epoch && now - attempt.0 < 300 {
+                return None;
+            }
+            *attempt = (now, epoch);
         }
-        SELF_ATTEMPT.store(now, Relaxed);
         let login = self.api("GET", "user", None).await.ok()?["login"]
             .as_str()?
             .to_owned();
-        Some(SELF_LOGIN.get_or_init(|| login).clone())
+        // The token the call ran with decides whose login this is.
+        *SELF_LOGIN.lock().unwrap() = Some((login.clone(), tokens.epoch()));
+        Some(login)
     }
     fn ack_job(&self, id: &str) -> Result<()> {
         self.store()?.change(|data| {

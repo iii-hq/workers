@@ -5,8 +5,9 @@ import {
   SettingsSection,
   StatusPanel,
   Switch,
+  uiClasses,
 } from '@iii-dev/console-ui'
-import { Check, RefreshCw } from 'lucide-react'
+import { Check, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { JudgeMark, judgeName } from '../session/judges'
 
@@ -55,7 +56,7 @@ export function createJudgeConfigForm(iii: Engine) {
   }
 }
 
-/** The judges the form lists: every registered one, plus a stored one that is not. */
+/** The decision models the form lists: every registered one, plus a stored one that is not. */
 interface JudgeChoice {
   provider: string
   /** `judge-<provider>`, with the namespace when the engine names one. */
@@ -68,14 +69,33 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
   // null = the first listing has not answered yet.
   const [providers, setProviders] = useState<RegisteredProvider[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
+  // Judges that run but cannot answer (a hosted one with no key), by provider.
+  const [keyless, setKeyless] = useState<ReadonlySet<string>>(() => new Set())
+  // A listing is in flight: the Refresh glyph turns until it answers.
+  const [listing, setListing] = useState(false)
   const refresh = useCallback(() => {
     setListError(null)
+    setListing(true)
     listProviders(iii)
-      .then(setProviders)
+      .then((list) => {
+        setProviders(list)
+        // Only a hosted judge answers `status`; asking it costs no call to its API.
+        void Promise.all(
+          list
+            .filter((entry) => entry.status)
+            .map((entry) =>
+              iii
+                .call<{ configured?: unknown }>(`judge-${entry.provider}::status`, {}, { timeoutMs: 5_000 })
+                .then((answer) => (answer?.configured === false ? [entry.provider] : []))
+                .catch(() => []),
+            ),
+        ).then((found) => setKeyless(new Set(found.flat())))
+      })
       .catch((error: unknown) => {
         setListError(error instanceof Error ? error.message : String(error))
         setProviders((current) => current ?? [])
       })
+      .finally(() => setListing(false))
   }, [iii])
   useEffect(() => {
     refresh()
@@ -93,8 +113,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     return (
       <StatusPanel
         variant="info"
-        headline="Judge configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -122,7 +142,7 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
     registered: true,
   }))
   if (stored && !choices.some((choice) => choice.provider === stored)) {
-    choices.push({ provider: stored, where: `judge-${stored} is not running`, registered: false })
+    choices.push({ provider: stored, where: `${judgeName(stored)} is not running`, registered: false })
   }
   const providerError = props.errors?.get('/provider')
   const unassociatedErrors = [...(props.errors?.entries() ?? [])].filter(
@@ -132,8 +152,22 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
   return (
     <div className="judge-ui-form" ref={rootRef}>
       <SettingsSection
-        title="Default judge"
-        description="Answers when a chat or a call names no judge of its own. A change applies to the next call."
+        title="Default decision model"
+        description="Used when a chat doesn't pick one."
+        // The list's own action sits with its title, not as a row among the
+        // judges it lists.
+        action={
+          <button
+            type="button"
+            className="judge-ui-form-refresh"
+            onClick={refresh}
+            disabled={listing}
+            aria-label="Refresh the list of running decision models"
+          >
+            <RefreshCw size={16} aria-hidden className={listing ? uiClasses.spin : undefined} />
+            Refresh
+          </button>
+        }
       >
         {/* The choice, as the chat's picker shows it: each judge with its
             mark and where it runs; the default carries the check. Keys and
@@ -143,14 +177,18 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
           data-field="provider"
           className="judge-ui-form-judges"
           role="group"
-          aria-label="Default judge"
+          aria-label="Default decision model"
           aria-busy={providers === null || undefined}
           aria-invalid={providerError ? true : undefined}
           aria-describedby={providerError ? 'judge-cfg-provider-error' : undefined}
           // Focusable for the deep link; the rows take the keyboard from here.
           tabIndex={-1}
         >
-          {choices.map((choice) => {
+          {choices
+            // A judge that cannot answer (the hub's built-in Jev with no key)
+            // is no choice for the default; listed only while it is the one.
+            .filter((choice) => choice.provider === effective || !keyless.has(choice.provider))
+            .map((choice) => {
             const selected = choice.provider === effective
             return (
               <button
@@ -167,6 +205,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
                   <span className="judge-ui-form-judge-description">
                     {[
                       choice.provider === BUILT_IN_PROVIDER && stored === undefined ? 'Built-in default' : undefined,
+                      // Default or not, it says when it cannot answer: no key yet.
+                      keyless.has(choice.provider) ? 'Needs an API key' : undefined,
                       choice.where,
                     ]
                       .filter(Boolean)
@@ -181,21 +221,11 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
           })}
           {providers === null ? (
             <p className="judge-ui-form-empty" role="status">
-              Checking which judges are running
+              Checking which decision models are running
             </p>
           ) : choices.length === 0 ? (
-            <p className="judge-ui-form-empty">No judge is running. Add one from the chat’s judge picker.</p>
+            <p className="judge-ui-form-empty">No decision model is running. Add one from the chat’s decision model picker.</p>
           ) : null}
-          <button
-            type="button"
-            className="judge-ui-form-refresh"
-            onClick={refresh}
-            disabled={providers === null}
-            aria-label="Refresh the list of running judges"
-          >
-            <RefreshCw size={16} aria-hidden />
-            Refresh
-          </button>
         </div>
         {providerError ? (
           <p id="judge-cfg-provider-error" className="judge-ui-form-empty" role="alert">
@@ -205,22 +235,21 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       </SettingsSection>
       <SettingsSection
         title="Memory"
-        description="A local judge loads its model on first use and keeps it while it is the default; the others unload after ten idle minutes."
+        description="Local models other than the default unload after 10 idle minutes."
       >
         {/* One row, as the chat picker's switch: what it does beside the
             switch, never a control stranded under a paragraph. */}
         <label className="judge-ui-form-switch" data-field="preload_all">
           <span className="judge-ui-form-switch-copy">
-            <span className="judge-ui-form-judge-label">Keep every local judge loaded</span>
+            <span className="judge-ui-form-judge-label">Keep every local decision model loaded</span>
             <span className="judge-ui-form-switch-description">
-              No request waits for a load. Each judge holds its memory: about 6 GB for Decider, SemIf or Clef, 1.3 GB
-              for Laya.
+              No waiting for loads. Decider, SemIf and Clef use about 6 GB each, Laya 1.3 GB.
             </span>
           </span>
           <Switch
             id="judge-cfg-preload_all"
             checked={preloadAll}
-            aria-label="Keep every local judge loaded"
+            aria-label="Keep every local decision model loaded"
             onChange={(event) => setPreloadAll(event.currentTarget.checked)}
           />
         </label>
@@ -233,8 +262,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       {listError ? (
         <StatusPanel
           variant="warn"
-          headline="Could not list judge providers"
-          detail={`${listError}. The stored value stays selectable; retry once the engine answers.`}
+          headline="Could not list decision models"
+          detail={`${listError}. Your current choice is kept.`}
           action={
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               Retry
@@ -244,8 +273,8 @@ export function JudgeRoutingForm({ iii, ...props }: ConfigFormProps & { iii: Eng
       ) : providers && !registered ? (
         <StatusPanel
           variant="warn"
-          headline={`judge-${effective} is not running`}
-          detail="Calls answer provider_unavailable until that worker registers. Start it, then refresh, or pick a registered provider."
+          headline={`${judgeName(effective)} is not running`}
+          detail="Calls fail until it starts. Start it and refresh, or pick another."
         />
       ) : null}
       {unassociatedErrors.length > 0 ? (

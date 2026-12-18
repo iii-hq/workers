@@ -25,7 +25,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { Download, ImageIcon, Trash2 } from 'lucide-react'
+import { Download, ImageIcon, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, type Ref, useEffect, useReducer, useRef, useState } from 'react'
 import {
   buildMetadata,

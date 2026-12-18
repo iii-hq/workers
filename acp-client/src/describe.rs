@@ -1,4 +1,4 @@
-//! The answers of `acp-<key>::harness::describe` and `::models`, built from
+//! The answers of `acp-<key>::harness::describe`, `::models` and `::commands`, built from
 //! the agent's cached probe alone: they never start a process.
 
 use serde_json::{Map, Value, json};
@@ -11,7 +11,7 @@ pub const WORKER: &str = "acp-client";
 
 /// The efforts `harness::send` parses (`ThinkingLevel` in
 /// `harness/src/types/model.rs`); a send naming any other is refused.
-const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+pub(crate) const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());
@@ -51,9 +51,16 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "model": cache.and_then(AgentCache::model).is_some(),
             "effort": !efforts(cache).is_empty(),
             "profiles": false,
-            "attachments": false,
-            "compact": false,
+            "attachments": true,
+            // The command goes to the agent as typed, like any slash command.
+            "compact": cache
+                .and_then(|c| c.available_commands.as_ref())
+                .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
             "stop": true,
+            "switch_from": true,
+            "switch_to": true,
+            // The turn refuses a steer on a v1 connection, so an early yes is safe.
+            "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
         },
     });
     if let Some(detail) = detail {
@@ -141,6 +148,29 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     json!({"providers": [group], "models": rows})
 }
 
+/// The agent's slash commands, names without the slash; none when none are known.
+pub fn commands(cache: Option<&AgentCache>) -> Value {
+    let rows: Vec<Value> = cache
+        .and_then(|c| c.available_commands.as_ref())
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            let name = command.get("name")?.as_str()?.trim_start_matches('/');
+            if name.is_empty() {
+                return None;
+            }
+            let description = command.get("description").and_then(Value::as_str);
+            let mut row = json!({"name": name, "description": description.unwrap_or("")});
+            let hint = command.get("input").and_then(|i| i.get("hint"));
+            if let Some(hint) = hint.and_then(Value::as_str) {
+                row["input_hint"] = json!(hint);
+            }
+            Some(row)
+        })
+        .collect();
+    json!({"commands": rows})
+}
+
 /// The agent's effort values the harness can parse, in the agent's order.
 fn efforts(cache: Option<&AgentCache>) -> Vec<(String, String)> {
     cache
@@ -167,6 +197,7 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            protocol: 1,
         }
     }
 
@@ -237,7 +268,10 @@ mod tests {
         assert_eq!(sign_in["detail"], "Run `agy login` in the terminal");
         // A sign-in the runtime recorded without a detail still says how.
         let bare = describe(&entry(), Some(&with(ProbeStatus::SignIn, None)));
-        assert_eq!(bare["detail"], "Run `agy login` in the terminal");
+        assert_eq!(
+            bare["detail"],
+            "Sign in from Settings › Harnesses in the ADE (Run `agy login` in the terminal)"
+        );
 
         let failed = describe(&entry(), Some(&with(ProbeStatus::Failed, Some("boom"))));
         assert_eq!(failed["state"], "soon");
@@ -267,16 +301,16 @@ mod tests {
         assert_eq!(describe(&entry(), Some(&failed))["detail"], "boom");
     }
 
-    /// The Claude Code built-in run through `npx`.
-    fn claude_through_npx() -> AgentEntry {
+    /// The Codex built-in run through `npx`.
+    fn codex_through_npx() -> AgentEntry {
         AgentEntry {
-            key: "claude".into(),
-            name: "Claude Code".into(),
+            key: "codex".into(),
+            name: "Codex".into(),
             command: "/usr/bin/npx".into(),
             args: vec![
                 "--prefix=/usr".into(),
                 "-y".into(),
-                builtin::CLAUDE_ACP.into(),
+                builtin::CODEX_ACP.into(),
             ],
             builtin: true,
             ..entry()
@@ -286,13 +320,13 @@ mod tests {
     #[test]
     fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
         assert_eq!(
-            describe(&claude_through_npx(), None)["description"],
-            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/claude-agent-acp@0.114.0`, over ACP"
+            describe(&codex_through_npx(), None)["description"],
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.13.0`, over ACP"
         );
         // An entry of the person's shows its command alone: its args may hold a secret.
         let mine = AgentEntry {
             builtin: false,
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         assert_eq!(
             describe(&mine, None)["description"],
@@ -304,34 +338,34 @@ mod tests {
     fn a_failed_builtin_through_npx_names_the_download_and_the_way_out() {
         let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
         assert_eq!(
-            describe(&claude_through_npx(), Some(&failed))["detail"],
-            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/claude-agent-acp@0.114.0` from npm; \
-             a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, \
-             and the next recheck runs it. Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+            describe(&codex_through_npx(), Some(&failed))["detail"],
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.13.0` from npm; \
+             a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
+             and the next recheck runs it. Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
-        // Claude Code run by the adapter's own command is not told about `npx`.
+        // Codex run by the adapter's own command is not told about `npx`.
         let adapter = AgentEntry {
-            command: "/usr/bin/claude-agent-acp".into(),
+            command: "/usr/bin/codex-acp".into(),
             args: vec![],
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         assert_eq!(
             describe(&adapter, Some(&failed))["detail"],
-            "initialize timed out Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+            "initialize timed out Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
     }
 
     #[test]
-    fn claude_code_without_its_adapter_says_only_how_to_install_it() {
+    fn codex_without_its_adapter_says_only_how_to_install_it() {
         let alone = AgentEntry {
-            command: "claude-agent-acp".into(),
+            command: "codex-acp".into(),
             args: vec![],
-            ..claude_through_npx()
+            ..codex_through_npx()
         };
         let failed = with(ProbeStatus::Failed, Some("anything"));
         let d = describe(&alone, Some(&failed));
         assert_eq!(d["state"], "soon");
-        assert_eq!(d["detail"], builtin::CLAUDE_ACP_MISSING);
+        assert_eq!(d["detail"], builtin::CODEX_ACP_MISSING);
     }
 
     #[test]
@@ -356,14 +390,65 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": false, "compact": false, "stop": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": false, "compact": false, "stop": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false})
         );
+    }
+
+    #[test]
+    fn compact_is_declared_when_the_agent_has_a_compact_command() {
+        let mut cache = probed();
+        assert_eq!(
+            describe(&entry(), Some(&cache))["capabilities"]["compact"],
+            false
+        );
+        for (names, compact) in [
+            (json!(["compacted", "review"]), false),
+            (json!(["review", "/compact"]), true),
+            (json!([]), false),
+        ] {
+            let list: Vec<Value> = names
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| json!({"name": n, "description": ""}))
+                .collect();
+            cache.absorb_update(
+                &json!({"sessionUpdate": "available_commands_update", "availableCommands": list}),
+            );
+            assert_eq!(
+                describe(&entry(), Some(&cache))["capabilities"]["compact"],
+                compact,
+                "{names}"
+            );
+        }
+    }
+
+    #[test]
+    fn steer_is_declared_for_a_v2_entry_until_its_agent_refuses_v2() {
+        let v2 = AgentEntry {
+            protocol: 2,
+            ..entry()
+        };
+        assert_eq!(describe(&v2, None)["capabilities"]["steer"], true);
+        assert_eq!(
+            describe(&v2, Some(&probed()))["capabilities"]["steer"],
+            true
+        );
+        let refused = AgentCache {
+            v2_refused: true,
+            ..probed()
+        };
+        assert_eq!(
+            describe(&v2, Some(&refused))["capabilities"]["steer"],
+            false
+        );
+        assert_eq!(describe(&entry(), None)["capabilities"]["steer"], false);
     }
 
     #[test]
@@ -483,6 +568,28 @@ mod tests {
         assert_eq!(
             models(&entry(), None),
             json!({"providers": [{"id": "acp-antigravity", "display_name": "Antigravity"}], "models": []})
+        );
+    }
+
+    #[test]
+    fn commands_answer_the_agents_last_list_without_slashes() {
+        assert_eq!(commands(None), json!({"commands": []}));
+        let mut cache = probed();
+        assert_eq!(commands(Some(&cache)), json!({"commands": []}));
+        cache.absorb_update(&json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review the changes", "input": null},
+            {"name": "/init", "description": "Write AGENTS.md", "input": {"hint": "what to cover"}},
+            {"name": "", "description": "no name"},
+            {"description": "no name either"},
+            {"name": "bare"},
+        ]}));
+        assert_eq!(
+            commands(Some(&cache)),
+            json!({"commands": [
+                {"name": "review", "description": "Review the changes"},
+                {"name": "init", "description": "Write AGENTS.md", "input_hint": "what to cover"},
+                {"name": "bare", "description": ""},
+            ]})
         );
     }
 }

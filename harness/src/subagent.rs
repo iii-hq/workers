@@ -1,10 +1,11 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
-//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn
-//! first arms a harness-owned once wake for the parent (`child_report`), so
-//! the child's end wakes the parent with its final reply, or only with a
-//! failure when the parent armed its own wake in that turn. The `ParentLink`
-//! serves event filters, console nesting and the stop cascade.
+//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn,
+//! or a direct one naming `parent_session_id`, first arms a harness-owned once
+//! wake for the parent (`child_report`), so the child's end wakes the parent
+//! with its final reply, or only with a failure when the parent armed its own
+//! wake in that turn. The `ParentLink` serves event filters, console nesting
+//! and the stop cascade.
 
 use std::collections::BTreeMap;
 
@@ -23,9 +24,9 @@ use crate::policy;
 use crate::prompt;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
-use crate::types::model::ThinkingLevel;
+use crate::types::model::{Model, ThinkingLevel};
 use crate::types::turn::{
-    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, fs_scope_metadata,
+    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, TurnStatus, fs_scope_metadata,
 };
 
 /// The ids of a freshly-seeded child turn.
@@ -42,12 +43,15 @@ pub struct ChildIds {
 /// path): enforce depth/fan-out, subset the policy against the parent, seed
 /// the child with full linkage, and return its ids immediately. Guard
 /// violations return an `is_error` result (never a throw) so the model can
-/// adapt.
+/// adapt. `released_by_gate`: approval-gate held the call and the person's
+/// approval released it, which a sub-agent in another harness needs where
+/// that gate runs ([`crate::delegation::admit`]).
 pub async fn spawn_from_turn(
     deps: &Deps,
     parent: &TurnRecord,
     call_id: &str,
     arguments: &Value,
+    released_by_gate: bool,
 ) -> Result<ChildIds, ResultData> {
     let cfg = deps.cfg().await;
     let req: SpawnRequest = serde_json::from_value(arguments.clone()).map_err(|e| {
@@ -56,6 +60,12 @@ pub async fn spawn_from_turn(
             format!("invalid spawn arguments: {e}"),
         )
     })?;
+    // A sub-agent in another harness (chat-harnesses H32): its own checks
+    // come before anything is read for it.
+    if let Some(harness) = crate::delegation::foreign_harness(&req) {
+        crate::delegation::admit(deps, parent, &req, harness, released_by_gate)
+            .map_err(|e| is_error(e.code(), e.to_string()))?;
+    }
     // Depth budget.
     if parent.depth + 1 > cfg.max_depth {
         return Err(is_error(
@@ -86,6 +96,21 @@ pub async fn spawn_from_turn(
         turn_id: parent.turn_id.clone(),
         function_call_id: call_id.to_string(),
     };
+    // A child another harness runs (chat-harnesses H32): same link, guards
+    // and report, through that harness's turn path.
+    if let Some(harness) = crate::delegation::foreign_harness(&req) {
+        return crate::delegation::spawn(
+            deps,
+            &cfg,
+            &req,
+            harness,
+            &parent_link,
+            parent,
+            reuses_existing,
+        )
+        .await
+        .map_err(|e| is_error(e.code(), e.to_string()));
+    }
     seed_child(
         deps,
         &cfg,
@@ -153,36 +178,32 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let (wait, report) = match child.report {
-        Report::On(Mode::All) => (
+    let wait = match child.report {
+        Report::On(Mode::All) => {
             "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
              (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
              every child is spawned; do not poll, and do not state its result before that \
              notification. `harness::status` gives child health; its transcript is partial \
-             while status is running.",
-            "all",
-        ),
-        Report::On(Mode::Failures) => (
+             while status is running."
+        }
+        Report::On(Mode::Failures) => {
             "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
              you, as `[notification] child ended: …`. End your turn once every child is spawned. \
              `harness::status` gives child health; its transcript is partial while status is \
-             running.",
-            "failures",
-        ),
-        Report::Capacity => (
+             running."
+        }
+        Report::Capacity => {
             "\nNo report will come: this session already holds 64 observers. To wait for its \
              result, arm a wake on the destination its task writes and read it once, or \
              unobserve one you no longer need. `harness::status` gives child health; its \
-             transcript is partial while status is running.",
-            "capacity",
-        ),
-        Report::Off => (
+             transcript is partial while status is running."
+        }
+        Report::Off => {
             "\nTo wait for its result: arm a wake on the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
              arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
-             child health; its transcript is partial while status is running.",
-            "off",
-        ),
+             child health; its transcript is partial while status is running."
+        }
     };
     ResultData {
         content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
@@ -191,19 +212,24 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
             "child_session_id": child.session_id,
             "child_turn_id": child.turn_id,
             "reused": child.reused,
-            "report": report,
+            "report": child.report.as_str(),
         }),
     }
 }
 
 /// Direct-call entry (a consumer starting a linked child). No parent linkage
 /// or subsetting — the request's policy applies as-is, minus the leaf deny
-/// set unless the spawn passed `options.orchestrator: true`.
+/// set unless the spawn passed `options.orchestrator: true`. A named
+/// `parent_session_id` gets the child's report. A child in another harness
+/// starts only from a turn ([`crate::delegation`]).
 pub async fn spawn_child(
     deps: &Deps,
     req: &SpawnRequest,
     parent: Option<&ParentLink>,
 ) -> Result<ChildIds, HarnessError> {
+    if let Some(harness) = crate::delegation::foreign_harness(req) {
+        return Err(crate::delegation::outside_turn(harness));
+    }
     let cfg = deps.cfg().await;
     seed_child(deps, &cfg, req, parent, None, false).await
 }
@@ -272,7 +298,76 @@ struct ChildFunctions {
 
 /// Most contracts a child is seeded with — the same bound as the listing in
 /// the dispatch-policy aid (`turn_loop::policy_aid`).
-const MAX_SEEDED_CONTRACTS: usize = 30;
+pub(crate) const MAX_SEEDED_CONTRACTS: usize = 30;
+/// Who preloaded a child's seeded contracts, in its block.
+const CHILD_SEED_SCOPE: &str = "this sub-agent task";
+/// Who preloaded a folder conversation's, in its block.
+pub(crate) const FOLDER_SEED_SCOPE: &str = "this conversation's folder";
+/// The share of its model's input window, in percent, a folder
+/// conversation's preloaded contracts may take.
+pub(crate) const FOLDER_PRELOAD_WINDOW_PERCENT: u64 = 10;
+/// The smallest input window, in tokens, a folder conversation is preloaded
+/// for.
+pub(crate) const FOLDER_PRELOAD_MIN_WINDOW: u64 = 32_000;
+
+/// A model's input window as context-manager counts it: the catalog's
+/// `input_limit`, else `context_window - max_output_tokens`.
+pub(crate) fn input_window(model: &Model) -> u64 {
+    model
+        .input_limit
+        .unwrap_or_else(|| model.context_window.saturating_sub(model.max_output_tokens))
+}
+
+/// How many tokens a folder conversation's preloaded contracts may take
+/// (chat-ux W3.1): 10 % of the model's [`input_window`]. Nothing below a
+/// 32,000-token input window, and nothing for a model the router does not
+/// list, for which context-manager assumes an 8,192-token window, so a
+/// small local model keeps its room for the conversation. The default
+/// eight contracts (about 20,000 characters, which [`estimated_tokens`]
+/// counts as 6,700 tokens) fit whole from an input window of about 67,000
+/// tokens: Kimi's 131k models (98,304 of input, 9,830 of room) and the
+/// larger models whose output cap leaves that much. A 64k model with an
+/// 8k output cap keeps the list's first contracts.
+pub(crate) fn folder_preload_budget(model: Option<&Model>) -> u64 {
+    let Some(model) = model else {
+        return 0;
+    };
+    let window = input_window(model);
+    if window < FOLDER_PRELOAD_MIN_WINDOW {
+        return 0;
+    }
+    window.saturating_mul(FOLDER_PRELOAD_WINDOW_PERCENT) / 100
+}
+
+/// A block's size in tokens, counted at three characters a token, fewer
+/// than the harness's usual four: contracts are code and JSON schemas,
+/// which tokenize densely, and the cap must hold in real tokens.
+fn estimated_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(3)
+}
+
+/// The ids a conversation in a folder is seeded with (chat-ux W3.1): the
+/// configured `folder_preload` the profile does not already preload, so the
+/// two together stay within [`MAX_SEEDED_CONTRACTS`]. `Native` exposure ships
+/// each allowed schema as a tool and seeds nothing.
+pub(crate) fn folder_contract_ids(
+    folder_preload: &[String],
+    policy: Option<&FunctionPolicy>,
+    profile_preloaded: Option<&BTreeMap<String, Option<String>>>,
+) -> Vec<String> {
+    if policy.is_some_and(|p| p.expose != ExposeMode::AgentCall) {
+        return Vec::new();
+    }
+    let room = MAX_SEEDED_CONTRACTS.saturating_sub(profile_preloaded.map_or(0, BTreeMap::len));
+    let mut ids: Vec<String> = Vec::new();
+    for id in folder_preload {
+        if !ids.contains(id) && profile_preloaded.is_none_or(|p| !p.contains_key(id)) {
+            ids.push(id.clone());
+        }
+    }
+    ids.truncate(room);
+    ids
+}
 
 /// Function ids whose contracts a child starts with instead of spending an
 /// `engine::functions::info` round on them (MOT-4851): its whole allow-list
@@ -348,12 +443,26 @@ fn task_function_ids(task: &str) -> Vec<String> {
 /// too is dropped as well: the seeded block names no namespace, so it must be
 /// the only copy, the one a bare call reaches. Best effort: nothing
 /// resolvable seeds nothing.
-async fn seed_contracts(
+pub(crate) async fn seed_contracts(
     deps: &Deps,
     ids: Vec<String>,
     policy: &crate::policy::CompiledPolicy,
+    scope: &str,
 ) -> (Option<String>, BTreeMap<String, Option<String>>) {
-    if ids.is_empty() {
+    seed_contracts_within(deps, ids, policy, scope, None).await
+}
+
+/// [`seed_contracts`], kept within `max_tokens` when given: the contracts
+/// are dropped from the end of `ids` until the block fits, and a block that
+/// fits none is not seeded. Only the kept contracts' digests are returned.
+pub(crate) async fn seed_contracts_within(
+    deps: &Deps,
+    ids: Vec<String>,
+    policy: &crate::policy::CompiledPolicy,
+    scope: &str,
+    max_tokens: Option<u64>,
+) -> (Option<String>, BTreeMap<String, Option<String>>) {
+    if ids.is_empty() || max_tokens == Some(0) {
         return (None, BTreeMap::new());
     }
     let snapshot = deps.functions().await;
@@ -375,15 +484,25 @@ async fn seed_contracts(
     if listed.is_empty() {
         return (None, BTreeMap::new());
     }
-    let (contracts, _, digests) = crate::agents::preload_contracts(deps, &listed, policy).await;
+    let (mut contracts, _, digests) = crate::agents::preload_contracts(deps, &listed, policy).await;
+    let render = |contracts: &[crate::agents::PreloadedContract]| {
+        crate::agents::render_preloaded_functions(contracts, &[], &[], scope)
+    };
+    let mut block = render(&contracts);
+    if let Some(max_tokens) = max_tokens {
+        while !contracts.is_empty() && estimated_tokens(&block) > max_tokens {
+            contracts.pop();
+            block = render(&contracts);
+        }
+    }
     if contracts.is_empty() {
         return (None, BTreeMap::new());
     }
-    let block =
-        crate::agents::render_preloaded_functions(&contracts, &[], &[], "this sub-agent task");
     let digests = digests
         .into_iter()
-        .filter(|(_, digest)| digest.is_some())
+        .filter(|(id, digest)| {
+            digest.is_some() && contracts.iter().any(|kept| kept.function_id == *id)
+        })
         .collect();
     (Some(block), digests)
 }
@@ -590,6 +709,7 @@ async fn seed_child(
             agent.as_ref().map(|a| &a.contract_digests),
         ),
         &preload_policy,
+        CHILD_SEED_SCOPE,
     )
     .await;
     let mut preloaded_contracts = agent.as_ref().map(|a| a.contract_digests.clone());
@@ -733,22 +853,27 @@ async fn seed_child(
         Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
         None => None,
     };
-    // The child's folder is mirrored into the session metadata too: the turn
-    // record alone runs the child in it, but clients (the ADE composer's
-    // project chip) read the session's `fs_scope.root`.
-    let linkage = session_metadata_with_scope(
-        send::session_metadata_with_agent(
-            child_session_metadata(
-                parent,
-                req.parent_session_id.as_deref(),
-                depth,
-                display.as_ref(),
-                crate::judge::current_provider().as_deref(),
-                parent_project.as_deref(),
+    // The child's folder and model are mirrored into the session metadata
+    // too: the turn record alone runs the child on them, but clients (the
+    // ADE composer's project and model chips) read the session's
+    // `fs_scope.root` and `model`. Without the model the chip read "Choose
+    // model" through the child's whole first turn, until a reply named one.
+    let linkage = send::session_metadata_with_mirror(
+        session_metadata_with_scope(
+            send::session_metadata_with_agent(
+                child_session_metadata(
+                    parent,
+                    req.parent_session_id.as_deref(),
+                    depth,
+                    display.as_ref(),
+                    crate::judge::current_provider().as_deref(),
+                    parent_project.as_deref(),
+                ),
+                agent.as_ref(),
             ),
-            agent.as_ref(),
+            child_scope.as_ref(),
         ),
-        child_scope.as_ref(),
+        &child_model_mirror(&options.model, options.provider.as_deref()),
     );
     let topology = deps.topology.lock().await;
     if let Some(parent_id) = parent
@@ -913,17 +1038,44 @@ async fn seed_child(
                 crate::child_report::arm(
                     deps,
                     link,
-                    record,
+                    Some(record),
                     &child_session_id,
                     title.unwrap_or(&child_session_id),
                 )
                 .await?,
             )
         }
-        // A direct spawn has no turn to park.
+        // A direct spawn reports to the parent it names, the same way, with no policy from it.
+        (None, None) => match lineage.display_parent_session_id.clone() {
+            Some(display) => {
+                let _topology = deps.topology.lock().await;
+                crate::functions::delete_session_tree::ensure_live(deps, &display).await?;
+                if takes_wake(deps, cfg, &display).await? {
+                    // No parent call id: the spawn's own entry id keeps the report id unique.
+                    let link = ParentLink {
+                        session_id: display,
+                        turn_id: entry_id.clone().unwrap_or_default(),
+                        function_call_id: child_session_id.clone(),
+                    };
+                    Some(
+                        crate::child_report::arm(
+                            deps,
+                            &link,
+                            None,
+                            &child_session_id,
+                            title.unwrap_or(&child_session_id),
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                }
+            }
+            None => None,
+        },
         _ => None,
     };
-    let report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let mut report = armed.as_ref().map_or(Report::Off, Armed::report);
     let delivered = send::deliver(
         deps,
         cfg,
@@ -952,6 +1104,35 @@ async fn seed_child(
             return Err(e);
         }
     };
+    // A merge or queue joins the running turn, whose end reports to its own parent.
+    if parent.is_none()
+        && (outcome.merged || outcome.queued)
+        && let Some(Armed::Created(b)) = &armed
+    {
+        let same_parent = match crate::state::get_turn_unhydrated(
+            &deps.iii,
+            &child_session_id,
+            cfg.session_timeout_ms,
+        )
+        .await
+        {
+            Ok(running) => {
+                running
+                    .as_ref()
+                    .and_then(crate::child_report::report_parent)
+                    == lineage.display_parent_session_id.as_deref()
+            }
+            // A report the running turn never sends parks the parent until it expires; `off` tells the caller to wait itself.
+            Err(error) => {
+                tracing::warn!(%child_session_id, %error, "could not read the running turn's parent; the spawn reports off");
+                false
+            }
+        };
+        if !same_parent {
+            crate::child_report::disarm(deps, b).await;
+            report = Report::Off;
+        }
+    }
 
     // A reused session's project follows the root only once a turn really
     // runs there: after every fallible step above, and only for a freshly
@@ -992,6 +1173,31 @@ async fn seed_child(
     })
 }
 
+/// Whether a wake reaches `session_id`: a session another harness runs, or an
+/// iii one with a turn to run it on (`send::inject`) that was not stopped (the
+/// report gate drops a report to a stopped parent).
+async fn takes_wake(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+) -> Result<bool, HarnessError> {
+    let Some(stored) = deps.session().await.stored(session_id).await? else {
+        return Ok(false);
+    };
+    if stored
+        .harness
+        .as_deref()
+        .is_some_and(|h| !h.is_empty() && h != crate::functions::harnesses::III)
+    {
+        return Ok(true);
+    }
+    Ok(
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms)
+            .await?
+            .is_some_and(|record| record.status != TurnStatus::Cancelled && !record.abort),
+    )
+}
+
 fn child_skill_previous(reused: bool, previous_child: Option<&TurnRecord>) -> Option<&TurnOptions> {
     reused
         .then(|| previous_child.map(|record| &record.options))
@@ -1023,7 +1229,7 @@ fn merged_display(
     }
 }
 
-fn normalize_display(
+pub(crate) fn normalize_display(
     display: Option<&SubagentDisplay>,
 ) -> Result<Option<SubagentDisplay>, HarnessError> {
     let Some(display) = display else {
@@ -1044,6 +1250,19 @@ fn normalize_display(
         icon: display.icon,
         color: display.color,
     }))
+}
+
+/// The `model` key of a child's session metadata: the model the child runs
+/// on, as the console's catalog key (`provider::model`).
+fn child_model_mirror(model: &str, provider: Option<&str>) -> serde_json::Map<String, Value> {
+    let mut mirror = serde_json::Map::new();
+    if !model.is_empty() {
+        mirror.insert(
+            "model".into(),
+            Value::String(send::session_model_key(model, provider)),
+        );
+    }
+    mirror
 }
 
 /// Merge a `fs_scope` into session metadata: a child's (see the linkage in
@@ -1083,7 +1302,7 @@ fn rescoped_session_metadata(
 
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
 /// its parent's judge from then on, like it keeps the parent's model.
-fn child_session_metadata(
+pub(crate) fn child_session_metadata(
     parent: Option<&ParentLink>,
     display_parent_session_id: Option<&str>,
     depth: u32,
@@ -1137,7 +1356,7 @@ fn child_session_metadata(
 /// run never spawns human-facing chats (an `e2e` suite's sub-agents stay
 /// `e2e`). Costs one `session::get`, and only on the paths that create a
 /// session; a parentless spawn takes session-manager's default.
-async fn parent_session_kind(
+pub(crate) async fn parent_session_kind(
     session: &SessionClient,
     parent: Option<&ParentLink>,
 ) -> Result<Option<String>, HarnessError> {
@@ -1225,7 +1444,7 @@ fn child_filesystem_scope(
 /// not exist yet as written. `None` when that part could lead elsewhere once
 /// created — a `..`, or an entry that exists but does not resolve (a dangling
 /// symlink).
-fn resolve_confined(path: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_confined(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let (mut cur, mut missing) = (path, Vec::new());
     loop {
         if let Ok(resolved) = std::fs::canonicalize(cur) {
@@ -1270,7 +1489,7 @@ fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecor
 /// transcript and leaves the console nesting under the original parent.
 /// Parentless (direct) spawns are not guarded — forks and reaction delivery
 /// legitimately target foreign sessions, and there is no caller to check.
-fn validate_turn_reuse(
+pub(crate) fn validate_turn_reuse(
     caller_session_id: &str,
     target_session_id: &str,
     existing_parent: Option<&str>,
@@ -1310,7 +1529,6 @@ mod tests {
     use super::*;
     use crate::functions::spawn::{SubagentColor, SubagentIcon};
     use crate::types::output::OutputContract;
-    use crate::types::turn::TurnStatus;
 
     fn parent_record(metadata: Option<Value>) -> TurnRecord {
         TurnRecord {
@@ -1327,6 +1545,7 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
@@ -1380,6 +1599,8 @@ mod tests {
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -1574,6 +1795,7 @@ mod tests {
             provider: provider.map(str::to_string),
             session_id: None,
             parent_session_id: None,
+            harness: None,
             options: None,
         }
     }
@@ -1777,6 +1999,30 @@ mod tests {
             Some(json!({ "fs_scope": { "root": "/work/project" } }))
         );
         assert_eq!(session_metadata_with_scope(None, None), None);
+    }
+
+    #[test]
+    fn child_session_metadata_carries_the_child_model() {
+        // The ADE reads a session's model from its own metadata (else the
+        // last reply's): a child with no reply yet showed "Choose model".
+        let linkage = json!({ "parent_session_id": "s_parent", "depth": 1 });
+        let merged = send::session_metadata_with_mirror(
+            Some(linkage),
+            &child_model_mirror("claude-haiku-5-5", Some("anthropic")),
+        );
+        assert_eq!(
+            merged,
+            Some(json!({
+                "parent_session_id": "s_parent",
+                "depth": 1,
+                "model": "anthropic::claude-haiku-5-5",
+            }))
+        );
+        assert_eq!(
+            child_model_mirror("claude-haiku-5-5", None)["model"],
+            "claude-haiku-5-5"
+        );
+        assert!(child_model_mirror("", None).is_empty());
     }
 
     #[test]
@@ -2583,7 +2829,7 @@ mod tests {
                 crate::agents::preload_contracts(&deps, &ids, &policy).await;
             assert_eq!(profile.len(), if orchestrator { 2 } else { 1 });
             assert_eq!(unavailable.is_empty(), orchestrator);
-            let (seed, digests) = seed_contracts(&deps, ids, &policy).await;
+            let (seed, digests) = seed_contracts(&deps, ids, &policy, CHILD_SEED_SCOPE).await;
             let seed = seed.unwrap();
             assert!(seed.contains("### `harness::observe`"));
             assert_eq!(seed.contains("### `harness::unobserve`"), orchestrator);
@@ -2597,7 +2843,13 @@ mod tests {
         }
         let denied = crate::policy::CompiledPolicy::from(None);
         assert_eq!(
-            seed_contracts(&deps, vec!["harness::observe".into()], &denied).await,
+            seed_contracts(
+                &deps,
+                vec!["harness::observe".into()],
+                &denied,
+                CHILD_SEED_SCOPE
+            )
+            .await,
             (None, BTreeMap::new())
         );
         // A task-named id only the internal inventory knows is never seeded,
@@ -2615,7 +2867,7 @@ mod tests {
         }));
         let seeded = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            seed_contracts(&deps, vec![internal.into()], &all),
+            seed_contracts(&deps, vec![internal.into()], &all, CHILD_SEED_SCOPE),
         )
         .await
         .expect("an internal-only id is dropped without a lookup");
@@ -2652,7 +2904,7 @@ mod tests {
         let ids = vec!["shell::exec".into(), "state::get".into(), "fs::read".into()];
         let (seed, digests) = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            seed_contracts(&deps, ids, &all),
+            seed_contracts(&deps, ids, &all, CHILD_SEED_SCOPE),
         )
         .await
         .expect("no engine lookup");
@@ -2660,5 +2912,373 @@ mod tests {
         assert!(seed.contains("### `state::get`"));
         assert!(!seed.contains("### `shell::exec`") && !seed.contains("### `fs::read`"));
         assert_eq!(digests.keys().collect::<Vec<_>>(), vec!["state::get"]);
+    }
+
+    fn folder_registry() -> Vec<crate::clients::FunctionDescriptor> {
+        let own = crate::clients::engine::own_namespace();
+        [
+            "coder::read-file",
+            "coder::update-file",
+            "coder::create-file",
+            "coder::search",
+            "coder::tree",
+            "coder::list-folder",
+            "shell::exec",
+            "web::fetch",
+            "state::get",
+        ]
+        .into_iter()
+        .map(|id| d(&own, id))
+        .collect()
+    }
+
+    fn folder_options(functions: FunctionPolicy) -> crate::types::turn::TurnOptions {
+        let mut options = crate::types::turn::tests::record().options;
+        options.functions = Some(functions);
+        options.metadata = Some(json!({ "fs_scope": { "root": "/home/demo/work/acme/api" } }));
+        options.preloaded_contracts = None;
+        options.seeded_contracts = None;
+        options
+    }
+
+    fn allow_all() -> FunctionPolicy {
+        FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }
+    }
+
+    /// A catalog row with this window, output cap and input limit.
+    fn window(context_window: u64, max_output_tokens: u64, input_limit: Option<u64>) -> Model {
+        serde_json::from_value(json!({
+            "id": "m", "provider": "p",
+            "context_window": context_window,
+            "max_output_tokens": max_output_tokens,
+            "input_limit": input_limit,
+        }))
+        .unwrap()
+    }
+
+    /// A 200k window with a 64k output cap, as provider-antigravity
+    /// declares its models. The default block fits whole.
+    fn large_window() -> Model {
+        window(200_000, 64_000, None)
+    }
+
+    /// chat-ux W3.1: a conversation in a folder starts with the coder, shell
+    /// and web::fetch contracts, from the registry, without a lookup.
+    #[tokio::test]
+    async fn folder_session_seeds_coder_contracts() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        let mut options = folder_options(allow_all());
+        tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            crate::functions::send::seed_folder_contracts(
+                &deps,
+                &cfg,
+                &mut options,
+                Some(&large_window()),
+            ),
+        )
+        .await
+        .expect("no engine lookup");
+        let block = options.seeded_contracts.expect("seeded");
+        assert!(block.starts_with("<preloaded_functions>"));
+        assert!(block.contains("preloaded for this conversation's folder"));
+        for id in &cfg.folder_preload {
+            assert!(block.contains(&format!("### `{id}`")), "{id} seeded");
+        }
+        assert!(!block.contains("### `state::get`"), "only the folder list");
+        let digests = options.preloaded_contracts.expect("digests");
+        assert_eq!(digests.len(), cfg.folder_preload.len());
+    }
+
+    /// A profile's preload and the folder list merge: no id twice, 30 at most.
+    #[tokio::test]
+    async fn profile_and_folder_preloads_merge() {
+        let folder = WorkerConfig::default().folder_preload;
+        let mut profile: BTreeMap<String, Option<String>> = (0..25)
+            .map(|i| (format!("tool::t{i}"), Some(format!("sha{i}"))))
+            .collect();
+        profile.insert("coder::read-file".into(), Some("sha-read".into()));
+        let ids = folder_contract_ids(&folder, Some(&allow_all()), Some(&profile));
+        assert_eq!(
+            ids,
+            [
+                "coder::update-file",
+                "coder::create-file",
+                "coder::search",
+                "coder::tree"
+            ],
+            "26 preloaded leave room for 4, without the profile's own"
+        );
+        assert_eq!(folder_contract_ids(&folder, None, None), folder);
+
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let mut options = folder_options(allow_all());
+        options.preloaded_contracts = Some(BTreeMap::from([(
+            "coder::read-file".to_string(),
+            Some("sha-read".to_string()),
+        )]));
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &WorkerConfig::default(),
+            &mut options,
+            Some(&large_window()),
+        )
+        .await;
+        let block = options.seeded_contracts.unwrap();
+        assert!(
+            !block.contains("### `coder::read-file`"),
+            "the profile has it"
+        );
+        assert!(block.contains("### `coder::update-file`"));
+        let digests = options.preloaded_contracts.unwrap();
+        assert_eq!(digests["coder::read-file"].as_deref(), Some("sha-read"));
+        assert_eq!(digests.len(), folder.len());
+    }
+
+    /// Only the listed functions the engine has and the policy allows are
+    /// seeded; native exposure seeds nothing.
+    #[tokio::test]
+    async fn missing_functions_not_seeded() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let registry: Vec<_> = folder_registry()
+            .into_iter()
+            .filter(|f| f.function_id != "web::fetch" && f.function_id != "coder::tree")
+            .collect();
+        crate::discovery::apply(&deps.functions, registry).await;
+        let cfg = WorkerConfig::default();
+        let mut options = folder_options(FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: vec!["shell::*".into()],
+            ..Default::default()
+        });
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut options,
+            Some(&large_window()),
+        )
+        .await;
+        let block = options.seeded_contracts.unwrap();
+        for absent in ["web::fetch", "coder::tree", "shell::exec"] {
+            assert!(!block.contains(&format!("### `{absent}`")), "{absent}");
+        }
+        assert!(block.contains("### `coder::search`"));
+        assert_eq!(options.preloaded_contracts.unwrap().len(), 5);
+
+        let mut native = folder_options(FunctionPolicy {
+            expose: ExposeMode::Native,
+            ..allow_all()
+        });
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut native,
+            Some(&large_window()),
+        )
+        .await;
+        assert_eq!(native.seeded_contracts, None);
+        let mut none = folder_options(allow_all());
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &WorkerConfig {
+                folder_preload: Vec::new(),
+                ..WorkerConfig::default()
+            },
+            &mut none,
+            Some(&large_window()),
+        )
+        .await;
+        assert_eq!(none.seeded_contracts, None);
+        assert_eq!(none.preloaded_contracts, None);
+    }
+
+    /// The folder preload's share: 10 % of the input window (`input_limit`,
+    /// else the window less the output cap), none under 32,000 tokens.
+    #[test]
+    fn folder_preload_budget_follows_the_window() {
+        let budget = |model: Model| folder_preload_budget(Some(&model));
+        // A model the router does not list: context-manager assumes 8,192.
+        assert_eq!(folder_preload_budget(None), 0);
+        // llama.cpp without a declared window (4,096, half of it for output).
+        assert_eq!(budget(window(4_096, 2_048, None)), 0);
+        // llama.cpp at 32k, and the 32k fallback rows of OpenRouter and
+        // GitHub Copilot: under 32,000 tokens of input.
+        assert_eq!(budget(window(32_768, 8_192, None)), 0);
+        assert_eq!(budget(window(32_768, 16_384, None)), 0);
+        assert_eq!(budget(window(40_192, 8_192, None)), 3_200);
+        // 64k models with an 8k output cap (Sarvam's 30b, llama.cpp at 64k).
+        assert_eq!(budget(window(64_000, 8_192, None)), 5_580);
+        assert_eq!(budget(window(65_536, 8_192, None)), 5_734);
+        // Kimi's 131k models: 32k out leaves 98,304 of input.
+        assert_eq!(budget(window(131_072, 32_768, None)), 9_830);
+        assert_eq!(budget(window(128_000, 16_384, None)), 11_161);
+        assert_eq!(budget(window(200_000, 128_000, None)), 7_200);
+        assert_eq!(budget(large_window()), 13_600);
+        assert_eq!(budget(window(1_000_000, 128_000, None)), 87_200);
+        // The catalog's input limit wins over the window.
+        assert_eq!(budget(window(400_000, 128_000, Some(272_000))), 27_200);
+        assert_eq!(budget(window(400_000, 128_000, Some(20_000))), 0);
+        // A malformed row (output cap over the window) preloads nothing.
+        assert_eq!(budget(window(8_000, 16_000, None)), 0);
+    }
+
+    /// A small-window model, or one the router does not list, starts its
+    /// folder conversation without preloaded contracts, as before 1.15.
+    #[tokio::test]
+    async fn small_or_unknown_window_seeds_nothing() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        for model in [
+            Some(window(32_768, 8_192, None)),
+            Some(window(4_096, 2_048, None)),
+            None,
+        ] {
+            let mut options = folder_options(allow_all());
+            crate::functions::send::seed_folder_contracts(
+                &deps,
+                &cfg,
+                &mut options,
+                model.as_ref(),
+            )
+            .await;
+            assert_eq!(options.seeded_contracts, None, "{model:?}");
+            assert_eq!(options.preloaded_contracts, None, "{model:?}");
+        }
+    }
+
+    /// A block over its share keeps the list's first contracts that fit, and
+    /// only their digests; one that fits none is not seeded.
+    #[tokio::test]
+    async fn the_folder_block_is_cut_to_its_share() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let ids = WorkerConfig::default().folder_preload;
+        let policy = crate::policy::CompiledPolicy::from(Some(&allow_all()));
+        let (whole, whole_digests) =
+            seed_contracts(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE).await;
+        let whole = whole.expect("seeded");
+        assert_eq!(whole_digests.len(), ids.len());
+        let tokens = estimated_tokens(&whole);
+
+        // Room for all of it: the same block as without a bound.
+        let (same, _) =
+            seed_contracts_within(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE, Some(tokens))
+                .await;
+        assert_eq!(same.as_deref(), Some(whole.as_str()));
+
+        // One token short: the last of the list goes first.
+        let (cut, digests) = seed_contracts_within(
+            &deps,
+            ids.clone(),
+            &policy,
+            FOLDER_SEED_SCOPE,
+            Some(tokens - 1),
+        )
+        .await;
+        let cut = cut.expect("the others fit");
+        assert!(estimated_tokens(&cut) < tokens);
+        assert!(!cut.contains("### `web::fetch`"));
+        assert!(cut.contains("### `shell::exec`"));
+        assert!(cut.contains("### `coder::read-file`"));
+        assert_eq!(digests.len(), ids.len() - 1);
+        assert!(!digests.contains_key("web::fetch"));
+
+        // Room for the heading alone: nothing.
+        for max in [Some(10), Some(0)] {
+            let (none, digests) =
+                seed_contracts_within(&deps, ids.clone(), &policy, FOLDER_SEED_SCOPE, max).await;
+            assert_eq!(none, None);
+            assert!(digests.is_empty());
+        }
+    }
+
+    /// The default folder list with contracts the size of the real ones:
+    /// the block measured on an engine was 20,123 characters (chat-ux W3).
+    fn measured_folder_registry() -> Vec<crate::clients::FunctionDescriptor> {
+        folder_registry()
+            .into_iter()
+            .map(|mut descriptor| {
+                descriptor.description = Some("x".repeat(2_400));
+                descriptor
+            })
+            .collect()
+    }
+
+    /// What a 64k model with an 8k output cap keeps of the default list
+    /// (by id), and what it leaves out.
+    const KEPT_AT_64K: [&str; 6] = [
+        "coder::create-file",
+        "coder::list-folder",
+        "coder::read-file",
+        "coder::search",
+        "coder::tree",
+        "coder::update-file",
+    ];
+    const LEFT_OUT_AT_64K: [&str; 2] = ["shell::exec", "web::fetch"];
+
+    /// The default block stays whole from Kimi's 131k models (98,304 tokens
+    /// of input) up; a 64k model with an 8k output cap keeps the list's
+    /// first contracts.
+    #[tokio::test]
+    async fn large_windows_keep_the_whole_block() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, measured_folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        let policy = crate::policy::CompiledPolicy::from(Some(&allow_all()));
+        let (whole, _) = seed_contracts(
+            &deps,
+            cfg.folder_preload.clone(),
+            &policy,
+            FOLDER_SEED_SCOPE,
+        )
+        .await;
+        let whole_chars = whole.as_deref().unwrap().chars().count();
+        assert!((19_500..21_000).contains(&whole_chars), "{whole_chars}");
+        for model in [
+            // Kimi: 131k, 32k out.
+            window(131_072, 32_768, None),
+            window(128_000, 16_384, None),
+            // Z.ai's GLM 5: 200k, 128k out leaves 72,000 of input.
+            window(200_000, 128_000, None),
+            large_window(),
+            window(1_000_000, 128_000, None),
+        ] {
+            let mut options = folder_options(allow_all());
+            crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options, Some(&model))
+                .await;
+            assert_eq!(options.seeded_contracts, whole, "{model:?}");
+            assert_eq!(
+                options.preloaded_contracts.map(|digests| digests.len()),
+                Some(cfg.folder_preload.len())
+            );
+        }
+
+        let mut options = folder_options(allow_all());
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &cfg,
+            &mut options,
+            Some(&window(64_000, 8_000, None)),
+        )
+        .await;
+        let block = options.seeded_contracts.expect("some fit");
+        assert!(estimated_tokens(&block) <= 5_600);
+        let kept: Vec<&String> = options
+            .preloaded_contracts
+            .as_ref()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(kept, KEPT_AT_64K);
+        for left_out in LEFT_OUT_AT_64K {
+            assert!(!block.contains(&format!("### `{left_out}`")), "{left_out}");
+        }
     }
 }

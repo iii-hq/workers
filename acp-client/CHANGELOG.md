@@ -1,0 +1,108 @@
+# Changelog
+
+## Unreleased
+
+acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
+Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
+
+### Added
+
+- **Sign in to an agent, and out of it, from the app.** The rows of
+  `acp-client::agents::list` carry `can_sign_in` and `can_sign_out`, and the
+  internal functions `acp-client::sign_in::start`, `::choose`, `::status`,
+  `::input`, `::cancel` and `acp-client::sign_out` run the agent's own
+  sign-in, through a link with its code, the agent's browser page, or on
+  Linux and macOS the agent's own sign-in command in a terminal that the app
+  shows, and its sign-out. Both end in a probe. A chat's kept agent process
+  from before a sign-in or sign-out is replaced at the next message. What a
+  signed-out agent's row and chat say points to Settings › Harnesses when the
+  sign-in can run there. See "Signing in and out from the app" in the README.
+- **ACP version 2 for the built-in Codex.** The worker offers version 2 to
+  the `codex` built-in and speaks version 1 with every other agent and with
+  your own entries. An adapter that refuses version 2 is started again on
+  version 1, and the refusal is remembered until the agent answers version 2.
+  The new setting `protocol_v2` (default `true`) turns it off. Codex's
+  notices (a config warning, a model reroute, a hook that blocked the
+  prompt) show as notice lines in the transcript.
+- **Messages that join a running Codex turn.** The harness function
+  `acp-<key>::harness::steer` hands a plain-text message to the running
+  turn, and `describe` says `"steer": true` for such an agent. A message
+  with files or a slash command, or one sent while the turn runs a slash
+  command, waits for the turn, as before. A message sent into a running
+  Codex turn is written to the transcript before Codex gets it, so Codex's
+  reply no longer shows above it.
+- On version 2, a Codex turn ends when Codex reports it idle, command output
+  shows in the tool card, permission cards ask Codex's own question and say
+  why, and continuing a session with its earlier messages replays them
+  through `session/resume`. A Codex whose latest notice, after the probe
+  asked, says it is signed out is shown as needing sign-in.
+- **`/compact` for agents that have it.** `describe` says `"compact": true`
+  when the agent lists a command named `compact`. The message goes to the
+  agent as it is, and the earlier messages a new agent session is owed wait
+  for the next message, as for any slash command.
+- **Compaction notices.** When the agent compacts the conversation, the
+  transcript gets one notice line as the compaction ends, saying it was
+  done or why it failed, also in a sub-agent's transcript. A `/compact`
+  that the agent runs without a word no longer gets the empty-turn line.
+- **Notices from version 1 agents.** Version 1 agents are told the worker
+  takes notices and compaction updates, so their notices now show as lines
+  in the transcript, cut to 300 characters. One sent while a session loads
+  or resumes on version 1 is not written, as it may be replayed history. A
+  turn in which the agent sent only a notice no longer also gets the
+  empty-turn line.
+- **Why a turn ended early.** A turn the agent ended because it refused the
+  request, hit the token limit or hit its limit of model requests ends with a
+  notice line that says which. Before, it looked like any other end.
+- **The probe deletes its session.** After it closes the empty session it
+  opened to learn the agent's options, the probe deletes it when the agent
+  can delete sessions, so it no longer stays in the agent's history. A
+  failed or slow delete does not change the probe's result.
+
+### Removed
+
+- **The `claude` built-in** (`acp-claude`), with its `npx` fallback that
+  downloaded `@agentclientprotocol/claude-agent-acp`. The other built-ins are
+  unchanged; Codex keeps its own `npx` fallback.
+- **Background shells and monitors.** The functions
+  `acp-client::background::list`, `read`, `stop` and `on-changed` are gone,
+  with the state scopes `acp-client::background` and
+  `acp-client::background-epoch`. They followed what only Claude Code's
+  adapter sends (`_meta.claudeCode`, its tasks folder, `_session/steering`).
+  Rows already in those scopes stay where they are and are no longer read.
+- **The idle hold for background items.** An agent process now stops after
+  `idle_timeout_s` with none of its sub-agents working; a shell the agent left
+  running no longer keeps it up.
+
+### Changed
+
+- **Effort from a `thinking` option.** An agent with no option of category
+  `thought_level` gets its effort from a select of category `thinking`, as
+  Mistral Vibe sends it, when that select offers an effort level other than
+  `off`. A `thinking` switch (`on`/`off`, `auto`, `enabled`/`disabled`) is
+  not an effort, and a turn's effort is left alone for it.
+- **A permission option too long for its label is marked.** The label ends
+  with "…" and the rest of its text shows under it, so an "always allow"
+  rule no longer reads broader than it is. A long choice of a form the agent
+  asks gets the same, unless it has a description of its own.
+- **Claude Code's ACP adapter is refused.** An entry that runs
+  `claude-agent-acp`, `@agentclientprotocol/claude-agent-acp`,
+  `claude-code-acp` or `@zed-industries/claude-code-acp` (as its command, in
+  its `args`, with or without a version or a path, through `npx` or
+  `npm exec`), or that sets `CLAUDE_CODE_EXECUTABLE` in its `env`, is skipped
+  under any key. The worker logs a warning for it, and
+  `acp-client::agents::list` shows it in `issues`. There is no setting that
+  turns it back on. The key `claude` stays usable for another agent, and
+  `"claude": {"disabled": true}` still loads.
+- A conversation that ran on `acp-claude` is refused by the harness
+  (`harness_unavailable`) unless `claude` names another agent. Start a new
+  conversation on the `claude-code` harness.
+- On version 2 the Codex probe no longer waits 2 s for a context window that
+  Codex sends only during a turn. Codex tells its sign-in state before it
+  answers `session/new`, so the probe still finds a signed-out Codex.
+
+### Fixed
+
+- The README says that listing an agent's sessions records whether the
+  built-in Codex refused ACP version 2.
+- A turn no longer fails as `agent_exited` when the agent exits right after
+  its final answer or idle state.

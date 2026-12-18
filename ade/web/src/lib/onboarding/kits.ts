@@ -6,7 +6,7 @@
  * `directory::download-kit` with `apply: true` per kit, one at a time (the
  * Directory applies one plan at a time). A kit already installed answers
  * `up_to_date`; a plan that needs review (a profile with the same id, a
- * merge) waits in Directory → Kits.
+ * merge) waits in Agents & Skills → Kits.
  */
 
 import { getIiiClient } from '@/lib/iii-client'
@@ -22,7 +22,7 @@ export interface KitInstall {
   state: KitInstallState
   /** Why it needs review or failed, as the Directory said it. */
   message?: string
-  /** The plan waiting for review in Directory → Kits. */
+  /** The plan waiting for review in Agents & Skills → Kits. */
   planId?: string
 }
 

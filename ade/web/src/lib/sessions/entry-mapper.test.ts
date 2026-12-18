@@ -10,6 +10,8 @@ import {
   applyFcallPatch,
   clearTransientFlags,
   entrySegments,
+  imageBlockAttachment,
+  inChainOrder,
   isCallSettled,
   observerFiredSummary,
   prependTranscript,
@@ -216,6 +218,31 @@ describe('entrySegments', () => {
             type: 'application/pdf',
             attachmentId: 'a_1',
           },
+        ],
+      })
+    })
+
+    /* The send lays a reference among the text blocks where its chip sat,
+       so the words read before it are its place in the message. */
+    it('reads where each chip sat from where its file block is', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'compare ' },
+            fileBlock,
+            { type: 'text', text: ' with this' },
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with this',
+        attachments: [
+          { id: 'a_1', offset: 8 },
+          { id: 'a_2', offset: 18 },
         ],
       })
     })
@@ -799,6 +826,98 @@ describe('entrySegments', () => {
       functionId: 'shell::run',
       input: { command: 'ls' },
     })
+  })
+
+  // Before the harness recorded a direct call as the `agent_call` it ran as,
+  // the transcript kept the wrapper's arguments under the target's name.
+  it('reads a direct call with the wrapper arguments as its envelope', () => {
+    const [call, plain] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'coder::read-file',
+          arguments: {
+            description: 'Reading the config',
+            payload: '{"paths":["a.txt"]}',
+          },
+        },
+        {
+          type: 'function_call',
+          id: 'fc-2',
+          function_id: 'state::get',
+          arguments: { payload: { scope: 's', key: 'k' } },
+        },
+      ]),
+      'sess-1',
+    )
+    expect(call).toMatchObject({
+      functionId: 'coder::read-file',
+      description: 'Reading the config',
+      input: { paths: ['a.txt'] },
+      functionCallId: 'fc-1',
+    })
+    expect((call as FunctionCallMessage).unresolvedTarget).toBeUndefined()
+    expect(plain).toMatchObject({
+      functionId: 'state::get',
+      input: { scope: 's', key: 'k' },
+    })
+    expect((plain as FunctionCallMessage).description).toBeUndefined()
+  })
+
+  // The harness plans its own tools as themselves: their arguments are
+  // theirs, whatever their shape.
+  it("keeps the harness's own calls as written", () => {
+    const args = { description: 'Plan', payload: { items: [] } }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'harness::todo',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({ functionId: 'harness::todo', input: args })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
+  })
+
+  it("keeps a real function's own description and arguments", () => {
+    const args = { name: 'review', description: 'A skill that reviews' }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'directory::skills::create',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({
+      functionId: 'directory::skills::create',
+      input: args,
+    })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
+  })
+
+  // The harness refused the call (its payload text is no single object), so
+  // the card shows what the model wrote, as the refusal quotes it.
+  it('shows a direct call the harness refused as written', () => {
+    const args = { description: 'Reading', payload: '{"paths":["a"]}} x' }
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'coder::read-file',
+          arguments: args,
+        },
+      ]),
+    )
+    expect(call).toMatchObject({ functionId: 'coder::read-file', input: args })
+    expect((call as FunctionCallMessage).description).toBeUndefined()
   })
 
   it('reads the bank of each recalled memory from the hook annotations', () => {
@@ -1555,6 +1674,251 @@ describe('entrySegments', () => {
       unresolvedTarget: undefined,
     })
   })
+
+  it('maps a harness_switch entry to a divider naming both harnesses, live or read back', () => {
+    const [divider] = entrySegments({
+      entry_id: 'e_sw_1',
+      custom: {
+        custom_type: 'harness_switch',
+        data: { from: 'codex', to: 'claude-code' },
+      },
+    })
+    expect(divider).toMatchObject({
+      id: 'e_sw_1',
+      role: 'system',
+      kind: 'harness-switch',
+      content: 'Switched from codex to claude-code',
+      harnessSwitch: { from: 'codex', to: 'claude-code' },
+    })
+    const [readBack] = entrySegments({
+      entry_id: 'e_sw_1',
+      message: {
+        role: 'custom',
+        custom_type: 'harness_switch',
+        content: [],
+        details: { from: 'codex', to: 'claude-code' },
+        timestamp: 9,
+      },
+    })
+    expect(readBack).toMatchObject({ kind: 'harness-switch', createdAt: 9 })
+    expect(
+      entrySegments({
+        entry_id: 'e_sw_2',
+        custom: { custom_type: 'harness_switch', data: { to: 'claude-code' } },
+      }),
+    ).toEqual([])
+  })
+})
+
+/* An ACP agent's reply can carry pictures between its text (chat-media-composer
+   §1.1, §1.6): each follows the prose it came after, in order. */
+describe('entrySegments · reply pictures', () => {
+  const picture = (id: string, data = '') => ({
+    type: 'image' as const,
+    mime: 'image/png',
+    data,
+    attachment_id: id,
+  })
+
+  it('builds a data: url only for PNG, JPEG, GIF and WebP bytes', () => {
+    expect(
+      imageBlockAttachment({ mime: 'image/WEBP', data: 'AAAA' }, 1).dataUrl,
+    ).toBe('data:image/WEBP;base64,AAAA')
+    for (const mime of ['image/svg+xml', 'text/html', 'image/heic']) {
+      expect(
+        imageBlockAttachment({ mime, data: 'PHN2Zy8+' }, 1).dataUrl,
+      ).toBeUndefined()
+    }
+  })
+
+  it('puts a picture under the prose it came after, and the text after it in a segment of its own', () => {
+    const segments = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'Here is the p95:' },
+        picture('a_1'),
+        { type: 'text', text: 'The spike is the retry burst.' },
+      ]),
+    )
+    expect(segments).toMatchObject([
+      {
+        id: 'e_r:0',
+        role: 'assistant',
+        content: 'Here is the p95:',
+        pictures: [
+          {
+            id: 'a_1',
+            name: 'image 1',
+            type: 'image/png',
+            attachmentId: 'a_1',
+            size: 0,
+          },
+        ],
+      },
+      {
+        id: 'e_r:2',
+        role: 'assistant',
+        content: 'The spike is the retry burst.',
+      },
+    ])
+    // Read without its bytes: the picture fetches them by id.
+    const [first] = segments as Array<{ pictures?: Attachment[] }>
+    expect(first.pictures?.[0].dataUrl).toBeUndefined()
+  })
+
+  it('keeps the bytes a full read carried', () => {
+    const [segment] = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'A' },
+        picture('a_1', 'QUJD'),
+      ]),
+    )
+    expect(segment).toMatchObject({
+      pictures: [{ dataUrl: 'data:image/png;base64,QUJD', size: 3 }],
+    })
+  })
+
+  it('gives a picture that opens the reply, or follows a call, a segment of its own', () => {
+    const segments = entrySegments(
+      assistantItem(
+        'e_r',
+        [
+          picture('a_1'),
+          { type: 'text', text: 'Let me read the screen.' },
+          {
+            type: 'function_call',
+            id: 'c1',
+            function_id: 'agent::read',
+            arguments: {},
+          },
+          picture('a_2'),
+        ],
+        'function_call',
+      ),
+      's1',
+    )
+    expect(
+      segments.map((m) => [
+        m.role,
+        m.role === 'assistant' ? m.content : '',
+        m.role === 'assistant' ? (m.pictures ?? []).map((p) => p.id) : [],
+      ]),
+    ).toEqual([
+      ['assistant', '', ['a_1']],
+      ['assistant', 'Let me read the screen.', []],
+      ['function-call', '', []],
+      ['assistant', '', ['a_2']],
+    ])
+  })
+
+  it('numbers the pictures of one reply', () => {
+    const [segment] = entrySegments(
+      assistantItem('e_r', [
+        { type: 'text', text: 'Two shots:' },
+        { type: 'image', mime: 'image/jpeg', data: 'QUJD' },
+        { type: 'image', mime: 'image/png', data: 'REVG' },
+      ]),
+    )
+    expect(segment).toMatchObject({
+      pictures: [
+        { id: 'image-1', name: 'image 1', type: 'image/jpeg' },
+        { id: 'image-2', name: 'image 2', type: 'image/png' },
+      ],
+    })
+  })
+})
+
+// Live entry events arrive in any order; the parent chain is the stored one.
+describe('inChainOrder', () => {
+  const notice = (entryId: string, parentId: string): TranscriptItem => ({
+    entry_id: entryId,
+    parent_id: parentId,
+    custom: { custom_type: 'notice', data: { message: entryId } },
+  })
+  const deliver = (messages: Message[], items: TranscriptItem[]) => {
+    const parents = new Map<string, string>()
+    return items.reduce((held, item) => {
+      if (item.parent_id) parents.set(item.entry_id, item.parent_id)
+      return inChainOrder(applyEntryUpsert(held, item), item.entry_id, parents)
+    }, messages)
+  }
+  const ids = (messages: Message[]) => messages.map((m) => m.id)
+  const permutations = <T>(list: T[]): T[][] =>
+    list.length < 2
+      ? [list]
+      : list.flatMap((head, i) =>
+          permutations(list.filter((_, j) => j !== i)).map((rest) => [
+            head,
+            ...rest,
+          ]),
+        )
+
+  it('restores the stored order from every arrival order', () => {
+    const chain: TranscriptItem[] = [
+      notice('a', 'user'),
+      {
+        ...assistantItem('b', [
+          { type: 'text', text: 'running' },
+          {
+            type: 'function_call',
+            id: 'fc',
+            function_id: 'shell::run',
+            arguments: {},
+          },
+        ]),
+        parent_id: 'a',
+      },
+      // A result has no row of its own: the chain runs through it.
+      { ...resultItem('r', 'fc', 'ok'), parent_id: 'b' },
+      notice('c', 'r'),
+      notice('d', 'c'),
+    ]
+    const start = transcriptToMessages([userItem('user', 'go')])
+    const stored = ids(deliver(start, chain))
+    expect(stored).toEqual(['user', 'a', 'b:0', 'b:1', 'c', 'd'])
+    for (const arrival of permutations(chain)) {
+      expect(
+        ids(deliver(start, arrival)),
+        arrival.map((i) => i.entry_id).join(),
+      ).toEqual(stored)
+    }
+  })
+
+  it('puts a late entry before its child and leaves newer local rows last', () => {
+    const local: Message = {
+      id: 'e_idem_next',
+      role: 'user',
+      content: 'next',
+      createdAt: 0,
+    }
+    const held = [
+      ...deliver(transcriptToMessages([userItem('user', 'go')]), [
+        notice('empty', 'hook'),
+      ]),
+      local,
+    ]
+    const parents = new Map([
+      ['empty', 'hook'],
+      ['hook', 'user'],
+    ])
+    const next = inChainOrder(
+      applyEntryUpsert(held, notice('hook', 'user')),
+      'hook',
+      parents,
+    )
+    expect(ids(next)).toEqual(['user', 'hook', 'empty', 'e_idem_next'])
+  })
+
+  it('moves an optimistic message after the entry it was stored behind', () => {
+    const start = transcriptToMessages([
+      userItem('user', 'go'),
+      userItem('e_idem_next', 'next'),
+    ])
+    const next = deliver(start, [
+      notice('empty', 'user'),
+      { ...userItem('e_idem_next', 'next'), parent_id: 'empty' },
+    ])
+    expect(ids(next)).toEqual(['user', 'empty', 'e_idem_next'])
+  })
 })
 
 describe('applyEntryUpsert', () => {
@@ -2028,6 +2392,7 @@ describe('elided placeholders', () => {
     entryId: string,
     functionCallId: string,
     functionId = 'shell::run',
+    isError = false,
   ): TranscriptItem {
     return {
       entry_id: entryId,
@@ -2038,7 +2403,7 @@ describe('elided placeholders', () => {
         function_id: functionId,
         content: [],
         details: null,
-        is_error: false,
+        is_error: isError,
         timestamp: 3,
       },
     }
@@ -2085,6 +2450,15 @@ describe('elided placeholders', () => {
       running: false,
       pendingApproval: false,
     })
+    expect(messages[0]).not.toHaveProperty('output')
+  })
+
+  it('keeps the error flag of an elided result on the unloaded row', () => {
+    const messages = transcriptToMessages([
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'harness::todo' }]),
+      elidedResult('e_r1', 'fc_1', 'harness::todo', true),
+    ])
+    expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
     expect(messages[0]).not.toHaveProperty('output')
   })
 

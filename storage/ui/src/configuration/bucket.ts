@@ -2,7 +2,8 @@
  * One bucket entry (`buckets.<name>`) as the form edits it. Mirrors
  * `BucketConfig` in storage/src/config.rs.
  *
- * The provider is one of `local`, `s3`, `r2` and `gcs`; "S3-compatible"
+ * The provider is one of `local`, `s3`, `r2`, `gcs` and `worker` (a bucket
+ * another worker serves); "S3-compatible"
  * (MinIO, Backblaze B2, Wasabi, DigitalOcean Spaces, …) is `s3` with an
  * `endpoint_url`, which the form offers as its own choice with presets.
  * Credentials are references (`secret://NAME`, `env://NAME`) resolved by
@@ -18,30 +19,35 @@ import { envRefName, secretRefName } from '../lib/secrets'
 
 export type JsonObject = { [key: string]: JsonValue }
 
-export type ProviderName = 'local' | 's3' | 'gcs' | 'r2'
+export type ProviderName = 'local' | 's3' | 'gcs' | 'r2' | 'worker'
 
-export const PROVIDERS: readonly ProviderName[] = ['local', 's3', 'gcs', 'r2']
+export const PROVIDERS: readonly ProviderName[] = ['local', 's3', 'gcs', 'r2', 'worker']
 
 /** What the form's "Provider" choice says; `s3-compatible` is `s3` + `endpoint_url`. */
-export type ProviderChoice = 'local' | 's3' | 's3-compatible' | 'r2' | 'gcs'
+export type ProviderChoice = 'local' | 's3' | 's3-compatible' | 'r2' | 'gcs' | 'worker'
 
 export const PROVIDER_CHOICES: ReadonlyArray<{ value: ProviderChoice; label: string; description: string }> = [
   {
     value: 'local',
     label: 'Local filesystem',
-    description: 'Files on the engine host, under the local data directory.',
+    description: 'Files on the engine host.',
   },
   { value: 's3', label: 'Amazon S3', description: 'An AWS bucket in one region.' },
   {
     value: 's3-compatible',
     label: 'S3-compatible',
-    description: 'MinIO, Backblaze B2, Wasabi, DigitalOcean Spaces, Ceph, SeaweedFS…',
+    description: 'MinIO, Backblaze B2, Wasabi, Spaces and more.',
   },
-  { value: 'r2', label: 'Cloudflare R2', description: 'An R2 bucket of a Cloudflare account.' },
+  { value: 'r2', label: 'Cloudflare R2', description: 'An R2 bucket in your Cloudflare account.' },
   {
     value: 'gcs',
     label: 'Google Cloud Storage',
     description: 'A GCS bucket, with a service account or the host’s credentials.',
+  },
+  {
+    value: 'worker',
+    label: 'Another worker',
+    description: 'A worker that serves the bucket (a drive, a document store) and keeps its own credentials.',
   },
 ]
 
@@ -79,6 +85,8 @@ export function providerLabel(choice: ProviderChoice | string): string {
       return 'R2'
     case 'gcs':
       return 'GCS'
+    case 'worker':
+      return 'Worker'
     default:
       return choice
   }
@@ -106,7 +114,7 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://s3.{region}.backblazeb2.com',
     region: 'us-west-004',
     pathStyle: false,
-    regionHint: 'The region in the bucket’s S3 endpoint, e.g. us-west-004 or eu-central-003.',
+    regionHint: 'From the bucket’s endpoint, like us-west-004.',
   },
   {
     id: 'wasabi',
@@ -114,7 +122,7 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://s3.{region}.wasabisys.com',
     region: 'us-east-1',
     pathStyle: false,
-    regionHint: 'The bucket’s Wasabi region, e.g. us-east-1, eu-central-1 or ap-northeast-1.',
+    regionHint: 'Like us-east-1 or eu-central-1.',
   },
   {
     id: 'spaces',
@@ -122,9 +130,9 @@ export const S3_PRESETS: readonly S3Preset[] = [
     endpoint: 'https://{region}.digitaloceanspaces.com',
     region: 'nyc3',
     pathStyle: false,
-    regionHint: 'The Space’s datacenter, e.g. nyc3, ams3, sfo3 or sgp1.',
+    regionHint: 'The datacenter, like nyc3 or ams3.',
   },
-  { id: 'other', label: 'Other (Ceph, SeaweedFS, LocalStack…)', endpoint: '', region: 'us-east-1', pathStyle: true },
+  { id: 'other', label: 'Other (Ceph, SeaweedFS, LocalStack)', endpoint: '', region: 'us-east-1', pathStyle: true },
 ]
 
 export function presetById(id: PresetId): S3Preset {
@@ -211,6 +219,7 @@ const PROVIDER_KEYS: Readonly<Record<ProviderName, readonly string[]>> = {
   ],
   r2: ['bucket', 'display', 'account_id', 'access_key_id', 'secret_access_key', 'endpoint_url', 'notifications'],
   gcs: ['bucket', 'display', 'credentials_file', 'credentials_json', 'endpoint_url', 'notifications'],
+  worker: ['bucket', 'display', 'worker', 'timeout_ms'],
 }
 
 /** Keys that mean the same thing under two providers, so a switch carries them over. */
@@ -229,6 +238,8 @@ export function newBucketEntry(choice: ProviderChoice): JsonObject {
       return { provider: 'r2', account_id: '', access_key_id: '', secret_access_key: '' }
     case 'gcs':
       return { provider: 'gcs' }
+    case 'worker':
+      return { provider: 'worker', worker: '' }
   }
 }
 
@@ -253,7 +264,10 @@ export function switchProvider(bucket: JsonObject, choice: ProviderChoice): Json
   }
   const next = newBucketEntry(choice)
   const keys = PROVIDER_KEYS[next.provider as ProviderName]
+  // A worker's `bucket` is whatever its worker reads (a folder path), not a bucket name.
+  const crossesWorker = providerOf(bucket) === 'worker' || next.provider === 'worker'
   for (const key of PORTABLE_KEYS) {
+    if (key === 'bucket' && crossesWorker) continue
     const value = bucket[key]
     if (!keys.includes(key) || value === undefined || value === null) continue
     if (typeof value === 'string' && value.trim() === '') continue
@@ -569,6 +583,12 @@ export function bucketProblems(bucket: JsonObject): { field: string; message: st
   if (endpoint && !endpoint.includes('${') && !/^https?:\/\/[^/\s]+/i.test(endpoint)) {
     out.push({ field: 'endpoint_url', message: 'Use an http:// or https:// URL.' })
   }
+  if (choice === 'worker') {
+    if (blank(bucket.worker)) out.push({ field: 'worker', message: 'Required.' })
+    else if (!workerNameOk(str(bucket.worker))) {
+      out.push({ field: 'worker', message: 'A worker name: letters, digits, -, _ and ., at most 128.' })
+    }
+  }
   if (choice === 'gcs' && !blank(bucket.credentials_file) && !blank(bucket.credentials_json)) {
     out.push({
       field: 'credentials_json',
@@ -576,6 +596,11 @@ export function bucketProblems(bucket: JsonObject): { field: string; message: st
     })
   }
   return out
+}
+
+/** The worker's rule for a worker bucket's `worker` (`valid_worker_name`, storage/src/config.rs). */
+export function workerNameOk(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)
 }
 
 /* ---------------- test bucket ---------------- */
@@ -594,7 +619,9 @@ export function bucketProblems(bucket: JsonObject): { field: string; message: st
  */
 export function testBucketPayload(name: string, bucket: JsonObject, timeoutMs = 10_000): Record<string, unknown> {
   const entry: JsonObject = JSON.parse(JSON.stringify(bucket))
-  if (str(entry.bucket).trim() === '') entry.bucket = name
+  // A worker bucket's name is sent as written (only an empty one defaults).
+  const unset = providerOf(entry) === 'worker' ? str(entry.bucket) === '' : str(entry.bucket).trim() === ''
+  if (unset) entry.bucket = name
   const credentials: JsonObject = {}
   for (const field of CREDENTIAL_FIELDS) {
     const key = CREDENTIAL_KEY[field]
@@ -665,15 +692,18 @@ export function testOutcomeText(outcome: TestOutcome): string {
 
 /** The extra line under a result, when the worker said something actionable. */
 export function testOutcomeHint(outcome: TestOutcome, underlying: string, draftTemplates = false): string | null {
+  if (!outcome.ok && outcome.bucket_missing && outcome.provider === 'worker') {
+    return `The serving worker has nothing named “${underlying}”. It decides what the name means: check it there, then test again.`
+  }
   if (!outcome.ok && outcome.bucket_missing) {
-    return `There is no bucket “${underlying}” at this endpoint yet — create it with the provider (its console or CLI), then test again.`
+    return `No bucket “${underlying}” here yet. Create it with your provider, then test again.`
   }
   if (!outcome.ok && draftTemplates) {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the configuration's own template syntax, shown as text
-    return 'This draft’s ${VAR} templates are expanded only in the saved configuration: save it, then test again.'
+    return '${VAR} templates only expand once saved. Save, then test again.'
   }
   if (outcome.ok && outcome.direct_downloads === false) {
-    return 'Files can be read through the worker only: this bucket cannot sign download URLs.'
+    return 'This bucket can’t sign download links. Files are read through the worker.'
   }
   return null
 }
@@ -708,6 +738,9 @@ export function sameEntry(stored: JsonValue | undefined, draft: JsonValue | unde
 
 /** The provider's bucket this entry addresses: `bucket`, or the entry's name. */
 export function underlyingBucket(name: string, bucket: JsonObject): string {
+  // A worker bucket's name is its serving worker's to read, as written: the
+  // worker only falls back to the entry name when it is empty.
+  if (providerOf(bucket) === 'worker') return str(bucket.bucket) || name
   return str(bucket.bucket).trim() || name
 }
 
@@ -749,6 +782,7 @@ const FIELD_PHRASES: Readonly<Record<string, string>> = {
   session_token: 'the session token',
   endpoint_url: 'the endpoint URL',
   credentials_json: 'the service-account key',
+  worker: 'the serving worker',
 }
 
 function joined(parts: readonly string[]): string {

@@ -144,8 +144,8 @@ export function secretStatusText(
   now = Date.now(),
 ): string {
   if (secretsUp === false) return 'The secrets worker is not running'
-  if (meta === undefined) return 'Checking the secrets store…'
-  if (meta === null) return 'Missing from the secrets store — the bucket cannot resolve it'
+  if (meta === undefined) return 'Checking the secrets store'
+  if (meta === null) return 'Missing from the secrets store. The bucket will fail.'
   return ['Stored in secrets', updatedLabel(meta.updated_at, now)].filter(Boolean).join(' · ')
 }
 
