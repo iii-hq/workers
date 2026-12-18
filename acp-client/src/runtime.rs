@@ -633,9 +633,10 @@ impl Manager {
 
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
-    pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    /// `key` is the agent asked.
+    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
         // The chat's options as they are now: a release that gets to them
-        // after they changed arrived late, and leaves them.
+        // after they changed leaves them.
         let rev = self.options_rev(&req.session_id).await?;
         let conv = {
             let mut convs = lock(&self.runs.conversations);
@@ -665,7 +666,7 @@ impl Manager {
             save_row(host, &row.released()).await?;
         }
         // A chat that comes back to this agent starts from the settings.
-        self.release_options(&req.session_id, rev).await?;
+        self.release_options(&req.session_id, key, rev).await?;
         Ok(ReleaseResponse::Released)
     }
 

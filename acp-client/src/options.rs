@@ -327,10 +327,16 @@ impl Manager {
     }
 
     /// Empties the chat's record, if it has one, and tells the windows of
-    /// the agent it belongs to; `rev` goes on. Refuses when the record is no
-    /// longer at `rev`, where the release began: it arrived late, and what
-    /// the chat picked since stays.
-    pub(crate) async fn release_options(&self, session_id: &str, rev: u64) -> Result<(), String> {
+    /// the agent it belongs to; `rev` goes on. A release that arrives late
+    /// leaves what the chat picked since: the record is no longer at `rev`,
+    /// where the release began, or the chat runs in another harness than
+    /// that of `key`, the agent asked. Not knowing which harness fails it.
+    pub(crate) async fn release_options(
+        &self,
+        session_id: &str,
+        key: &str,
+        rev: u64,
+    ) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
             self.load_options(session_id).await?;
@@ -339,8 +345,8 @@ impl Manager {
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
-            if stored.rev != rev {
-                return Err("The chat's options changed while it was released. Try again.".into());
+            if stored.rev != rev || self.runs_elsewhere(key, session_id).await? {
+                return Ok(());
             }
             let record = ChatRecord {
                 session_id: session_id.to_string(),
