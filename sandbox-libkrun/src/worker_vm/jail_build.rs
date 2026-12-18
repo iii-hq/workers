@@ -15,8 +15,6 @@
 //! else ───────────────────────────────> none: S305 at the build's start
 //! ```
 
-use std::path::PathBuf;
-
 use crate::sandbox_daemon::jail::Launcher;
 
 /// The boundary of one build.
@@ -103,7 +101,7 @@ fn jail_ready() -> Result<Launcher, String> {
 /// The parent where a build leaf can be made now: proved by an empty probe
 /// leaf, as a parent can look delegated and still refuse a mkdir.
 #[cfg(target_os = "linux")]
-fn cgroup_ready(parent: std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+fn cgroup_ready(parent: std::io::Result<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
     parent
         .and_then(|p| leaf::probe(&p).map(|()| p))
         .map_err(|e| format!("{NEEDS_CGROUP}: {e}"))
@@ -304,6 +302,7 @@ mod leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn a_jail_build_refuses_a_writable_mount_with_s305() {

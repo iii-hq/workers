@@ -18,16 +18,22 @@ use std::{
 /// The root step's VMM copy. It runs only [`VMM_MODE`]. Only the sealed VM
 /// backend uses it.
 #[cfg(any(sealed_vmm_abi, test))]
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) const VMM_HELPER: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
 /// The VMM copy's one mode (`vmm_ns.rs` in iii-init).
 #[cfg(any(sealed_vmm_abi, test))]
 pub(crate) const VMM_MODE: &str = "__vmm-ns-v1";
 
+// The v1 root step below is used only by the sealed VM until the vm part
+// moves it to the door; the jail no longer uses it.
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 const ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 const RESTRICT: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 
 /// The copy at `path` when its bytes are `bytes`, pinned by descriptor: the
 /// exec goes through this descriptor, never a second path lookup.
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) fn pin(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     if bytes.is_empty() {
         return Ok(None);
@@ -57,17 +63,20 @@ pub(crate) fn pin(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
 
 /// AppArmor is on and a new user namespace keeps no capabilities unless a
 /// profile allows it (Ubuntu 24.04 and later).
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) fn userns_restricted() -> bool {
     let read = |path| std::fs::read_to_string(path).ok();
     restricted(read(ENABLED).as_deref(), read(RESTRICT).as_deref())
 }
 
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 fn restricted(enabled: Option<&str>, restrict: Option<&str>) -> bool {
     enabled.map(str::trim) == Some("Y") && restrict.map(str::trim) == Some("1")
 }
 
 /// [`pin`], or [`StartupFailure::RootStep`] on a restricting host. `None`:
 /// this host needs no copy.
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) fn required(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     match pin(path, bytes)? {
         Some(file) => Ok(Some(file)),

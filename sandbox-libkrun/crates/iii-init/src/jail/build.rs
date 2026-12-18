@@ -376,14 +376,14 @@ pub mod deny {
     /// Another ABI kills; then the number, and every x32 call refused.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn native_only() -> Vec<Ins> {
-        let mut p = vec![
+        let p = vec![
             load(4),
             eq(ARCH, 1, 0),
             ret(libc::SECCOMP_RET_KILL_PROCESS),
             load(0),
         ];
         #[cfg(target_arch = "x86_64")]
-        p.extend([ins(0x35, 0, 1, X32_SYSCALL_BIT), ret(NO)]); // JGE K
+        let p = [p, vec![ins(0x35, 0, 1, X32_SYSCALL_BIT), ret(NO)]].concat(); // JGE K
         p
     }
 
