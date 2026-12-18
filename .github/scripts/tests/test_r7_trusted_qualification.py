@@ -694,6 +694,9 @@ class BaseCopies(unittest.TestCase):
                       f'tree f 0:0 755 1 /usr/local/libexec/iii/{name} {launcher}']
         return ''.join(line + '\n' for line in sorted(lines, key=lambda x: x.encode()))
 
+    # iii-jail v2 has no install step (install.rs is gone); the door's root
+    # step replaces this R7 base-copies check with the CI part of the door.
+    @unittest.skipUnless(INSTALL.exists(), 'iii-jail v2 has no install.rs')
     def test_the_controller_reads_the_copies_of_the_base_tree(self):
         driver = DRIVER.read_text()
         line = 'r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs")\n'
@@ -707,6 +710,9 @@ class BaseCopies(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, ' '.join(self.copies()) + '\n', ''))
         self.assertEqual(self.copies(), ['iii-jail', 'iii-sealed-vmm'])
 
+    # iii-jail v2 has no install step (install.rs is gone); the door's root
+    # step replaces this R7 base-copies check with the CI part of the door.
+    @unittest.skipUnless(INSTALL.exists(), 'iii-jail v2 has no install.rs')
     def test_the_reference_accepts_exactly_what_this_tree_installs(self):
         names, launcher = self.copies(), 'a' * 64
         raw = [c * 64 for c in 'bcdef'[:len(names)]]
