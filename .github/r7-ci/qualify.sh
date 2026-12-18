@@ -78,10 +78,13 @@ stage=tighten
 trap 'rc=$?; if (( rc != 0 )); then printf "R7 controller failed: phase=%s; status=%d\n" "$stage" "$rc" >&2; fi; exit "$rc"' EXIT
 r7_tighten
 # The reference expects what the base product's root step installs, read
-# from the base tree like the scripts above. Set in both roles, so no
-# inherited value is ever used.
+# from the base tree like the scripts above: the signed door when the base
+# has crates/iii-door/EPOCH, else the v1 launcher copies. Set in both roles,
+# so no inherited value is ever used.
 stage=base-copies
-r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs")
+base_kind=v1 r7_base_copies='' r7_kind=''
+if [[ -f $trusted/sandbox-libkrun/crates/iii-door/EPOCH && ! -L $trusted/sandbox-libkrun/crates/iii-door/EPOCH ]]; then base_kind=door; fi
+if [[ $base_kind == v1 ]]; then r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs"); fi
 stage=host-packages
 apt-get update -qq
 apt-get install -y --no-install-recommends debootstrap acl apparmor-utils e2fsprogs ubuntu-keyring
@@ -157,9 +160,11 @@ install -d -m 0755 "$base/adapter"
 mkdir -p "$r"/{work,out,source,infra,deps,run/r7,run/systemd/resolve,srv,usr/local/libexec/iii}
 for f in build.sh accept.sh deps.sh execute.py witness.py observations.py peer.c ns-reference.c; do install -m 0555 "$base/$f" "$r/infra/$f"; done
 # Empty mount points only. Units bind F, or the product-installed files at
-# the same paths; the image itself never holds a launcher.
+# the same paths; the image itself never holds a launcher or a door. The
+# paths of the other kind of root step go after the import (product-kind).
 jail=/usr/local/libexec/iii/iii-jail vmm=/usr/local/libexec/iii/iii-sealed-vmm neutral=/infra/ns-reference
-mounts=("$r$jail" "$r$vmm")
+door=/usr/local/libexec/iii/iii-door trust=/usr/local/libexec/iii/iii-door.trust
+mounts=("$r$jail" "$r$vmm" "$r$door" "$r$trust")
 [[ $role == candidate ]] || mounts+=("$r/infra/adapter" "$r/infra/iii-jail")
 for f in "${mounts[@]}"; do install -m 0444 /dev/null "$f"; done
 if [[ $scenario == "$groups_lane" ]]; then
@@ -247,6 +252,34 @@ unit_gone r7-build
 stage=artifact-import
 /usr/bin/python3 -IS "$base/transfer.py" "$role"
 chmod 0555 "$base/adapter"
+# The root step of this job: the door when its build made one. The reference
+# builds the base tree, so it must match base_kind; a door base takes only a
+# door head (no way back to the v1 copies).
+stage=product-kind
+r7_kind=v1
+if [[ -e $base/adapter/iii-door || -L $base/adapter/iii-door ]]; then r7_kind=door; fi
+if [[ $role == reference ]]; then [[ $r7_kind == "$base_kind" ]]; fi
+if [[ $base_kind == door ]]; then [[ $r7_kind == door ]]; fi
+printf 'R7 root step: %s (%s)\n' "$r7_kind" "$role"
+if [[ $r7_kind == door ]]; then
+  # The adapter refuses a host with a v1 path: the image has none.
+  rm -- "$r$jail" "$r$vmm"
+  # The job's own key, which only this host's door trusts, and the candidate's
+  # signatures beside its binaries in the image (the adapter and the harness
+  # look in their own folder, /infra). A release adapter has no other way.
+  stage='door-signatures'
+  epoch=$(< "$base/EPOCH")
+  [[ $epoch =~ ^[1-9][0-9]{0,9}$ ]]
+  r7_door_key "$base/door-key"
+  if [[ $role == candidate ]]; then
+    r7_door_sign "$base/door-key" "$base/adapter/iii-jail" jail "$arch" "$epoch" "$r/infra/iii-jail.iii-sig"
+    if [[ $arch == x86_64 ]]; then
+      r7_door_sign "$base/door-key" "$base/adapter/adapter" vmm "$arch" "$epoch" "$r/infra/sandbox-libkrun.iii-sig"
+    fi
+  fi
+else
+  rm -- "$r$door" "$r$trust"
+fi
 # Steps 2-7 of the grant (grant.sh). S0 is taken after every host package
 # and before the first control, so the only change after it is the root step.
 # S2 after the last unit must equal S1.
@@ -254,9 +287,14 @@ stage=snapshot-before
 r7_snapshot "$base/s0"
 stage=controls-before
 r7_control NC1 denied "$neutral" jail unconfined
-r7_control NC2 denied "$jail" jail unconfined
-r7_control NC2v denied "$vmm" vmm unconfined
-[[ $role == candidate ]] || r7_jail_probe NC7a refused /infra/iii-jail "$base/adapter/iii-jail"
+if [[ $r7_kind == door ]]; then
+  r7_control NC2 denied "$door" jail unconfined
+  r7_control NC2v denied "$door" vmm unconfined
+else
+  r7_control NC2 denied "$jail" jail unconfined
+  r7_control NC2v denied "$vmm" vmm unconfined
+  [[ $role == candidate ]] || r7_jail_probe NC7a refused /infra/iii-jail "$base/adapter/iii-jail"
+fi
 stage=baseline
 # Timers start trusted host units on their own; stop them so that the scans
 # against this baseline see only what the job starts.
@@ -272,19 +310,29 @@ r7_effects "$role" "$base/s0" "$base/s1"
 stage=effects-control
 r7_namespace_control "$role" "$base/s0" "$base/s1"
 stage=controls-after
-r7_control PC3 granted "$jail" jail iii-jail
-r7_control NC4 denied "$neutral" jail unconfined
-r7_control NC5 no-grant "$neutral" jail iii-jail change-onexec
+if [[ $r7_kind == door ]]; then
+  # One profile at the door's path, for the payloads of both roles.
+  r7_control PC3 granted "$door" jail iii-door
+  r7_control NC4 denied "$neutral" jail unconfined
+  r7_control NC5 no-grant "$neutral" jail iii-door change-onexec
+  r7_control PC3v granted "$door" vmm iii-door
+else
+  r7_control PC3 granted "$jail" jail iii-jail
+  r7_control NC4 denied "$neutral" jail unconfined
+  r7_control NC5 no-grant "$neutral" jail iii-jail change-onexec
+fi
 # The VMM path has a grant only when the root step under test installs it.
 installed=" $(r7_expected_names "$role") "
 if [[ $installed == *' iii-sealed-vmm '* ]]; then
   r7_control PC3v granted "$vmm" vmm iii-sealed-vmm
-else
+elif [[ $r7_kind == v1 ]]; then
   r7_control NC2w denied "$vmm" vmm unconfined
 fi
 if [[ $role == reference ]]; then
-  r7_jail_probe NC7b refused /infra/iii-jail "$base/adapter/iii-jail"
-  r7_jail_probe NC7c works "$jail" "$jail"
+  if [[ $r7_kind == v1 ]]; then
+    r7_jail_probe NC7b refused /infra/iii-jail "$base/adapter/iii-jail"
+    r7_jail_probe NC7c works "$jail" "$jail"
+  fi
   # Trusted evidence that the adapter path itself has no grant (the KVM gap).
   [[ $arch != x86_64 ]] || r7_control NC8 denied /infra/adapter vmm unconfined
 fi
@@ -292,7 +340,11 @@ r7_survivor_control
 if [[ $role == candidate ]]; then
   # Exactly one acceptance run, with the product-installed files at their paths.
   stage=accept
-  accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")
+  if [[ $r7_kind == door ]]; then
+    accept_props+=(-p "BindReadOnlyPaths=$door $trust")
+  else
+    accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")
+  fi
   accept_command=("${accept_props[@]}" /usr/bin/unshare --mount --propagation private /bin/bash /infra/accept.sh "$scenario" "$testname" "$(id -u r7accept)" "$(id -g r7accept)")
   # The verifier's failure summary and panic lines (fds 3 and 4 of
   # execute.py only, see accept.sh). Printed only for a failed run.

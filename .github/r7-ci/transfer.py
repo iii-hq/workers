@@ -16,14 +16,22 @@ PLAN = {
     'reference': {'iii-jail': (ADAPTER,)},
     'candidate': {'adapter': (IMAGE, ADAPTER), 'harness': (IMAGE,), 'iii-jail': (ADAPTER,)},
 }
+# A door product's build adds both or neither (build.sh): the door beside the
+# launcher, whose root step is `<adapter folder>/iii-door install`, and the
+# EPOCH of its source, for the controller's signatures.
+DOOR = {'iii-door': (ADAPTER,), 'EPOCH': (BASE + '/',)}
 
 
 def main(role):
     uid = pwd.getpwnam('r7build').pw_uid
-    plan = PLAN[role]
+    plan = dict(PLAN[role])
     with ExitStack() as stack:
         directory = os.open(BASE + '/out', os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, directory)
+        door = [name for name in DOOR if name in os.listdir(directory)]
+        if door not in ([], list(DOOR)):
+            raise ValueError('partial door artifacts')
+        plan.update({name: DOOR[name] for name in door})
         volume = os.fstat(directory).st_dev
         seen = set()
         for name, destinations in plan.items():
