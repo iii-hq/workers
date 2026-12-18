@@ -142,7 +142,8 @@ impl RunningSocket {
         let cancel = CancellationToken::new();
         let child = cancel.clone();
         let deps = deps.clone();
-        tokio::spawn(async move { socket::run(deps, child).await });
+        let wanted = identity.clone();
+        tokio::spawn(async move { socket::run(deps, child, wanted).await });
         Self { identity, cancel }
     }
 
