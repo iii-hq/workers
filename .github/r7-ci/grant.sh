@@ -247,22 +247,24 @@ r7_door_sign() {
   chmod 0444 "$out"
 }
 
-# The trust file the door's install wrote: `#` lines, empty lines and
-# exactly one key line, the job's key; no pin, nothing else, a final LF.
+# The trust file the door's install wrote (install::trust_file_text): a
+# regular file of at most 512 bytes, one `#` header line of at most 200
+# printable ASCII bytes, then exactly the job's key line, each with LF. No
+# pin, no other line: the root step cannot leave other data in it.
 # usage: r7_trust_check <trust file> <key folder>
 r7_trust_check() {
-  local file=$1 want line keys=0 last
+  local file=$1 want size last header='' key='' extra=''
   want="key $(< "$2/key.id") $(< "$2/key.pub")"
+  [[ -f $file && ! -L $file ]]
+  size=$(stat -c %s -- "$file")
+  (( size <= 512 ))
   last=$(tail -c 1 -- "$file" | od -An -tx1)
   [[ $last == ' 0a' ]]
-  while IFS= read -r line; do
-    case $line in
-      '#'*|'') ;;
-      "$want") keys=$((keys + 1));;
-      *) printf 'R7 door trust file: an unexpected line\n' >&2; return 1;;
-    esac
-  done < "$file"
-  [[ $keys == 1 ]]
+  { IFS= read -r header; IFS= read -r key; extra=$(cat); } < "$file" || :
+  if [[ ! $header =~ ^#[\ -~]{0,199}$ || $key != "$want" || -n $extra ]]; then
+    printf 'R7 door trust file: not one header line and the job key line\n' >&2
+    return 1
+  fi
 }
 
 # Fixed counts per section, never the lines (no host profile list in logs).

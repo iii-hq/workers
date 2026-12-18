@@ -277,6 +277,8 @@ if [[ $r7_kind == door ]]; then
       r7_door_sign "$base/door-key" "$base/adapter/adapter" vmm "$arch" "$epoch" "$r/infra/sandbox-libkrun.iii-sig"
     fi
   fi
+  # The root step (UID 0) gets only the public half.
+  rm -f -- "$base/door-key/key.pem" "$base/door-key/message" "$base/door-key/signature"
 else
   rm -- "$r$door" "$r$trust"
 fi

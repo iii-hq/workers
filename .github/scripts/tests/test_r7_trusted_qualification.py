@@ -1464,7 +1464,7 @@ class DoorRootStep(unittest.TestCase):
             # One key per job: an existing folder stops it.
             self.assertNotEqual(grant('r7_door_key "$1"', key).returncode, 0)
 
-    def test_the_trust_file_holds_only_comments_and_the_jobs_key(self):
+    def test_the_trust_file_is_one_header_line_and_the_jobs_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / 'key'
             key.mkdir()
@@ -1473,21 +1473,37 @@ class DoorRootStep(unittest.TestCase):
             line = 'key 0123456789abcdef ' + 'ab' * 32
             trust = Path(tmp) / 'iii-door.trust'
             for text, ok in [
-                (f'# Written by `iii-door install`.\n\n{line}\n', True),
-                (f'{line}\n', True),
-                (f'# x\n{line}', False),  # no final LF
+                (f'# Written by `iii-door install`.\n{line}\n', True),
+                (f'#\n{line}\n', True),
+                ('#' + 'x' * 199 + f'\n{line}\n', True),
+                ('#' + 'x' * 200 + f'\n{line}\n', False),  # a longer header
+                (f'{line}\n', False),  # no header
+                (f'# a\n# b\n{line}\n', False),
+                (f'# a\n\n{line}\n', False),
+                (f'# a\n{line}', False),  # no final LF
                 ('# no key\n', False),
-                (f'{line}\n{line}\n', False),
-                (f'{line}\npin jail ' + 'c' * 64 + '\n', False),
-                (f'{line}\nkey fedcba9876543210 ' + 'cd' * 32 + '\n', False),
-                (f' {line}\n', False),
-                (f'{line} \n', False),
-                ('key 0123456789abcdef ' + 'AB' * 32 + '\n', False),
+                (f'# a\n{line}\n{line}\n', False),
+                (f'# a\n{line}\npin jail ' + 'c' * 64 + '\n', False),
+                (f'# a\n{line}\nkey fedcba9876543210 ' + 'cd' * 32 + '\n', False),
+                (f'# a\n {line}\n', False),
+                (f'# a\n{line} \n', False),
+                ('# a\nkey 0123456789abcdef ' + 'AB' * 32 + '\n', False),
+                (f'# \u00e9\n{line}\n', False),
+                (f'# a\t b\n{line}\n', False),
             ]:
                 with self.subTest(text=text):
                     trust.write_text(text)
                     r = grant('r7_trust_check "$@"', trust, key, kind='door')
                     self.assertEqual(r.returncode == 0, ok, r.stderr)
+            # A big file, a link or a FIFO stops the check before it reads.
+            trust.write_text('# ' + 'x' * 600 + f'\n{line}\n')
+            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
+            trust.unlink()
+            trust.symlink_to('/dev/zero')
+            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
+            trust.unlink()
+            os.mkfifo(trust)
+            self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
 
     def kind_block(self, role, base_kind, built, arch='x86_64'):
         block = driver_block('stage=product-kind\n', 'stage=snapshot-before\n')
@@ -1507,20 +1523,22 @@ class DoorRootStep(unittest.TestCase):
             return r.returncode, r.stdout.replace(str(base), '$base').splitlines()
 
     def test_the_kind_follows_the_build_and_never_goes_back_to_v1(self):
+        drop = 'rm -f -- $base/door-key/key.pem $base/door-key/message $base/door-key/signature'
         door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
                 'sign $base/adapter/iii-jail jail x86_64 7 /r/infra/iii-jail.iii-sig',
-                'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', 'kind door']
+                'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', drop, 'kind door']
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         self.assertEqual(self.kind_block('candidate', 'door', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         # aarch64 signs no vmm payload.
         self.assertEqual(self.kind_block('candidate', 'door', ['iii-door'], 'aarch64')[1],
                          ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
-                          'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', 'kind door'])
+                          'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', drop, 'kind door'])
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail']),
                          (0, ['R7 root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
         # The reference signs nothing (no acceptance run) and must match its base.
         self.assertEqual(self.kind_block('reference', 'door', ['iii-jail', 'iii-door']),
-                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', 'kind door']))
+                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', drop,
+                              'kind door']))
         self.assertEqual(self.kind_block('reference', 'v1', ['iii-jail']),
                          (0, ['R7 root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
         for role, base_kind, built in (('candidate', 'door', ['iii-jail']), ('reference', 'door', ['iii-jail']),
