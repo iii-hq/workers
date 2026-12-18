@@ -715,7 +715,8 @@ Sealed folder grants:
 
 - Folders on vfat, msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or any FUSE file
   system are refused, read-only too, with an error that names the file
-  system type. On these, names have aliases (case, 8.3 short names, upcase
+  system type (S305; its `fix_note` says to move the grant to another file
+  system). On these, names have aliases (case, 8.3 short names, upcase
   tables) or the server controls names, inode numbers and link counts, so
   the hidden-name, reserved-identity and hard-link rules cannot hold.
 - Two grants on different devices count as disjoint. File systems that show
