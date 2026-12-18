@@ -1520,6 +1520,11 @@ jobs:
     container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
     # Voice compiles without the rust job's target/ cache (see below).
     timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
+    defaults:
+      run:
+        # A job container's default shell is sh; every run step here is
+        # written for bash, which the runner and the container both ship.
+        shell: bash
     strategy:
       fail-fast: false
       matrix:

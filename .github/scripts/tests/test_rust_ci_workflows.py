@@ -195,6 +195,8 @@ def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
     assert job["container"] == (
         f"${{{{ matrix.worker == 'voice' && '{deployment_targets.GLIBC_BUILD_IMAGE}' || '' }}}}"
     )
+    # The container's default shell is sh; the steps are written for bash.
+    assert job["defaults"]["run"]["shell"] == "bash"
     steps = job["steps"]
     # The bare image gets git before the checkout, or the checkout is no repository.
     prepare, checkout = steps[:2]
