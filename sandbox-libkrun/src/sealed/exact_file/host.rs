@@ -73,6 +73,15 @@ impl Channels {
                 });
         }
     }
+    /// A request that breaks the protocol (another generation, a sequence
+    /// out of order) is a loss even when the peer's end proof is already
+    /// there: the proof covers only the end of the lanes. Not after a revoke.
+    fn violated(&self) {
+        let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.closed.load(Ordering::SeqCst) {
+            self.failure.send_replace(true);
+        }
+    }
     fn stop(&self, unexpected: bool) -> io::Result<()> {
         {
             let _gate = self.admission.lock().unwrap_or_else(|p| p.into_inner());
@@ -334,6 +343,9 @@ async fn serve(
             None
         };
         if let Some(broken) = broken {
+            if matches!(broken, "generation" | "sequence") {
+                channels.violated();
+            }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{broken} (op {op}, seq {seq} of {expected})"),

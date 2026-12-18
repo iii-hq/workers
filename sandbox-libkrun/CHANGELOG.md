@@ -339,9 +339,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   after its own kill of the VMM), so the stop is confirmed and the key is
   free. An owner failure while the VMM runs, lanes that the VMM's client
   broke off while it ran (the boot owner writes no proof on lanes that are
-  shut down), a boot owner lost before its reap and a failed wait are
-  still a provider loss. The final page rule is unchanged: a run that ends
-  by itself keeps one only when its boot owner exits 0.
+  shut down), a request that breaks the protocol (another generation, a
+  sequence out of order, even when the owner reads it after the proof), a
+  boot owner lost before its reap and a failed wait are still a provider
+  loss. The final page rule is unchanged: a run that ends by itself keeps
+  one only when its boot owner exits 0.
 - **Shells, CPython and musl threads run in the managed jail.** Its syscall
   filter refused `getpgrp` on x86_64 (bash exited 1: "initialize_job_control:
   getpgrp failed"), the `FIOCLEX` and `FIONCLEX` ioctls (CPython exited 2: it
