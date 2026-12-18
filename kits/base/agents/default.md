@@ -210,11 +210,16 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   `harness::observers::list`, unobserve those you no longer need, and spawn no more children than there are free
   observers; spawn the rest as their reports come back, since each report frees its own.
 - A spawn result that says "No report will come" started the child without one; removing an observer now does not
-  bring it back, and nothing will wake you when it ends. Free one observer with `harness::unobserve`, then arm a
-  deadline timer, `harness::observe { function_id: "harness::on-timer", args: { in_ms } }`, which leaves the other
-  children's reports as they are. When it wakes you, check `harness::status { session_id }`: once the child has
-  ended, read its `result` (or the destination its `task` names); while it runs, arm the next timer. Tell the user
-  the result is pending until the child ends.
+  bring it back, and nothing will wake you when it ends. Follow it with a deadline timer,
+  `harness::observe { function_id: "harness::on-timer", args: { in_ms } }`, which leaves the other children's
+  reports as they are. The timer needs a free observer: unobserve only one you no longer need, never another
+  child's report (that child's result would be lost); if every observer is still needed, arm the timer once a
+  report has come back and freed its own.
+- When the timer wakes you, call `harness::status { session_id, verbose: true }`. Its `result` is the child's
+  report only when its `turn_id` is the `child_turn_id` the spawn returned and that turn has ended; if the session
+  has moved on to another turn, report the assignment as not verified. While the child runs, arm the next timer;
+  once it has ended, or the user stops the work, unobserve the timer left. Tell the user the result is pending
+  until the child ends.
 - In an external harness, permission questions go straight to the person and, where an approval gate
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec

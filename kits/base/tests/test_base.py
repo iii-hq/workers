@@ -145,25 +145,31 @@ class ProfileTests(unittest.TestCase):
 
     def test_a_child_without_a_report_is_followed_by_a_timer_not_a_wake(self):
         # A wake on the work would turn the turn's other children to failures-only (child_report::is_own_wake);
-        # harness::on-timer is not one, and harness::status carries the ended child's `result`.
+        # harness::on-timer is not one.
         lifecycle = section(self.body, "Lifecycle")
-        for needed in ("Free one observer with `harness::unobserve`, then arm a deadline timer",
+        for needed in ("Follow it with a deadline timer",
                        "`harness::observe { function_id: \"harness::on-timer\", args: { in_ms } }`",
-                       "leaves the other children's reports as they are", "read its `result`",
-                       "while it runs, arm the next timer"):
+                       "leaves the other children's reports as they are"):
             self.assertIn(needed, lifecycle)
         self.assertNotIn("check `harness::status { session_id }` when you next act", lifecycle)
         self.assertNotIn("arm a wake there and read it once", lifecycle)
 
-    def test_a_wake_of_its_own_gets_each_child_its_own_destination(self):
-        # harness child_report::spawn_mode: an own wake armed in the turn makes later children report failures only.
+    def test_the_timer_never_takes_another_childs_report(self):
+        # harness::unobserve deletes the binding: removing a live child's report loses that child's result.
         lifecycle = section(self.body, "Lifecycle")
-        # observe.rs report_failures_only: arming one turns the turn's children already spawned too.
-        for needed in ("spawned before or after it, report only its failures", "Give each of them its own result destination",
-                       "arm no such wake in a turn that spawns children"):
+        for needed in ("unobserve only one you no longer need, never another child's report",
+                       "arm the timer once a report has come back and freed its own"):
             self.assertIn(needed, lifecycle)
-        self.assertNotIn("spawn the children before you arm", lifecycle)
-        self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
+        self.assertNotIn("Free one observer with `harness::unobserve`, then arm", lifecycle)
+
+    def test_the_status_result_counts_only_for_the_spawned_turn(self):
+        # harness::status is lean by default and describes the session's current turn, which a follow-up can move on.
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("`harness::status { session_id, verbose: true }`",
+                       "only when its `turn_id` is the `child_turn_id` the spawn returned and that turn has ended",
+                       "report the assignment as not verified", "While the child runs, arm the next timer",
+                       "or the user stops the work, unobserve the timer left"):
+            self.assertIn(needed, lifecycle)
 
     def test_unchecked_deliverables_are_never_done(self):
         # coder::* exists only in an ADE project: without file functions the work is reported as not verified.

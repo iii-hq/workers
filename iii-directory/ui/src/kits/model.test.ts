@@ -5,6 +5,7 @@ import {
   collisionHeadline,
   decisionsPayload,
   effectiveDecision,
+  folderPrefix,
   functionsByWorker,
   hasConflictMarkers,
   initialSteps,
@@ -165,8 +166,30 @@ describe('install review', () => {
       ['~/.claude/skills', ['claude-skills/iii-backend/SKILL.md']],
     ])
     // The contents column drops the group's folder from each row: the two rows no longer read the same.
-    const rows = groups.flatMap((g) => g.files.map((f) => skillLabel(f, folder).slice(g.folder.length + 1)))
+    const rows = groups.flatMap((g) => g.files.map((f) => skillLabel(f, folder).slice(folderPrefix(g.folder).length)))
     expect(rows).toEqual(['iii-backend/SKILL', 'iii-backend/SKILL'])
+  })
+
+  it('keeps a Claude Code skills folder at the root apart from the kit skills at the top', () => {
+    // claude_skills_folder may be `/`: it must not fold into the ungrouped '' group or read `//`.
+    const top = file({ path: 'skills/acme/team/SKILL.md', source: 'skills/SKILL.md' })
+    const native = file({
+      path: 'claude-skills/iii-backend/SKILL.md',
+      source: 'skills/claude-code/iii-backend/SKILL.md',
+      target: 'claude_code',
+      claude_skill: 'iii-backend',
+    })
+    const root = claudeSkillsFolder(plan({ claude_code: { enabled: true, folder: '/', display: '/', detected: true } }))
+    expect(root).toBe('/')
+    expect(folderPrefix(root)).toBe('/')
+    expect(folderPrefix('claude-code')).toBe('claude-code/')
+    expect(skillLabel(native, root)).toBe('/iii-backend/SKILL')
+    const groups = skillFolders([native, top], root)
+    expect(groups.map((g) => [g.folder, g.files.map((f) => f.path)])).toEqual([
+      ['', ['skills/acme/team/SKILL.md']],
+      ['/', ['claude-skills/iii-backend/SKILL.md']],
+    ])
+    expect(skillLabel(native, root).slice(folderPrefix(root).length)).toBe('iii-backend/SKILL')
   })
 
   it('groups preloaded functions by worker, unknown last', () => {

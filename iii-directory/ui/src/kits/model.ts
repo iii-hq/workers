@@ -266,7 +266,13 @@ const DEFAULT_CLAUDE_SKILLS = '~/.claude/skills'
 /** Where the plan copies native Claude Code skills, as the person reads it (`~/.claude/skills`). */
 export function claudeSkillsFolder(plan: Pick<Plan, 'claude_code'>): string {
   const folder = plan.claude_code?.display || plan.claude_code?.folder || DEFAULT_CLAUDE_SKILLS
-  return folder.replace(/\/+$/, '')
+  // `/` is a folder too: only the slashes after a name go.
+  return folder.replace(/\/+$/, '') || '/'
+}
+
+/** A folder as the start of a path inside it: `claude-code/`, `~/.claude/skills/`, `/`. */
+export function folderPrefix(folder: string): string {
+  return folder.endsWith('/') ? folder : `${folder}/`
 }
 
 /**
@@ -299,7 +305,7 @@ export function skillFolders(
  */
 export function skillLabel(file: PlanFile, claudeFolder: string = DEFAULT_CLAUDE_SKILLS): string {
   if (file.target === 'claude_code') {
-    return `${claudeFolder}/${file.path.replace(/^claude-skills\//, '').replace(/\.md$/, '')}`
+    return `${folderPrefix(claudeFolder)}${file.path.replace(/^claude-skills\//, '').replace(/\.md$/, '')}`
   }
   return file.source.replace(/^skills\//, '').replace(/\.md$/, '')
 }

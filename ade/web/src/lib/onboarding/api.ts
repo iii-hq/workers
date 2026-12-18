@@ -865,14 +865,20 @@ function needsSignIn(error: unknown): boolean {
 }
 
 /**
- * A provider rejects a key by answering with no models; when its
- * `refresh_models` fails instead, it never got an answer from its API
- * (`provider/upstream_unavailable`: no network, a proxy, a TLS failure), and a
- * different key would not help.
+ * A provider rejects a key by answering with no models, so a failed
+ * `refresh_models` is never the key's fault. Providers say
+ * `models fetch failed: <send error>` when no HTTP answer came back (no
+ * network, a proxy, TLS), and `models fetch http <status>` when the API
+ * answered with an error such as a rate limit.
  */
-function unreachableMessage(title: string, refusal: string): string {
+const NOT_REACHED =
+  /models fetch failed|error sending request|timed out|connection (refused|reset|closed)|dns error|certificate/i
+
+function refreshFailedMessage(title: string, refusal: string): string {
   const reason = refusal.trim().replace(/[.\s]+$/, '')
-  return `Could not reach ${title} to list its models: ${reason}. Check this machine's connection (a proxy or firewall can block it), then connect again.`
+  return NOT_REACHED.test(reason)
+    ? `Could not reach ${title} to list its models: ${reason}. Check this machine's connection (a proxy or firewall can block it), then connect again.`
+    : `${title} did not list its models: ${reason}. Try connecting again in a moment.`
 }
 
 /**
@@ -941,7 +947,7 @@ async function waitForModels(
             ? (refusal ??
                 `${title} returned no models. Check its sign-in in the model picker.`)
             : refusal !== undefined
-              ? unreachableMessage(title, refusal)
+              ? refreshFailedMessage(title, refusal)
               : `${title} returned no models for this key. Check that the key is valid and has API access, then connect again — or paste a different key.`,
         )
       }

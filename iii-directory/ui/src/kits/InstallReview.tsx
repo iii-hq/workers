@@ -17,6 +17,7 @@ import {
   claudeSkillsFolder,
   decisionsPayload,
   effectiveDecision,
+  folderPrefix,
   primaryLabel,
   skillFolders,
   skillLabel,
@@ -169,7 +170,7 @@ export function InstallReview({
                 <div key={group.folder || 'root'} className="dir-ui-kit-folder">
                   {group.folder ? (
                     <div className="dir-ui-kit-folder-head">
-                      {group.folder}/ <span className="dir-ui-kit-fine">({group.files.length})</span>
+                      {folderPrefix(group.folder)} <span className="dir-ui-kit-fine">({group.files.length})</span>
                     </div>
                   ) : null}
                   {group.files.map((f) => (
@@ -180,7 +181,7 @@ export function InstallReview({
                       icon={<FileText />}
                       label={
                         group.folder
-                          ? skillLabel(f, claudeFolder).slice(group.folder.length + 1)
+                          ? skillLabel(f, claudeFolder).slice(folderPrefix(group.folder).length)
                           : skillLabel(f, claudeFolder)
                       }
                       warn={!!f.collision}
