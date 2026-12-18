@@ -20,7 +20,7 @@ use crate::{
     error::DoorError,
     payload,
     role::{ArgRule, EnvRule},
-    sigfile::{SIG_FILE_MAX, SignatureFile},
+    sigfile::SIG_FILE_MAX,
     trust::TrustFile,
     verify::{self, Admission},
 };
@@ -64,23 +64,21 @@ pub fn admit(request: &Request) -> Result<Admitted, DoorError> {
     entry::check_user_namespace()?;
     entry::check_env(request.role, env_is_empty())?;
     entry::check_fds(request.payload_fd, request.signature_fd)?;
-    let arch = Arch::native().ok_or(DoorError::UnsupportedArch)?;
+    Arch::native().ok_or(DoorError::UnsupportedArch)?;
     payload::check_memfd_exec_allowed()?;
     let trust = match crate::trust::read_trust_file(std::path::Path::new(crate::paths::TRUST_FILE))?
     {
         Some(bytes) => TrustFile::parse(&bytes, crate::RELEASE_KEYS)?,
         None => TrustFile::default(),
     };
-    admit_payload(request, arch, &trust)
+    admit_payload(request, &trust)
 }
 
 /// The checks after the entry checks, the trust file and the descriptor
 /// check: payload, copy (role `jail`), hash, signature, decision.
-pub(crate) fn admit_payload(
-    request: &Request,
-    arch: Arch,
-    trust: &TrustFile,
-) -> Result<Admitted, DoorError> {
+pub(crate) fn admit_payload(request: &Request, trust: &TrustFile) -> Result<Admitted, DoorError> {
+    // The door's own arch, never one from the signature file.
+    let arch = Arch::native().ok_or(DoorError::UnsupportedArch)?;
     // SAFETY: `check_fds` proved the number open; the borrow ends with this call.
     let caller = unsafe { BorrowedFd::borrow_raw(request.payload_fd) };
     let size = payload::check_sealed(caller)?;
@@ -109,11 +107,10 @@ pub(crate) fn admit_payload(
         }
         _ => None,
     };
-    let admission = verify::admit(
+    let admission = verify::admit_native(
         request.role,
-        arch,
         &sha256,
-        signature.as_ref(),
+        signature.as_deref(),
         trust,
         crate::RELEASE_KEYS,
         crate::EPOCH_MIN,
@@ -121,8 +118,9 @@ pub(crate) fn admit_payload(
     Ok(Admitted { fd, admission })
 }
 
-/// Read and parse the signature file from offset 0 of `fd`.
-fn read_signature(fd: BorrowedFd<'_>) -> Result<SignatureFile, DoorError> {
+/// Read the signature file's bytes from offset 0 of `fd` (at most
+/// `SIG_FILE_MAX`); `verify::admit_native` parses them.
+fn read_signature(fd: BorrowedFd<'_>) -> Result<Vec<u8>, DoorError> {
     let mut buf = [0u8; SIG_FILE_MAX + 1];
     let mut len = 0;
     while len < buf.len() {
@@ -149,7 +147,7 @@ fn read_signature(fd: BorrowedFd<'_>) -> Result<SignatureFile, DoorError> {
     if len > SIG_FILE_MAX {
         return Err(DoorError::SignatureRead);
     }
-    SignatureFile::parse(&buf[..len])
+    Ok(buf[..len].to_vec())
 }
 
 unsafe extern "C" {
@@ -268,6 +266,7 @@ mod tests {
         keys::{KeyId, TrustedKey},
         message::signed_message,
         role::Role,
+        sigfile::SignatureFile,
         trust::Pin,
     };
     use sha2::{Digest, Sha256};
@@ -337,10 +336,10 @@ mod tests {
             ],
         };
         assert_eq!(
-            admit_payload(&request(Role::Jail, &payload, None), native(), &trust).err(),
+            admit_payload(&request(Role::Jail, &payload, None), &trust).err(),
             Some(DoorError::DynamicPayload)
         );
-        assert!(admit_payload(&request(Role::Vmm, &payload, None), native(), &trust).is_ok());
+        assert!(admit_payload(&request(Role::Vmm, &payload, None), &trust).is_ok());
     }
 
     #[test]
@@ -349,13 +348,18 @@ mod tests {
         let text = sign(Role::Jail, &Sha256::digest(&bytes).into()).to_text();
         let fd = sig_fd(text.as_bytes());
         unsafe { libc::lseek(fd.as_raw_fd(), 30, libc::SEEK_SET) };
-        assert_eq!(read_signature(fd.as_fd()).unwrap().to_text(), text);
+        assert_eq!(read_signature(fd.as_fd()).unwrap(), text.as_bytes());
         // Over the limit.
         let fd = sig_fd(&vec![b'a'; SIG_FILE_MAX + 1]);
         assert_eq!(read_signature(fd.as_fd()), Err(DoorError::SignatureRead));
-        // At the limit: read, then refused by the parser.
+        // At the limit: read whole (the parser refuses it later).
         let fd = sig_fd(&vec![b'a'; SIG_FILE_MAX]);
-        assert_eq!(read_signature(fd.as_fd()), Err(DoorError::SignatureFormat));
+        assert_eq!(read_signature(fd.as_fd()).unwrap().len(), SIG_FILE_MAX);
+        let payload = sealed(&bytes);
+        assert_eq!(
+            admit_payload(&request(Role::Jail, &payload, Some(&fd)), &trusting()).err(),
+            Some(DoorError::SignatureFormat)
+        );
         // A pipe cannot pread.
         let mut p = [0; 2];
         assert_eq!(unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
@@ -370,12 +374,8 @@ mod tests {
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
         let payload = sealed(&bytes);
         let sig = sig_fd(sign(Role::Jail, &sha).to_text().as_bytes());
-        let admitted = admit_payload(
-            &request(Role::Jail, &payload, Some(&sig)),
-            native(),
-            &trusting(),
-        )
-        .unwrap();
+        let admitted =
+            admit_payload(&request(Role::Jail, &payload, Some(&sig)), &trusting()).unwrap();
         assert_eq!(
             admitted.admission,
             Admission::Signed {
@@ -397,12 +397,8 @@ mod tests {
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
         let payload = sealed(&bytes);
         let sig = sig_fd(sign(Role::Vmm, &sha).to_text().as_bytes());
-        let admitted = admit_payload(
-            &request(Role::Vmm, &payload, Some(&sig)),
-            native(),
-            &trusting(),
-        )
-        .unwrap();
+        let admitted =
+            admit_payload(&request(Role::Vmm, &payload, Some(&sig)), &trusting()).unwrap();
         assert!(matches!(admitted.fd, ExecFd::Caller(fd) if fd == payload.as_raw_fd()));
     }
 
@@ -422,12 +418,12 @@ mod tests {
         let mut p = [0; 2];
         assert_eq!(unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        let admitted = admit_payload(&request(Role::Jail, &payload, Some(&r)), native(), &trust);
+        let admitted = admit_payload(&request(Role::Jail, &payload, Some(&r)), &trust);
         assert_eq!(admitted.unwrap().admission, Admission::Pinned);
-        let admitted = admit_payload(&request(Role::Jail, &payload, None), native(), &trust);
+        let admitted = admit_payload(&request(Role::Jail, &payload, None), &trust);
         assert_eq!(admitted.unwrap().admission, Admission::Pinned);
         // The pin is per role.
-        let refused = admit_payload(&request(Role::Vmm, &payload, None), native(), &trust);
+        let refused = admit_payload(&request(Role::Vmm, &payload, None), &trust);
         assert_eq!(refused.unwrap_err(), DoorError::NoSignature);
         drop(w);
     }
@@ -439,10 +435,10 @@ mod tests {
         let payload = sealed(&bytes);
         let try_sig = |role: Role, sig: &SignatureFile, trust: &TrustFile| {
             let fd = sig_fd(sig.to_text().as_bytes());
-            admit_payload(&request(role, &payload, Some(&fd)), native(), trust).map(|a| a.admission)
+            admit_payload(&request(role, &payload, Some(&fd)), trust).map(|a| a.admission)
         };
         assert_eq!(
-            admit_payload(&request(Role::Jail, &payload, None), native(), &trusting()).unwrap_err(),
+            admit_payload(&request(Role::Jail, &payload, None), &trusting()).unwrap_err(),
             DoorError::NoSignature
         );
         assert_eq!(
@@ -461,12 +457,7 @@ mod tests {
         let other = sealed(&elf(native(), 4097));
         let fd = sig_fd(sign(Role::Jail, &sha).to_text().as_bytes());
         assert_eq!(
-            admit_payload(
-                &request(Role::Jail, &other, Some(&fd)),
-                native(),
-                &trusting()
-            )
-            .unwrap_err(),
+            admit_payload(&request(Role::Jail, &other, Some(&fd)), &trusting()).unwrap_err(),
             DoorError::BadSignature
         );
         // The payload checks come before the signature.
@@ -474,19 +465,13 @@ mod tests {
         let fd = sig_fd(sign(Role::Jail, &sha).to_text().as_bytes());
         for role in [Role::Jail, Role::Vmm] {
             assert_eq!(
-                admit_payload(&request(role, &unsealed, Some(&fd)), native(), &trusting())
-                    .unwrap_err(),
+                admit_payload(&request(role, &unsealed, Some(&fd)), &trusting()).unwrap_err(),
                 DoorError::NotSealedMemfd
             );
         }
         let garbage = sig_fd(b"iii-sig v1\n");
         assert_eq!(
-            admit_payload(
-                &request(Role::Jail, &payload, Some(&garbage)),
-                native(),
-                &trusting()
-            )
-            .unwrap_err(),
+            admit_payload(&request(Role::Jail, &payload, Some(&garbage)), &trusting()).unwrap_err(),
             DoorError::SignatureFormat
         );
     }

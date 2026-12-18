@@ -964,9 +964,10 @@ fn uninstall_with(host: &Host) -> Result<Vec<String>, DoorError> {
     Ok(lines)
 }
 
-/// The new trust text must parse with this door's compiled keys: at most
-/// `MAX_KEYS` keys and `MAX_PINS` pins, and no key that is a release key of
-/// this door.
+/// The new trust text must parse with this door's compiled keys
+/// (`TrustFile::parse` on the exact text `install` writes): at most
+/// `MAX_KEYS` keys and `MAX_PINS` pins, no test-only key, no key that is a
+/// release key of this door. Runs before any write.
 fn check_trust_text(
     inputs: &TrustInputs,
     text: &str,
@@ -978,6 +979,16 @@ fn check_trust_text(
             trust::MAX_KEYS,
             trust::MAX_PINS
         )));
+    }
+    if inputs
+        .keys
+        .iter()
+        .any(|k| crate::KeyId::of(k) == crate::keys::TEST_ONLY_KEY_ID)
+    {
+        return Err(DoorError::InstallInput(
+            "the test-only key of tests/vectors (its private key is public) cannot be trusted"
+                .into(),
+        ));
     }
     if inputs
         .keys
@@ -1661,6 +1672,7 @@ mod tests {
         assert!(!exists(&fake.dir.join("usr/local/libexec")));
         install_with(&fake.host, &TrustInputs::default()).unwrap();
         assert_eq!(fake.mode("/usr/local/libexec"), 0o755);
+        assert_eq!(fake.mode(paths::INSTALL_DIR), 0o755);
         std::fs::set_permissions(
             fake.path(paths::INSTALL_DIR),
             std::fs::Permissions::from_mode(0o777),
@@ -1848,6 +1860,22 @@ mod tests {
             ..InstallOptions::default()
         };
         assert!(needs_input(&options));
+    }
+
+    #[test]
+    fn the_test_only_key_is_refused_before_anything_is_written() {
+        let test_only =
+            crate::devkey::parse_key_file(include_bytes!("../tests/vectors/test-only-key.pub"))
+                .unwrap();
+        let fake = Fake::new(true);
+        assert!(matches!(
+            install_with(&fake.host, &inputs(&[key(1), test_only], &[])),
+            Err(DoorError::InstallInput(t)) if t.contains("test-only key")
+        ));
+        assert!(!exists(&fake.path(paths::INSTALL_DIR)));
+        // The parse alone refuses it too.
+        let alone = inputs(&[test_only], &[]);
+        assert!(TrustFile::parse(trust_file_text(&alone).as_bytes(), &[]).is_err());
     }
 
     #[test]

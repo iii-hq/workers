@@ -266,7 +266,9 @@ impl DoorError {
                 "the door is dumpable: install it with `iii-door install` and keep \
                  fs.suid_dumpable at 0 or 2"
             }
-            DoorError::UnsupportedArch => "this door was built for an unsupported arch",
+            DoorError::UnsupportedArch => {
+                "this role does not run on this door's arch (role vmm: x86_64 only)"
+            }
             DoorError::Role => "the role is not vmm or jail",
             DoorError::Mode => "this mode is not allowed for the role",
             DoorError::VmmArgs => "role vmm takes no argument after its mode",
