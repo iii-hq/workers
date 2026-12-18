@@ -206,7 +206,7 @@ pub(super) fn check_filesystem(guest_path: &str, kind: FsType) -> Result<(), San
 fn refuse_unstable(grant: &str, kind: FsType) -> Result<(), SandboxError> {
     match crate::sealed::mounts::unstable_filesystem(kind) {
         None => Ok(()),
-        Some(name) => Err(SandboxError::BoundaryUnavailable(format!(
+        Some(name) => Err(SandboxError::UnsupportedFilesystem(format!(
             "{grant}: filesystem {name} is not supported \
              (names and identities are not stable)"
         ))),

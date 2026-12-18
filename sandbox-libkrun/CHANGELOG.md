@@ -425,6 +425,16 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `sendmsg` and `recvmsg` it already allowed. The network policy is the
   same: the adapter's stack still decides every flow. The filter is in the
   `iii-jail` launcher, so on a host that needs the root step, run it again.
+- **A grant on an unsupported file system names its own remedy.** A folder
+  or exact file on vfat/msdos, exFAT, cifs/smb/smb2, ntfs/ntfs3 or FUSE (or
+  a writable exact file on overlayfs) is refused with S305, as before, but
+  its `fix_note` was the boundary remedy: pick another boundary, open
+  `/dev/kvm` or run the root step. None of these helps. The `fix_note` now
+  says to put the granted folder or file on a file system with stable names
+  and identities (ext4, xfs, btrfs or tmpfs, for example), still under the
+  project root (or a host root), and names the refused ones. The code, the
+  type and the message are the same. The `iii-jail` launcher is unchanged:
+  no root step to run again.
 
 ## 0.5.3
 
