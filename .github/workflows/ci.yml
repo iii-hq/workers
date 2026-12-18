@@ -1688,9 +1688,13 @@ jobs:
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
+      # Same tools and bindings as the release's Linux build: the container has
+      # no libclang, so whisper-rs-sys uses the bindings it ships.
       - name: Provision Whisper build tools (Voice)
         if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+        run: |
+          sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+          echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
 
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
