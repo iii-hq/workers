@@ -250,7 +250,10 @@ export function useAgentOptions({
       link.out++
       const earlier = tails.get(link.sessionId) ?? Promise.resolve([])
       const tail = earlier.then(async (before): Promise<Refusal[]> => {
-        const refusals = before.filter((r) => r.harness === link.harness)
+        // This change replaces what was refused of its option before.
+        const refusals = before.filter(
+          (r) => r.harness === link.harness && id !== undefined && r.id !== id,
+        )
         try {
           take(
             link,
@@ -259,6 +262,7 @@ export function useAgentOptions({
               ...payload,
             }),
           )
+          if (link.alive) setErrors(others)
           return refusals
         } catch (err) {
           const text = errText(err)

@@ -328,7 +328,7 @@ describe('useAgentOptions', () => {
     })
     await mount(fake.client)
     act(() => handle?.pick('mode', 'plan'))
-    act(() => handle?.pick('mode', 'auto'))
+    act(() => handle?.pick('fast', true))
     const pending = optionChanges('s1', 'acp-codex')
     pending?.catch(() => {})
     answers[0].reject({ code: 'invocation_failed', message: 'plan refused' })
@@ -344,16 +344,38 @@ describe('useAgentOptions', () => {
     // Read after the first was refused: also fails.
     const later = optionChanges('s1', 'acp-codex')
     later?.catch(() => {})
-    answers[1].resolve(wire(3, 'auto'))
+    answers[1].resolve(wire(3))
     await settle()
     await expect(pending).rejects.toMatchObject({ message: 'plan refused' })
     await expect(later).rejects.toMatchObject({ message: 'plan refused' })
     expect(optionChanges('s1', 'acp-codex')).toBeNull()
-    // It stays until the next pick.
+    // It stays until the next pick of that option.
     expect(handle?.error).toBe('plan refused')
     act(() => handle?.reset())
     expect(handle?.error).toBeNull()
     await settle()
+  })
+
+  it('a_taken_change_replaces_the_earlier_refusal_of_its_option', async () => {
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    let n = 0
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers[n++].promise,
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('mode', 'auto'))
+    const pending = optionChanges('s1', 'acp-codex')
+    answers[0].reject({ code: 'invocation_failed', message: 'plan refused' })
+    await settle()
+    expect(handle?.error).toBe('plan refused')
+    answers[1].resolve(wire(3, 'auto'))
+    await settle()
+    // The chat is in the mode picked last: the send goes out.
+    await expect(pending).resolves.toBeUndefined()
+    expect(handle?.error).toBeNull()
+    expect(modeOf()).toBe('auto')
   })
 
   it('a_send_also_waits_for_a_change_made_while_it_waits', async () => {
