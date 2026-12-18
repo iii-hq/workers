@@ -17,13 +17,6 @@ use std::{
 
 /// The root step's jail copy (`install.rs` in iii-init).
 pub(crate) const JAIL: &str = crate::sandbox_daemon::jail::INSTALLED;
-/// The root step's VMM copy. It runs only [`VMM_MODE`]. Only the sealed VM
-/// backend uses it.
-#[cfg(any(sealed_vmm_abi, test))]
-pub(crate) const VMM_HELPER: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
-/// The VMM copy's one mode (`vmm_ns.rs` in iii-init).
-#[cfg(any(sealed_vmm_abi, test))]
-pub(crate) const VMM_MODE: &str = "__vmm-ns-v1";
 
 const ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
 const RESTRICT: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
@@ -101,12 +94,7 @@ mod tests {
     #[test]
     fn the_paths_and_mode_are_the_launchers() {
         let install = include_str!("../../crates/iii-init/src/jail/install.rs");
-        let vmm = include_str!("../../crates/iii-init/src/jail/vmm_ns.rs");
         assert!(install.contains(&format!("pub const INSTALLED: &str = \"{JAIL}\";")));
-        assert!(install.contains(&format!(
-            "pub const VMM_INSTALLED: &str = \"{VMM_HELPER}\";"
-        )));
-        assert!(vmm.contains(&format!("pub const MODE: &str = \"{VMM_MODE}\";")));
     }
 
     #[test]

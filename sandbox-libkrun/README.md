@@ -320,7 +320,6 @@ only:
 | File | Profile | Used for |
 |---|---|---|
 | `/usr/local/libexec/iii/iii-jail` | `iii-jail` | jails |
-| `/usr/local/libexec/iii/iii-sealed-vmm` | `iii-sealed-vmm` | the namespaces of a sealed worker's VMM only |
 
 The adapter writes `iii-jail` beside itself the first time it checks for a
 jail, and uses an installed copy only when its bytes are the same; after an
@@ -333,6 +332,21 @@ worker's `last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload,
 and never retries the worker unsealed.
 `sudo <adapter folder>/iii-jail uninstall` removes both copies and both
 profiles. Ubuntu 22.04, Debian and most other distributions need no root step.
+
+#### A sealed VM on such a host
+
+A sealed worker's VMM runs through the signed door `iii-door` (role `vmm`):
+the boot owner gives the door the daemon's sealed memfd of the adapter and
+its signature, and the door runs it only as `__sealed-vmm` with an empty
+environment, in place (same PID). `__sealed-vmm` makes its own namespaces
+under the door's label. It is not dumpable from the first statement of
+`main`, except for a short window around `unshare` and its id map writes (a
+task that is not dumpable cannot write them). No copy of the adapter is
+installed, and the door runs no other program in this role. Limits that stay:
+a process of the same user that starts the door itself can trace the VMM
+before that first statement and in that window, or control it with a seccomp
+user-notification supervisor that it installed before the exec. See
+`src/cli/sealed_vm/PLATFORM.md`.
 
 ### Jail limits
 
@@ -352,11 +366,9 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
   other syscall is allowed. Its PID 1 starts a new session, so the adapter's
   terminal is never the jail's controlling tty.
-- **Any local user can run the installed copies.** The profiles grant user
-  namespaces to the two files, not to the adapter's user: `iii-jail run`, and
-  `iii-sealed-vmm` for the program that its caller gives it, work for every
-  user of the host. `iii-sealed-vmm` runs only that one step, and
-  `iii-jail` never runs it.
+- **Any local user can run the installed copy.** The profile grants user
+  namespaces to the file, not to the adapter's user: `iii-jail run` works for
+  every user of the host.
 - **The adapter writes to its own folder.** It writes `iii-jail` beside its
   binary, and the root step runs that file, which installs both copies. If the
   adapter cannot write
