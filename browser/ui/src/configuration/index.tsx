@@ -73,6 +73,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allow_history_access',
   'allow_cookie_import',
   'allow_attach',
+  'allowed_proxies',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
   'allow_loopback',
@@ -101,6 +102,7 @@ const DEFAULTS = {
   allow_history_access: true,
   allow_cookie_import: true,
   allow_attach: false,
+  allowed_proxies: [] as string[],
   scrapling: {
     security_mode: 'safe',
     chromium_executable: '',
@@ -159,6 +161,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   origin_policies: 'access',
   allow_history_access: 'access',
   allow_cookie_import: 'access',
+  allowed_proxies: 'access',
   scrapling: 'scraping',
 }
 
@@ -520,17 +523,26 @@ function CheckField({
   )
 }
 
-function SchemesField({
+function CommaListField({
+  field,
+  label,
+  hint,
+  placeholder,
   value,
   error,
   onChange,
 }: {
+  field: 'allowed_schemes' | 'allowed_proxies'
+  label: string
+  hint: string
+  placeholder: string
   value: string[]
   error?: string
   onChange: (value: string[]) => void
 }) {
   const canonical = value.join(', ')
-  const errorId = error ? 'br-cfg-allowed_schemes-error' : undefined
+  const id = `br-cfg-${field}`
+  const errorId = error ? `${id}-error` : undefined
   const [draft, setDraft] = useState(canonical)
   const lastEmitted = useRef(canonical)
 
@@ -544,7 +556,7 @@ function SchemesField({
     setDraft(next)
     const parsed = next
       .split(',')
-      .map((scheme) => scheme.trim())
+      .map((item) => item.trim())
       .filter(Boolean)
     lastEmitted.current = parsed.join(', ')
     onChange(parsed)
@@ -552,20 +564,20 @@ function SchemesField({
 
   return (
     <Field
-      label={<label htmlFor="br-cfg-allowed_schemes">Allowed URL schemes</label>}
-      hint="Comma-separated, without ://. Keep it short."
+      label={<label htmlFor={id}>{label}</label>}
+      hint={hint}
       error={error ? <span id={errorId}>{error}</span> : undefined}
     >
       <Input
-        id="br-cfg-allowed_schemes"
-        name="allowed_schemes"
-        data-field="allowed_schemes"
+        id={id}
+        name={field}
+        data-field={field}
         className="br-cfg-input"
         value={draft}
         preserveCase
         spellCheck={false}
         autoComplete="off"
-        placeholder="http, https"
+        placeholder={placeholder}
         aria-invalid={Boolean(error)}
         aria-describedby={errorId}
         onChange={update}
@@ -577,6 +589,13 @@ function SchemesField({
       />
     </Field>
   )
+}
+
+/** A field's value as a list of strings, or the default when it holds none. */
+function stringList(value: unknown, fallback: readonly string[]): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [...fallback]
 }
 
 function SelectField({
@@ -1312,12 +1331,12 @@ export function BrowserConfigEditor({
               description="Tabs can only open URLs with these schemes."
             >
               <SettingsList className="br-cfg-section-list">
-                <SchemesField
-                  value={
-                    Array.isArray(value.allowed_schemes)
-                      ? value.allowed_schemes.filter((scheme): scheme is string => typeof scheme === 'string')
-                      : [...DEFAULTS.allowed_schemes]
-                  }
+                <CommaListField
+                  field="allowed_schemes"
+                  label="Allowed URL schemes"
+                  hint="Comma-separated, without ://. Keep it short."
+                  placeholder="http, https"
+                  value={stringList(value.allowed_schemes, DEFAULTS.allowed_schemes)}
                   error={fieldError(errors, 'allowed_schemes')}
                   onChange={(schemes) => onChange({ ...value, allowed_schemes: schemes })}
                 />
@@ -1349,6 +1368,22 @@ export function BrowserConfigEditor({
                   fallback={DEFAULTS.allow_cookie_import}
                   error={fieldError(errors, 'allow_cookie_import')}
                   onChange={(next) => setBoolean('allow_cookie_import', next)}
+                />
+              </SettingsList>
+            </ConfigSection>
+            <ConfigSection
+              title="Private tab proxies"
+              description="An incognito tab opened with proxy uses one of these. Empty refuses every proxy."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <CommaListField
+                  field="allowed_proxies"
+                  label="Allowed proxies"
+                  hint="Comma-separated scheme://host:port (http, https, socks4, socks5), no credentials. Callers can pick only these."
+                  placeholder="socks5://127.0.0.1:1080"
+                  value={stringList(value.allowed_proxies, DEFAULTS.allowed_proxies)}
+                  error={fieldError(errors, 'allowed_proxies')}
+                  onChange={(proxies) => onChange({ ...value, allowed_proxies: proxies })}
                 />
               </SettingsList>
             </ConfigSection>
