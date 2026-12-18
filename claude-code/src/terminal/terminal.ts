@@ -66,7 +66,7 @@ export function registerTerminal(
     },
     {
       description:
-        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Attaches the engine's mcp-server and the activity hooks through the argv; installs nothing in the folder. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
+        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Attaches mcp-server and the activity hooks through the argv; installs nothing in the folder. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
       request_format: jsonSchema(DescribePayloadSchema),
       response_format: {
         type: 'object',

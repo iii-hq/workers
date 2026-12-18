@@ -95,6 +95,7 @@ describe('terminalArgs', () => {
       const [entry] = settings.hooks[event];
       const command = entry.hooks[0].command as string;
       expect(command).toContain(`call ${ACTIVITY_TARGET} --json "$(cat)"`);
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the hook's shell expands it
       expect(command).toContain('${III_CLI:-iii}');
       // Best effort: a report never fails or prints into the session.
       expect(command.endsWith('>/dev/null 2>&1 || true')).toBe(true);
