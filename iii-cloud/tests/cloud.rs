@@ -680,6 +680,7 @@ async fn a_variable_the_page_writes_through_api_write_marks_the_environments_val
         ("PUT", "OK_PUT", 200),
         ("DELETE", "OK_DELETE", 204),
         ("PUT", "REFUSED", 403),
+        ("PUT", "FAILING", 503),
     ] {
         Mock::given(method(verb))
             .and(path(format!("/api/v1{}", one(name))))
@@ -687,6 +688,12 @@ async fn a_variable_the_page_writes_through_api_write_marks_the_environments_val
             .mount(&server)
             .await;
     }
+    // A 2xx this worker can't read: the write may have landed.
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/v1{}", one("GARBLED"))))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>ok</html>"))
+        .mount(&server)
+        .await;
     Mock::given(method("PUT"))
         .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -719,6 +726,41 @@ async fn a_variable_the_page_writes_through_api_write_marks_the_environments_val
     delete.body = None;
     iii_cloud::api::write(&h.ctx, delete).await.unwrap();
     assert!(marked(), "a variable deleted");
+    // An outcome iii cloud did not settle may have landed: a failing cloud, an answer that can't be read.
+    clear();
+    let _ = iii_cloud::api::write(&h.ctx, call(HttpMethod::Put, one("FAILING"))).await;
+    assert!(marked(), "a write the cloud failed (5xx)");
+    clear();
+    let garbled = iii_cloud::api::write(&h.ctx, call(HttpMethod::Put, one("GARBLED")))
+        .await
+        .unwrap_err();
+    assert_eq!(garbled.code, "CLOUD_ERROR");
+    assert!(marked(), "a 2xx that can't be read");
+}
+
+/// A variable write whose answer never came back may have landed: the environment's checks before it are stale.
+#[tokio::test]
+async fn a_variable_write_whose_answer_is_lost_marks_the_values_saved() {
+    let h = harness("http://127.0.0.1:1", Arc::new(Fake::default()));
+    *h.ctx.cred.lock().unwrap() = Some(iii_cloud::ctx::Credential {
+        method: Method::ApiKey,
+        token: "iii_test".into(),
+    });
+    let err = iii_cloud::api::write(
+        &h.ctx,
+        ApiRequest {
+            method: HttpMethod::Put,
+            path: format!("/teams/{TEAM}/environments/{ENV}/variables/LOST"),
+            query: None,
+            body: Some(json!({"type": "variable", "value": "v"})),
+            if_match: None,
+            idempotency_key: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "CLOUD_UNREACHABLE", "{}", err.message);
+    assert!(h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
 }
 
 #[tokio::test]

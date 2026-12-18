@@ -369,6 +369,15 @@ pub struct Written {
 /// workspace when the compose file reads `${NAME}` (with `local_fallback`,
 /// also when the cloud did not take it). Never into a tracked `.env`, never a value of several lines. The value is not logged,
 /// kept or returned.
+/// Whether a write iii cloud did not acknowledge may still have reached it: the connection broke
+/// (`CLOUD_UNREACHABLE`), the cloud failed (5xx) or its 2xx could not be read. A definite refusal
+/// (4xx) did not land.
+pub fn write_may_have_landed(e: &CloudError) -> bool {
+    e.code == "CLOUD_UNREACHABLE"
+        || e.status
+            .is_some_and(|s| s >= 500 || (200..300).contains(&s))
+}
+
 pub async fn write_value(
     ctx: &Ctx,
     sel: &crate::check::Selected,
@@ -387,7 +396,8 @@ pub async fn write_value(
     );
     put.verb = Some(reqwest::Method::PUT);
     let cloud_error = ctx.call(&put).await.err();
-    if cloud_error.is_none() {
+    // A write whose outcome is unknown may have landed: the checks before it are stale as well.
+    if cloud_error.as_ref().is_none_or(write_may_have_landed) {
         mark_values_saved(ctx, &sel.env.id);
     }
     let manifest_dir = manifest

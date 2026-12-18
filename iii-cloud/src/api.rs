@@ -90,7 +90,7 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         .then(|| variable_env(&request.path))
         .flatten()
         .map(str::to_owned);
-    let (status, body) = ctx
+    let answer = ctx
         .raw(&Req {
             verb: Some(verb(request.method)),
             path: request.path,
@@ -99,13 +99,19 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
             if_match: request.if_match,
             idempotency_key: request.idempotency_key,
         })
-        .await?;
-    // A variable the page set or deleted changes iii cloud's plan: the checks before it are of another one.
-    if let Some(env) = changed_env
-        && (200..300).contains(&status)
-    {
-        crate::secret::mark_values_saved(ctx, &env);
+        .await;
+    // A variable the page set or deleted changes iii cloud's plan: the checks before it are of another one. A write
+    // whose outcome is unknown (lost answer, a failing cloud) may have landed too; only a definite refusal marks nothing.
+    if let Some(env) = changed_env {
+        let may_have_landed = match &answer {
+            Ok((status, _)) => (200..300).contains(status) || *status >= 500,
+            Err(e) => crate::secret::write_may_have_landed(e),
+        };
+        if may_have_landed {
+            crate::secret::mark_values_saved(ctx, &env);
+        }
     }
+    let (status, body) = answer?;
     Ok(ApiResponse { status, body })
 }
 
