@@ -123,6 +123,10 @@ pub(crate) const KNOWN_TOKENS: &[&str] = &[
     "install-input",
     "install-io",
     "apparmor",
+    // Exec part (workers#2370): the door runs only outside a user namespace;
+    // role jail takes a static payload only.
+    "userns",
+    "dynamic-payload",
     // This module's: the check did not run or did not answer.
     "image",
     "sig-memfd",
@@ -239,6 +243,8 @@ impl DoorUnready {
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
     /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check: {token}` |
     /// | Refused(timeout, signal) | `the door check did not finish: {token}` |
+    /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
+    /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
     /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
     /// | Refused(token)      | `the installed door refused: {token}` |
     pub(crate) fn reason(&self, folder: &Path) -> String {
@@ -298,6 +304,12 @@ impl DoorUnready {
             }
             DoorUnready::Refused(token @ ("timeout" | "signal")) => {
                 format!("the door check did not finish: {token}")
+            }
+            DoorUnready::Refused("userns") => "the adapter runs inside a user namespace \
+                 (a container or a rootless runtime): the door refuses"
+                .into(),
+            DoorUnready::Refused("dynamic-payload") => {
+                "the door refuses a jail payload that is not static: reinstall the adapter".into()
             }
             DoorUnready::Refused("restart") => {
                 "the adapter's file was replaced while it runs: restart the adapter".into()

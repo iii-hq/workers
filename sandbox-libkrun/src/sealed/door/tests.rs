@@ -287,6 +287,24 @@ fn a_replaced_adapter_asks_for_a_restart() {
     );
 }
 
+/// The exec part's tokens (workers#2370) are known and have their own text.
+#[test]
+fn the_userns_and_dynamic_payload_refusals_name_their_cause() {
+    for token in ["userns", "dynamic-payload"] {
+        assert!(KNOWN_TOKENS.contains(&token), "{token}");
+        assert_eq!(
+            DoorUnready::from_check_token(token),
+            DoorUnready::Refused(token)
+        );
+    }
+    let text = |t| DoorUnready::Refused(t).text("/opt/iii", false);
+    assert!(text("userns").contains("inside a user namespace"));
+    assert!(text("dynamic-payload").contains("not static"));
+    for t in ["userns", "dynamic-payload"] {
+        assert!(text(t).chars().count() <= REASON_MAX);
+    }
+}
+
 /// A failure on the adapter's side never reads as the door's refusal.
 #[test]
 fn an_adapter_side_failure_does_not_blame_the_door() {
