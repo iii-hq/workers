@@ -1511,7 +1511,15 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Voice is the one worker this smoke builds as its release archive, and a
+    # binary needs the glibc of the system that builds it. Voice builds in the
+    # pinned image the release builds every glibc target in
+    # (deployment_targets.py, GLIBC_BUILD_IMAGE), so its archive passes the
+    # release's glibc ceiling whatever image ubuntu-latest moves to (Ubuntu
+    # 26.04 ships glibc 2.43). Every other worker runs on the runner itself.
+    container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
+    # Voice compiles without the rust job's target/ cache (see below).
+    timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1526,6 +1534,24 @@ jobs:
       SCCACHE_GHA_VERSION: ci-rust-v1
       SCCACHE_GHA_RW_MODE: READ_ONLY
     steps:
+      # A job container starts bare. Give it what the steps below expect of a
+      # runner (git before the checkout, so the checkout is a repository), as
+      # the release's "Prepare the build container" step does.
+      - name: Prepare the Voice build container
+        if: matrix.worker == 'voice'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            sudo git ca-certificates curl jq python3 build-essential pkg-config lsb-release xz-utils zstd unzip
+          # The container runs as root over a workspace the runner's user owns.
+          # actions/checkout trusts it only in a temporary HOME it drops again,
+          # so every later git call (the SSH rewrite, the build's rev-parse)
+          # would refuse it as dubious ownership. Trust it for the whole job.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          getconf GNU_LIBC_VERSION
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -1562,10 +1588,13 @@ jobs:
         with:
           toolchain: 1.97.1
 
+      # The rust job saves this cache on the runner. Voice builds in the job
+      # container, where build scripts compiled against the runner's newer
+      # glibc would not run, so it restores none.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         with:
-          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
+          shared-key: worker-${{ matrix.worker }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
