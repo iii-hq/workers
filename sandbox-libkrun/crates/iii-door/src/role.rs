@@ -154,4 +154,40 @@ mod tests {
         assert!(!Role::Jail.allows_mode(b"install"));
         assert!(!Role::Vmm.allows_mode(b"__vmm-ns-v1"));
     }
+
+    #[test]
+    fn modes_are_exact_bytes() {
+        for mode in JAIL_MODES {
+            assert!(Role::Jail.allows_mode(mode.as_bytes()));
+            assert!(!Role::Vmm.allows_mode(mode.as_bytes()));
+            for bad in [
+                format!("{mode}\0"),
+                format!("{mode} "),
+                format!(" {mode}"),
+                mode.to_uppercase(),
+                mode[..mode.len() - 1].to_string(),
+            ] {
+                assert!(!Role::Jail.allows_mode(bad.as_bytes()), "{bad:?}");
+            }
+        }
+        assert!(Role::Vmm.allows_mode(b"__sealed-vmm"));
+        assert!(!Role::Jail.allows_mode(b"__sealed-vmm"));
+        for bad in [&b""[..], b"install", b"uninstall", b"--", b"__vmm-ns-v1"] {
+            assert!(!Role::Jail.allows_mode(bad) && !Role::Vmm.allows_mode(bad));
+        }
+    }
+
+    #[test]
+    fn rules_per_role() {
+        assert_eq!(Role::Vmm.env_rule(), EnvRule::Empty);
+        assert_eq!(Role::Vmm.arg_rule(), ArgRule::None);
+        assert_eq!(Role::Vmm.signed_arches(), &[Arch::X86_64]);
+        assert!(!Role::Vmm.copies_payload());
+        assert_eq!(Role::Jail.env_rule(), EnvRule::PassThrough);
+        assert_eq!(Role::Jail.arg_rule(), ArgRule::Any);
+        assert_eq!(Role::Jail.signed_arches(), &[Arch::X86_64, Arch::Aarch64]);
+        assert!(Role::Jail.copies_payload());
+        assert_eq!(Role::Vmm.argv0(), "sandbox-libkrun");
+        assert_eq!(Role::Jail.argv0(), "iii-jail");
+    }
 }

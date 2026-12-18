@@ -159,4 +159,223 @@ mod tests {
         assert_eq!(parse_epoch(b"4294967295"), Some(u32::MAX));
         assert_eq!(parse_epoch(b"0"), Some(0));
     }
+
+    fn refused(text: &str) {
+        assert_eq!(
+            SignatureFile::parse(text.as_bytes()),
+            Err(DoorError::SignatureFormat),
+            "{text:?}"
+        );
+    }
+
+    fn lines() -> Vec<&'static str> {
+        GOOD.lines().collect()
+    }
+
+    fn join(lines: &[&str]) -> String {
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn fields_parse() {
+        let sig = SignatureFile::parse(GOOD.as_bytes()).unwrap();
+        assert_eq!(
+            (sig.role, sig.arch, sig.epoch),
+            (Role::Jail, Arch::X86_64, 1)
+        );
+        assert_eq!(sig.key.as_str(), "30e136a4bc5601f4");
+        assert_eq!(sig.sig[..3], [0x59, 0x94, 0x6e]);
+        let vmm = GOOD
+            .replace("role jail", "role vmm")
+            .replace("arch x86_64", "arch aarch64")
+            .replace("epoch 1", "epoch 4294967295");
+        let sig = SignatureFile::parse(vmm.as_bytes()).unwrap();
+        assert_eq!(
+            (sig.role, sig.arch, sig.epoch),
+            (Role::Vmm, Arch::Aarch64, u32::MAX)
+        );
+        assert_eq!(sig.to_text(), vmm);
+    }
+
+    #[test]
+    fn every_line_must_be_there_once_and_in_order() {
+        let good = lines();
+        assert_eq!(good.len(), 6);
+        for i in 0..good.len() {
+            let mut deleted = good.clone();
+            deleted.remove(i);
+            refused(&join(&deleted));
+            let mut doubled = good.clone();
+            doubled.insert(i, good[i]);
+            refused(&join(&doubled));
+            for j in 0..good.len() {
+                if i != j {
+                    let mut swapped = good.clone();
+                    swapped.swap(i, j);
+                    refused(&join(&swapped));
+                }
+            }
+            // Each line alone, and the file cut after each line.
+            refused(&join(&good[i..=i]));
+            if i + 1 < good.len() {
+                refused(&join(&good[..=i]));
+            }
+        }
+        refused("");
+        refused("\n");
+        refused(&format!("{GOOD}sig AAAA\n"));
+    }
+
+    #[test]
+    fn every_byte_outside_the_format_is_refused() {
+        // Spaces, tabs, CR, NUL around and inside every line.
+        let good = lines();
+        for i in 0..good.len() {
+            let (keyword, value) = good[i].split_once(' ').unwrap();
+            for edit in [
+                format!(" {}", good[i]),
+                format!("{} ", good[i]),
+                format!("{}\r", good[i]),
+                format!("{}\0", good[i]),
+                format!("{keyword}  {value}"),
+                format!("{keyword}\t{value}"),
+                format!("{keyword}{value}"),
+                format!("{} {value}", keyword.to_uppercase()),
+                format!("{keyword} {}", value.to_uppercase()),
+                format!("{keyword}: {value}"),
+                format!("{keyword}={value}"),
+            ] {
+                if edit == good[i] {
+                    continue; // to_uppercase of a value with no letter
+                }
+                let mut changed = good.clone();
+                changed[i] = &edit;
+                refused(&join(&changed));
+            }
+        }
+        refused(&format!("\u{feff}{GOOD}"));
+        refused(&GOOD.replace('\n', "\r"));
+        refused(&GOOD.replacen('\n', "\n\n", 1));
+    }
+
+    #[test]
+    fn values_are_exact() {
+        for role in ["", "vm", "vmmm", "Vmm", "jail ", "check", "jail\0"] {
+            refused(&GOOD.replace("role jail", &format!("role {role}")));
+        }
+        for arch in [
+            "",
+            "x86-64",
+            "amd64",
+            "arm64",
+            "X86_64",
+            "aarch64_be",
+            "i686",
+        ] {
+            refused(&GOOD.replace("arch x86_64", &format!("arch {arch}")));
+        }
+        for epoch in [
+            "",
+            "00",
+            "01",
+            "007",
+            "-0",
+            "-1",
+            "+1",
+            "1.0",
+            "1e0",
+            "0x1",
+            " 1",
+            "1 ",
+            "4294967296",
+            "18446744073709551616",
+            "99999999999",
+            "\u{0661}",
+        ] {
+            refused(&GOOD.replace("epoch 1", &format!("epoch {epoch}")));
+        }
+        for key in [
+            "",
+            "30e136a4bc5601f",
+            "30e136a4bc5601f40",
+            "30e136a4bc5601fg",
+            "30E136A4BC5601F4",
+            "0x30e136a4bc5601",
+            "30e136a4 c5601f4",
+        ] {
+            refused(&GOOD.replace("key 30e136a4bc5601f4", &format!("key {key}")));
+        }
+    }
+
+    #[test]
+    fn the_signature_is_88_canonical_padded_base64_characters() {
+        let sig = lines()[5].strip_prefix("sig ").unwrap().to_string();
+        assert_eq!(sig.len(), SIG_BASE64_LEN);
+        let with = |value: &str| GOOD.replace(&sig, value);
+
+        // Not 64 bytes: 63 (84 chars), 65 and 66 (88 chars each).
+        let encode = |n: usize| {
+            let mut out = [0u8; 128];
+            let len = base64::engine::general_purpose::STANDARD
+                .encode_slice(vec![7u8; n], &mut out)
+                .unwrap();
+            String::from_utf8(out[..len].to_vec()).unwrap()
+        };
+        for (n, len) in [(63, 84), (65, 88), (66, 88)] {
+            assert_eq!(encode(n).len(), len);
+            refused(&with(&encode(n)));
+        }
+        refused(&with(&sig[..87]));
+        refused(&with(&format!("{sig}=")));
+        refused(&with(&sig[..86])); // unpadded
+        refused(&with(&format!("{}=", &sig[..86]))); // one '=' short
+        refused(&with(&format!("{}===", &sig[..85])));
+        // URL-safe alphabet, whitespace, '=' in the middle.
+        for c in ['-', '_', ' ', '\t', '=', '.', '\0'] {
+            let mut bad = sig.clone();
+            bad.replace_range(10..11, &c.to_string());
+            refused(&with(&bad));
+        }
+        // 64 bytes = 512 bits in 86 characters (516 bits): the last data
+        // character carries 4 bits that must be zero. Only A, Q, g, w pass.
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut passed = String::new();
+        for c in alphabet.chars() {
+            let mut value = sig.clone();
+            value.replace_range(85..86, &c.to_string());
+            if SignatureFile::parse(with(&value).as_bytes()).is_ok() {
+                passed.push(c);
+            }
+        }
+        assert_eq!(passed, "AQgw");
+    }
+
+    #[test]
+    fn size_limit() {
+        refused(&format!("{GOOD}{}", "#".repeat(SIG_FILE_MAX)));
+        let big = vec![b'a'; SIG_FILE_MAX + 1];
+        assert_eq!(SignatureFile::parse(&big), Err(DoorError::SignatureFormat));
+    }
+
+    #[test]
+    fn to_text_round_trips_every_field() {
+        for role in crate::role::ROLES {
+            for arch in [Arch::X86_64, Arch::Aarch64] {
+                for epoch in [0, 1, 10, 255, 256, 65_536, u32::MAX] {
+                    for sig in [[0u8; 64], [0xff; 64], core::array::from_fn(|i| i as u8)] {
+                        let file = SignatureFile {
+                            role,
+                            arch,
+                            epoch,
+                            key: KeyId::of(&[epoch as u8; 32]),
+                            sig,
+                        };
+                        let text = file.to_text();
+                        assert!(text.len() <= SIG_FILE_MAX);
+                        assert_eq!(SignatureFile::parse(text.as_bytes()), Ok(file));
+                    }
+                }
+            }
+        }
+    }
 }

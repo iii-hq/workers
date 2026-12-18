@@ -78,13 +78,112 @@ impl Arch {
 ///
 /// A shorter `header` is refused.
 pub fn check_native_elf(header: &[u8], arch: Arch) -> Result<(), DoorError> {
-    let _ = (header, arch);
-    unimplemented!("iii-door crate: ELF header check")
+    let Some(h) = header.get(..ELF_HEADER_LEN) else {
+        return Err(DoorError::NotNativeElf);
+    };
+    let le16 = |at: usize| u16::from_le_bytes([h[at], h[at + 1]]);
+    let le32 = |at: usize| u32::from_le_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]]);
+    let ok = h[..4] == *b"\x7fELF"
+        && h[4] == 2
+        && h[5] == 1
+        && h[6] == 1
+        && matches!(le16(16), 2 | 3)
+        && le16(18) == arch.e_machine()
+        && le32(20) == 1;
+    if ok {
+        Ok(())
+    } else {
+        Err(DoorError::NotNativeElf)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A minimal ELF64 LE header for `machine`, `e_type` 3.
+    fn header(machine: u16) -> [u8; ELF_HEADER_LEN] {
+        let mut h = [0u8; ELF_HEADER_LEN];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = 2;
+        h[5] = 1;
+        h[6] = 1;
+        h[16..18].copy_from_slice(&3u16.to_le_bytes());
+        h[18..20].copy_from_slice(&machine.to_le_bytes());
+        h[20..24].copy_from_slice(&1u32.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn a_native_elf_header_passes_for_its_arch_only() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let h = header(arch.e_machine());
+            assert_eq!(check_native_elf(&h, arch), Ok(()));
+            let mut exec = h;
+            exec[16] = 2; // ET_EXEC
+            assert_eq!(check_native_elf(&exec, arch), Ok(()));
+            // Longer input: only the header counts.
+            let mut long = h.to_vec();
+            long.extend_from_slice(&[0xff; 100]);
+            assert_eq!(check_native_elf(&long, arch), Ok(()));
+            let other = match arch {
+                Arch::X86_64 => Arch::Aarch64,
+                Arch::Aarch64 => Arch::X86_64,
+            };
+            assert_eq!(check_native_elf(&h, other), Err(DoorError::NotNativeElf));
+        }
+    }
+
+    #[test]
+    fn every_other_header_is_refused() {
+        let good = header(EM_X86_64);
+        // One byte changed: (what, offset, value).
+        let cases = [
+            ("magic", 0, 0x7e),
+            ("magic E", 1, b'e'),
+            ("ELFCLASS32", 4, 1),
+            ("big endian", 5, 2),
+            ("EI_VERSION", 6, 0),
+            ("ET_REL", 16, 1),
+            ("ET_CORE", 16, 4),
+            ("e_type high byte", 17, 1),
+            ("i386", 18, 3),
+            ("x86_64 with high byte", 19, 1),
+            ("e_version 0", 20, 0),
+            ("e_version high", 23, 1),
+        ];
+        for (name, at, value) in cases {
+            let mut h = good;
+            h[at] = value;
+            assert_eq!(
+                check_native_elf(&h, Arch::X86_64),
+                Err(DoorError::NotNativeElf),
+                "{name}"
+            );
+        }
+        let mut script = good;
+        script[..4].copy_from_slice(b"#!/b");
+        assert_eq!(
+            check_native_elf(&script, Arch::X86_64),
+            Err(DoorError::NotNativeElf)
+        );
+        for len in [0, 4, 20, ELF_HEADER_LEN - 1] {
+            assert_eq!(
+                check_native_elf(&good[..len], Arch::X86_64),
+                Err(DoorError::NotNativeElf),
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn this_test_binary_is_native() {
+        let Some(arch) = Arch::native() else { return };
+        let exe = std::fs::read("/proc/self/exe").unwrap_or_default();
+        if cfg!(target_os = "linux") {
+            assert_eq!(check_native_elf(&exe, arch), Ok(()));
+        }
+    }
 
     #[test]
     fn names_round_trip() {
