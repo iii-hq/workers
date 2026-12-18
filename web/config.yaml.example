@@ -7,3 +7,4 @@ web:
   max_redirects: 5
   user_agent: 'iii-harness/0.1 (+web::fetch)'
   allow_loopback: true
+  page_reader: null

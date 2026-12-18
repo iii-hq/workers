@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
         max_timeout_ms = cfg.max_timeout_ms,
         max_response_bytes = cfg.max_response_bytes,
         allow_loopback = cfg.allow_loopback,
+        page_reader = cfg.page_reader.as_deref().unwrap_or("none"),
         "loaded web configuration"
     );
 

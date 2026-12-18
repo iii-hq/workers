@@ -171,6 +171,13 @@ fn without_host(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .collect()
 }
 
+/// How much of a response body is read: `max`, and `html` for an HTML one.
+#[derive(Clone, Copy)]
+struct ReadCap {
+    max: u64,
+    html: u64,
+}
+
 /// One HTTP request, pinned to `address`. SNI/cert/Host stay on the URL
 /// hostname; only the TCP target is overridden (DNS-rebinding defense).
 async fn perform_request(
@@ -180,7 +187,7 @@ async fn perform_request(
     headers: &BTreeMap<String, String>,
     body: Option<&str>,
     timeout: Duration,
-    max_bytes: u64,
+    cap: ReadCap,
 ) -> Outcome {
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -219,6 +226,11 @@ async fn perform_request(
     let status = resp.status().as_u16();
     let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
     let headers = flatten_headers(resp.headers());
+    let max_bytes = if is_html(headers.get("content-type")) {
+        cap.html
+    } else {
+        cap.max
+    };
     // Box::pin so the `Unpin` bound on read_capped holds regardless of
     // reqwest's internal stream type.
     let (bytes, truncated) = match read_capped(Box::pin(resp.bytes_stream()), max_bytes).await {
@@ -244,7 +256,30 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         payload.response_format.unwrap_or(ResponseFormat::Text)
     };
     let timeout = Duration::from_millis(resolve_timeout(&payload, cfg));
-    let max_bytes = resolve_max_bytes(&payload, cfg);
+    // With `offset` the answer is a window of the page's text, so the page
+    // is read up to the ceiling and the window, not the download, is
+    // `max_bytes` long.
+    let window = payload
+        .offset
+        .map(|offset| (offset, resolve_max_bytes(&payload, cfg)));
+    let max_bytes = if window.is_some() {
+        cfg.max_response_bytes
+    } else {
+        resolve_max_bytes(&payload, cfg)
+    };
+    let content_opts = page_format.map(|f| build_content_opts(&payload, f));
+    // HTML that is converted (markdown, text, or the content options) is
+    // read for a window only as far as it is converted.
+    let converts = matches!(page_format, Some(PageFormat::Markdown | PageFormat::Text))
+        || content_opts.as_ref().is_some_and(ContentOpts::is_enriched);
+    let read_cap = ReadCap {
+        max: max_bytes,
+        html: if window.is_some() && converts {
+            max_bytes.min(cfg.max_transform_bytes)
+        } else {
+            max_bytes
+        },
+    };
     let policy = SsrfPolicy {
         allow_loopback: cfg.allow_loopback,
     };
@@ -307,7 +342,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             &current_headers,
             effective_body.as_deref(),
             timeout,
-            max_bytes,
+            read_cap,
         )
         .await;
 
@@ -328,7 +363,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
                 &retry_headers,
                 effective_body.as_deref(),
                 timeout,
-                max_bytes,
+                read_cap,
             )
             .await;
         }
@@ -374,8 +409,12 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         }
         // 3xx without Location: fall through and return the response.
 
-        let content_opts = page_format.map(|f| build_content_opts(&payload, f));
-        return shape_response(
+        let html_cap = (read_cap.html < read_cap.max).then_some(read_cap.html);
+        let (resp, cut_html) = match window {
+            Some((_, max)) => fit_for_window(resp, max, html_cap),
+            None => (resp, false),
+        };
+        let out = shape_response(
             resp,
             page_format,
             response_format,
@@ -385,12 +424,131 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             &current_url,
         )
         .await;
+        return match window {
+            Some((offset, max)) => paged(renote(out, cut_html), offset, max),
+            None => out,
+        };
     }
 
     error_envelope(
         "too_many_redirects",
         format!("exceeded max_redirects ({})", cfg.max_redirects),
     )
+}
+
+/// The window of `len` bytes of `body` that starts at `offset`, both ends on
+/// character boundaries, and where the next window starts while the text
+/// goes on.
+/// A window shorter than the character at its start holds that character
+/// whole, so every window moves the reading on.
+pub fn window_of(body: &str, offset: u64, len: u64) -> (&str, Option<u64>) {
+    let total = body.len();
+    let mut start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    while !body.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut end = start
+        .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+        .min(total);
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == start && start < total {
+        end += 1;
+        while !body.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    let next = (end < total).then_some(end as u64);
+    (&body[start..end], next)
+}
+
+/// A response read for a window, cut back to what page reading handles:
+/// an image to the window's length, as without `offset`. `html_cap` is
+/// where HTML that is converted stops being read, when that is short of the
+/// ceiling; says whether it was cut there.
+fn fit_for_window(
+    mut resp: RawResponse,
+    window: u64,
+    html_cap: Option<u64>,
+) -> (RawResponse, bool) {
+    let content_type = resp.headers.get("content-type");
+    if is_html(content_type) {
+        let cut = html_cap.is_some_and(|cap| resp.truncated && resp.bytes.len() as u64 >= cap);
+        return (resp, cut);
+    }
+    let mime = content_type
+        .and_then(|ct| ct.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let cap = usize::try_from(window).unwrap_or(usize::MAX);
+    if is_image_mime(&mime) && resp.bytes.len() > cap {
+        resp.bytes.truncate(cap);
+        resp.truncated = true;
+    }
+    (resp, false)
+}
+
+fn is_html(content_type: Option<&String>) -> bool {
+    let mime = content_type
+        .and_then(|ct| ct.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime == "text/html" || mime == "application/xhtml+xml"
+}
+
+const MAX_BYTES_NOTE: &str =
+    "\n\n[Content truncated at max_bytes — the page continues beyond this point]";
+const MAX_TRANSFORM_NOTE: &str = "\n\n[Content truncated at max_transform_bytes, the most of a page that is converted — the page continues beyond this point]";
+const CEILING_NOTE: &str = "\n\n[Content truncated at max_response_bytes, the most of a page that is read — the page continues beyond this point]";
+
+/// With `offset`, `max_bytes` is the window, not where the page was cut: a
+/// page is cut at `max_transform_bytes` (HTML that is converted) or at the
+/// ceiling, and the note names the one that applied.
+fn renote(mut out: Value, cut_html: bool) -> Value {
+    if let Some(body) = out["body"].as_str()
+        && let Some(text) = body.strip_suffix(MAX_BYTES_NOTE)
+    {
+        let note = if cut_html {
+            MAX_TRANSFORM_NOTE
+        } else {
+            CEILING_NOTE
+        };
+        out["body"] = json!(format!("{text}{note}"));
+    }
+    out
+}
+
+/// A page-reading envelope cut to its window. An image, a base64 body and a
+/// failure pass as they are. The links and media of the page come with its
+/// first window only.
+fn paged(mut out: Value, offset: u64, len: u64) -> Value {
+    if out.get("ok") != Some(&Value::Bool(true)) {
+        return out;
+    }
+    // A base64 body is not windowed: it is all there is, and the text ends here.
+    if out.get("response_format").and_then(Value::as_str) == Some("base64") {
+        out["next_offset"] = Value::Null;
+        return out;
+    }
+    let Some(body) = out.get("body").and_then(Value::as_str).map(str::to_owned) else {
+        return out;
+    };
+    let (part, next) = window_of(&body, offset, len);
+    out["body"] = json!(part);
+    out["next_offset"] = json!(next);
+    if next.is_some() {
+        out["bytes_truncated"] = json!(true);
+    }
+    if offset > 0
+        && let Some(o) = out.as_object_mut()
+    {
+        o.remove("links");
+        o.remove("media");
+    }
+    out
 }
 
 async fn shape_response(

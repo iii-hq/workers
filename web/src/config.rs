@@ -36,6 +36,17 @@ pub struct WebConfig {
     /// advertises `web::fetch`). Hot-applies — the worker binds or unbinds
     /// the hook on change.
     pub inject_guidance: bool,
+    /// A worker that reads pages: for a plain page-reading request (`format`
+    /// is `markdown` or `text`, a GET with no body that follows redirects,
+    /// without the content options, with no headers beyond content
+    /// negotiation, no credentials in the address, and `timeout_ms` of
+    /// about 4.3 s or more) `web::fetch` asks `<page_reader>::web::fetch` first. Its
+    /// answer is returned, `timeout` (still reading) included; a pass, any
+    /// other failure, a late reply or a reader that is not running ends in
+    /// the usual fetch, except that past `offset` 0 a failing or late reader
+    /// is an error instead. A plain worker name (no `::`), not `web`; unset or empty means
+    /// no page reader.
+    pub page_reader: Option<String>,
 }
 
 impl Default for WebConfig {
@@ -50,6 +61,7 @@ impl Default for WebConfig {
             user_agent: "iii-harness/0.1 (+web::fetch)".to_string(),
             allow_loopback: true,
             inject_guidance: true,
+            page_reader: None,
         }
     }
 }
@@ -63,7 +75,10 @@ impl WebConfig {
     /// the `--config` seed file uses); missing keys fall back to defaults
     /// (`#[serde(default)]`).
     pub fn from_json(v: &serde_json::Value) -> Result<WebConfig, String> {
-        serde_json::from_value(v.clone()).map_err(|e| format!("invalid web config: {e}"))
+        let mut cfg: WebConfig =
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid web config: {e}"))?;
+        cfg.page_reader = normalize_page_reader(cfg.page_reader);
+        Ok(cfg)
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -73,6 +88,33 @@ impl WebConfig {
     pub fn into_shared(self) -> SharedConfig {
         Arc::new(ArcSwap::from_pointee(self))
     }
+}
+
+/// An empty `page_reader` (a cleared form field) means none. Anything else
+/// must be a plain worker name other than `web`, so `web` can only reach
+/// `<name>::web::fetch`. A name that is not is dropped with a warning, never
+/// the rest of the entry: a bad reader name must not reset the other limits.
+fn normalize_page_reader(value: Option<String>) -> Option<String> {
+    let name = value?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    if !valid_worker_name(&name) || name == "web" {
+        tracing::warn!(
+            page_reader = %name,
+            "page_reader must be a plain worker name other than `web`; reading pages without one"
+        );
+        return None;
+    }
+    Some(name)
+}
+
+fn valid_worker_name(name: &str) -> bool {
+    name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 #[cfg(test)]
@@ -91,6 +133,24 @@ mod tests {
         assert_eq!(c.user_agent, "iii-harness/0.1 (+web::fetch)");
         assert!(c.allow_loopback);
         assert!(c.inject_guidance, "guidance injection defaults on");
+        assert_eq!(c.page_reader, None, "no page reader unless one is named");
+    }
+
+    #[test]
+    fn page_reader_is_a_plain_worker_name() {
+        let named = WebConfig::from_json(&serde_json::json!({ "page_reader": " example-reader " }))
+            .unwrap();
+        assert_eq!(named.page_reader.as_deref(), Some("example-reader"));
+        let cleared = WebConfig::from_json(&serde_json::json!({ "page_reader": "" })).unwrap();
+        assert_eq!(cleared.page_reader, None);
+        for bad in ["example-reader::web::fetch", "a b", "x/y", "-x", "web"] {
+            let cfg = WebConfig::from_json(
+                &serde_json::json!({ "page_reader": bad, "allow_loopback": false }),
+            )
+            .unwrap();
+            assert_eq!(cfg.page_reader, None, "{bad} must be dropped");
+            assert!(!cfg.allow_loopback, "the rest of the entry stays");
+        }
     }
 
     #[test]
@@ -119,5 +179,9 @@ mod tests {
         let props = &s["properties"];
         assert!(props.get("user_agent").is_some());
         assert!(props.get("allow_loopback").is_some());
+        // No pattern: the engine would refuse the whole entry for a bad name
+        // and web would start on defaults; the name is checked here instead.
+        assert!(props.get("page_reader").is_some());
+        assert!(props["page_reader"].get("pattern").is_none());
     }
 }

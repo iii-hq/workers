@@ -2294,6 +2294,7 @@ dependencies = [
  "htmd",
  "iii-config-client",
  "iii-console-ui",
+ "iii-helpers",
  "iii-sdk",
  "ipnet",
  "reqwest",

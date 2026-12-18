@@ -111,6 +111,17 @@ pub struct FetchPayload {
     /// Add `media: { images, videos, audios }` to the envelope.
     #[serde(default)]
     pub include_media: Option<bool>,
+    /// Page-reading mode: where in the page's text to start, in bytes. The
+    /// answer holds up to `max_bytes` from there and, while the text goes on,
+    /// `next_offset`: pass it back as `offset` to read on.
+    #[serde(default)]
+    pub offset: Option<u64>,
+    /// Any value. Only `true`, on a first window (no `offset`, or 0) with a
+    /// `page_reader`, does anything: it asks the reader to read the link again
+    /// rather than answer from what it kept. Any other value, or the key left
+    /// out, is ignored, as a `web` without page readers ignores the key.
+    #[serde(default)]
+    pub fresh: Option<serde_json::Value>,
 }
 
 impl FetchPayload {
@@ -145,6 +156,9 @@ impl FetchPayload {
             || self.excluded_tags.as_ref().is_some_and(|v| !v.is_empty())
             || self.include_links == Some(true)
             || self.include_media == Some(true);
+        if self.offset.is_some() && self.format.is_none() {
+            return Err("format: required with offset".to_string());
+        }
         if wants_enrichment && self.format.is_none() {
             return Err(
                 "format: required with content_filter/target_elements/excluded_tags/include_links/include_media"
@@ -216,6 +230,21 @@ pub struct FetchResponse {
     pub json: Option<serde_json::Value>,
     pub parse_error: Option<String>,
     pub redirect_chain: Option<Vec<String>>,
+    /// With `offset`: where the text goes on, to pass as `offset`; null at
+    /// its end. A page reader's answer leaves it out at the end, and where
+    /// `web` had to cut its body (`bytes_truncated`); a viewable image has none.
+    pub next_offset: Option<u64>,
+    /// Set when a page reader answered: its offsets count in its own text.
+    pub page_reader: Option<bool>,
+    /// From a page reader's answer: what it says of what it read, any of
+    /// `kind`, `site`, `author`, `published`, `duration_seconds`, `complete`,
+    /// `paywalled` and `warnings`. It takes what the body leaves of
+    /// `max_bytes`: its warnings are emptied, or it is left out, to fit.
+    pub reader: Option<serde_json::Value>,
+    /// Set when a page reader was asked and failed, so `web` answered with its
+    /// own fetch: the reader's `{ error, message }` (its code, or `timeout` or
+    /// `failed` when it did not answer usably). Never set without a reader.
+    pub reader_error: Option<serde_json::Value>,
     /// The URL the response came from, after the redirects in
     /// `redirect_chain` (present with it).
     pub final_url: Option<String>,
@@ -296,6 +325,20 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn offset_is_for_page_reading_mode() {
+        assert!(
+            payload(serde_json::json!({ "url": "https://x/", "offset": 10 }))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        payload(serde_json::json!({ "url": "https://x/", "format": "text", "offset": 10 }))
+            .unwrap()
+            .validate()
+            .unwrap();
     }
 
     #[test]
