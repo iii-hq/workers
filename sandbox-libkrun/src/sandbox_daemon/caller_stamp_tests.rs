@@ -246,11 +246,16 @@ async fn sealed_calls_through_the_engine_reach_the_handler() {
     .expect("every call is answered");
 
     for (id, (op, data, code)) in &calls {
-        let message = answers[id]["error"]["message"].as_str().unwrap_or_default();
+        let error = &answers[id]["error"];
+        let message = error["message"].as_str().unwrap_or_default();
         let payload: Value = message
             .find('{')
             .and_then(|at| serde_json::from_str(&message[at..]).ok())
             .unwrap_or_else(|| panic!("{op}: {}", answers[id]));
         assert_eq!(payload["code"], *code, "{op} {data}: {payload}");
+        // The wire shape the contract names, and no backtrace of the adapter.
+        assert_eq!(error["code"], "invocation_failed", "{op}: {error}");
+        assert!(message.starts_with("handler error: {"), "{op}: {message}");
+        assert!(error.get("stacktrace").is_none(), "{op}: {error}");
     }
 }

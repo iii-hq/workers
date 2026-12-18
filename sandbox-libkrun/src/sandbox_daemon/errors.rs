@@ -572,23 +572,17 @@ impl SandboxError {
 
 /// Display-as-JSON wire adapter for `RegisterFunction::new_async`.
 ///
-/// The new async-handler builder collapses errors via `Display`, but the
-/// `sandbox::*` wire contract — preserved across the
-/// `register_function_with` → `register_function` migration — is the
-/// structured payload produced by [`SandboxError::to_payload`]
-/// (`code`/`type`/`message`/`docs_url`/`retryable`). Wrapping the error
-/// in `SandboxErrorWire` and `map_err`-ing into it makes `Display` emit
-/// that JSON, so callers (CLI, agents, engine clients) see the exact
+/// The `sandbox::*` wire contract is the structured payload produced by
+/// [`SandboxError::to_payload`] (`code`/`type`/`message`/`docs_url`/
+/// `retryable`). `Display` emits that JSON, and the `From` impl below wraps
+/// it in the SDK error, so callers (CLI, agents, engine clients) see the
 /// same body they did when handlers wrote
 /// `Error::Handler(serde_json::to_string(&e.to_payload())…)` by hand.
 ///
-/// SDK contract dependency: this wrapper is load-bearing only as long as
-/// `iii_sdk::IntoAsyncHandler` collapses `E` via `e.to_string()` (i.e.
-/// the `Display` impl). If the SDK ever switches to a structured error
-/// trait or to `Debug`, the wire format will drift silently — the
-/// `sandbox_error_wire_display_matches_to_payload_json` test pins the
-/// local invariant but cannot catch SDK-side regressions. Re-audit this
-/// adapter whenever `iii-sdk`'s handler-error path changes.
+/// SDK contract dependency: the SDK's `error_body` turns that error into the
+/// wire body. `sealed_calls_through_the_engine_reach_the_handler` runs the
+/// real SDK dispatch and pins the result; re-audit this adapter whenever
+/// `iii-sdk`'s handler-error path changes.
 pub struct SandboxErrorWire(pub SandboxError);
 
 impl From<SandboxError> for SandboxErrorWire {
@@ -616,9 +610,17 @@ impl std::fmt::Debug for SandboxErrorWire {
     }
 }
 
+/// The wire error the contract names: `invocation_failed`, message
+/// `handler error: {json}`. `Remote`, not `Handler`: for `Handler` the SDK
+/// adds a backtrace of its own dispatch to the error body, and a refusal is
+/// an answer, not a crash. The backtrace stays on the adapter's own span.
 impl From<SandboxErrorWire> for iii_sdk::Error {
     fn from(err: SandboxErrorWire) -> Self {
-        iii_sdk::Error::Handler(err.to_string())
+        iii_sdk::Error::Remote {
+            code: "invocation_failed".to_string(),
+            message: format!("handler error: {err}"),
+            stacktrace: None,
+        }
     }
 }
 
@@ -974,8 +976,8 @@ mod tests {
     /// Pins the wire format `RegisterFunction::new_async` callers see for
     /// `sandbox::*` errors. Before the migration, handlers wrote
     /// `Error::Handler(serde_json::to_string(&e.to_payload())…)`
-    /// directly; after, they `map_err` into `SandboxErrorWire` and the
-    /// SDK's async-handler glue calls `Display`. This test asserts both
+    /// directly; after, they `map_err` into `SandboxErrorWire`, whose
+    /// `Display` the `From` impl sends. This test asserts both
     /// paths produce the same JSON bytes, so callers branching on
     /// `code` / `type` / `retryable` keep working.
     #[test]
@@ -993,6 +995,36 @@ mod tests {
             // And the embedded code stays parseable by clients.
             let parsed: serde_json::Value = serde_json::from_str(&actual).unwrap();
             assert_eq!(parsed["code"], err.code().as_str());
+        }
+    }
+
+    /// An S-code refusal is an answer, not a crash: the SDK error keeps the
+    /// wire code and message (`invocation_failed`, `handler error: {json}`)
+    /// and has no stacktrace, so the SDK sends the caller no backtrace.
+    #[test]
+    fn sandbox_error_wire_into_sdk_error_carries_no_stacktrace() {
+        let cases: &[SandboxError] = &[
+            SandboxError::BoundaryUnavailable(
+                "a matching local read-only artifact is unavailable for this boundary".into(),
+            ),
+            SandboxError::InvalidRequest("cmd must be a single binary".into()),
+            SandboxError::Unauthorized,
+        ];
+        for err in cases {
+            let json = SandboxErrorWire(err.clone()).to_string();
+            match iii_sdk::Error::from(SandboxErrorWire(err.clone())) {
+                iii_sdk::Error::Remote {
+                    code,
+                    message,
+                    stacktrace,
+                } => {
+                    assert_eq!(code, "invocation_failed", "{err:?}");
+                    // The prefix the contract's `code_of` names.
+                    assert_eq!(message, format!("handler error: {json}"), "{err:?}");
+                    assert_eq!(stacktrace, None, "{err:?}");
+                }
+                other => panic!("{err:?} became {other:?}"),
+            }
         }
     }
 }

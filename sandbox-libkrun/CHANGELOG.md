@@ -390,6 +390,12 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   only a missing libkrunfw. A build without the embed that finds no copy
   names the lookup's reason (a relative `III_LIBKRUNFW_PATH`, a refused
   `~/.iii/lib`) in place of "not embedded".
+- **A refusal carries no backtrace.** Every S-code error of the adapter
+  (`sandbox::*`, `fs::*`, `worker::*`, a refused request) reached the caller
+  with a `stacktrace`: the SDK's backtrace of its own dispatch, not of the
+  error, whatever `RUST_BACKTRACE` said. The error body is now only `code`
+  (`invocation_failed`) and `message` (`handler error: {...}`), the same
+  bytes as before. The backtrace stays on the adapter's span.
 
 ## 0.5.3
 
