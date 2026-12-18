@@ -186,10 +186,10 @@ async fn inert_boot(
                     proof.take().expect("an exact files proof")().unwrap();
                     drop(view.take());
                 }
-                // 'F': the boot owner exits 1, its own result for a VMM that
-                // did not exit 0 (`vmm_end`): a workload that ended by
-                // itself with a non-zero code, or a VMM the memory limit killed.
-                Some(b'F') => std::process::exit(1),
+                // 'N': the boot owner exits non-zero after its VMM ended by
+                // itself: 1 after a memory-limit kill (a signal keeps no
+                // code); a workload's own code is passed on instead.
+                Some(b'N') => std::process::exit(1),
                 // 'E': the workload ends by itself; control closes as the boot owner exits.
                 Some(b'E') => {
                     if let Some(proof) = proof.take() {
@@ -1273,8 +1273,8 @@ async fn a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss() {
 /// `sealed_vm::linux::end_exact`): a VM run with exact files whose workload
 /// ends by itself with a non-zero code, or whose VMM the memory limit kills.
 /// The boot owner reaps the VMM, writes its proof, closes its lanes and exits
-/// 1. That is no provider loss: the stop is confirmed and the key is free.
-/// Exit 1 still has no final page.
+/// non-zero (here 1). That is no provider loss: the stop is confirmed and the
+/// key is free. A non-zero exit still has no final page.
 #[tokio::test]
 async fn a_vm_exact_run_whose_vmm_failed_frees_its_key() {
     if !isolated("a_vm_exact_run_whose_vmm_failed_frees_its_key") {
@@ -1298,7 +1298,7 @@ async fn a_vm_exact_run_whose_vmm_failed_frees_its_key() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(process.live().is_ok(), "the lanes' end was a loss");
-        peer.write_u8(b'F').await.unwrap();
+        peer.write_u8(b'N').await.unwrap();
         assert!(process.wait().await.is_ok(), "a provider loss");
         assert_eq!(vm.ended.borrow().as_ref().unwrap().exit_code, Some(1));
         assert!(vms.seal_events(query(&req, &run)).await.is_err());
