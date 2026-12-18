@@ -116,6 +116,8 @@ pub(crate) struct Records {
     /// Each refused change the state worker may still hold, with the record
     /// that goes back in its place, by session id.
     unsettled: Mutex<HashMap<String, Vec<(Value, Value)>>>,
+    /// The highest `rev` a write of each chat tried, taken or refused.
+    tried: Mutex<HashMap<String, u64>>,
 }
 
 /// One option as the view lists it, with the chat's `value`.
@@ -329,10 +331,26 @@ impl Manager {
             .map_or(0, |r| r.rev))
     }
 
+    /// The `rev` of the chat's next write, from that of its record: above
+    /// every one tried. A try to put a refused write back may arrive late,
+    /// and swaps a record equal to the refused one: no later write is that.
+    fn next_rev(&self, session_id: &str, rev: u64) -> u64 {
+        let mut tried = lock(&self.records.tried);
+        let next = tried.get(session_id).map_or(rev, |t| rev.max(*t)) + 1;
+        tried.insert(session_id.to_string(), next);
+        next
+    }
+
     /// Empties the chat's record, if it has one, and tells the windows of
-    /// the agent it belongs to; `rev` goes on. Leaves a record that is no
-    /// longer at `rev`, where the release began: the chat picked since.
-    pub(crate) async fn release_options(&self, session_id: &str, rev: u64) -> Result<(), String> {
+    /// the agent it belongs to; `rev` goes on. Leaves what the chat picked
+    /// since the release began: a record no longer at `rev`, or one of a
+    /// chat that runs in another harness than that of `key` by now.
+    pub(crate) async fn release_options(
+        &self,
+        session_id: &str,
+        key: &str,
+        rev: u64,
+    ) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
             self.load_options(session_id).await?;
@@ -344,10 +362,15 @@ impl Manager {
             if stored.rev != rev {
                 return Ok(());
             }
+            // The agent session has ended: not knowing leaves the options
+            // too, and does not refuse the release.
+            if self.runs_elsewhere(key, session_id).await.unwrap_or(true) {
+                return Ok(());
+            }
             let record = ChatRecord {
                 session_id: session_id.to_string(),
                 agent: stored.agent,
-                rev: stored.rev + 1,
+                rev: self.next_rev(session_id, stored.rev),
                 ..ChatRecord::default()
             };
             self.store_held(&record).await?;
@@ -443,7 +466,7 @@ impl Manager {
         // `rev` grows across agents too, so a window never takes the new
         // record for an old one.
         let mut record = self.chat_record(session_id, key);
-        record.rev += 1;
+        record.rev = self.next_rev(session_id, record.rev);
         f(&mut record);
         self.store_held(&record).await?;
         Ok(record)

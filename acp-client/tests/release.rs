@@ -6,7 +6,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use acp_client::config::check_agent;
@@ -500,6 +500,52 @@ async fn a_release_keeps_what_the_chat_picked_after_it_began() {
     assert_eq!(released.unwrap(), json!({"status": "released"}));
     let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
     assert_eq!(stored["values"], json!({"mode": "default"}), "{stored}");
+}
+
+#[tokio::test]
+async fn a_release_that_stalled_leaves_what_the_chat_picked_in_its_next_harness() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+
+    // It was let in while the chat ran here, and reads the chat's options
+    // only after the chat moved to the other agent and picked there.
+    let slow = Duration::from_millis(600);
+    (s.host).delay_state("acp-client::state::get", OPTIONS_SCOPE, slow, 1);
+    let release = s.host.invoke(RELEASE, json!({"session_id": "s1"}));
+    let (released, _) = tokio::join!(release, async {
+        tokio::time::sleep(slow / 3).await;
+        let there = json!({"meta": {"harness": "acp-other"}});
+        s.host.answer("session::get", there);
+        let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+        let picked = s.host.invoke("acp-other::harness::options::set", set);
+        picked.await.unwrap()
+    });
+    assert_eq!(released.unwrap(), json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(stored["values"], json!({"mode": "auto"}), "{stored}");
+}
+
+#[tokio::test]
+async fn a_release_that_cannot_read_the_harness_again_leaves_the_options() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
+    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+
+    // Read once to let the release in; the agent session has ended by the
+    // second read, so the release is not refused there.
+    let reads = AtomicU32::new(0);
+    s.host.answer_with("session::get", move |_| {
+        match reads.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(json!({})),
+            _ => Err("session-manager is away".into()),
+        }
+    });
+    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
 }
 
 #[tokio::test]

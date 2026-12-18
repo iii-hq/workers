@@ -389,6 +389,25 @@ async fn a_state_worker_that_is_away_is_asked_once_for_all_that_is_left_to_put_b
 }
 
 #[tokio::test]
+async fn a_put_back_that_arrives_late_leaves_the_same_pick_taken_since() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    get(&s, "s1").await;
+    // Swapped, not stored on disk, and no try to put it back gets an answer.
+    s.host.fail_flush_after(0);
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 3);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    let mut tries = s.host.calls().into_iter().filter(|c| c.0 == STATE_SET);
+    let late = tries.next_back().unwrap().1;
+    assert!(late["expected"].is_object(), "{late}");
+
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    let taken = s.host.state_value(SCOPE, "s1").unwrap();
+    // The state worker gets to one of those tries only now.
+    s.host.call(STATE_SET, late, 1_000).await.unwrap();
+    assert_eq!(s.host.state_value(SCOPE, "s1").unwrap(), taken);
+}
+
+#[tokio::test]
 async fn a_state_worker_that_does_not_store_a_pick_at_once_refuses_it() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let fresh = get(&s, "s1").await;

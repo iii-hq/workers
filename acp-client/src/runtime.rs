@@ -673,7 +673,7 @@ impl Manager {
             save_row(host, &row.released()).await?;
         }
         // A chat that comes back to this agent starts from the settings.
-        self.release_options(&req.session_id, rev).await?;
+        self.release_options(&req.session_id, key, rev).await?;
         Ok(ReleaseResponse::Released)
     }
 
