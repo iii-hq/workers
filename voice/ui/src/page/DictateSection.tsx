@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { type DictationKeyId, dictationKeyLabel, parseDictationKey } from '../lib/dictation-key'
-import { useDictationKey } from '../lib/dictation-key-setting'
+import { dictationKeyUnsaved, useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { isApplePlatform } from '../lib/mic'
 import { IosMicPromptHint } from '../lib/mic-help'
@@ -149,7 +149,9 @@ export function DictateSection({
         <Facts>
           <Fact
             label="Dictation key"
-            hint="Anywhere in the console: tap it to start and again to insert, or hold it and talk. Saved in this browser."
+            hint={dictationKeyUnsaved()
+              ? 'This browser would not save the choice: it applies to this tab only, and other tabs and a reload keep the saved key.'
+              : 'Anywhere in the console: tap it to start and again to insert, or hold it and talk. Saved in this browser.'}
           >
             <span className="voice-choice">
               <OptionSelect

@@ -149,6 +149,12 @@ export function createHoldGesture(actions: DictationKeyActions, holdMs: number, 
       clean = false
       holding = false
     },
+    /** Teardown: drop a pending hold without running any action. */
+    dispose() {
+      clearTimer()
+      clean = false
+      holding = false
+    },
   }
 }
 
@@ -198,6 +204,11 @@ export function createDictationKeyGesture(
     blur() {
       pressed = null
       gesture.reset()
+    },
+    /** Teardown: forget the press, with no action. */
+    dispose() {
+      pressed = null
+      gesture.dispose()
     },
   }
 }

@@ -49,6 +49,11 @@ export function writeDictationKey(id: DictationKeyId): void {
   for (const listener of listeners) listener()
 }
 
+/** The last choice could not be saved: it holds for this tab only, and other tabs and a reload keep the saved one. */
+export function dictationKeyUnsaved(): boolean {
+  return unsaved !== null
+}
+
 export function subscribeDictationKey(listener: () => void): () => void {
   listeners.add(listener)
   const onStorage = (event: StorageEvent) => {

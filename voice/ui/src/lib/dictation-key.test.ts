@@ -185,6 +185,17 @@ describe('chosen dictation key', () => {
     expect(actions.holdEnd).not.toHaveBeenCalled()
   })
 
+  it('a press in progress starts nothing after teardown', () => {
+    const actions = { toggle: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn() }
+    const gesture = createDictationKeyGesture(actions, timers)
+    gesture.keydown(rightOption())
+    gesture.dispose()
+    vi.advanceTimersByTime(DICTATION_KEY_HOLD_MS * 2)
+    gesture.keyup(rightOption())
+    expect(actions.holdStart).not.toHaveBeenCalled()
+    expect(actions.toggle).not.toHaveBeenCalled()
+  })
+
   it('the right Option key keeps talking through another key', () => {
     const actions = { toggle: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn(), holdCancel: vi.fn() }
     const gesture = createDictationKeyGesture(actions, timers)

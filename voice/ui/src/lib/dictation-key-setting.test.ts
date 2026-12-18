@@ -46,6 +46,7 @@ describe('dictation key setting', () => {
     const { setting } = await load(fakeStorage(true))
     setting.writeDictationKey('off')
     expect(setting.readDictationKey()).toBe('off')
+    expect(setting.dictationKeyUnsaved()).toBe(true)
   })
 
   it('tells subscribers about a change here and in another tab', async () => {

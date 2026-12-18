@@ -29,7 +29,7 @@ import { deliverTranscript, toggleDictation } from '../lib/mic'
 const FN_HOLD_MS = 180
 const HOTKEY_FN = 'iii::voice-ui::hotkey'
 /** Voice's own dictation controls: a press on them is not a modifier click. */
-const VOICE_CONTROLS = '.voice-composer-action, .voice-recording-bar, .voice-chip-root, .voice-pill'
+const VOICE_CONTROLS = '.voice-composer-action, .voice-recording-bar, .voice-chip-root, .voice-pill, .voice-hero'
 
 interface HotkeyEvent {
   key: string
@@ -89,13 +89,19 @@ export function installDictationKeys(host: Host, controller: DictationController
       keyToggle()
     },
     holdEnd: () => {
-      if (heldBy === owner) heldBy = null
-      if (isListening()) keyToggle()
+      const owned = heldBy === owner
+      if (owned) heldBy = null
+      // Releasing a hold finishes a dictation a key started (this hold, or a
+      // tap before it), never one the mic or the Voice page started: that one
+      // keeps its own way of finishing and its own destination.
+      if ((owned || fromKey) && isListening()) keyToggle()
     },
     holdCancel: () => {
-      // A recording this hold found running (the mic, a tap, the other key) is not its to discard.
+      // A recording this hold found running (the mic, a tap, the other key) is not its to discard,
+      // nor is one already being finished and kept (Finish was pressed with the key still down).
       if (heldBy !== owner) return
       heldBy = null
+      if (!isListening()) return
       target = null
       void controller.cancel()
     },
@@ -169,6 +175,9 @@ export function installDictationKeys(host: Host, controller: DictationController
       return () => fnListeners.delete(listener)
     },
     dispose: () => {
+      // A press in progress must not start a recording after teardown.
+      optionKey.dispose()
+      fnKey.dispose()
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
