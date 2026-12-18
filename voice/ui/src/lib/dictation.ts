@@ -120,6 +120,8 @@ export class DictationController {
   private opening: StartAttempt | null = null
   private stopPromise: Promise<string> | null = null
   private stopMode: { discard: boolean; opening: StartAttempt | null } | null = null
+  /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
+  private lastDiscard = false
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -129,6 +131,9 @@ export class DictationController {
   constructor(private readonly host: Host) {}
 
   getState = (): DictationReduceState => this.state
+
+  /** Set before the state that ends a dictation is published, so a listener reads it with that state. */
+  lastEndDiscarded = (): boolean => this.lastDiscard
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -364,6 +369,7 @@ export class DictationController {
     // the screen lease again.
     if (!this.sessionId && !this.capture && !this.opening && !this.starting) {
       const text = discard ? '' : this.state.committed.join(' ')
+      this.lastDiscard = discard
       this.set(discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
       return Promise.resolve(text)
@@ -395,12 +401,14 @@ export class DictationController {
       const res = sessionId ? await dictationStop(this.host.iii,
         mode.discard ? { session_id: sessionId, discard: true } : { session_id: sessionId }) : null
       this.releaseSession()
+      this.lastDiscard = mode.discard
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
+      this.lastDiscard = mode.discard
       this.set((s) => ({ ...(mode.discard ? initialDictationReduceState : s), status: 'error', partial: '', error: errorMessage(err) }))
       return mode.discard ? '' : this.state.committed.join(' ')
     }

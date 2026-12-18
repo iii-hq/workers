@@ -77,15 +77,23 @@ export function installDictationKeys(host: Host, controller: DictationController
     void toggleDictation(controller, finish)
   }
 
+  /** The held key started the running dictation: only then may a chord throw it away. */
+  let heldSession = false
   const actions = {
     toggle: keyToggle,
     holdStart: () => {
-      if (!isListening()) keyToggle()
+      if (!isIdle()) return
+      heldSession = true
+      keyToggle()
     },
     holdEnd: () => {
+      heldSession = false
       if (isListening()) keyToggle()
     },
     holdCancel: () => {
+      // A recording the hold found running (the mic, a tap) is not its to discard.
+      if (!heldSession) return
+      heldSession = false
       target = null
       void controller.cancel()
     },
@@ -119,7 +127,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   const onKeyDown = (event: KeyboardEvent) => optionKey.keydown(event)
   const onKeyUp = (event: KeyboardEvent) => optionKey.keyup(event)
   // A click or a scroll with the key down makes it a modifier, not dictation.
-  const onPointer = () => optionKey.interrupt()
+  const onPointer = () => optionKey.pointer()
   const onBlur = () => {
     optionKey.blur()
     fnKey.reset()
@@ -138,7 +146,11 @@ export function installDictationKeys(host: Host, controller: DictationController
   document.body.appendChild(pillHost)
   const root = createRoot(pillHost)
   const offStatus = controller.subscribe(() => {
-    if (isIdle()) fromKey = false
+    if (isIdle()) {
+      fromKey = false
+      // That dictation is over; a later one is not the hold's.
+      heldSession = false
+    }
   })
   root.render(<DictationPill controller={controller} fromKey={() => fromKey} />)
 

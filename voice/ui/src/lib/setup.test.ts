@@ -108,6 +108,7 @@ describe('Voice setup state', () => {
     expect(voiceIsSetUp({ stt: { ...stt, live_installed: false } })).toBe(false)
     expect(voiceIsSetUp({ stt: { ...stt, backend: 'whisper_cpp', installed: false } })).toBe(false)
     expect(voiceIsSetUp({ stt: { ...stt, final_state: 'downloading' } })).toBe(false)
+    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'unknown' } })).toBe(false)
     // A remote final pass still dictates through the local live model.
     expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai', live_installed: false } })).toBe(false)
   })

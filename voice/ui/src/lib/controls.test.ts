@@ -126,10 +126,12 @@ describe('slow taps on the mic', () => {
 })
 
 describe('recording bar tail', () => {
+  const kept = () => false
+
   it('outlives a kept dictation by 600 ms, from the very render that reads idle', async () => {
     vi.useFakeTimers()
     let status: DictationStatus = 'listening'
-    const view = () => useBarTail(status)
+    const view = () => useBarTail(status, kept)
     expect(render(view).tail).toBe(false)
     status = 'stopping'
     expect(render(view).tail).toBe(false)
@@ -140,20 +142,31 @@ describe('recording bar tail', () => {
     expect(render(view).tail).toBe(false)
   })
 
-  it('gives a discarded dictation no tail', () => {
-    let status: DictationStatus = 'listening'
-    const view = () => useBarTail(status)
-    render(view).discard()
-    status = 'stopping'
+  it('keeps the bar when Stop failed but the committed text was delivered', () => {
+    let status: DictationStatus = 'stopping'
+    const view = () => useBarTail(status, kept)
+    render(view)
+    status = 'error'
+    expect(render(view).tail).toBe(true)
+  })
+
+  it('gives a dictation discarded by any path no tail', () => {
+    let status: DictationStatus = 'stopping'
+    const view = () => useBarTail(status, () => true)
     render(view)
     status = 'idle'
     expect(render(view).tail).toBe(false)
+  })
+
+  it('counts dictations, so one started during a tail gets a fresh bar', () => {
+    let status: DictationStatus = 'idle'
+    const view = () => useBarTail(status, kept)
+    const first = render(view).run
     status = 'starting'
-    render(view)
-    status = 'stopping'
-    render(view)
-    status = 'idle'
-    expect(render(view).tail).toBe(true)
+    const second = render(view).run
+    status = 'listening'
+    expect(render(view).run).toBe(second)
+    expect(second).toBe(first + 1)
   })
 })
 

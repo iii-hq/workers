@@ -154,9 +154,11 @@ export function createHoldGesture(actions: DictationKeyActions, holdMs: number, 
 
 /**
  * `keyId` is read on every event, so a new choice applies at once.
- * `interrupt` is for the page's other input (a click, a wheel): with a
- * modifier down it is a modifier click (Shift+click extends a selection,
- * ⌘/Ctrl+click opens a tab), not dictation.
+ * `pointer` is for the page's other input (a click, a wheel, a context
+ * menu): with the key down it is a modifier click (Shift+click extends a
+ * selection, ⌘/Ctrl/⌥+click opens a tab or adds a cursor), not dictation,
+ * so it ends the gesture and throws away what its hold recorded, whatever
+ * the key.
  */
 export function createDictationKeyGesture(
   actions: DictationKeyActions,
@@ -191,7 +193,7 @@ export function createDictationKeyGesture(
         gesture.release()
       }
     },
-    interrupt: other,
+    pointer: () => gesture.abort(),
     /** The window lost focus mid-press: the key-up will never come. */
     blur() {
       pressed = null

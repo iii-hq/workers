@@ -4,11 +4,17 @@ import { Check, Download, Mic, Square } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { type CaptureHandle, startCapture } from '../lib/capture'
 import { detectSetupLanguage, modelsDownload } from '../lib/client'
-import { patchConfig } from '../lib/config'
+import { asObject, patchConfig } from '../lib/config'
 import { base64FromInt16 } from '../lib/format'
 import { LiveWaveform } from '../lib/live-waveform'
 import { percent, type ProgressById } from '../lib/progress'
-import { type VoiceSetupPlan, voiceSetupConfig, voiceSetupPlan, voiceSetupTranscriptionOptions } from '../lib/setup'
+import {
+  setupReplacesReadAloud,
+  type VoiceSetupPlan,
+  voiceSetupConfig,
+  voiceSetupPlan,
+  voiceSetupTranscriptionOptions,
+} from '../lib/setup'
 import type { ModelInfo } from '../lib/types'
 import { Fact, Facts, PanelBody, SectionCard } from './shared'
 
@@ -67,12 +73,17 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
       }
       run.signal.throwIfAborted()
       setStep({ phase: 'installing', plan })
+      // The read-aloud engine may have changed since the recommendation: report what was applied.
+      let applied = plan
       await patchConfig(host.iii, (current) => {
         run.signal.throwIfAborted()
+        applied = plan.piper && !setupReplacesReadAloud(asObject(current.tts).backend)
+          ? { ...plan, piper: undefined, keepsReadAloud: true }
+          : plan
         return voiceSetupConfig(current, plan)
       })
       if (!run.signal.aborted) {
-        setStep({ phase: 'done', plan })
+        setStep({ phase: 'done', plan: applied })
         onChanged()
       }
     } catch (err) {

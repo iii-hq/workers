@@ -157,7 +157,7 @@ describe('chosen dictation key', () => {
     const actions = { toggle: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn() }
     const gesture = createDictationKeyGesture(actions, timers, () => 'right_ctrl')
     gesture.keydown(ctrlDown)
-    gesture.interrupt()
+    gesture.pointer()
     gesture.keyup(ctrlUp)
     expect(actions.toggle).not.toHaveBeenCalled()
   })
@@ -170,6 +170,17 @@ describe('chosen dictation key', () => {
     expect(actions.holdStart).toHaveBeenCalledTimes(1)
     gesture.keydown(key('KeyC', 'c', { ctrlKey: true }))
     gesture.keyup(ctrlUp)
+    expect(actions.holdCancel).toHaveBeenCalledTimes(1)
+    expect(actions.holdEnd).not.toHaveBeenCalled()
+  })
+
+  it('a click during a right Option hold throws its dictation away', () => {
+    const actions = { toggle: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn(), holdCancel: vi.fn() }
+    const gesture = createDictationKeyGesture(actions, timers)
+    gesture.keydown(rightOption())
+    vi.advanceTimersByTime(DICTATION_KEY_HOLD_MS)
+    gesture.pointer()
+    gesture.keyup(rightOption())
     expect(actions.holdCancel).toHaveBeenCalledTimes(1)
     expect(actions.holdEnd).not.toHaveBeenCalled()
   })

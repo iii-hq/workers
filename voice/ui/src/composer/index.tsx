@@ -71,7 +71,7 @@ export function createVoiceComposerAction(
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
     const level = useDictationLevel(controller)
-    const { tail, discard } = useBarTail(state.status)
+    const { tail, run } = useBarTail(state.status, controller.lastEndDiscarded)
 
     const fnReady = useFnAvailable(keys)
     const [dictationKey] = useDictationKey()
@@ -105,12 +105,12 @@ export function createVoiceComposerAction(
       <span className={className} data-status={state.status} data-recording={recording || undefined}>
         {recording ? (
           <RecordingBar
+            key={run}
             controller={controller}
             status={active ? state.status : 'stopping'}
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
             onCancel={() => {
-              discard()
               setDictationStartedByTouch(false)
               void controller.cancel()
             }}

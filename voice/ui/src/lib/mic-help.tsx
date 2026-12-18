@@ -55,12 +55,13 @@ function deniedSteps(browser: Browser): React.ReactNode[] {
 }
 
 /**
- * On iOS every browser is Safari underneath, and Safari asks for the
- * microphone again on each visit until the site is set to Allow: nothing
- * this page does can keep the answer. Say where that setting is.
+ * Safari on iOS asks for the microphone again on each visit until the site
+ * is set to Allow: nothing this page does can keep the answer. Say where
+ * that setting is (only in Safari, whose menus these steps name).
  */
 export function IosMicPromptHint({ className }: { className?: string }) {
-  if (browserKind() !== 'ios') return null
+  // Chrome, Firefox, Edge and Opera on iOS keep site permissions elsewhere.
+  if (browserKind() !== 'ios' || /CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent)) return null
   return (
     <p className={className}>
       Safari asks for the microphone on every visit. To stop it, tap the <b>page menu</b> on the left of the

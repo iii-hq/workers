@@ -20,8 +20,9 @@ export function voiceIsSetUp(report: Pick<DoctorResponse, 'setup_completed' | 's
     case 'whisper_cpp':
       return stt.installed
     default:
-      // `off` is a live-only setup (no second pass), not a missing model.
-      return stt.final_state !== 'missing' && stt.final_state !== 'downloading'
+      // `off` is a live-only setup (no second pass), not a missing model;
+      // `unknown` (a final model the catalog does not know) is not ready.
+      return stt.final_state === 'off' || stt.final_state === 'installed' || stt.final_state === 'loaded'
   }
 }
 
