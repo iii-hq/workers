@@ -14,7 +14,8 @@
 //! dumpable    prctl(PR_GET_DUMPABLE) != 1
 //! ```
 //!
-//! Then, outside this module: the argv rules (`cli`), the env rule
+//! Then [`check_user_namespace`] (`/proc/self/uid_map` is `0 0 4294967295`),
+//! and, outside this module: the argv rules (`cli`), the env rule
 //! ([`check_env`]), the descriptors ([`check_fds`]), the arch
 //! (`Arch::native`), then the trust file, payload and signature.
 
@@ -200,6 +201,36 @@ pub fn check_process(s: &ProcStatus, dumpable: i32) -> Result<(), DoorError> {
     check_one_thread(s)?;
     check_not_traced(s)?;
     check_dumpable(dumpable)
+}
+
+#[cfg(any(target_os = "linux", test))]
+/// Whether a `uid_map` text is the initial user namespace's: one line,
+/// `0 0 4294967295` (the kernel pads the numbers with spaces).
+pub fn uid_map_is_initial(text: &[u8]) -> bool {
+    let Some(line) = text.strip_suffix(b"\n") else {
+        return false;
+    };
+    if line.contains(&b'\n') {
+        return false;
+    }
+    let fields: Vec<&[u8]> = line
+        .split(|c| *c == b' ')
+        .filter(|f| !f.is_empty())
+        .collect();
+    fields == [&b"0"[..], b"0", b"4294967295"]
+}
+
+/// Refuse ([`DoorError::UserNamespace`]) unless the door runs in the initial
+/// user namespace: in a namespace its caller owns, uid 0 is not root (the
+/// root-owned trust file proves nothing) and the caller may mount over
+/// files the door reads. Read after the seccomp check, so the answer is the
+/// kernel's.
+#[cfg(target_os = "linux")]
+pub fn check_user_namespace() -> Result<(), DoorError> {
+    match std::fs::read("/proc/self/uid_map") {
+        Ok(text) if text.len() <= 4096 && uid_map_is_initial(&text) => Ok(()),
+        _ => Err(DoorError::UserNamespace),
+    }
 }
 
 /// Role `vmm` needs an empty environment ([`DoorError::VmmEnv`]).
@@ -496,6 +527,29 @@ voluntary_ctxt_switches:\t1\n";
         // Look-alike names are other fields, not a second `Seccomp:`.
         assert_eq!(parsed(GOOD).unwrap().seccomp, 0);
         assert!(GOOD.contains("Seccomp_filters:"));
+    }
+
+    #[test]
+    fn uid_maps() {
+        assert!(uid_map_is_initial(b"         0          0 4294967295\n"));
+        assert!(uid_map_is_initial(b"0 0 4294967295\n"));
+        for bad in [
+            &b"         0       1000          1\n"[..],
+            b"         0          0 4294967295",
+            b"         0          0 4294967294\n",
+            b"         0          0 4294967295\n         0          0          1\n",
+            b"",
+            b"\n",
+        ] {
+            assert!(!uid_map_is_initial(bad), "{bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_test_runs_in_the_initial_user_namespace_or_says_so() {
+        let text = std::fs::read("/proc/self/uid_map").unwrap();
+        assert_eq!(check_user_namespace().is_ok(), uid_map_is_initial(&text));
     }
 
     #[test]

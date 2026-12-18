@@ -4,12 +4,16 @@
 //! ```text
 //! install:
 //!   euid == 0, else InstallNotRoot
-//!   inputs: one child, dropped fully to SUDO_USER (getpwnam: setgroups/initgroups, setresgid, setresuid),
+//!   inputs (only when an option needs one): one child, dropped fully to SUDO_USER
+//!           (getpwnam: initgroups, setresgid, setresuid, then dumpable 0 and PDEATHSIG again),
 //!           reads --trust-key files, --trust-build files (sha256), --trust-dev-key (reads or creates);
 //!           sends only 64-hex lines to root over a pipe. Without SUDO_USER (or SUDO_USER=root):
 //!           --trust-dev-key is refused; --trust-key/--trust-build are read by root itself, and only
 //!           when check_root_path passes on them (root-owned file and folders).
 //!           Every open: O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, regular file, size cap.
+//!   before any write: the trust text parses; /proc/self/exe is an ELF without a program
+//!           interpreter (the profile's exec is not secure: a dynamic door would load LD_PRELOAD);
+//!           the profile folder is safe; AppArmor on: the folder and APPARMOR_PARSER exist
 //!   INSTALL_DIR: mkdir, then chown root:root and chmod 0755 explicitly; refuse if a parent is unsafe
 //!   copy /proc/self/exe -> INSTALLED (temp file in INSTALL_DIR, fchmod 0711, fsync, rename)
 //!   write TRUST_FILE (temp + rename, 0644): REPLACES the old file; print every old line not in the new one
@@ -17,7 +21,8 @@
 //!   V1_COPIES: unload each loaded profile, then remove its profile file and its copy
 //!   print one line per action
 //! uninstall:
-//!   euid == 0; unload and remove the iii-door profile, remove INSTALLED and TRUST_FILE, then the V1_COPIES
+//!   euid == 0; both folders pass the install's folder check (absent is fine); unload and remove
+//!   the iii-door profile, remove INSTALLED and TRUST_FILE, then the V1_COPIES (unlinkat in the folder)
 //! ```
 //!
 //! Both are idempotent. Neither runs entry checks: root runs them.
@@ -506,6 +511,8 @@ fn read_in_child(
     // SAFETY: two descriptors pipe2 just made.
     let (read_end, write_end) =
         unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: getpid has no failure mode.
+    let parent = unsafe { libc::getpid() };
     // SAFETY: the door is single-threaded; the child only runs the code below
     // and leaves with _exit.
     let pid = unsafe { libc::fork() };
@@ -518,7 +525,7 @@ fn read_in_child(
             // SAFETY: plain prctl.
             unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) };
             if drop == DropIds::Full {
-                drop_to(name, *uid, *gid)?;
+                drop_to(name, *uid, *gid, parent)?;
             }
             gather(options, Owner::User(*uid), Some(home), arch)
         })();
@@ -595,8 +602,10 @@ fn drop_fd(fd: OwnedFd) {
 }
 
 /// The child's drop to the user: supplementary groups, gids, uids, then
-/// [`verify_dropped`].
-fn drop_to(name: &str, uid: u32, gid: u32) -> Result<(), String> {
+/// [`verify_dropped`]. The uid change sets dumpable from `fs.suid_dumpable`
+/// and clears the parent-death signal: both are set again at once, so the
+/// user's own processes cannot ptrace the reader and it dies with `parent`.
+fn drop_to(name: &str, uid: u32, gid: u32, parent: libc::pid_t) -> Result<(), String> {
     let cname = CString::new(name).map_err(|_| "bad user name".to_string())?;
     // SAFETY: plain credential calls; each result is checked.
     unsafe {
@@ -609,8 +618,16 @@ fn drop_to(name: &str, uid: u32, gid: u32) -> Result<(), String> {
         if libc::setresuid(uid, uid, uid) != 0 {
             return Err(format!("setresuid: {}", std::io::Error::last_os_error()));
         }
-        // Root cannot come back.
-        if libc::setuid(0) == 0 || libc::setgid(0) == 0 {
+        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+            || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+        {
+            return Err(format!("prctl: {}", std::io::Error::last_os_error()));
+        }
+        if libc::getppid() != parent {
+            return Err("the door ended".into());
+        }
+        // Root cannot come back (setgid(0) is a no-op for a gid-0 user).
+        if libc::setuid(0) == 0 || (gid != 0 && libc::setgid(0) == 0) {
             return Err("the dropped reader could regain root".into());
         }
     }
@@ -706,11 +723,20 @@ pub fn trust_file_text(inputs: &TrustInputs) -> String {
 pub fn install(options: &InstallOptions) -> Result<Vec<String>, DoorError> {
     let host = Host::system();
     host.require_root()?;
-    let reader = reader()?;
+    let reader = if needs_input(options) {
+        reader()?
+    } else {
+        Reader::Root
+    };
     let (inputs, notes) = read_inputs_noted(&reader, options, DropIds::Full)?;
     let mut lines = install_with(&host, &inputs)?;
     lines.extend(notes);
     Ok(lines)
+}
+
+/// Whether an option reads input (and so needs the `SUDO_USER` lookup).
+fn needs_input(options: &InstallOptions) -> bool {
+    !options.trust_keys.is_empty() || options.trust_build.is_some() || options.trust_dev_key
 }
 
 /// `uninstall`. Returns the lines to print.
@@ -766,6 +792,17 @@ impl Host {
         std::fs::read_to_string(self.at(paths::APPARMOR_ENABLED)).is_ok_and(|v| v.trim() == "Y")
     }
 
+    /// `APPARMOR_PARSER` is a file.
+    fn parser_present(&self) -> Result<(), DoorError> {
+        match std::fs::metadata(self.at(paths::APPARMOR_PARSER)) {
+            Ok(m) if m.is_file() => Ok(()),
+            _ => Err(DoorError::InstallAppArmor(format!(
+                "{}: not found",
+                paths::APPARMOR_PARSER
+            ))),
+        }
+    }
+
     /// `APPARMOR_PARSER <flag> <profile>` with an empty environment.
     fn apparmor_parser(&self, flag: &str, profile: &str) -> Result<(), DoorError> {
         let status = std::process::Command::new(self.at(paths::APPARMOR_PARSER))
@@ -793,9 +830,19 @@ fn install_with(host: &Host, inputs: &TrustInputs) -> Result<Vec<String>, DoorEr
     let io = |what: String| DoorError::InstallIo(what);
     let mut lines = Vec::new();
 
-    let dir = safe_folder(host, paths::INSTALL_DIR, true)?;
     let door = std::fs::read(host.at("/proc/self/exe"))
         .map_err(|e| io(format!("read /proc/self/exe: {e}")))?;
+    check_static_door(&door)?;
+    // Every check before the first write.
+    let apparmor = host.apparmor_on();
+    let pdir = folder_if_present(host, PROFILE_DIR)?;
+    if apparmor {
+        if pdir.is_none() {
+            return Err(io(format!("{PROFILE_DIR}: missing")));
+        }
+        host.parser_present()?;
+    }
+    let dir = safe_folder(host, paths::INSTALL_DIR, true)?;
     replace_file(
         &dir,
         file_name(paths::INSTALLED),
@@ -835,14 +882,9 @@ fn install_with(host: &Host, inputs: &TrustInputs) -> Result<Vec<String>, DoorEr
         )),
     }
 
-    if host.apparmor_on() {
-        let profile_dir = Path::new(paths::PROFILE_PATH)
-            .parent()
-            .and_then(Path::to_str)
-            .expect("the profile has a folder");
-        let pdir = safe_folder(host, profile_dir, false)?;
+    if let (true, Some(pdir)) = (apparmor, &pdir) {
         replace_file(
-            &pdir,
+            pdir,
             file_name(paths::PROFILE_PATH),
             paths::PROFILE_TEXT.as_bytes(),
             0o644,
@@ -858,26 +900,63 @@ fn install_with(host: &Host, inputs: &TrustInputs) -> Result<Vec<String>, DoorEr
         lines.push("AppArmor is off: no profile loaded".into());
     }
 
+    let folders = Folders {
+        install: Some(&dir),
+        profile: pdir.as_ref(),
+    };
     for copy in paths::V1_COPIES {
-        remove_copy(host, copy.name, copy.installed, copy.profile, &mut lines)?;
+        remove_copy(
+            host,
+            &folders,
+            copy.name,
+            copy.installed,
+            copy.profile,
+            &mut lines,
+        )?;
     }
     Ok(lines)
+}
+
+/// The folder of [`paths::PROFILE_PATH`].
+const PROFILE_DIR: &str = "/etc/apparmor.d";
+
+/// The two folders `install` and `uninstall` remove files from, each
+/// opened by [`folder_if_present`] (`None`: absent).
+struct Folders<'a> {
+    install: Option<&'a OwnedFd>,
+    profile: Option<&'a OwnedFd>,
 }
 
 /// Every step of `uninstall`.
 fn uninstall_with(host: &Host) -> Result<Vec<String>, DoorError> {
     host.require_root()?;
+    let install = folder_if_present(host, paths::INSTALL_DIR)?;
+    let profile = folder_if_present(host, PROFILE_DIR)?;
+    let folders = Folders {
+        install: install.as_ref(),
+        profile: profile.as_ref(),
+    };
     let mut lines = Vec::new();
     remove_copy(
         host,
+        &folders,
         paths::PROFILE_NAME,
         paths::INSTALLED,
         paths::PROFILE_PATH,
         &mut lines,
     )?;
-    remove_if_present(host, paths::TRUST_FILE, &mut lines)?;
+    if let Some(dir) = folders.install {
+        remove_if_present(dir, paths::TRUST_FILE, &mut lines)?;
+    }
     for copy in paths::V1_COPIES {
-        remove_copy(host, copy.name, copy.installed, copy.profile, &mut lines)?;
+        remove_copy(
+            host,
+            &folders,
+            copy.name,
+            copy.installed,
+            copy.profile,
+            &mut lines,
+        )?;
     }
     if lines.is_empty() {
         lines.push("nothing to remove: iii-door is not installed".into());
@@ -911,7 +990,40 @@ fn check_trust_text(
     }
     TrustFile::parse(text.as_bytes(), release)
         .map(|_| ())
-        .map_err(|_| DoorError::InstallInput("the trust file text does not parse".into()))
+        .map_err(|_| {
+            let alone = |k: &[u8; 32]| TrustInputs {
+                keys: vec![*k],
+                pins: vec![],
+            };
+            match inputs
+                .keys
+                .iter()
+                .find(|k| TrustFile::parse(trust_file_text(&alone(k)).as_bytes(), release).is_err())
+            {
+                Some(k) => DoorError::InstallInput(format!(
+                    "{} is not a usable Ed25519 public key",
+                    crate::hex::encode_lower(k)
+                )),
+                None => DoorError::InstallInput("the trust file text does not parse".into()),
+            }
+        })
+}
+
+/// Refuse a door image that needs a program interpreter: under the
+/// profile its exec is not a secure exec (`AT_SECURE` 0), so a dynamic
+/// door would load `LD_PRELOAD` from any caller before its checks.
+fn check_static_door(image: &[u8]) -> Result<(), DoorError> {
+    let (offset, len) = crate::payload::program_headers(image, image.len() as u64)
+        .map_err(|_| DoorError::InstallInput("/proc/self/exe is not an ELF executable".into()))?;
+    let table = &image[offset as usize..offset as usize + len];
+    if crate::payload::has_interpreter(table) {
+        return Err(DoorError::InstallInput(
+            "this iii-door is dynamically linked: install a static build \
+             (cargo build --release --target <arch>-unknown-linux-musl)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Old lines that the new text does not have (comments and empty lines
@@ -959,6 +1071,7 @@ fn read_old(dir: &OwnedFd, name: &OsStr) -> Result<Option<Vec<u8>>, ()> {
 /// the profile may still be loaded.
 fn remove_copy(
     host: &Host,
+    folders: &Folders<'_>,
     name: &str,
     installed: &str,
     profile: &str,
@@ -974,7 +1087,10 @@ fn remove_copy(
                 ))
             })?;
     if loaded {
-        if exists(&host.at(profile)) {
+        if folders
+            .profile
+            .is_some_and(|dir| present(dir, file_name(profile)))
+        {
             host.apparmor_parser("-R", profile)?;
         } else {
             std::fs::write(host.at(paths::APPARMOR_REMOVE), name).map_err(|e| {
@@ -986,8 +1102,13 @@ fn remove_copy(
         }
         lines.push(format!("unloaded the AppArmor profile {name}"));
     }
-    remove_if_present(host, profile, lines)?;
-    remove_if_present(host, installed, lines)
+    if let Some(dir) = folders.profile {
+        remove_if_present(dir, profile, lines)?;
+    }
+    match folders.install {
+        Some(dir) => remove_if_present(dir, installed, lines),
+        None => Ok(()),
+    }
 }
 
 /// Whether the kernel's profile list (`name (mode)` per line) has `name`.
@@ -998,18 +1119,34 @@ fn loaded_in(list: &str, name: &str) -> bool {
     })
 }
 
-fn exists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+/// Whether `dir` has an entry `name` (not followed).
+fn present(dir: &OwnedFd, name: &OsStr) -> bool {
+    let cname = CString::new(name.as_bytes()).expect("no NUL in a fixed path");
+    // SAFETY: fstatat on an open folder with a NUL-terminated name into a
+    // zeroed stat.
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        libc::fstatat(
+            dir.as_raw_fd(),
+            cname.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) == 0
+    }
 }
 
-fn remove_if_present(host: &Host, path: &str, lines: &mut Vec<String>) -> Result<(), DoorError> {
-    match std::fs::remove_file(host.at(path)) {
-        Ok(()) => {
-            lines.push(format!("removed {path}"));
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(DoorError::InstallIo(format!("remove {path}: {e}"))),
+/// `unlinkat` the file name of `path` in `dir` (its folder, opened by
+/// [`folder_if_present`]).
+fn remove_if_present(dir: &OwnedFd, path: &str, lines: &mut Vec<String>) -> Result<(), DoorError> {
+    let cname = CString::new(file_name(path).as_bytes()).expect("no NUL in a fixed path");
+    // SAFETY: unlinkat on an open folder with a NUL-terminated name.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), cname.as_ptr(), 0) } == 0 {
+        lines.push(format!("removed {path}"));
+        return Ok(());
+    }
+    match std::io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        e => Err(DoorError::InstallIo(format!("remove {path}: {e}"))),
     }
 }
 
@@ -1023,6 +1160,20 @@ fn file_name(path: &str) -> &OsStr {
 /// host owner), and set the last folder's owner and mode 0755 explicitly;
 /// otherwise the last folder must pass the same check.
 fn safe_folder(host: &Host, absolute: &str, install_dir: bool) -> Result<OwnedFd, DoorError> {
+    walk_folder(host, absolute, install_dir)?
+        .ok_or_else(|| DoorError::InstallIo(format!("{absolute}: missing")))
+}
+
+/// [`safe_folder`] without creating: `None` when a part is absent.
+fn folder_if_present(host: &Host, absolute: &str) -> Result<Option<OwnedFd>, DoorError> {
+    walk_folder(host, absolute, false)
+}
+
+fn walk_folder(
+    host: &Host,
+    absolute: &str,
+    install_dir: bool,
+) -> Result<Option<OwnedFd>, DoorError> {
     let (uid, gid) = host.owner;
     let unsafe_folder = |shown: &str| {
         DoorError::InstallIo(format!(
@@ -1061,6 +1212,7 @@ fn safe_folder(host: &Host, absolute: &str, install_dir: bool) -> Result<OwnedFd
                     .map_err(|e| DoorError::InstallIo(format!("{shown}: {e}")))?;
                 fd
             }
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
             Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
                 return Err(unsafe_folder(&shown));
             }
@@ -1073,7 +1225,7 @@ fn safe_folder(host: &Host, absolute: &str, install_dir: bool) -> Result<OwnedFd
         folder_ok(&next, uid).map_err(|_| unsafe_folder(&shown))?;
         dir = next;
     }
-    Ok(dir)
+    Ok(Some(dir))
 }
 
 fn folder_ok(fd: &OwnedFd, owner: u32) -> Result<(), RootPath> {
@@ -1239,7 +1391,7 @@ mod tests {
             ] {
                 mkdirs(&fake.dir.join(d));
             }
-            std::fs::write(fake.dir.join("proc/self/exe"), b"the door's bytes").unwrap();
+            std::fs::write(fake.dir.join("proc/self/exe"), door_bytes()).unwrap();
             std::fs::write(
                 fake.host.at(paths::APPARMOR_ENABLED),
                 if apparmor { "Y\n" } else { "N\n" },
@@ -1307,6 +1459,14 @@ mod tests {
         }
     }
 
+    fn door_bytes() -> Vec<u8> {
+        crate::payload::tests::static_elf(crate::payload::tests::native(), 512, false)
+    }
+
+    fn exists(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok()
+    }
+
     fn key(n: u8) -> [u8; 32] {
         ed25519_dalek::SigningKey::from_bytes(&[n; 32])
             .verifying_key()
@@ -1349,7 +1509,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(fake.path(paths::INSTALLED)).unwrap(),
-            b"the door's bytes"
+            door_bytes()
         );
         assert_eq!(fake.mode(paths::INSTALLED), 0o711);
         assert_eq!(fake.mode(paths::INSTALL_DIR), 0o755);
@@ -1600,6 +1760,106 @@ mod tests {
         assert!(matches!(
             check_trust_text(&many, &trust_file_text(&many), &[]),
             Err(DoorError::InstallInput(t)) if t.contains("at most")
+        ));
+    }
+
+    #[test]
+    fn a_dynamic_door_is_refused_before_anything_is_written() {
+        let fake = Fake::new(true);
+        let dynamic = crate::payload::tests::static_elf(crate::payload::tests::native(), 512, true);
+        std::fs::write(fake.dir.join("proc/self/exe"), dynamic).unwrap();
+        assert!(matches!(
+            install_with(&fake.host, &inputs(&[], &[])),
+            Err(DoorError::InstallInput(t)) if t.contains("dynamically linked")
+        ));
+        std::fs::write(fake.dir.join("proc/self/exe"), b"not an ELF").unwrap();
+        assert!(matches!(
+            install_with(&fake.host, &inputs(&[], &[])),
+            Err(DoorError::InstallInput(t)) if t.contains("not an ELF")
+        ));
+        assert!(!exists(&fake.path(paths::INSTALL_DIR)));
+        assert_eq!(fake.parser_log(), "");
+    }
+
+    #[test]
+    fn a_missing_parser_or_profile_folder_refuses_before_anything_is_written() {
+        let fake = Fake::new(true);
+        std::fs::remove_file(fake.path(paths::APPARMOR_PARSER)).unwrap();
+        assert!(matches!(
+            install_with(&fake.host, &inputs(&[], &[])),
+            Err(DoorError::InstallAppArmor(t)) if t.contains("not found")
+        ));
+        let fake = Fake::new(true);
+        std::fs::remove_dir(fake.path(PROFILE_DIR)).unwrap();
+        assert!(matches!(
+            install_with(&fake.host, &inputs(&[], &[])),
+            Err(DoorError::InstallIo(t)) if t.contains("missing")
+        ));
+        assert!(!exists(&fake.path(paths::INSTALL_DIR)));
+        // AppArmor off: neither is needed.
+        let fake = Fake::new(false);
+        std::fs::remove_file(fake.path(paths::APPARMOR_PARSER)).unwrap();
+        std::fs::remove_dir(fake.path(PROFILE_DIR)).unwrap();
+        assert!(install_with(&fake.host, &inputs(&[], &[])).is_ok());
+    }
+
+    #[test]
+    fn uninstall_refuses_an_unsafe_folder_and_removes_nothing() {
+        let fake = Fake::new(true);
+        install_with(&fake.host, &inputs(&[], &[])).unwrap();
+        std::fs::set_permissions(
+            fake.path(PROFILE_DIR),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        assert!(matches!(
+            uninstall_with(&fake.host),
+            Err(DoorError::InstallIo(t)) if t.contains("/etc/apparmor.d")
+        ));
+        assert!(exists(&fake.path(paths::INSTALLED)));
+        assert!(exists(&fake.path(paths::PROFILE_PATH)));
+    }
+
+    #[test]
+    fn the_fixed_files_live_in_the_two_checked_folders() {
+        let in_dir = |file: &str, dir: &str| Path::new(file).parent() == Some(Path::new(dir));
+        assert!(in_dir(paths::PROFILE_PATH, PROFILE_DIR));
+        assert!(in_dir(paths::INSTALLED, paths::INSTALL_DIR));
+        assert!(in_dir(paths::TRUST_FILE, paths::INSTALL_DIR));
+        for copy in paths::V1_COPIES {
+            assert!(in_dir(copy.installed, paths::INSTALL_DIR));
+            assert!(in_dir(copy.profile, PROFILE_DIR));
+        }
+    }
+
+    #[test]
+    fn only_an_option_that_reads_input_needs_the_reader() {
+        let mut options = InstallOptions::default();
+        assert!(!needs_input(&options));
+        options.trust_dev_key = true;
+        assert!(needs_input(&options));
+        let options = InstallOptions {
+            trust_build: Some("/x".into()),
+            ..InstallOptions::default()
+        };
+        assert!(needs_input(&options));
+        let options = InstallOptions {
+            trust_keys: vec!["/x".into()],
+            ..InstallOptions::default()
+        };
+        assert!(needs_input(&options));
+    }
+
+    #[test]
+    fn a_key_that_is_not_usable_is_named() {
+        // The identity point: small order, refused by the trust file parse.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let one = inputs(&[key(1), identity], &[]);
+        assert!(matches!(
+            check_trust_text(&one, &trust_file_text(&one), &[]),
+            Err(DoorError::InstallInput(t))
+                if t.starts_with(&crate::hex::encode_lower(&identity)) && t.contains("not a usable")
         ));
     }
 
@@ -1954,7 +2214,7 @@ mod tests {
             assert!(verify_dropped(0, gid).is_err());
             assert!(verify_dropped(uid, gid.wrapping_add(1)).is_err());
             // Not root: initgroups fails, so the drop never reports success.
-            assert!(drop_to("root", uid, gid).is_err());
+            assert!(drop_to("root", uid, gid, unsafe { libc::getppid() }).is_err());
         }
     }
 }

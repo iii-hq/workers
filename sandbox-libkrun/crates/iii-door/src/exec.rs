@@ -61,6 +61,7 @@ pub struct Admitted {
 pub fn admit(request: &Request) -> Result<Admitted, DoorError> {
     let status = entry::ProcStatus::parse(&entry::read_status()?)?;
     entry::check_process(&status, entry::dumpable())?;
+    entry::check_user_namespace()?;
     entry::check_env(request.role, env_is_empty())?;
     entry::check_fds(request.payload_fd, request.signature_fd)?;
     let arch = Arch::native().ok_or(DoorError::UnsupportedArch)?;
@@ -93,6 +94,13 @@ pub(crate) fn admit_payload(
             payload::hash(caller, size, arch)?,
         )
     };
+    // The exec under the profile is not a secure exec (`AT_SECURE` 0): a
+    // role that passes the environment on runs static payloads only, or
+    // `LD_PRELOAD` from that environment would run under the label.
+    if request.role.env_rule() == crate::role::EnvRule::PassThrough {
+        // SAFETY: `fd` owns or borrows an open descriptor for this call.
+        payload::check_static(unsafe { BorrowedFd::borrow_raw(fd.raw()) }, size)?;
+    }
     // A pin admits without reading the signature (`verify::admit` step 1).
     let signature = match request.signature_fd {
         Some(sig) if !trust.pinned(request.role, &sha256) => {
@@ -308,6 +316,31 @@ mod tests {
             payload_fd: payload.as_raw_fd(),
             signature_fd: sig.map(|s| s.as_raw_fd()),
         }
+    }
+
+    #[test]
+    fn role_jail_refuses_a_payload_with_an_interpreter_and_vmm_does_not() {
+        let bytes = crate::payload::tests::static_elf(native(), 4096, true);
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
+        let payload = sealed(&bytes);
+        let trust = TrustFile {
+            keys: vec![],
+            pins: vec![
+                Pin {
+                    role: Role::Jail,
+                    sha256,
+                },
+                Pin {
+                    role: Role::Vmm,
+                    sha256,
+                },
+            ],
+        };
+        assert_eq!(
+            admit_payload(&request(Role::Jail, &payload, None), native(), &trust).err(),
+            Some(DoorError::DynamicPayload)
+        );
+        assert!(admit_payload(&request(Role::Vmm, &payload, None), native(), &trust).is_ok());
     }
 
     #[test]

@@ -209,6 +209,66 @@ pub fn hash(fd: BorrowedFd<'_>, size: u64, arch: Arch) -> Result<[u8; 32], DoorE
     Ok(hasher.finalize().into())
 }
 
+/// `PT_INTERP`: the program needs a dynamic loader.
+const PT_INTERP: u32 = 3;
+/// The size of one ELF64 program header.
+const PHDR_LEN: usize = 56;
+/// The most program headers the door reads (real binaries have about 15).
+const PHDR_MAX: usize = 256;
+
+/// Where the program header table of an ELF64 LE `header` lies:
+/// `(offset, length)`, inside `[0, size)`. A table that is empty, too
+/// large, out of the file or not made of 56-byte entries is
+/// [`DoorError::NotNativeElf`].
+pub fn program_headers(header: &[u8], size: u64) -> Result<(u64, usize), DoorError> {
+    let bad = DoorError::NotNativeElf;
+    let h = header.get(..ELF_HEADER_LEN).ok_or(bad.clone())?;
+    let phoff = u64::from_le_bytes(h[32..40].try_into().expect("8 bytes"));
+    let phentsize = usize::from(u16::from_le_bytes([h[54], h[55]]));
+    let phnum = usize::from(u16::from_le_bytes([h[56], h[57]]));
+    if phentsize != PHDR_LEN || phnum == 0 || phnum > PHDR_MAX {
+        return Err(bad);
+    }
+    let len = phnum * PHDR_LEN;
+    match phoff.checked_add(len as u64) {
+        Some(end) if end <= size => Ok((phoff, len)),
+        _ => Err(bad),
+    }
+}
+
+/// Whether a program header table has a `PT_INTERP` entry.
+pub fn has_interpreter(table: &[u8]) -> bool {
+    table
+        .chunks_exact(PHDR_LEN)
+        .any(|ph| u32::from_le_bytes(ph[..4].try_into().expect("4 bytes")) == PT_INTERP)
+}
+
+/// Refuse a payload that needs a program interpreter
+/// ([`DoorError::DynamicPayload`]): the profile's exec is not a secure exec
+/// (`AT_SECURE` 0), so a dynamic loader would honour `LD_PRELOAD` and
+/// friends from the environment the door passes on (role `jail`). `fd` is
+/// the descriptor the door execs (the private copy for role `jail`); its
+/// ELF header was checked by [`hash`].
+pub fn check_static(fd: BorrowedFd<'_>, size: u64) -> Result<(), DoorError> {
+    let mut header = [0u8; ELF_HEADER_LEN];
+    read_exact_at(fd, &mut header, 0)?;
+    let (offset, len) = program_headers(&header, size)?;
+    let mut table = vec![0u8; len];
+    read_exact_at(fd, &mut table, offset)?;
+    if has_interpreter(&table) {
+        return Err(DoorError::DynamicPayload);
+    }
+    Ok(())
+}
+
+fn read_exact_at(fd: BorrowedFd<'_>, buf: &mut [u8], off: u64) -> Result<(), DoorError> {
+    let mut got = 0;
+    while got < buf.len() {
+        got += pread_some(fd, &mut buf[got..], off + got as u64)?;
+    }
+    Ok(())
+}
+
 fn chunk_len(size: u64, off: u64) -> usize {
     usize::try_from(size - off).map_or(CHUNK, |left| left.min(CHUNK))
 }
@@ -269,6 +329,8 @@ pub(crate) mod tests {
     use sha2::{Digest, Sha256};
 
     /// An ELF64 LE header for `arch`, then `len - 64` bytes of a pattern.
+    /// An ELF64 LE header for `arch`, padded to `len` with a pattern; from
+    /// 120 bytes on, also one `PT_LOAD` program header (a static program).
     pub(crate) fn elf(arch: Arch, len: usize) -> Vec<u8> {
         let mut bytes: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
         bytes[..20].copy_from_slice(&[
@@ -276,6 +338,28 @@ pub(crate) mod tests {
         ]);
         bytes[18..20].copy_from_slice(&arch.e_machine().to_le_bytes());
         bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        if len >= ELF_HEADER_LEN + PHDR_LEN {
+            bytes = static_elf_from(bytes, false);
+        }
+        bytes
+    }
+
+    /// A minimal ELF64 LE executable for `arch` with one `PT_LOAD` program
+    /// header (and a `PT_INTERP` one when `dynamic`), padded to `len`.
+    pub(crate) fn static_elf(arch: Arch, len: usize, dynamic: bool) -> Vec<u8> {
+        static_elf_from(elf(arch, len), dynamic)
+    }
+
+    fn static_elf_from(mut bytes: Vec<u8>, dynamic: bool) -> Vec<u8> {
+        let phnum: u16 = if dynamic { 2 } else { 1 };
+        bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+        bytes[54..56].copy_from_slice(&(PHDR_LEN as u16).to_le_bytes());
+        bytes[56..58].copy_from_slice(&phnum.to_le_bytes());
+        let load = 1u32;
+        bytes[64..68].copy_from_slice(&load.to_le_bytes());
+        if dynamic {
+            bytes[64 + PHDR_LEN..68 + PHDR_LEN].copy_from_slice(&PT_INTERP.to_le_bytes());
+        }
         bytes
     }
 
@@ -463,6 +547,43 @@ pub(crate) mod tests {
             hash(fd.as_fd(), 4096, native()),
             Err(DoorError::NotNativeElf)
         );
+    }
+
+    #[test]
+    fn a_program_interpreter_is_found_or_refused() {
+        let fd = sealed(&static_elf(native(), 4096, false));
+        assert_eq!(check_static(fd.as_fd(), 4096), Ok(()));
+        let fd = sealed(&static_elf(native(), 4096, true));
+        assert_eq!(
+            check_static(fd.as_fd(), 4096),
+            Err(DoorError::DynamicPayload)
+        );
+        // The real binaries: this (glibc) test binary has an interpreter.
+        let me = std::fs::read("/proc/self/exe").unwrap();
+        let (off, len) = program_headers(&me, me.len() as u64).unwrap();
+        let table = &me[off as usize..off as usize + len];
+        assert_eq!(
+            has_interpreter(table),
+            cfg!(not(all(target_env = "musl", target_feature = "crt-static")))
+        );
+        // Malformed tables.
+        let base = static_elf(native(), 4096, false);
+        let mut cases = Vec::new();
+        for (at, value) in [
+            (54usize, &[0x20u8, 0][..]),           // phentsize 32
+            (56, &[0, 0]),                         // phnum 0
+            (56, &[0xff, 0xff]),                   // phnum PN_XNUM
+            (32, &[0xf0, 0x0f, 0, 0, 0, 0, 0, 0]), // table past the end
+            (32, &[0xff; 8]),                      // offset overflow
+        ] {
+            let mut b = base.clone();
+            b[at..at + value.len()].copy_from_slice(value);
+            cases.push(b);
+        }
+        for b in cases {
+            let fd = sealed(&b);
+            assert_eq!(check_static(fd.as_fd(), 4096), Err(DoorError::NotNativeElf));
+        }
     }
 
     #[test]

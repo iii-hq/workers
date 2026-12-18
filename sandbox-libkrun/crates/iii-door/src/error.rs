@@ -73,6 +73,9 @@ pub enum DoorError {
     VmmEnv,
     /// payload-fd or sig-fd is below 3, equal to the other, or not open.
     Fds,
+    /// `/proc/self/uid_map` is not the initial user namespace's identity
+    /// map: root-owned files and the status file mean nothing there.
+    UserNamespace,
 
     // Trust file (exit 5).
     /// The trust file is unsafe (owner, mode, folders) or does not parse.
@@ -95,6 +98,10 @@ pub enum DoorError {
     PayloadRead,
     /// The private copy (role `jail`) could not be made.
     PayloadCopy,
+    /// A role that passes the environment (`jail`) got a payload with a
+    /// program interpreter (`PT_INTERP`): the label's exec is not secure
+    /// (`AT_SECURE` 0), so `LD_PRELOAD` would run first.
+    DynamicPayload,
 
     // Signature (exit 5).
     /// sig-fd could not be read, or holds more than
@@ -154,6 +161,7 @@ impl DoorError {
             DoorError::VmmArgs => "vmm-args",
             DoorError::VmmEnv => "vmm-env",
             DoorError::Fds => "fds",
+            DoorError::UserNamespace => "userns",
             DoorError::TrustFile => "trust-file",
             DoorError::NotSealedMemfd => "not-sealed",
             DoorError::PayloadSize => "payload-size",
@@ -162,6 +170,7 @@ impl DoorError {
             DoorError::NotNativeElf => "not-native",
             DoorError::PayloadRead => "payload-read",
             DoorError::PayloadCopy => "payload-copy",
+            DoorError::DynamicPayload => "dynamic-payload",
             DoorError::SignatureRead => "sig-read",
             DoorError::SignatureFormat => "sig-format",
             DoorError::SignatureRole => "sig-role",
@@ -199,14 +208,16 @@ impl DoorError {
             | DoorError::Mode
             | DoorError::VmmArgs
             | DoorError::VmmEnv
-            | DoorError::Fds => EXIT_ENTRY,
+            | DoorError::Fds
+            | DoorError::UserNamespace => EXIT_ENTRY,
             DoorError::NotSealedMemfd
             | DoorError::PayloadSize
             | DoorError::PayloadNotExecutable
             | DoorError::MemfdNoexec
             | DoorError::NotNativeElf
             | DoorError::PayloadRead
-            | DoorError::PayloadCopy => EXIT_PAYLOAD,
+            | DoorError::PayloadCopy
+            | DoorError::DynamicPayload => EXIT_PAYLOAD,
             DoorError::TrustFile
             | DoorError::SignatureRead
             | DoorError::SignatureFormat
@@ -261,6 +272,7 @@ impl DoorError {
             DoorError::VmmArgs => "role vmm takes no argument after its mode",
             DoorError::VmmEnv => "role vmm needs an empty environment",
             DoorError::Fds => "payload-fd and sig-fd must be distinct open descriptors >= 3",
+            DoorError::UserNamespace => "the door runs only in the initial user namespace",
             DoorError::TrustFile => "the trust file is unsafe or does not parse",
             DoorError::NotSealedMemfd => "the payload is not a sealed memfd",
             DoorError::PayloadSize => "the payload size is out of range",
@@ -269,6 +281,9 @@ impl DoorError {
             DoorError::NotNativeElf => "the payload is not a native ELF executable",
             DoorError::PayloadRead => "cannot read the payload",
             DoorError::PayloadCopy => "cannot copy the payload",
+            DoorError::DynamicPayload => {
+                "the payload needs a program interpreter: role jail runs static executables only"
+            }
             DoorError::SignatureRead => "cannot read the signature",
             DoorError::SignatureFormat => "the signature file does not parse",
             DoorError::SignatureRole => "the signature is for another role",
