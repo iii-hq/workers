@@ -602,16 +602,22 @@ impl AgentCache {
         }
     }
 
+    /// `reported`, by the config options alone.
+    pub fn listed(&self, id: &str) -> Option<(String, Option<OptionValue>)> {
+        let raw = self.config_options.iter().find(|o| o["id"] == id)?;
+        let name = raw["name"].as_str().unwrap_or(id).to_string();
+        let now = field(raw, "currentValue", "current_value");
+        Some((
+            name,
+            now.and_then(|v| serde_json::from_value(v.clone()).ok()),
+        ))
+    }
+
     /// The name of the option `id` and the value the agent reports for it,
     /// also when it is no chat option (fewer than two values).
     pub fn reported(&self, id: &str) -> Option<(String, Option<OptionValue>)> {
-        if let Some(raw) = self.config_options.iter().find(|o| o["id"] == id) {
-            let name = raw["name"].as_str().unwrap_or(id).to_string();
-            let now = field(raw, "currentValue", "current_value");
-            return Some((
-                name,
-                now.and_then(|v| serde_json::from_value(v.clone()).ok()),
-            ));
+        if let Some(listed) = self.listed(id) {
+            return Some(listed);
         }
         let modes = self.legacy_modes.as_ref().filter(|_| id == "mode")?;
         let now = text(modes, "currentModeId", "current_mode_id");

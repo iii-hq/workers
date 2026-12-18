@@ -295,6 +295,47 @@ async fn putting_a_refused_write_back_is_tried_again() {
 }
 
 #[tokio::test]
+async fn a_write_never_put_back_is_put_back_when_the_chat_is_used_again() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let fresh = get(&s, "s1").await;
+    s.host.fail_flush_after(0);
+    // None of the writes that put it back reaches the state worker, nor
+    // does the one of the first read after.
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 4);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    let stored = |id: &str| s.host.state_value(SCOPE, id).unwrap()["values"].clone();
+    for _ in 0..2 {
+        assert_eq!(stored("s1"), json!({"mode": "auto"}));
+        assert_eq!(get(&s, "s1").await, fresh);
+    }
+    assert_eq!(stored("s1"), json!({}));
+
+    // A change taken meanwhile is what stays, also the same one.
+    s.host.fail_flush_after(0);
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 3);
+    set(&s, "s2", "mode", json!("auto")).await.unwrap_err();
+    let taken = set(&s, "s2", "mode", json!("auto")).await.unwrap();
+    assert_eq!(get(&s, "s2").await, taken);
+    assert_eq!(stored("s2"), json!({"mode": "auto"}));
+}
+
+#[tokio::test]
+async fn a_write_never_put_back_is_put_back_before_the_chats_next_turn() {
+    let script = json!({"prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    get(&s, "s1").await;
+    s.host.fail_flush_after(0);
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 3);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(
+        s.host.state_value(SCOPE, "s1").unwrap()["values"],
+        json!({})
+    );
+    assert!(logged(&s, "session/set_config_option").is_empty());
+}
+
+#[tokio::test]
 async fn two_sets_at_once_keep_both() {
     let s = boot(with_switch(), json!({}), fast_run()).await;
     s.host
@@ -957,6 +998,37 @@ async fn a_set_that_leaves_the_mode_no_choice_fails_the_turn() {
         set(&s, "s1", "mode", json!("auto")).await.unwrap();
         let failed = run(&s, "s1", "t1").await;
         assert_eq!(failed["reason"], reason, "{failed}");
+        assert!(logged(&s, "session/prompt").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn legacy_modes_do_not_speak_for_a_mode_option_that_is_gone() {
+    let model = select("model", "fake-smart", &["fake-fast", "fake-smart"]);
+    let both = [
+        model.clone(),
+        select("mode", "default", &["default", "auto"]),
+    ];
+    let available = json!([{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}]);
+    for legacy in [
+        json!({"availableModes": available}),
+        json!({"availableModes": available, "currentModeId": "auto"}),
+    ] {
+        let session = json!({"sessionId": "fake-1", "configOptions": both, "modes": legacy});
+        let script = json!({
+            "answers": {
+                "session/new": {"result": session},
+                "session/set_config_option": {"result": {"configOptions": [model]}},
+            },
+            "prompts": [{"updates": [msg("ok")]}],
+        });
+        let s = boot(script, json!({}), fast_run()).await;
+        set(&s, "s1", "mode", json!("auto")).await.unwrap();
+        let failed = run(&s, "s1", "t1").await;
+        assert_eq!(
+            failed["reason"], "Fake has no mode \"auto\". Pick a mode in the composer.",
+            "{failed}"
+        );
         assert!(logged(&s, "session/prompt").is_empty());
     }
 }

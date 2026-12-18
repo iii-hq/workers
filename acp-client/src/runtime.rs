@@ -535,6 +535,7 @@ impl Manager {
         let host = self.host().as_ref();
         let saved = async {
             // Read before the turn runs, so its first request knows whether the chat asks.
+            self.settle_options(&session_id).await;
             let (row, ()) =
                 tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
             let row = row.unwrap_or_default();

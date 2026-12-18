@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, HARNESS_PREFIX};
-use crate::host::{private_get, private_restore, private_set};
+use crate::host::{private_get, private_restore, private_restore_once, private_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
@@ -110,6 +110,9 @@ pub(crate) struct Records {
     /// Held by each write. A read from state needs no lock: it never replaces
     /// a record in memory.
     writes: tokio::sync::Mutex<()>,
+    /// The refused change the state worker may still hold, and the record
+    /// that goes back in its place, by session id.
+    unsettled: Mutex<HashMap<String, (Value, Value)>>,
 }
 
 /// One option as the view lists it, with the chat's `value`.
@@ -179,6 +182,7 @@ impl Manager {
         let (entry, cache) = self.snapshot(key)?;
         let record = match req.session_id.filter(|id| !id.is_empty()) {
             Some(session_id) => {
+                self.settle_options(&session_id).await;
                 self.load_options(&session_id).await?;
                 self.chat_record(&session_id, key)
             }
@@ -341,6 +345,27 @@ impl Manager {
         Ok(())
     }
 
+    /// Puts back, now that the chat is used again, a refused change that
+    /// could not be put back when it was refused.
+    pub(crate) async fn settle_options(&self, session_id: &str) {
+        if !lock(&self.records.unsettled).contains_key(session_id) {
+            return;
+        }
+        let _write = self.records.writes.lock().await;
+        // None once a change stored since replaced what was there.
+        let Some((refused, before)) = lock(&self.records.unsettled).get(session_id).cloned() else {
+            return;
+        };
+        // One try: this runs each time the chat is read or takes a turn.
+        let host = self.host();
+        match private_restore_once(host.as_ref(), SCOPE, session_id, &refused, &before).await {
+            Ok(()) => drop(lock(&self.records.unsettled).remove(session_id)),
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "could not put a chat's options back yet")
+            }
+        }
+    }
+
     /// Reads the stored record into memory, once per session.
     pub(crate) async fn load_options(&self, session_id: &str) -> Result<(), String> {
         if lock(&self.records.chats).contains_key(session_id) {
@@ -405,6 +430,7 @@ impl Manager {
         let (host, id) = (self.host(), &record.session_id);
         let Err(e) = private_set(host.as_ref(), SCOPE, id, value.clone()).await else {
             lock(&self.records.chats).insert(id.clone(), record.clone());
+            lock(&self.records.unsettled).remove(id);
             return Ok(());
         };
         // The state worker changed the record and only could not store it on
@@ -417,8 +443,16 @@ impl Manager {
                 ..before.unwrap_or_default()
             };
             let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
-            if let Err(error) = private_restore(host.as_ref(), SCOPE, id, value, before).await {
-                tracing::warn!(session_id = %id, %error, "could not put a chat's options back; its next change replaces what is stored");
+            // Until it arrives, it is tried again each time the chat is used.
+            let mut unsettled = None;
+            if let Err(error) = private_restore(host.as_ref(), SCOPE, id, &value, &before).await {
+                tracing::warn!(session_id = %id, %error, "could not put a chat's options back yet");
+                unsettled = Some((value, before));
+            }
+            let mut pending = lock(&self.records.unsettled);
+            match unsettled {
+                Some(entry) => drop(pending.insert(id.clone(), entry)),
+                None => drop(pending.remove(id)),
             }
         }
         Err(format!("Could not save the chat's options: {e}"))

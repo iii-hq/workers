@@ -228,24 +228,35 @@ pub async fn private_set(
 }
 
 /// Puts `before` back where a refused `private_set` may have left `value`:
-/// the state worker swaps first, and may then fail to store it on disk. Tried
-/// again when it does not arrive; it only swaps while `value` is still there.
+/// the state worker swaps first, and may then fail to store it on disk. It
+/// only swaps while `value` is still there.
+pub async fn private_restore_once(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: &Value,
+    before: &Value,
+) -> Result<(), String> {
+    let payload =
+        json!({"scope": scope, "key": key, "expected": value, "value": before, "durable": true});
+    private(host, "compare-and-set", payload).await.map(drop)
+}
+
+/// `private_restore_once`, tried again when it does not arrive.
 pub async fn private_restore(
     host: &dyn Host,
     scope: &str,
     key: &str,
-    value: Value,
-    before: Value,
+    value: &Value,
+    before: &Value,
 ) -> Result<(), String> {
-    let payload =
-        json!({"scope": scope, "key": key, "expected": value, "value": before, "durable": true});
-    let mut answer = Ok(Value::Null);
-    for wait_ms in [0, 100, 1000] {
+    let mut answer = Ok(());
+    for wait_ms in [0, 100, 400] {
         tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-        answer = private(host, "compare-and-set", payload.clone()).await;
+        answer = private_restore_once(host, scope, key, value, before).await;
         if answer.is_ok() {
             break;
         }
     }
-    answer.map(drop)
+    answer
 }

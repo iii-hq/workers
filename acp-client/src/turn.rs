@@ -844,6 +844,12 @@ impl Turn {
             true => "mode".to_string(),
             false => option.name.clone(),
         };
+        // The config options alone confirm one of theirs: the legacy modes
+        // do not speak for an option that a later list leaves out.
+        let config: Vec<String> = (ids.iter())
+            .filter(|id| live.values.is_config_option(id))
+            .cloned()
+            .collect();
         for id in ids {
             let picked = record.values.get(&id).cloned();
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
@@ -937,7 +943,11 @@ impl Turn {
             let Some(wanted) = record.values.get(id) else {
                 continue;
             };
-            let what = match live.values.reported(id) {
+            let reported = match config.contains(id) {
+                true => live.values.listed(id),
+                false => live.values.reported(id),
+            };
+            let what = match reported {
                 Some((_, now)) if now.as_ref().is_none_or(|now| now == wanted) => continue,
                 Some((option, now)) => {
                     let label = if Some(id) == mode.as_ref() {
