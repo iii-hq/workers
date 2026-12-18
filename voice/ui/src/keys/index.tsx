@@ -1,13 +1,14 @@
 /**
  * Dictation from the keyboard, anywhere in the console, the way Wispr Flow
- * works: hold fn (or the right Option key), talk, let go, and the words are
+ * works: hold fn (or the dictation key, the right Option key unless chosen
+ * otherwise on the Voice page), talk, let go, and the words are
  * typed where your cursor is — the IDE's editor or terminal, a search box —
  * or into the chat composer when no field has focus. A quick tap starts
  * hands-free dictation and a second tap finishes it.
  *
  * Installed once by `setup`, so it works whatever is on screen, chat or
  * not. fn is heard by the worker (`voice::on-hotkey`; browsers never see a bare
- * fn), right Option by the page. While a key dictation runs and the
+ * fn), the dictation key by the page. While a key dictation runs and the
  * composer's own recording bar is not on screen, a small pill at the bottom
  * of the window shows it listening.
  */
@@ -18,6 +19,7 @@ import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
 import { type DictationController, useDictation } from '../lib/dictation'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
+import { readDictationKey } from '../lib/dictation-key-setting'
 import { deepActiveElement, editableTarget } from '../lib/focus-target'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
@@ -84,7 +86,7 @@ export function installDictationKeys(host: Host, controller: DictationController
       if (isListening()) keyToggle()
     },
   }
-  const optionKey = createDictationKeyGesture(actions)
+  const optionKey = createDictationKeyGesture(actions, undefined, readDictationKey)
   const fnKey = createHoldGesture(actions, FN_HOLD_MS)
 
   // The worker hears fn in every app; only the window in front dictates.
@@ -101,7 +103,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   try {
     offObserver = host.iii.observe('voice::on-hotkey', `${localFn}::${host.iii.browserId}`)
   } catch {
-    // A worker without the fn key: the right Option key still works.
+    // A worker without the fn key: the dictation key still works.
   }
   void doctor(host.iii)
     .then((report) => {

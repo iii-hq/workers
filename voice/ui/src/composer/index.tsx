@@ -4,7 +4,8 @@
  * console's Dictate command (Ctrl+Shift+D on a Mac, Alt+Shift+D elsewhere)
  * does the same from the keyboard: tap to start and tap to stop, or hold
  * the chord and talk, and the text lands when you let go. Holding fn or the
- * right Option key works anywhere, not just here (see `../keys`). While it
+ * dictation key (right Option unless changed on the Voice page) works
+ * anywhere, not just here (see `../keys`). While it
  * listens the toolbar becomes the `RecordingBar`: a live waveform, the time,
  * cancel and done. The transcript, cleaned up, goes where the person was
  * typing, else to the composer through `host.chat.compose`. Consoles
@@ -17,6 +18,7 @@ import { useEffect, useState } from 'react'
 import { doctor } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation, useDictationLevel } from '../lib/dictation'
+import { useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, MicHelp, toggleDictation, useMicPointer } from '../lib/mic'
 import { type DictationKeys, useFnAvailable } from '../keys'
@@ -71,6 +73,7 @@ export function createVoiceComposerAction(
     const tail = useBarTail(state.status)
 
     const fnReady = useFnAvailable(keys)
+    const [dictationKey] = useDictationKey()
 
     useEffect(() => {
       let cancelled = false
@@ -111,7 +114,7 @@ export function createVoiceComposerAction(
             }}
           />
         ) : null}
-        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady)} />
+        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
         <MicHelp pointer={pointer} />
       </span>
     )
@@ -123,7 +126,7 @@ export function createVoiceComposerAction(
     command: {
       title: 'Dictate',
       detail:
-        'Hold fn (or the right Option key) and talk; let go and the text is typed where your cursor is, or into the message box. A tap starts and stops',
+        'Hold fn (or the dictation key, Right Alt unless changed on the Voice page) and talk; let go and the text is typed where your cursor is, or into the message box. A tap starts and stops',
       keywords: ['voice', 'mic', 'microphone', 'speech', 'record', 'talk'],
       shortcut: { mac: ['Ctrl+Shift+D'], other: ['Alt+Shift+D'] },
       firesWhileTyping: true,

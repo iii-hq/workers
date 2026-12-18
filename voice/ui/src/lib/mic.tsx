@@ -15,6 +15,7 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MIC_DENIED, MIC_INSECURE, micUnavailableReason } from './capture'
 import type { DictationController } from './dictation'
+import { DEFAULT_DICTATION_KEY, type DictationKeyId, dictationKeyLabel } from './dictation-key'
 import { useDictation } from './dictation'
 import { MicHelpDialog, type MicHelpKind } from './mic-help'
 import { releaseEndsPushToTalk } from './press'
@@ -54,12 +55,18 @@ export async function toggleDictation(
   }
 }
 
+/** Whether this browser runs on an Apple platform, for key names. */
+export function isApplePlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent)
+}
+
 /** The one key that dictates, for tooltips: fn on a Mac whose worker hears
-    it (see `voice::on-hotkey`), else the right Option/Alt key. */
-export function dictationShortcutLabel(fnKey = false): string {
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent)
+    it (see `voice::on-hotkey`), else the chosen dictation key; none when
+    the key is off and fn is not heard. */
+export function dictationShortcutLabel(fnKey = false, keyId: DictationKeyId = DEFAULT_DICTATION_KEY): string | undefined {
+  const mac = isApplePlatform()
   if (mac && fnKey) return 'Hold fn'
-  return mac ? 'Right ⌥' : 'Right Alt'
+  return keyId === 'off' ? undefined : dictationKeyLabel(keyId, mac)
 }
 
 export interface MicPointer {
