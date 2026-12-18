@@ -15,8 +15,6 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
-/// The root step's jail copy (`install.rs` in iii-init).
-pub(crate) const JAIL: &str = crate::sandbox_daemon::jail::INSTALLED;
 /// The root step's VMM copy. It runs only [`VMM_MODE`]. Only the sealed VM
 /// backend uses it.
 #[cfg(any(sealed_vmm_abi, test))]

@@ -52,6 +52,14 @@ pub(crate) fn unavailable() -> Option<String> {
         if unsafe { libc::geteuid() } == 0 {
             return Some("refuses to run as root".into());
         }
+        // A host that restricts user namespaces: the door's reason, within
+        // Compose's limit with the `jail: ` that `sealed_start` puts before it.
+        if let Some(reason) = crate::sealed::door::unavailable(
+            iii_door::Role::Jail,
+            crate::sealed::door::REASON_MAX - "jail: ".len(),
+        ) {
+            return Some(reason);
+        }
         cgroup::delegated().err().map(|e| e.to_string())
     }
     #[cfg(not(target_os = "linux"))]

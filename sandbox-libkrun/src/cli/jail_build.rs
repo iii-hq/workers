@@ -15,9 +15,11 @@
 //!                     └ disk guard (statvfs, 1 s)               iii-jail build
 //! ```
 
+use std::ffi::OsString;
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+
+use crate::sandbox_daemon::jail::{Launcher, launch_command};
 use std::time::Duration;
 
 use super::jail_boot::{
@@ -35,9 +37,17 @@ const MAX_FLOOR_PERCENT: u64 = 25;
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct JailBuildArgs {
-    /// The `iii-jail` to run.
+    /// The `iii-jail` to run (a host that needs no door, or a test's).
+    #[arg(
+        long,
+        required_unless_present = "through_door",
+        conflicts_with = "through_door"
+    )]
+    pub launcher: Option<PathBuf>,
+    /// Run `iii-jail` through the installed signed door (a host that
+    /// restricts user namespaces).
     #[arg(long)]
-    pub launcher: PathBuf,
+    pub through_door: bool,
     /// The base image: the read-only lower of the build's root.
     #[arg(long)]
     pub rootfs: PathBuf,
@@ -140,16 +150,22 @@ fn build(args: &JailBuildArgs, env: Vec<(String, String)>) -> Result<i32, String
     let (ctl, jail_ctl) = seqpacket_pair()?;
     let ctl_src = dup_high(jail_ctl.as_raw_fd())?;
     drop(jail_ctl);
-    let mut cmd = std::process::Command::new(&args.launcher);
-    cmd.arg("build")
-        .args(launcher_args(args, Some(&net_spec)))
+    let launcher = Launcher::from_args(args.launcher.as_deref(), args.through_door)?;
+    let build_args: Vec<OsString> = launcher_args(args, Some(&net_spec))
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let mut launch = launch_command(&launcher, "build", &build_args)?;
+    launch
+        .command
         .env_clear()
         .envs(jail_env(env, Some(&gateway)))
         .stdin(std::process::Stdio::null());
     let ctl_raw = ctl_src.as_raw_fd();
-    // SAFETY: only dup2, async-signal-safe, between fork and exec.
+    // SAFETY: only dup2, async-signal-safe, between fork and exec; through
+    // the door after the door's step (see `jail_boot`).
     unsafe {
-        cmd.pre_exec(move || {
+        launch.pre_exec(move || {
             if libc::dup2(ctl_raw, CTL_FD) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -158,10 +174,11 @@ fn build(args: &JailBuildArgs, env: Vec<(String, String)>) -> Result<i32, String
     }
     // From this thread, which lives until the process exits: the launcher's
     // PR_SET_PDEATHSIG fires when this thread ends.
-    let mut child = cmd
+    let mut child = launch
+        .command
         .spawn()
-        .map_err(|e| format!("run {}: {e}", args.launcher.display()))?;
-    drop(ctl_src);
+        .map_err(|e| format!("run iii-jail: {e}"))?;
+    drop((launch, ctl_src));
     *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.id() as libc::pid_t);
     watch_lifeline();
     let stopped = watch_disk(args.state.clone());
@@ -289,8 +306,7 @@ mod tests {
     fn the_adapters_arguments_reach_the_launcher_in_order() {
         let cli = Cli::try_parse_from([
             "x",
-            "--launcher",
-            "/l/iii-jail",
+            "--through-door",
             "--rootfs",
             "/c/rootfs",
             "--state",
@@ -313,6 +329,10 @@ mod tests {
         ])
         .unwrap();
         assert!(cli.args.env_stdin);
+        assert_eq!(
+            Launcher::from_args(cli.args.launcher.as_deref(), cli.args.through_door),
+            Ok(Launcher::Door)
+        );
         let out = launcher_args(
             &cli.args,
             Some("100.96.0.2,100.96.0.1,02:00:00:00:00:02,1500"),
