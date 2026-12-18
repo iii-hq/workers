@@ -168,6 +168,14 @@ pub enum SandboxError {
     #[error("boundary unavailable: {0}")]
     BoundaryUnavailable(String),
 
+    /// S305 too, with the same text: a grant's host folder or file is on a
+    /// file system whose names or identities are not stable
+    /// (`sealed::mounts::unstable_filesystem`, and overlayfs for a writable
+    /// exact file). No boundary or root step fixes it: only another file
+    /// system does, so it has its own `fix_note`.
+    #[error("boundary unavailable: {0}")]
+    UnsupportedFilesystem(String),
+
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
 
@@ -314,7 +322,7 @@ impl SandboxError {
             Self::FsChannelAborted(_) => SandboxErrorCode::S218,
             Self::FsUnsupported => SandboxErrorCode::S219,
             Self::BootFailed(_) | Self::StateFolderRefused(_) => SandboxErrorCode::S300,
-            Self::BoundaryUnavailable(_) => SandboxErrorCode::S305,
+            Self::BoundaryUnavailable(_) | Self::UnsupportedFilesystem(_) => SandboxErrorCode::S305,
             Self::ResourceLimit(_) => SandboxErrorCode::S400,
             Self::SourceRejected(_) => SandboxErrorCode::S501,
             Self::StateBusy { .. } => SandboxErrorCode::S502,
@@ -449,6 +457,17 @@ impl SandboxError {
                      Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`. \
                      On a host that restricts user namespaces, sealed workers need that root \
                      step for both boundaries: it installs iii-jail and iii-sealed-vmm",
+                ),
+            ),
+            Self::UnsupportedFilesystem(_) => (
+                None,
+                Some(
+                    "operator action required: move the granted folder or file to a file system \
+                     with stable names and identities (ext4, xfs, btrfs or tmpfs, for example), \
+                     grant it there, then start again. The adapter refuses vfat/msdos, exfat, cifs, smb, smb2, \
+                     ntfs, ntfs3 and FUSE for every grant, read-only too, and overlayfs for a \
+                     writable exact file. Another boundary, /dev/kvm or the root step does not \
+                     change this",
                 ),
             ),
             // S502/S503 carry the live VM so Compose can stop that instance
@@ -840,6 +859,38 @@ mod tests {
         assert!(note.contains("iii-jail and iii-sealed-vmm"), "{note}");
     }
 
+    /// F18 (smoke case 82): an unstable file system is S305 with the same
+    /// type and text as any S305, but its own remedy.
+    #[test]
+    fn s305_for_an_unstable_file_system_names_its_own_remedy() {
+        let text = "folder grant at guest path /data/in: filesystem exfat is not supported \
+                    (names and identities are not stable)";
+        let fs = SandboxError::UnsupportedFilesystem(text.into()).to_payload();
+        let boundary = SandboxError::BoundaryUnavailable(text.into()).to_payload();
+        for key in ["type", "code", "message", "retryable", "fix"] {
+            assert_eq!(fs[key], boundary[key], "{key}");
+        }
+        assert_eq!(fs["message"], format!("boundary unavailable: {text}"));
+        let note = fs["fix_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("operator action required: move the granted folder or file"),
+            "{note}"
+        );
+        for name in [
+            "vfat/msdos",
+            "exfat",
+            "cifs",
+            "smb2",
+            "ntfs3",
+            "FUSE",
+            "overlayfs",
+        ] {
+            assert!(note.contains(name), "{name}: {note}");
+        }
+        assert!(!note.contains("pick a boundary"), "{note}");
+        assert!(!note.contains("iii-jail install"), "{note}");
+    }
+
     #[test]
     fn fs_unsupported_surfaces_version_hint() {
         let err = SandboxError::FsUnsupported;
@@ -884,6 +935,8 @@ mod tests {
             (SandboxError::exec_timed_out(1), "S200"),
             (SandboxError::BootFailed("x".into()), "S300"),
             (SandboxError::StateFolderRefused("x".into()), "S300"),
+            (SandboxError::BoundaryUnavailable("x".into()), "S305"),
+            (SandboxError::UnsupportedFilesystem("x".into()), "S305"),
             (SandboxError::ResourceLimit("x".into()), "S400"),
         ];
         for (err, expected) in cases {

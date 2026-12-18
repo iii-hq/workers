@@ -614,7 +614,7 @@ impl Witness {
 fn host_filesystem_refusal(kind: nix::sys::statfs::FsType) -> Option<SandboxError> {
     let name = crate::sealed::mounts::unstable_filesystem(kind)
         .or((kind == nix::sys::statfs::OVERLAYFS_SUPER_MAGIC).then_some("overlayfs"))?;
-    Some(SandboxError::BoundaryUnavailable(format!(
+    Some(SandboxError::UnsupportedFilesystem(format!(
         "a writable exact file: filesystem {name} is not supported \
          (names and identities are not stable)"
     )))
@@ -1017,7 +1017,7 @@ mod host_tests {
         ];
         for (magic, name) in refused {
             let error = host_filesystem_refusal(FsType(magic)).unwrap();
-            assert!(matches!(error, SandboxError::BoundaryUnavailable(_)));
+            assert!(matches!(error, SandboxError::UnsupportedFilesystem(_)));
             assert!(
                 error.to_string().contains(&format!(
                     "filesystem {name} is not supported (names and identities are not stable)"
@@ -1040,6 +1040,28 @@ mod host_tests {
                 "{magic:#x}"
             );
         }
+    }
+
+    /// F18 (smoke case 82): S305 with the same text, and the file system's
+    /// own remedy, not the boundary one.
+    #[test]
+    fn a_host_leaf_on_an_unstable_file_system_names_its_own_remedy() {
+        use nix::sys::statfs::FsType;
+        let p = host_filesystem_refusal(FsType(0x794c_7630))
+            .unwrap()
+            .to_payload();
+        assert_eq!(p["code"], "S305", "{p}");
+        assert_eq!(
+            p["message"],
+            "boundary unavailable: a writable exact file: filesystem overlayfs is not \
+             supported (names and identities are not stable)"
+        );
+        let note = p["fix_note"].as_str().unwrap();
+        assert!(
+            note.contains("overlayfs for a writable exact file"),
+            "{note}"
+        );
+        assert!(!note.contains("pick a boundary"), "{note}");
     }
 }
 

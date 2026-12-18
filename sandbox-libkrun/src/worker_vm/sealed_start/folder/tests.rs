@@ -574,7 +574,7 @@ fn file_systems_with_unstable_names_or_identities_are_refused() {
     ];
     for (magic, name) in refused {
         let error = check_filesystem("/data/in", FsType(magic)).unwrap_err();
-        assert!(matches!(error, SandboxError::BoundaryUnavailable(_)));
+        assert!(matches!(error, SandboxError::UnsupportedFilesystem(_)));
         assert_eq!(
             error.to_string(),
             SandboxError::BoundaryUnavailable(format!(
@@ -600,6 +600,38 @@ fn file_systems_with_unstable_names_or_identities_are_refused() {
         .unwrap()
         .filesystem_type();
     assert!(check_filesystem("/in", kind).is_ok());
+}
+
+/// F18 (smoke case 82): an unstable file system keeps its S305 code and its
+/// text, and its `fix_note` names its own remedy (another file system), not
+/// the boundary one (/dev/kvm, the root step), which cannot help.
+#[test]
+fn an_unstable_file_system_names_its_own_remedy() {
+    let cases = [
+        (
+            check_filesystem("/data/in", FsType(0x2011_BAB0)).unwrap_err(),
+            "boundary unavailable: folder grant at guest path /data/in: filesystem exfat \
+             is not supported (names and identities are not stable)",
+        ),
+        (
+            refuse_unstable("exact file /data/f", FsType(0x6573_5546)).unwrap_err(),
+            "boundary unavailable: exact file /data/f: filesystem fuse is not supported \
+             (names and identities are not stable)",
+        ),
+    ];
+    for (error, message) in cases {
+        let p = error.to_payload();
+        assert_eq!(p["code"], "S305", "{p}");
+        assert_eq!(p["type"], "platform", "{p}");
+        assert_eq!(p["message"], message, "{p}");
+        let note = p["fix_note"].as_str().unwrap();
+        assert!(
+            note.contains("move the granted folder or file to a file system"),
+            "{note}"
+        );
+        assert!(!note.contains("pick a boundary"), "{note}");
+        assert!(!note.contains("iii-jail install"), "{note}");
+    }
 }
 
 #[test]
