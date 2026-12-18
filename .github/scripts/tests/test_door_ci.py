@@ -226,3 +226,18 @@ def test_the_fx_check_jail_lane_runs_a_release_adapter_with_a_signature_file() -
     assert "--dev-key" not in text
     assert "door_ci.sh sign target/aarch64-unknown-linux-musl/release target/release/sandbox-libkrun" in text
 
+
+
+def test_the_vm_lane_runs_the_installed_door_with_the_signed_adapter() -> None:
+    job = workflow("ci.yml")["jobs"]["sandbox-libkrun-vm-linux"]
+    names = [s.get("name") for s in job["steps"]]
+    door = names.index("Door runs the signed VMM through its namespace step")
+    build = names.index("Build the adapter")
+    assert names.index("Door root step (ephemeral key)") < build < door
+    built = job["steps"][build]["run"]
+    assert "door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun" in built
+    run = job["steps"][door]["run"]
+    assert "SEALED_TEST_ADAPTER=$PWD/target/debug/sandbox-libkrun" in run
+    assert "--features embed-init,embed-libkrunfw,integration-vm --lib" in run
+    assert ("--ignored --exact cli::sealed_vm::linux::tests::the_installed_door_runs_the_vmm_through_its_namespace_step"
+            in run)

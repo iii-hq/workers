@@ -725,6 +725,14 @@ jobs:
           cargo build --locked --features embed-init,embed-libkrunfw
           bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun
 
+      # The installed door runs this adapter's __sealed-vmm from a sealed memfd
+      # with the signature beside it, and the map writes pass under its label.
+      - name: Door runs the signed VMM through its namespace step
+        run: |
+          SEALED_TEST_ADAPTER=$PWD/target/debug/sandbox-libkrun \
+            cargo test --locked --features embed-init,embed-libkrunfw,integration-vm --lib -- \
+            --ignored --exact cli::sealed_vm::linux::tests::the_installed_door_runs_the_vmm_through_its_namespace_step
+
       - name: Sandbox isolation end to end (UBI 9 image, real microVMs)
         env:
           # The script drives sandbox::*; the engine routes it to the adapter.
