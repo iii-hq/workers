@@ -2,10 +2,30 @@ import { describe, expect, it } from 'vitest'
 import { parseMemoryNote } from './memory-note'
 
 const HEADER =
+  'Memories recalled 2026-11-23 Monday ("the user" = who you are talking to; undated = stated that day; verify anything surprising):'
+const OLD_HEADER =
   'Relevant remembered memories ("the user" is the person you are talking to; recalled 2026-11-23 Monday; each dated when last stated; verify anything surprising):'
 const REMINDER = 'Standing instructions — apply every one to this reply:'
 
 describe('parseMemoryNote', () => {
+  it('dates an undated line with the recall day', () => {
+    const note = parseMemoryNote(
+      `<memory bank="b">\n${HEADER}\n- Port is 8080\n- old (2026-11-20)\n</memory>`,
+    )
+    expect(note?.recalled).toBe('2026-11-23 Monday')
+    expect(note?.memories).toEqual([
+      { text: 'Port is 8080', date: '2026-11-23' },
+      { text: 'old', date: '2026-11-20' },
+    ])
+  })
+
+  it('still reads the older header that persisted sessions hold', () => {
+    const note = parseMemoryNote(
+      `<memory bank="b">\n${OLD_HEADER}\n- a fact (2026-11-20)\n</memory>`,
+    )
+    expect(note?.recalled).toBe('2026-11-23 Monday')
+  })
+
   it('reads a recall: bank, day, each memory and its date', () => {
     const text = `<memory bank="segralim">\n${HEADER}\n- The user prefers tea (2026-11-20)\n- Uses Result<T, E> (v2) daily (2026-11-21)\n</memory>`
     expect(parseMemoryNote(text)).toEqual({
