@@ -536,10 +536,10 @@ fn read_in_child(
         unsafe { libc::_exit(code) };
     }
     drop_fd(write_end);
+    // Read to the end (a cap here could leave the child blocked on a full
+    // pipe); the output is bounded by the options.
     let mut text = Vec::new();
-    let read = std::fs::File::from(read_end)
-        .take(64 * 1024)
-        .read_to_end(&mut text);
+    let read = std::fs::File::from(read_end).read_to_end(&mut text);
     let status = wait(pid).map_err(|_| failed("wait"))?;
     read.map_err(|_| failed("read"))?;
     let lines: Vec<&[u8]> = text
@@ -789,7 +789,7 @@ impl Host {
 fn install_with(host: &Host, inputs: &TrustInputs) -> Result<Vec<String>, DoorError> {
     host.require_root()?;
     let text = trust_file_text(inputs);
-    check_trust_text(&text, crate::RELEASE_KEYS)?;
+    check_trust_text(inputs, &text, crate::RELEASE_KEYS)?;
     let io = |what: String| DoorError::InstallIo(what);
     let mut lines = Vec::new();
 
@@ -805,7 +805,7 @@ fn install_with(host: &Host, inputs: &TrustInputs) -> Result<Vec<String>, DoorEr
     )
     .map_err(|e| io(format!("write {}: {e}", paths::INSTALLED)))?;
     lines.push(format!(
-        "installed {} ({:o})",
+        "installed {} (0{:o})",
         paths::INSTALLED,
         paths::INSTALLED_MODE
     ));
@@ -885,16 +885,33 @@ fn uninstall_with(host: &Host) -> Result<Vec<String>, DoorError> {
     Ok(lines)
 }
 
-/// The new trust text must parse with this door's compiled keys (a key that
-/// is a release key of this door is refused).
-fn check_trust_text(text: &str, release: &[crate::TrustedKey]) -> Result<(), DoorError> {
+/// The new trust text must parse with this door's compiled keys: at most
+/// `MAX_KEYS` keys and `MAX_PINS` pins, and no key that is a release key of
+/// this door.
+fn check_trust_text(
+    inputs: &TrustInputs,
+    text: &str,
+    release: &[crate::TrustedKey],
+) -> Result<(), DoorError> {
+    if inputs.keys.len() > trust::MAX_KEYS || inputs.pins.len() > trust::MAX_PINS {
+        return Err(DoorError::InstallInput(format!(
+            "at most {} keys and {} pins",
+            trust::MAX_KEYS,
+            trust::MAX_PINS
+        )));
+    }
+    if inputs
+        .keys
+        .iter()
+        .any(|k| release.iter().any(|r| r.id == crate::KeyId::of(k)))
+    {
+        return Err(DoorError::InstallInput(
+            "a trusted key is a release key of this door (it needs no trust line)".into(),
+        ));
+    }
     TrustFile::parse(text.as_bytes(), release)
         .map(|_| ())
-        .map_err(|_| {
-            DoorError::InstallInput(
-                "a trusted key is a release key of this door (it needs no trust line)".into(),
-            )
-        })
+        .map_err(|_| DoorError::InstallInput("the trust file text does not parse".into()))
 }
 
 /// Old lines that the new text does not have (comments and empty lines
@@ -1319,7 +1336,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "installed /usr/local/libexec/iii/iii-door (711)",
+                "installed /usr/local/libexec/iii/iii-door (0711)",
                 "wrote /usr/local/libexec/iii/iii-door.trust: 1 key(s), 2 pin(s)",
                 "loaded the AppArmor profile /etc/apparmor.d/iii-door",
                 "unloaded the AppArmor profile iii-jail",
@@ -1569,12 +1586,21 @@ mod tests {
             id: crate::KeyId::of(&k),
             public: k,
         }];
-        let text = trust_file_text(&inputs(&[k], &[]));
+        let one = inputs(&[k], &[]);
+        let text = trust_file_text(&one);
         assert!(matches!(
-            check_trust_text(&text, &release),
-            Err(DoorError::InstallInput(_))
+            check_trust_text(&one, &text, &release),
+            Err(DoorError::InstallInput(t)) if t.contains("release key")
         ));
-        assert_eq!(check_trust_text(&text, &[]), Ok(()));
+        assert_eq!(check_trust_text(&one, &text, &[]), Ok(()));
+        let many = TrustInputs {
+            keys: (0..=trust::MAX_KEYS as u8).map(key).collect(),
+            pins: vec![],
+        };
+        assert!(matches!(
+            check_trust_text(&many, &trust_file_text(&many), &[]),
+            Err(DoorError::InstallInput(t)) if t.contains("at most")
+        ));
     }
 
     #[test]

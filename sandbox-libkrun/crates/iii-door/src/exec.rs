@@ -490,8 +490,11 @@ mod tests {
     const HELPER_ENV: &str = "III_DOOR_EXEC_HELPER";
     const MARK: &str = "PAYLOAD-SIDE-OK";
 
+    /// A hex field of this thread's status. Not `/proc/self`: that is the
+    /// first thread, which glibc's pthread_create briefly runs with every
+    /// signal blocked while libtest starts a thread.
     fn status_field(name: &str) -> u64 {
-        let text = std::fs::read_to_string("/proc/self/status").unwrap();
+        let text = std::fs::read_to_string("/proc/thread-self/status").unwrap();
         let line = text
             .lines()
             .find_map(|l| l.strip_prefix(name)?.strip_prefix(":\t"))
