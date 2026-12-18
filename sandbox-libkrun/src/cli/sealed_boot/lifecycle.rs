@@ -59,13 +59,16 @@ where
         })
         .await?;
 
-    // No detached forwarding/wait task. The losing future is cancelled and the
+    // No detached forwarding/wait task. A forwarding failure drops the wait, and the
     // backend's stop-and-independent-reap guard drops, including on outer cancellation.
-    tokio::select! {
-        biased;
-        channel = released.forward() => channel,
-        worker = owner.wait() => worker.map_err(|e| control::Error::Ended(runtime::exit_code(&e))),
-    }
+    // The backend's own end sends the last page and the end record first.
+    let end = async {
+        owner
+            .wait()
+            .await
+            .map_err(|e| control::Error::Ended(runtime::exit_code(&e)))
+    };
+    released.forward_until(end).await
 }
 
 #[cfg(test)]

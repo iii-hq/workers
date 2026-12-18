@@ -76,20 +76,30 @@ the overlay rootfs mode`). The feature comes with two routes:
   grace, it stops.
 - **Final page.** After a stop, the adapter keeps reading the run's control
   stream to EOF; it ends its own side after the confirmed reap. When the boot
-  owner obeyed the stop within its grace, or exited 0, and the stream ended
-  between pages, that history is the run's final page. It answers
-  `worker::seal-events` until the next start of the key, or 120 s. A read
-  after the run's end and before its reap waits for the reap, up to 30 s.
-  After a lost control stream, a cut or bad page or any other end, and after
-  the 120 s, the answer is S300; after the next start, S503. Refusals
-  not yet sent at the stop, in the guest or in the boot owner, are not in
-  the page.
+  owner obeyed the stop within its grace, and the stream ended between
+  pages, that history is the run's final page. A run whose VMM or jail
+  launcher ends by itself with a code (see **Exit code**: the workload's,
+  0 too, or the init's own) gets an end record from its boot owner: the
+  boot owner sends the refusals its journal holds that it did not send yet,
+  then the record (the code and the journal's end), then exits with that
+  code. With a record of the boot owner's own exit code, at the end of the
+  pages read, the history is the final page too. It answers `worker::seal-events` until the next start of
+  the key, or 120 s, and holds no key or write claim: those end with the
+  run, as before. A read after the run's end and before its reap waits for
+  the reap, up to 30 s. After a lost control stream, a cut or bad page, an
+  exit code without its record, a signal, a journal that lost a record or
+  any other end, and after the 120 s, the answer is S300; after the next
+  start, S503. The page holds the refusals the boundary journaled before
+  the end: a connection attempt that the network stack did not handle yet
+  when the VMM or the workload ended (at a stop or at the run's own end),
+  in the guest or in the boot owner, is not in it.
 - **Exit code.** For a run that ends by itself, `worker::status` and
   `worker::stop` give the exit code that its VMM or jail launcher passes to
   the boot owner: the workload's (128 + a signal that ended it), or the
   init's own (1 in the VM, 111 in the jail). Any other end (a stop, a kill
   by the boot owner, a cleanup failure) gives 1, or the boot owner's
-  signal. The workload's output is discarded.
+  signal. An exit 0 whose end record the boot owner cannot send (its
+  journal lost a record, or its manager is gone) gives 1. The workload's output is discarded.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 - **A killed adapter.** A run's write claim

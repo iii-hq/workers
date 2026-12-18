@@ -3,7 +3,8 @@
 
 //! One volatile supervisor per reserved boot. Its control reader is the only owner of
 //! ready state and history. No lookup by PID, reconstruction from disk or reconnection.
-//! A run that ended in order keeps its history, read to EOF, as its final page.
+//! A run that ended in order keeps its history, read to EOF, as its final page: after an
+//! obeyed stop, or after the boot owner's end record of its own exit code (0 too).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -51,10 +52,14 @@ type Result<T> = std::result::Result<T, Error>;
 /// What the process owner sends after a positive wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reaped {
-    /// The manager stopped the run, or its boot owner exited 0, and no grant
-    /// provider was lost: its control stream ended in order.
+    /// The manager stopped the run, and no grant provider was lost: its
+    /// control stream ended in order.
     InOrder,
-    /// Any other end, such as the boot owner's own failure: no final page.
+    /// The boot owner exited by itself with this code (0 too), with no provider
+    /// loss and no escalation: its backend's code, or its own failure. In order
+    /// only with the boot owner's end record of the same code.
+    Exited(u8),
+    /// Any other end, such as a signal or a provider loss: no final page.
     Lost,
 }
 
@@ -315,7 +320,7 @@ impl Link {
             Ok(started) => {
                 if ready.send(Ok(())).is_err() {
                     drop(started);
-                    return self.close(false, None, &end).await;
+                    return self.close(None, None, &end).await;
                 }
                 started
             }
@@ -323,32 +328,34 @@ impl Link {
                 tracing::warn!(error = %failure, "sealed start failed");
                 self.end_serving();
                 let _ = ready.send(Err(failure));
-                return self.close(false, None, &end).await;
+                return self.close(None, None, &end).await;
             }
         };
         let (parent, write) = parent.split();
-        let (clean, failure) = self.drain(parent, write, &mut history, &notices).await;
-        if let Some(failure) = failure {
+        let eof = self.drain(parent, write, &mut history, &notices).await;
+        if let Err(failure) = &eof {
             tracing::warn!(error = %failure, "sealed supervision ended");
         }
-        self.close(clean, Some(history), &end).await
+        self.close(eof.ok(), Some(history), &end).await
     }
 
     /// Serve queries and read pages until the run is no longer live, then read on
-    /// to EOF: until its reap is confirmed, the run may still send pages. Returns
-    /// whether the stream ended in EOF with every page valid, and any failure to log.
+    /// to EOF: until its reap is confirmed, the run may still send pages. `Ok` when
+    /// the stream ended in EOF with every frame valid, with the end record's code
+    /// when the boot owner sent one; else the failure to log.
     async fn drain<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         &mut self,
         parent: control::Parent<R>,
         mut write: W,
         history: &mut history::History,
         notices: &broadcast::Sender<WorkerSealBreach>,
-    ) -> (bool, Option<Error>) {
+    ) -> std::result::Result<Option<u8>, Error> {
         let mut drained_by = None;
         let mut parent = Some(parent);
+        let mut ended = None;
         loop {
             // Keep the SAME in-flight frame across queries, including a partial length prefix.
-            let read = parent.take().expect("one reader").next_page();
+            let read = parent.take().expect("one reader").next();
             tokio::pin!(read);
             let result = loop {
                 tokio::select! {
@@ -363,7 +370,7 @@ impl Link {
                     }
                     _ = &mut self.cancelled, if self.requests.is_some() => self.end_serving(),
                     () = sleep_until(drained_by.unwrap_or_else(Instant::now)), if drained_by.is_some() => {
-                        return (false, Some(control::Error::Timeout.into()));
+                        return Err(control::Error::Timeout.into());
                     }
                     result = &mut read => break result,
                     query = recv(&mut self.requests), if self.requests.is_some() => match query {
@@ -373,10 +380,13 @@ impl Link {
                 }
             };
             match result {
-                Ok((next, page)) => {
-                    if let Err(e) = history.ingest(page, notices) {
-                        return (false, Some(e));
-                    }
+                Ok((next, control::Next::Page(page))) => {
+                    history.ingest(page, notices)?;
+                    parent = Some(next);
+                }
+                // The parent takes it once, at its cursor; only EOF may follow.
+                Ok((next, control::Next::Ended(code))) => {
+                    ended = Some(code);
                     parent = Some(next);
                 }
                 // EOF between pages: while live, the run's own end or a lost
@@ -385,9 +395,9 @@ impl Link {
                     if self.requests.is_some() {
                         tracing::debug!("sealed control stream ended while live");
                     }
-                    return (true, None);
+                    return Ok(ended);
                 }
-                Err(e) => return (false, Some(e.into())),
+                Err(e) => return Err(e.into()),
             }
         }
     }
@@ -406,11 +416,12 @@ impl Link {
         }
     }
 
-    /// End the run and wait for its reap. A stream read cleanly to EOF of a run reaped
-    /// in order is its final page; any other end has none.
+    /// End the run and wait for its reap. A stream read cleanly to EOF (`eof`, with
+    /// the end record's code) of a run reaped in order is its final page; any other
+    /// end has none.
     async fn close(
         mut self,
-        clean: bool,
+        eof: Option<Option<u8>>,
         history: Option<history::History>,
         end: &watch::Sender<Final>,
     ) -> Result<()> {
@@ -420,7 +431,7 @@ impl Link {
             None => (&mut self.teardown.reaped).await,
         };
         end.send_replace(match history {
-            Some(history) if clean && status == Ok(Reaped::InOrder) => {
+            Some(history) if in_order(&status, eof) => {
                 Final::Ready(Arc::new(history), Instant::now() + FINAL_PAGE_TTL)
             }
             _ => Final::Withheld,
@@ -429,6 +440,19 @@ impl Link {
             tracing::error!("sealed worker reap unconfirmed; reconciliation required");
             Error::Unreaped
         })
+    }
+}
+
+/// Whether a run's end keeps its final page: its stream read to a clean EOF, and
+/// reaped in order, or the boot owner's own exit with the code of its end record.
+fn in_order(
+    reaped: &std::result::Result<Reaped, oneshot::error::RecvError>,
+    eof: Option<Option<u8>>,
+) -> bool {
+    match (reaped, eof) {
+        (Ok(Reaped::InOrder), Some(_)) => true,
+        (Ok(Reaped::Exited(code)), Some(Some(recorded))) => *code == recorded,
+        _ => false,
     }
 }
 
