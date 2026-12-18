@@ -72,6 +72,10 @@ export interface PlanFile {
   path: string
   source: string
   kind: 'agent' | 'skill'
+  /** `claude_code` for a native Claude Code skill's file (`claude-skills/<name>/…`), copied to the Claude Code skills folder. */
+  target?: 'claude_code'
+  /** The Claude Code skill (folder name) the file belongs to. */
+  claude_skill?: string
   id: string
   change: Change
   local: LocalState
@@ -166,9 +170,22 @@ export interface Plan {
   warnings: Issue[]
   blocking: Issue[]
   counts: PlanCounts
+  /** Where native Claude Code skills are copied, when the plan was made. */
+  claude_code?: ClaudeTarget
   created_at: string
   expires_at: string
   review: string
+}
+
+/** The Claude Code skills folder (`claude_skills_folder`). */
+export interface ClaudeTarget {
+  enabled: boolean
+  /** Absolute folder, `null` when disabled. */
+  folder: string | null
+  /** `folder` with the home directory written as `~`. */
+  display: string | null
+  /** The folder, or its parent, exists: Claude Code has run here. */
+  detected: boolean
 }
 
 export interface PlanContents {
