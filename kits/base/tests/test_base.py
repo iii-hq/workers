@@ -130,9 +130,30 @@ class ProfileTests(unittest.TestCase):
         # harness::spawn at the session's observer limit starts the child and says no report will come.
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("The spawn result says how the child reports", "do what it says instead of waiting for one",
-                       "before spawning, unobserve those you no longer need", "\"No report will come\"",
-                       "removing an observer now does not bring it back", "the result is pending"):
+                       "\"No report will come\"", "removing an observer now does not bring it back",
+                       "the result is pending"):
             self.assertIn(needed, lifecycle)
+
+    def test_the_observer_limit_counts_wakes_and_is_checked_before_spawning(self):
+        # harness bindings::store MAX_BINDINGS_PER_SESSION: child reports, wakes and timers share the 64;
+        # observe.rs require_reserved refuses the 65th with "unobserve first".
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("so does every wake or timer you arm", "`harness::observe` refuses one more",
+                       "`harness::observers::list`", "unobserve those you no longer need",
+                       "spawn no more children than there are free observers"):
+            self.assertIn(needed, lifecycle)
+
+    def test_a_child_without_a_report_is_followed_by_a_timer_not_a_wake(self):
+        # A wake on the work would turn the turn's other children to failures-only (child_report::is_own_wake);
+        # harness::on-timer is not one, and harness::status carries the ended child's `result`.
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("Free one observer with `harness::unobserve`, then arm a deadline timer",
+                       "`harness::observe { function_id: \"harness::on-timer\", args: { in_ms } }`",
+                       "leaves the other children's reports as they are", "read its `result`",
+                       "while it runs, arm the next timer"):
+            self.assertIn(needed, lifecycle)
+        self.assertNotIn("check `harness::status { session_id }` when you next act", lifecycle)
+        self.assertNotIn("arm a wake there and read it once", lifecycle)
 
     def test_a_wake_of_its_own_gets_each_child_its_own_destination(self):
         # harness child_report::spawn_mode: an own wake armed in the turn makes later children report failures only.
@@ -156,6 +177,9 @@ class ProfileTests(unittest.TestCase):
         for needed in ("`directory::skills::list {}`", "`directory::skills::get { id: \"<skill id>\" }`",
                        "For a child in any harness: take the absolute `path`", "the file you named is the one to follow"):
             self.assertIn(needed, skills)
+        # An iii child may have no file reader preloaded: it reads the same skill by id.
+        self.assertIn("A child in the `iii` harness may have no file reader loaded: give it the skill's id too",
+                      skills)
         # A bare skill name could reach another kit's native copy of the same name (an install that kept it).
         self.assertNotIn("use the skill by name", skills)
         self.assertEqual(re.findall(r"`iii/[a-z0-9-]+/claude-code/", self.body), [])

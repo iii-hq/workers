@@ -205,11 +205,16 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   spawned before or after it, report only its failures: its result must reach a wake. Give each of them its own
   result destination (a file or a state key its `task` names) with a wake on it, or arm no such wake in a turn
   that spawns children.
-- A session holds at most 64 observers, and each child's report takes one: before spawning, unobserve those you no
-  longer need. A spawn result that says "No report will come" started the child without one; removing an observer
-  now does not bring it back. If its `task` names a result destination, arm a wake there and read it once;
-  otherwise check `harness::status { session_id }` when you next act, and tell the user the result is pending
-  until the child ends.
+- A session holds at most 64 observers. Each child's report takes one until it arrives, and so does every wake or
+  timer you arm: `harness::observe` refuses one more ("unobserve first"). Before spawning, look at
+  `harness::observers::list`, unobserve those you no longer need, and spawn no more children than there are free
+  observers; spawn the rest as their reports come back, since each report frees its own.
+- A spawn result that says "No report will come" started the child without one; removing an observer now does not
+  bring it back, and nothing will wake you when it ends. Free one observer with `harness::unobserve`, then arm a
+  deadline timer, `harness::observe { function_id: "harness::on-timer", args: { in_ms } }`, which leaves the other
+  children's reports as they are. When it wakes you, check `harness::status { session_id }`: once the child has
+  ended, read its `result` (or the destination its `task` names); while it runs, arm the next timer. Tell the user
+  the result is pending until the child ends.
 - In an external harness, permission questions go straight to the person and, where an approval gate
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
@@ -244,9 +249,10 @@ The skills on this engine come from kits, workers and skill folders. Use only th
 1. `directory::skills::list {}` lists them, with their ids; `directory::skills::get { id: "<skill id>" }` reads
    one for yourself.
 2. For a child in any harness: take the absolute `path` from `directory::skills::get` and tell it, in the `task`,
-   to read that file before starting. Do not paste the body into the `task`. A Claude Code child may also have a
-   native skill of the same name (`~/.claude/skills/<name>/`), installed by this kit or by another: the file you
-   named is the one to follow.
+   to read that file before starting. A child in the `iii` harness may have no file reader loaded: give it the
+   skill's id too, which it reads with `directory::skills::get` (the same file). Do not paste the body into the
+   `task`. A Claude Code child may also have a native skill of the same name (`~/.claude/skills/<name>/`),
+   installed by this kit or by another: the file you named is the one to follow.
 
 ## Refuse
 
