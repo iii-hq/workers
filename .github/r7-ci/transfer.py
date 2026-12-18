@@ -16,14 +16,24 @@ PLAN = {
     'reference': {'iii-jail': (ADAPTER,)},
     'candidate': {'adapter': (IMAGE, ADAPTER), 'harness': (IMAGE,), 'iii-jail': (ADAPTER,)},
 }
+# A door product's build adds both or neither (build.sh): the door beside the
+# launcher, whose root step is `<adapter folder>/iii-door install`, and the
+# EPOCH of its source, for the controller's signatures.
+DOOR = {'iii-door': (ADAPTER,), 'EPOCH': (BASE + '/',)}
+# EPOCH is one decimal u32 and LF; the controller reads it whole.
+MAX_SIZE = {'EPOCH': 11}
 
 
 def main(role):
     uid = pwd.getpwnam('r7build').pw_uid
-    plan = PLAN[role]
+    plan = dict(PLAN[role])
     with ExitStack() as stack:
         directory = os.open(BASE + '/out', os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, directory)
+        door = [name for name in DOOR if name in os.listdir(directory)]
+        if door not in ([], list(DOOR)):
+            raise ValueError('partial door artifacts')
+        plan.update({name: DOOR[name] for name in door})
         volume = os.fstat(directory).st_dev
         seen = set()
         for name, destinations in plan.items():
@@ -32,7 +42,8 @@ def main(role):
             stack.callback(os.close, fd)
             s = os.fstat(fd)
             if not (stat.S_ISREG(s.st_mode) and s.st_uid == uid and s.st_dev == volume
-                    and s.st_nlink == 1 and s.st_ino not in seen and 0 < s.st_size <= 2**31):
+                    and s.st_nlink == 1 and s.st_ino not in seen
+                    and 0 < s.st_size <= MAX_SIZE.get(name, 2**31)):
                 raise ValueError('invalid artifact: ' + name)
             seen.add(s.st_ino)
             for dest in destinations:
