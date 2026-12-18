@@ -50,8 +50,8 @@ import {
 import {
   formatEffortLabel,
   formatModelLabel,
-  formatProviderLabel,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
@@ -266,12 +266,7 @@ export function PinnedModelMenu({
     providerById.get(providerForModel(id) ?? '')
   const providerLabelOf = (id: ModelId) => {
     const providerId = providerForModel(id)
-    return (
-      providerOf(id)?.display_name ??
-      formatProviderLabel(providerId) ??
-      providerId ??
-      ''
-    )
+    return providerName(providerId, providerOf(id)?.display_name) ?? ''
   }
   const selectable = (id: ModelId) => {
     const group = providerGroupState(
@@ -438,11 +433,17 @@ export function PinnedModelMenu({
         ? 'bg-surface-hover'
         : undefined
 
-  /** The select button of a row: mark, name, the effort (favorites) and the check. */
+  /**
+   * The select button of a row: mark, name, the provider (favorites), the
+   * effort (favorites) and the check. Favorites sit under no provider
+   * heading, so the row names who serves the model: GPT-5.5 through OpenAI
+   * (API credits) and through Codex (the subscription) read as two.
+   */
   const renderSelect = (
     key: string,
     id: ModelId,
     rowEffort: ThinkingLevel | undefined,
+    showProvider = false,
   ) => {
     const option = optionsById.get(id)
     if (!option) return null
@@ -475,11 +476,26 @@ export function PinnedModelMenu({
           providerId={providerForModel(id)}
           className="text-ink-faint"
         />
-        <span className="truncate">{formatModelLabel(option.label)}</span>
-        {effortLabel ? (
-          <span className="truncate text-ink-faint">{effortLabel}</span>
+        <span className="min-w-0 truncate">
+          {formatModelLabel(option.label)}
+        </span>
+        {showProvider && label ? (
+          <span
+            data-model-provider
+            className="shrink-0 whitespace-nowrap text-ink-faint"
+          >
+            {label}
+          </span>
         ) : null}
-        <span className="ml-auto flex size-6 shrink-0 items-center justify-center">
+        {effortLabel ? (
+          <span className="ml-auto shrink-0 text-ink-faint">{effortLabel}</span>
+        ) : null}
+        <span
+          className={cn(
+            'flex size-6 shrink-0 items-center justify-center',
+            !effortLabel && 'ml-auto',
+          )}
+        >
           {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
         </span>
       </Pressable>
@@ -500,7 +516,7 @@ export function PinnedModelMenu({
           className="pt-1.5 first:pt-0"
         >
           {/* The group label: the provider's mark and its own
- name (`Anthropic`, `Claude (subscription)`),
+ name (`Anthropic`, `Claude Code`),
  so the same model family under two credentials
  reads as two. */}
           <div className="flex h-8 items-center justify-between gap-3 px-2">
@@ -712,7 +728,7 @@ export function PinnedModelMenu({
                       )}
                     >
                       <span className="size-8 shrink-0" aria-hidden />
-                      {renderSelect(`fav:${row.id}`, row.id, row.effort)}
+                      {renderSelect(`fav:${row.id}`, row.id, row.effort, true)}
                     </div>
                   ))}
                 <Reorder.Group
@@ -749,6 +765,7 @@ export function PinnedModelMenu({
                                 `fav:${row.id}`,
                                 row.id,
                                 row.effort,
+                                true,
                               )}
                             </div>
                           ) : (
@@ -781,6 +798,7 @@ export function PinnedModelMenu({
                                 `fav:${row.id}`,
                                 row.id,
                                 row.effort,
+                                true,
                               )}
                             </PinnedRow>
                           )}

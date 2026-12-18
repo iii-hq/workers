@@ -105,6 +105,59 @@ function typeFilter(container: HTMLElement, text: string) {
 }
 
 describe('PinnedModelMenu', () => {
+  it('names the provider on each favorite, so the same model under an API key and a subscription reads as two', () => {
+    const providers: ProviderListEntry[] = [
+      ...PROVIDERS,
+      {
+        id: 'openai-codex',
+        display_name: 'OpenAI Codex',
+        supports_model_listing: true,
+        configured: true,
+        available: true,
+      },
+      {
+        id: 'claude-code',
+        display_name: 'Claude (subscription)',
+        supports_model_listing: true,
+        configured: true,
+        available: true,
+      },
+    ]
+    const options: ModelOption[] = [
+      ...OPTIONS,
+      { id: 'openai-codex::gpt-5', label: 'gpt-5' },
+      { id: 'claude-code::claude-opus-4-7', label: 'claude opus 4.7' },
+    ]
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    act(() => {
+      root.render(
+        menu({
+          providers,
+          options,
+          pinned: [
+            { id: 'openai::gpt-5', effort: 'medium' },
+            { id: 'openai-codex::gpt-5', effort: 'default' },
+            { id: 'claude-code::claude-opus-4-7', effort: 'default' },
+          ],
+        }),
+      )
+    })
+    const providerOf = (id: string) =>
+      host.querySelector(`[data-model-row="fav:${id}"] [data-model-provider]`)
+        ?.textContent
+    expect(providerOf('openai::gpt-5')).toBe('OpenAI')
+    expect(providerOf('openai-codex::gpt-5')).toBe('Codex')
+    expect(providerOf('claude-code::claude-opus-4-7')).toBe('Claude Code')
+    // The provider is never cut short; a long model name gives way instead.
+    expect(
+      host.querySelector(
+        '[data-model-row="fav:claude-code::claude-opus-4-7"] [data-model-provider]',
+      )?.className,
+    ).not.toContain('truncate')
+    act(() => root.unmount())
+  })
+
   it('opens on the favorites, no stars, All models folded, with the effort slider and its stops', () => {
     const html = renderToStaticMarkup(menu())
     expect(html).toContain('data-model-menu-view="favorites"')

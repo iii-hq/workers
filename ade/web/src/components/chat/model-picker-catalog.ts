@@ -16,8 +16,8 @@ import {
 import type { ModelOption } from '@/types/chat'
 import {
   formatModelLabel,
-  formatProviderLabel,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 
 export interface ProviderGroup {
@@ -45,7 +45,7 @@ export function providerDisplayName(
   provider: ProviderListEntry | undefined,
   id: string,
 ): string {
-  return provider?.display_name ?? formatProviderLabel(id) ?? id
+  return providerName(id, provider?.display_name) ?? id
 }
 
 /** Every word of the filter appears in the model's name, id or provider. */

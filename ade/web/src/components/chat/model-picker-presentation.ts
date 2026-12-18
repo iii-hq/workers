@@ -66,6 +66,26 @@ export function formatProviderLabel(provider: string | null): string | null {
   )
 }
 
+/**
+ * Names the picker shows over a worker's own `display_name`, one per way of
+ * paying: `OpenAI` and `Anthropic` spend API credits, `Codex` and `Claude
+ * Code` use the subscription. The subscription workers declare `OpenAI Codex`
+ * and `Claude (subscription)`, which read as the API providers at a glance.
+ */
+const PROVIDER_NAMES: Record<string, string> = {
+  'openai-codex': 'Codex',
+  'claude-code': 'Claude Code',
+}
+
+/** A provider's name in the picker: the override, its `display_name`, its id spelled out. */
+export function providerName(
+  id: string | null | undefined,
+  displayName?: string | null,
+): string | null {
+  if (!id) return displayName ?? null
+  return PROVIDER_NAMES[id] ?? displayName ?? formatProviderLabel(id)
+}
+
 export function getModelPresentation(
   value: ModelId | null,
   options: readonly ModelOption[],
@@ -93,7 +113,7 @@ export interface ProviderPresentation {
 
 /**
  * Who serves the selected model, for the composer's trigger: the provider
- * worker's own name (`Anthropic` vs `Claude (subscription)`) and its
+ * worker's own name (`Anthropic` vs `Claude Code`) and its
  * mark, so two providers of the same model family tell apart at a glance.
  */
 export function providerPresentationFor(
@@ -105,7 +125,7 @@ export function providerPresentationFor(
   const entry = providers.find((provider) => provider.id === id)
   return {
     id,
-    label: entry?.display_name ?? formatProviderLabel(id),
+    label: providerName(id, entry?.display_name),
     iconSvg: entry?.icon_svg,
   }
 }

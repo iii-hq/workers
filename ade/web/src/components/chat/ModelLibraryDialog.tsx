@@ -46,8 +46,8 @@ import { ModelMark } from './ModelMark'
 import {
   formatEffortLabel,
   formatModelLabel,
-  formatProviderLabel,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 import { ProviderIcon } from './ProviderIcon'
@@ -106,7 +106,7 @@ function providerColumns(
         provider !== undefined && provider.credential_env_var === undefined
       return {
         id,
-        label: provider?.display_name ?? formatProviderLabel(id) ?? id,
+        label: providerName(id, provider?.display_name) ?? id,
         provider,
         options: models,
         usable: models.length > 0 && (configured || ownsAuthentication),
@@ -388,9 +388,7 @@ export function ModelLibraryDialog({
                       ? providerById.get(providerId)
                       : undefined
                     const providerLabel =
-                      provider?.display_name ??
-                      formatProviderLabel(providerId) ??
-                      ''
+                      providerName(providerId, provider?.display_name) ?? ''
                     const over = overSlot === index
                     return (
                       <li
@@ -655,9 +653,10 @@ export function ModelLibraryDialog({
                 <ProviderIcon
                   iconSvg={providerById.get(view.id)?.icon_svg}
                   label={
-                    providerById.get(view.id)?.display_name ??
-                    formatProviderLabel(view.id) ??
-                    view.id
+                    providerName(
+                      view.id,
+                      providerById.get(view.id)?.display_name,
+                    ) ?? view.id
                   }
                   providerId={view.id}
                   className="size-6 text-ink"
@@ -666,9 +665,10 @@ export function ModelLibraryDialog({
               <div className="min-w-0 flex-1">
                 <DialogTitle className="text-lg font-semibold">
                   {view.kind === 'provider'
-                    ? (providerById.get(view.id)?.display_name ??
-                      formatProviderLabel(view.id) ??
-                      view.id)
+                    ? (providerName(
+                        view.id,
+                        providerById.get(view.id)?.display_name,
+                      ) ?? view.id)
                     : 'Add a provider'}
                 </DialogTitle>
                 <DialogDescription className="text-body text-ink-faint">

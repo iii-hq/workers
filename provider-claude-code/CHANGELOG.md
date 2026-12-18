@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **The provider's display name is "Claude Code" again** (was "Claude
+  (subscription)"). The model picker names the provider on every model row,
+  and "Claude Code" is the name people know the subscription by.
+
 - **The Chat's `/compact` reaches Claude Code by default.** `harness.compact`
   is now on unless `config.yaml` says `compact: false`, so the description
   declares `capabilities.compact` and the harness (1.18.0 and later) passes

@@ -3,6 +3,7 @@ import {
   Copy,
   ExternalLink,
   LoaderCircle,
+  LogIn,
   RefreshCw,
   RotateCw,
 } from '@iii-workers/icons'
@@ -368,6 +369,7 @@ export function DeviceSignIn({
         <span className="flex flex-wrap items-center gap-2">
           {phase === 'idle' ? (
             <Button size="sm" onClick={() => void fetchCode()}>
+              <LogIn aria-hidden />
               Get code
             </Button>
           ) : null}
