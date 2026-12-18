@@ -1569,17 +1569,18 @@ class ProfileContractTests(unittest.TestCase):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
         # 0.2.0: the lean core; what it does not hold is a module or the program, loaded on demand. 0.2.6 shrank it
-        # to 13,868. 0.2.7 adds Search and the lines that name it: 3,720 characters.
-        self.assertLessEqual(len(body), 17588)
+        # to 13,868. 0.2.7 adds Search and the lines that name it: 3,720 characters, then 233 more for a ticket the goal
+        # names, the scout's `git status` call, a reader with no shell, the fixer's command tool and Not checked.
+        self.assertLessEqual(len(body), 17821)
         # 0.2.6: the whole file too, front matter included (16,681 bytes before 0.2.6's edits, 16,679 after). 0.2.7: Search,
-        # and the `runs` helps and the description that name a review's readers and fixers.
-        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 20604)
+        # and the `runs` helps and the description that name a review's readers and fixers, and the same 233.
+        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 20837)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
         # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus the
         # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 419508)
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 419741)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -2498,17 +2499,33 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^(\d)\. ", search, re.M), ["1", "2", "3", "4"])
         # Step 1 lists the ground and the user's uncommitted work; step 2 starts every reader in one reply and reads
         # nothing itself.
-        self.assertEqual(self.search_step(1), "1. First reply: `coder::tree` and `shell::exec {\"command\":\"git\","
-                                              "\"args\":[\"status\",\"--porcelain=v1\",\"-b\"]}`: a file it lists holds "
-                                              "the user's uncommitted work, as step 3 of Alone says. Name 4 to 8 areas "
-                                              "that together cover the ground, by source file (small ones joined, one "
-                                              "over about 500 lines in parts).")
+        self.assertEqual(self.search_step(1), "1. First reply: `coder::tree`, the scout's `git status` call (a file it "
+                                              "lists holds the user's uncommitted work, as step 3 of Alone says) and, for "
+                                              "a ticket the goal names, `workflow-ticket`: read the ticket before step 2, "
+                                              "and what it says is then the goal. Name 4 to 8 areas that together cover "
+                                              "the ground, by source file (small ones joined, one over about 500 lines in "
+                                              "parts).")
         # 0.2.7, after the measurement: Search stands in place of the scout, which ran `git status`, so step 1 runs the
-        # scout's own call, and a fixer's changes are told from the user's by the rule of Alone's step 3.
+        # scout's own call, and a fixer's changes are told from the user's by the rule of Alone's step 3. It names that
+        # call, never the literal `shell::exec` one: a goal that names its own command tool runs every command through
+        # it, the scout's included (the rule above Alone's steps).
         status = '`shell::exec {"command":"git","args":["status","--porcelain=v1","-b"]}`'
-        self.assertIn(status, self.search_step(1))
+        self.assertIn("the scout's `git status` call", self.search_step(1))
+        self.assertNotIn(status, self.search_step(1))
+        self.assertNotIn("shell::exec", self.search_step(1))
         self.assertIn(status, next(line for line in self.section(self.core, "Alone").splitlines()
                                    if line.startswith("1. **Scout**")))
+        alone = self.section(self.core, "Alone")
+        self.assertIn("every command of this session goes through that tool, the scout's and the checks' included, "
+                      "never through `shell::exec`", alone.split("\n1. **Scout**", 1)[0])
+        # A goal such as "Review KAN-12" has its target and acceptance only in the ticket, and a reader is denied the
+        # board: the ticket is read, and is the goal, before step 2 starts the readers.
+        step = self.search_step(1)
+        self.assertIn("for a ticket the goal names, `workflow-ticket`: read the ticket before step 2, and what it says "
+                      "is then the goal.", step)
+        self.assertLess(step.index("`workflow-ticket`"), step.index("Name 4 to 8 areas"))
+        self.assertIn("- `workflow-ticket`, a board ticket you work alone:", self.section(self.core, "Modules"))
+        self.assertIn("1. **Read it**, first: `kanban::ticket::get", (KIT / "agents/workflow-ticket.md").read_text())
         self.assertIn("A file `git status` listed holds the user's uncommitted work: edit it the same guarded way, "
                       "never revert it, and name it in the report.", self.section(self.core, "Alone"))
         self.assertTrue(self.search_step(2).startswith("2. Second reply: this call once per area, and no read. Then end "
@@ -2518,8 +2535,13 @@ class ProfileContractTests(unittest.TestCase):
         reader = self.spawn_args(self.search_step(2))
         check = self.spawn_args(SPAWN_CHECK)
         self.assertEqual((reader["agent"], reader["display"]), ("iii", {"name": "read: <area>"}))
-        # Every write function the check sub-agent is denied, the reader is denied too; shell stays open to both.
-        self.assertHasAll(reader["options"]["functions"]["deny"], check["options"]["functions"]["deny"])
+        # Every write function the check sub-agent is denied, the reader is denied too. 0.2.7, after the measurement: a
+        # reader also has no shell, which stays open to the check; it reads with the coder functions.
+        deny = reader["options"]["functions"]["deny"]
+        self.assertHasAll(deny, check["options"]["functions"]["deny"])
+        self.assertEqual(deny, check["options"]["functions"]["deny"] + ["shell::*"])
+        self.assertNotIn("shell::*", check["options"]["functions"]["deny"])
+        self.assertFalse([name for name in deny if name in ("coder::tree", "coder::read-file", "coder::search")])
         # The task as measured, word for word, but for a slot of problems already known that was always empty, and the
         # "other" of its reply that went with it: what a reader follows, what counts as a problem, and its reply.
         self.assertEqual(reader["task"],
@@ -2567,8 +2589,14 @@ class ProfileContractTests(unittest.TestCase):
                          "no agent. Real means the code goes against what its documents or the goal say, or loses, "
                          "misplaces or misstates what its user did. Where they say nothing, what works today stays as it "
                          "is: do not change how a key, a call or a screen behaves on a reviewer's taste. Then run <the "
-                         "narrow check> and make it pass. Reply with one line per problem: fixed, not real, or left: "
-                         "<why>. The problems: <the readers' lines for this file, as they sent them>")
+                         "narrow check><, with the goal's command tool> and make it pass. Reply with one line per "
+                         "problem: fixed, not real, or left: <why>. The problems: <the readers' lines for this file, as "
+                         "they sent them>")
+        # 0.2.7, after the measurement: the fixer's check runs through the goal's command tool, in the slot the check
+        # sub-agent's task has (Runs).
+        slot = "<, with the goal's command tool>"
+        self.assertIn("Then run <the narrow check>" + slot + " and make it pass.", fixer["task"])
+        self.assertIn(slot, self.spawn_args(SPAWN_CHECK)["task"])
         # 0.2.7, after the measurement: git reads the folder and nothing more, so no commit or push moves the fixes out
         # of the user's sight.
         self.assertTrue(fixer["task"].startswith("No git but status and diff, no board, "))
@@ -2585,7 +2613,14 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_search_reports_what_it_named_fixed_and_left(self):
         self.assertEqual(self.search_step(4), "4. Check and report (steps 4 and 5 of Alone), with `- **Search:** named, "
-                                              "fixed, not real, left: <62, 48, 9, 5>` and why each line left stays.")
+                                              "fixed, not real, left: <62, 48, 9, 5>` and why each line left stays. An "
+                                              "area whose reader failed or sent nothing, and a file whose fixer failed, "
+                                              "go under Not checked: neither is clean.")
+        # 0.2.7, after the measurement: a failed reader's area and a failed fixer's file go to the report's Not checked
+        # line, never into the counts as clean.
+        self.assertTrue(self.search_step(4).endswith(" An area whose reader failed or sent nothing, and a file whose "
+                                                     "fixer failed, go under Not checked: neither is clean."))
+        self.assertIn("`- **Not checked:**` what, and why;", self.section(self.core, "Alone"))
         # A fixer replies in the words the line counts.
         self.assertIn("Reply with one line per problem: fixed, not real, or left: <why>.",
                       self.spawn_args(self.search_step(3))["task"])
@@ -2648,11 +2683,11 @@ class ProfileContractTests(unittest.TestCase):
             "68 real defects", "105 scripted checks, 37 of which test behaviour that already worked.", "the mean score went from 29 to 37, and the defects fixed from 7.5 to 16",
             "(4 sessions with the rule, 4 of the default agent without it)",
             "the mean score went from 24.5 to 30, and the defects fixed from 6.5 to 17",
-            "(15 sessions with the rule, 15 without it, where the default agent and 0.2.6 scored level)",
+            "(15 sessions with the rule, 15 without it).",
             "in 12 of 15 sessions (1 to 5 of 37 checks)", "so the gain in score is not secure on Haiku",
             "On Sonnet no fixer broke anything of its own fault.",
-            "The agent writes each fixer's task in its own words, so not every word the rule gives a fixer reaches it, and "
-            "the goal is not always passed on whole.", "One pass of readers runs, never a second.",
+            "The agent writes each fixer's task in its own words, so not every word the rule gives a fixer reaches it, "
+            "and the goal is not always passed on whole. One pass of readers runs, never a second.",
             # The fixer's task carries the protected rules, but as text: no deny list, and the agent's own words.
             "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations and `rm`, and "
             "binds the fixer to the folder's `AGENTS.md` and `CLAUDE.md`, but no function is denied to a fixer and its "
@@ -2662,19 +2697,31 @@ class ProfileContractTests(unittest.TestCase):
             "than twice where it read about three times, a goal that only asks to find gets no fixers, the first reply "
             "also runs `git status`, the fixer's task gained its first sentence, the reader's task lost a slot that was "
             "always empty, and the Nobody to answer line, the closing line and the two lines that say what the program "
-            "stands in place of were reworded.",
-            # The final text ran live after the measurement; those sessions stay out of the means.
-            "The final text then ran eight full sessions that are not in the numbers above.",
+            "stands in place of were reworded; then, after the sessions and tries below, a ticket the goal names is read "
+            "first, the first reply's `git status` goes by the scout's call (so a goal's own command tool runs it), a "
+            "reader has no shell, a fixer runs its check with a goal's own command tool, and a reader that fails or sends "
+            "nothing, or a fixer that fails, is reported under Not checked.",
+            # The text before those last changes ran live after the measurement; those sessions stay out of the means.
+            "The text before those last changes ran eight full sessions that are not in the numbers above.",
             "On Sonnet they scored 43, 42, 47 and 25, with 16 defects fixed on average and working behaviour broken in "
             "one of the four.",
             "On Haiku they scored 40, 38, 33 and 29, with 17 defects fixed on average and working behaviour broken in "
             "three of the four.",
             "The fixer's first sentence reached every fixer, word for word in seven sessions and in the agent's own "
             "words in one.",
-            "In short tries of the final text on both models, `runs=off` started no agent in 6 of 6, and a goal that "
+            "In short tries of that same text on both models, `runs=off` started no agent in 6 of 6, and a goal that "
             "only asked to find started readers and changed no file in 4 of 4.",
-            "Not measured: other kinds of goals, a review asked for in other words, and the model of the "
-            "continuous-integration suite.",
+            # The final text ran live too; those sessions stay out of the means as well.
+            "The final text then ran four full sessions, also not in the numbers above: 46 and 48 on Sonnet, with 24 "
+            "and 20 defects fixed, and 30 and 39 on Haiku, with 21 and 17.",
+            "In its short tries, `runs=off` started no agent in 4 of 4, and a goal that only asked to find changed no "
+            "file in 4 of 4.",
+            # The deny list is asked for, not enforced: the agent writes the call.
+            "The readers' deny list is part of a call the agent makes itself: in one of these twelve sessions, on "
+            "Haiku, it started its readers without it.",
+            "Not measured: other kinds of goals, a review asked for in other words, a goal that names a ticket, and the "
+            "model of the continuous-integration suite.",
+            "A fixer's task does not carry the rule that ticket keys stay on the board.",
             # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
             "- **It costs more tokens and minutes than one agent.**",
             "73,000 to 127,000 output tokens against 15,000 to 32,000",
@@ -2685,12 +2732,20 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("does not say how Search meets", section + self.readme)
         self.assertNotIn("an audit too", section)
         self.assertNotIn("forbids commits", section + self.readme)
+        # 0.2.7, after the sessions: a reader has no shell, and those sessions and tries ran on the text before it.
+        self.assertNotIn("while shell commands are not", section + self.readme.split("\n- **Runs.**", 1)[0])
+        # The final text ran after the eight sessions of the text before it, and is said after them.
+        self.assertEqual(section.count("The final text then ran"), 1)
+        self.assertLess(section.index("The text before those last changes ran eight full sessions"),
+                        section.index("The final text then ran four full sessions"))
+        self.assertLess(section.index("a reader that fails or sends nothing, or a fixer that fails, is reported under "
+                                      "Not checked."), section.index("The text before those last changes ran eight"))
         # Every number of the release note, in the order of its claims: the review test's measures, a version and a
         # model's. A number moved to another claim fails too.
         self.assertEqual(re.findall(r"\d+(?:[.,]\d+)*", section), [
             "0.2.6", "0.2.6", "9,100", "68", "105", "37", "5.5", "29", "37", "7.5", "16", "4", "4", "5.5", "24.5", "30",
-            "6.5", "17", "15", "15", "0.2.6", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
-            "29", "17", "6", "6", "4", "4",
+            "6.5", "17", "15", "15", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
+            "29", "17", "6", "6", "4", "4", "46", "48", "24", "20", "30", "39", "21", "17", "4", "4", "4", "4",
             "73,000", "127,000", "15,000", "32,000", "14",
             "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
         self.assertIn("version: 0.2.7\n", self.manifest)
@@ -2707,7 +2762,7 @@ class ProfileContractTests(unittest.TestCase):
             "so that your uncommitted work is told from its own, names 4 to 8 areas",
             "When every reader has replied, a goal that only asks to find gets their lines as its answer, and nothing is "
             "changed. When the goal asks to fix, the agent starts one fixer per file",
-            "told to change nothing (its file-writing and board functions are denied, while shell commands are not)",
+            "told to change nothing (its file-writing, shell and board functions are denied).",
             "one at a time, since two that write at once undo each other",
             "with a `Search:` line that counts the problems named, fixed, not real and left.",
             "These agents are no workflow run: they start with no question, also when nobody can answer. Only `runs=off` "
