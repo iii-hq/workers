@@ -50,8 +50,7 @@ instead of bolting anything onto this one.
   so the agent discovers and calls any registered function through the iii
   CLI (engine::functions::list, `iii call <fn> --help`) with the
   matching Bash allow rule pre-set; disable per turn with
-  `iii_context: false`. With mcp-server on the engine, turns get the
-  `default` profile and the `iii` MCP tools in place of that CLI context.
+  `iii_context: false`.
 - Plan before touching anything: `permission_mode: "plan"` runs Claude
   Code's native plan mode (read-only, returns the plan as the result);
   then send "implement the plan" on the same `session_id` with
@@ -106,15 +105,8 @@ instead of bolting anything onto this one.
 ## The terminal half
 
 The same worker also runs Claude Code as a terminal page on the console: it
-installs the CLI on the terminal host (the `ide` worker's), equips a
-workspace with the iii plugin, and opens Claude in a
-`shell::pty` session. The plugin lives in iii-hq/agent-plugins-claude; the
-worker embeds its latest `main` when it is built (`III_PLUGIN_SOURCE` points
-the build at a local checkout instead). A standalone `claude` installs it
-with `claude plugin marketplace add iii-hq/agent-plugins-claude` then
-`claude plugin install iii@iii`. A person opens it; the session's turns are published on
-`claude::on-agent-event` with the same frames a `claude::run` turn produces, so both
-halves render alike. Use it when an operator wants to talk to Claude Code
+installs the CLI on the terminal host (the `ide` worker's) and opens Claude
+in a `shell::pty` session. A person opens it. Use it when an operator wants to talk to Claude Code
 interactively — with login handled in the terminal — or wants an agent that
 can scaffold and register new iii workers from inside the engine. `pi`
 is the same terminal shape with the pi agent.

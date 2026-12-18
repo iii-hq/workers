@@ -78,22 +78,22 @@ const ConfigSchema = z.object({
         .array(z.string())
         .default([])
         .describe('Extra argv appended to every terminal session'),
+      // Deprecated and ignored, like events_stream: kept so a stored
+      // configuration that still carries them keeps validating.
       workspace_dir: z
         .string()
-        .default('')
-        .describe(
-          "The worker's own folder on the terminal host (it keeps iii-profile.md there). Empty: `claude-code` under the ide worker's primary root. Not where sessions run: each runs in the folder the console page picks, else the compose project folder.",
-        ),
+        .optional()
+        .meta({ deprecated: true })
+        .describe('Deprecated, ignored.'),
       auto_install: z
         .boolean()
         .default(true)
         .describe('Install Claude Code from https://claude.ai/install.sh when it is missing'),
       setup_workspace: z
         .boolean()
-        .default(true)
-        .describe(
-          'Before every session: install the published iii plugin (iii@iii, scope local) in its folder when missing, and append the default profile',
-        ),
+        .optional()
+        .meta({ deprecated: true })
+        .describe('Deprecated, ignored.'),
     })
     .prefault({})
     .describe('The console terminal page: what runs when a person opens `claude` in the console'),

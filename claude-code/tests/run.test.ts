@@ -5,9 +5,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig, type Config } from '../src/config.js';
 import { ON_AGENT_EVENT_FN, ON_RAW_EVENT_FN, registerAgentFeeds } from '../src/agent-feed.js';
-import { localRun } from '../src/iii-plugin/local-run.js';
 import { executeRun, RunPayloadSchema } from '../src/run.js';
-import { fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
 import { fullTurn, scriptedQuery, type QueryCapture } from './_helpers/fake-query.js';
 
@@ -192,197 +190,28 @@ describe('executeRun', () => {
     expect(capture.options?.allowedTools).not.toContain('Bash(iii *)');
   });
 
-  it('installs the published plugin in the folder the turn runs in, and passes no plugin copy', async () => {
-    const claude = fakeClaude();
-    vi.mocked(localRun).mockImplementation(claude.run);
+  it('runs a turn with no plugin, no MCP server, no extra environment and no settings files', async () => {
     const { capture } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
     expect(capture.options?.plugins).toBeUndefined();
-    expect(claude.claudeCalls()).toContain('plugin install iii@iii --scope local --json');
-    expect(claude.installs).toEqual([
-      { id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a', version: '0.4.0' },
-    ]);
-    // The install is in the folder's local settings: the turn has to read them.
-    expect(capture.options?.settingSources).toEqual(['local']);
-  });
-
-  it('leaves a folder whose plugin is installed and enabled alone', async () => {
-    const claude = fakeClaude({
-      installs: [{ id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a' }],
-    });
-    vi.mocked(localRun).mockImplementation(claude.run);
-    await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
-    expect(claude.claudeCalls()).toEqual([
-      'plugin marketplace list --json',
-      'plugin marketplace update iii',
-      'plugin list --json',
-      'plugin update iii@iii --scope local --json',
-    ]);
-    expect(claude.installs).toHaveLength(1);
-  });
-
-  it('checks the folder a turn without cwd runs in: the worker process folder', async () => {
-    const claude = fakeClaude();
-    vi.mocked(localRun).mockImplementation(claude.run);
-    await runTurn({ prompt: 'x', session_id: 's1' });
-    expect(claude.installs[0]?.projectPath).toBe(process.cwd());
-  });
-
-  it('uses the configured claude binary for the plugin commands', async () => {
-    const claude = fakeClaude();
-    vi.mocked(localRun).mockImplementation(claude.run);
-    await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' }, fullTurn, {
-      claude_executable: '/usr/local/bin/claude',
-    });
-    expect(claude.runs.filter((r) => r.program !== 'pwd').map((r) => r.program)).toEqual(
-      expect.arrayContaining(['/usr/local/bin/claude']),
-    );
-  });
-
-  it("points the turn's Claude process at mcp-server with III_MCP_URL, and III_CLI for the hooks", async () => {
-    // The worker's own III_CLI, so the test does not depend on an `iii` on
-    // the PATH of the machine running it.
-    vi.stubEnv('III_CLI', '/opt/iii/bin/iii');
-    try {
-      const { capture } = await runTurn(
-        { prompt: 'x', session_id: 's1', cwd: '/repo/a' },
-        fullTurn,
-        {},
-        true,
-      );
-      expect(capture.options?.settings).toBeUndefined();
-      const env = capture.options?.env as Record<string, string>;
-      expect(env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
-      expect(env.III_PLUGIN_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
-      expect(env.III_CLI).toBe('/opt/iii/bin/iii');
-      // The worker's own environment still reaches the CLI.
-      expect(env.PATH).toBe(process.env.PATH);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it('leaves III_CLI out when the worker has no iii CLI, and still sets III_MCP_URL', async () => {
-    vi.stubEnv('III_CLI', '');
-    vi.stubEnv('PATH', '/nonexistent-iii-test-path');
-    try {
-      const { capture } = await runTurn(
-        { prompt: 'x', session_id: 's1-nocli', cwd: '/repo/a' },
-        fullTurn,
-        {},
-        true,
-      );
-      const env = capture.options?.env as Record<string, string>;
-      expect(env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
-      expect('III_CLI' in env && env.III_CLI !== '').toBe(false);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it('reads the http address fresh for every turn', async () => {
-    const fake = fakeIii();
-    let port = 3111;
-    const realCall = fake.iii.call.bind(fake.iii);
-    (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
-      if (req.function_id === 'http::status') return { url: `http://127.0.0.1:${port}` };
-      return realCall(req as never);
-    };
-    const cfg = await baseConfig();
-    const emit = (await observedFeeds(fake)).agent.emit;
-    const envs: Record<string, string>[] = [];
-    for (const next of [3111, 4111]) {
-      port = next;
-      const capture: QueryCapture = { interrupted: false };
-      queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-      await executeRun(
-        fake.iii,
-        cfg,
-        emit,
-        emit,
-        RunPayloadSchema.parse({ prompt: 'x', session_id: `p${next}` }),
-      );
-      envs.push(capture.options?.env as Record<string, string>);
-    }
-    expect(envs.map((e) => e.III_MCP_URL)).toEqual([
-      'http://127.0.0.1:3111/mcp',
-      'http://127.0.0.1:4111/mcp',
-    ]);
-  });
-
-  it('runs the turn without the plugin when it cannot be installed, reading no settings', async () => {
-    const claude = fakeClaude();
-    claude.fail.add('plugin install');
-    vi.mocked(localRun).mockImplementation(claude.run);
-    const { capture, result } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
-    expect(result).toMatchObject({ is_error: false });
+    expect(capture.options?.mcpServers).toBeUndefined();
+    expect(capture.options?.env).toBeUndefined();
     expect(capture.options?.settingSources).toEqual([]);
-    expect(capture.options?.settings).toBeUndefined();
+  });
+
+  it('with mcp-server on the engine, still attaches nothing and keeps the CLI runtime text', async () => {
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
+    expect(capture.options?.mcpServers).toBeUndefined();
+    const sp = capture.options?.systemPrompt as { type: string; preset?: string; append?: string };
+    expect(sp).toMatchObject({ type: 'preset', preset: 'claude_code' });
+    expect(sp.append).toContain('# iii runtime');
+    expect(sp.append).not.toContain('You are outside the iii harness');
+    const allowed = capture.options?.allowedTools as string[];
+    expect(allowed).toContain('Bash(iii *)');
+    expect(allowed.filter((t) => t.startsWith('mcp__'))).toEqual([]);
   });
 
   it("never replaces Claude Code's system prompt with an agent", async () => {
-    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
-    expect(capture.options?.agent).toBeUndefined();
-    const sp = capture.options?.systemPrompt as { type: string; preset?: string; append?: string };
-    expect(sp).toMatchObject({ type: 'preset', preset: 'claude_code' });
-  });
-
-  it('with mcp-server on the engine, appends the default profile and allows the iii tools', async () => {
-    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
-    const sp = capture.options?.systemPrompt as { append?: string };
-    // The default profile, not the CLI-only runtime text: that one says to act
-    // only through the `iii` CLI, while the profile guide offers both ways in.
-    expect(sp.append).not.toContain('# iii runtime');
-    expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
-    const allowed = capture.options?.allowedTools as string[];
-    for (const t of ['iii_call', 'iii_observe', 'iii_observations_poll', 'iii_status'])
-      expect(allowed).toContain(`mcp__plugin_iii_iii__${t}`);
-    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_secret_store');
-  });
-
-  it('with mcp-server, stacks the default profile with a user append and no runtime text', async () => {
-    const { capture } = await runTurn(
-      { prompt: 'x', session_id: 's1', append_system_prompt: 'house rules' },
-      fullTurn,
-      {},
-      true,
-    );
-    const sp = capture.options?.systemPrompt as { append?: string };
-    // The profile as the plugin renders it (its engine guide, the prompt,
-    // the skills to read), then the user's append last.
-    expect(sp.append).toContain('You are outside the iii harness');
-    expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
-    expect(sp.append).not.toContain('# iii runtime');
-    expect(sp.append?.endsWith('\n\nhouse rules')).toBe(true);
-  });
-
-  it('with the approval gate on, iii_call and iii_observe go through the gate', async () => {
-    const { capture } = await runTurn(
-      { prompt: 'x', session_id: 's1' },
-      fullTurn,
-      { approval_gate: true },
-      true,
-    );
-    const allowed = capture.options?.allowedTools as string[];
-    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_call');
-    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_observe');
-    expect(allowed).toContain('mcp__plugin_iii_iii__iii_status');
-  });
-
-  it('without mcp-server, the turn works through the iii CLI as before', async () => {
-    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' });
-    const sp = capture.options?.systemPrompt as { append?: string };
-    expect(sp.append).toContain('# iii runtime');
-    expect(sp.append).not.toContain('iii_call');
-    const allowed = capture.options?.allowedTools as string[];
-    expect(allowed).toContain('Bash(iii *)');
-    expect(allowed.filter((t) => t.startsWith('mcp__plugin_iii_iii__'))).toEqual([]);
-  });
-
-  it('does not touch the plugin when the iii context is off', async () => {
     const { capture } = await runTurn({ prompt: 'x', session_id: 's1', iii_context: false });
-    expect(vi.mocked(localRun)).not.toHaveBeenCalled();
-    expect(capture.options?.plugins).toBeUndefined();
-    expect(capture.options?.settingSources).toEqual([]);
     expect(capture.options?.agent).toBeUndefined();
   });
 
@@ -415,7 +244,7 @@ describe('executeRun', () => {
       model: 'claude-sonnet-4-6',
       permissionMode: 'plan',
       maxTurns: 7,
-      settingSources: ['local'],
+      settingSources: [],
     });
   });
 
