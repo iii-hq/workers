@@ -3457,13 +3457,9 @@ pub(crate) async fn drain_queued(
 /// pushing each row onto `delivered` once it is in the transcript — on error
 /// it still holds the rows that reached the transcript before the failure.
 ///
-/// Each row is CLAIMED before it is delivered (`swap_queued` from exactly the
-/// row that was listed to nothing). A row the console took back for an edit
-/// (`harness::unqueue`) in the meantime, or rewrote (`edit_queued`,
-/// `move_queued`), fails the claim and is skipped: the original never goes
-/// out under the person's edit. A row whose append fails is put back, so it
-/// is delivered on the next drain; the append is idempotent under the row's
-/// deterministic entry id.
+/// Recheck each listed row under the same guard as console edits. A
+/// restart before append leaves the row queued. A restart after append
+/// but before deletion retries with the same idempotent entry id.
 async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
@@ -3473,10 +3469,12 @@ async fn drain_rows(
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     for row in rows {
-        if !crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+        let Some(_guard) =
+            crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+        else {
             continue;
-        }
-        if let Err(error) = session
+        };
+        session
             .append(
                 session_id,
                 &row.message,
@@ -3484,12 +3482,17 @@ async fn drain_rows(
                 None,
                 row.origin.as_ref(),
             )
-            .await
-        {
-            let _ = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await;
-            return Err(error);
-        }
+            .await?;
+        // Retry a transient cleanup failure before letting console edits
+        // see an already delivered row. Deleting the same key is idempotent.
+        let delete =
+            || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
+        let deleted = match delete().await {
+            Ok(()) => Ok(()),
+            Err(_) => delete().await,
+        };
         delivered.push(row);
+        deleted?;
     }
     Ok(())
 }
