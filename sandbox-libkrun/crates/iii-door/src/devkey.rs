@@ -58,4 +58,24 @@ mod tests {
         assert_eq!(parse_key_file(text.trim_end().as_bytes()), None);
         assert_eq!(parse_key_file(text.to_uppercase().as_bytes()), None);
     }
+
+    #[test]
+    fn every_other_key_file_is_refused() {
+        let text = key_file_text(&[0xab; 32]);
+        let hex = text.trim_end();
+        for bad in [
+            String::new(),
+            "\n".into(),
+            format!("{hex}\n\n"),
+            format!("{hex}\r\n"),
+            format!("{hex} \n"),
+            format!(" {hex}\n"),
+            format!("{}\n", &hex[..62]),
+            format!("{hex}ab\n"),
+            format!("0x{}\n", &hex[2..]),
+            format!("\u{feff}{text}"),
+        ] {
+            assert_eq!(parse_key_file(bad.as_bytes()), None, "{bad:?}");
+        }
+    }
 }
