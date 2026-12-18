@@ -13,8 +13,9 @@ use crate::wire::SealBoundary;
 
 /// A backend process (the VMM, or the jail's launcher) that exited by itself
 /// with a non-zero code: the workload's, which PID 1 passes on (128 + the
-/// signal that ended it). The boot owner exits with it, so the operator sees
-/// it; it is still a failure, never an orderly end.
+/// signal that ended it). The boot owner sends its end record of it, then
+/// exits with it, so the operator sees it; without that record it is no
+/// orderly end.
 #[derive(Debug, thiserror::Error)]
 #[error("{what}")]
 struct Exited {

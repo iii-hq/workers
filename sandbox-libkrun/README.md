@@ -77,13 +77,20 @@ the overlay rootfs mode`). The feature comes with two routes:
 - **Final page.** After a stop, the adapter keeps reading the run's control
   stream to EOF; it ends its own side after the confirmed reap. When the boot
   owner obeyed the stop within its grace, or exited 0, and the stream ended
-  between pages, that history is the run's final page. It answers
-  `worker::seal-events` until the next start of the key, or 120 s. A read
-  after the run's end and before its reap waits for the reap, up to 30 s.
-  After a lost control stream, a cut or bad page or any other end, and after
-  the 120 s, the answer is S300; after the next start, S503. Refusals
-  not yet sent at the stop, in the guest or in the boot owner, are not in
-  the page.
+  between pages, that history is the run's final page. A run whose workload
+  ends by itself (exit 0, or another code: 128 + a signal that ended it)
+  gets an end record from its boot owner: the boot owner sends the refusals
+  its journal holds that it did not send yet, then the record (the code and
+  the journal's end), then exits with that code. With a record of the boot
+  owner's own exit code, at the end of the pages read, the history is the
+  final page too. It answers `worker::seal-events` until the next start of
+  the key, or 120 s, and holds no key or write claim: those end with the
+  run, as before. A read after the run's end and before its reap waits for
+  the reap, up to 30 s. After a lost control stream, a cut or bad page, an
+  exit code without its record, a signal, a journal that lost a record or
+  any other end, and after the 120 s, the answer is S300; after the next
+  start, S503. Refusals not yet sent at a stop, in the guest or in the boot
+  owner, are not in the page.
 - **Exit code.** For a run that ends by itself, `worker::status` and
   `worker::stop` give the exit code that its VMM or jail launcher passes to
   the boot owner: the workload's (128 + a signal that ended it), or the

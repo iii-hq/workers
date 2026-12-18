@@ -40,8 +40,8 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
 }
 
 /// The exit code of a boot that failed with `error`, when its run ended after
-/// the release with the workload's own non-zero code; `None`: exit 1. Only
-/// exit 0 is an orderly end to the manager, so this is never 0.
+/// the release with the workload's own non-zero code; `None`: exit 1. Never 0:
+/// the manager takes it as an orderly end only with the end record of that code.
 #[doc(hidden)]
 pub fn exit_code(error: &io::Error) -> Option<i32> {
     use crate::sealed::control::Error;

@@ -172,9 +172,22 @@ async fn inert_boot(
     })
     .await;
     if let Ok((released, mut peer)) = result {
-        let mut forward = std::pin::pin!(released.forward());
+        let (end, ended) = tokio::sync::oneshot::channel();
+        let mut end = Some(end);
+        let mut forward = std::pin::pin!(released.forward_until(async move {
+            ended.await.unwrap_or(Err(control::Error::Disconnected))
+        }));
         loop {
-            let byte = tokio::select! { _ = &mut forward => None, b = peer.read_u8() => b.ok() };
+            let byte = tokio::select! {
+                result = &mut forward => {
+                    // After its end record, the workload's own code, as the boot owner exits.
+                    if let Err(control::Error::Ended(Some(code))) = result {
+                        std::process::exit(code.get().into());
+                    }
+                    None
+                }
+                b = peer.read_u8() => b.ok(),
+            };
             match byte {
                 // 'V': the view ends (the VMM, or the jail's view helper), while
                 // the boot owner still runs, as it does before it retires its leaf.
@@ -190,6 +203,13 @@ async fn inert_boot(
                 // itself: 1 after a memory-limit kill (a signal keeps no
                 // code); a workload's own code is passed on instead.
                 Some(b'N') => std::process::exit(1),
+                // 'C': the workload ends by itself with code 3: the boot owner sends
+                // its end record, then exits 3.
+                Some(b'C') => {
+                    if let Some(end) = end.take() {
+                        let _ = end.send(Err(control::Error::Ended(std::num::NonZeroU8::new(3))));
+                    }
+                }
                 // 'E': the workload ends by itself; control closes as the boot owner exits.
                 Some(b'E') => {
                     if let Some(proof) = proof.take() {
@@ -853,7 +873,9 @@ async fn received(notices: &mut tokio::sync::broadcast::Receiver<WorkerSealBreac
 
 /// After the confirmed reap of a stop, the run's final page: every event read
 /// to EOF, under the same authorization as a live page. A run that ended by
-/// itself in order has one too; a lost control stream has none.
+/// itself in order has one too: exit 0, or another code after the boot owner's
+/// end record of it. A lost control stream, or another code without that
+/// record, has none.
 #[tokio::test]
 async fn seal_events_after_reap_answers_the_final_page() {
     if !isolated("seal_events_after_reap_answers_the_final_page") {
@@ -867,6 +889,8 @@ async fn seal_events_after_reap_answers_the_final_page() {
         for (key, end) in [
             ("stopped", None),
             ("exited", Some(b'E')),
+            ("crashed", Some(b'C')),
+            ("unrecorded", Some(b'N')),
             ("lost", Some(b'X')),
         ] {
             let req = f.req(key, None, false);
@@ -895,11 +919,15 @@ async fn seal_events_after_reap_answers_the_final_page() {
                 vm.ended.borrow().is_some(),
                 "{key}: answered before the reap"
             );
-            if key == "lost" {
-                assert!(page.is_err());
+            let code = vm.ended.borrow().and_then(|e| e.exit_code);
+            if matches!(key, "lost" | "unrecorded") {
+                assert!(page.is_err(), "{key}");
                 continue;
             }
-            let page = page.unwrap();
+            if key == "crashed" {
+                assert_eq!(code, Some(3), "{key}: the workload's own code");
+            }
+            let page = page.unwrap_or_else(|e| panic!("{key}: {e}"));
             assert_eq!(
                 (page.events.len(), page.next, page.dropped),
                 (1, 1, 0),

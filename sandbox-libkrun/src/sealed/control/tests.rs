@@ -276,6 +276,7 @@ async fn pages_preserve_explicit_loss_and_reject_unaccounted_or_stale_slots() {
             run: run(),
             boundary: SealBoundary::Vm,
             next: after,
+            ended: false,
         };
         send(&mut c, &Frame::Events(page.clone())).await.unwrap();
         let result = parent.next_page().await;
@@ -285,6 +286,137 @@ async fn pages_preserve_explicit_loss_and_reject_unaccounted_or_stale_slots() {
             assert_eq!(parent.next, page.next);
         } else {
             assert!(matches!(result, Err(Error::Protocol)));
+        }
+    }
+}
+
+/// The backend's own end (exit 0, or the workload's code): the refusals not
+/// sent yet go out as the last page, then the end record at the journal's end,
+/// then EOF. Any other end, or a journal that lost a record, sends no record,
+/// and the workload's code stays the result.
+#[tokio::test]
+async fn a_backends_own_end_sends_its_last_page_then_its_end_record() {
+    fn ended(code: u8) -> Result<()> {
+        Err(Error::Ended(std::num::NonZeroU8::new(code)))
+    }
+    type Case = (fn() -> Result<()>, bool, Option<u8>, fn() -> Result<()>);
+    let cases: [Case; 6] = [
+        (|| Ok(()), true, Some(0), || Ok(())),
+        (|| ended(3), true, Some(3), || ended(3)),
+        (|| ended(137), true, Some(137), || ended(137)),
+        // A signal (no code) or a backend failure: no record.
+        (|| ended(0), true, None, || ended(0)),
+        (|| Err(Error::Journal), true, None, || Err(Error::Journal)),
+        // The journal lost a record at the end: no record; exit 0 becomes 1.
+        (|| Ok(()), false, None, || ended(0)),
+    ];
+    for (end, whole, record, result) in cases {
+        let (p, c) = duplex(4096);
+        let child = tokio::spawn(install_and_wait(c, run(), |journal| async move {
+            journal.record_refusal("example.test", 443);
+            Ok(installed(SealBoundary::Vm))
+        }));
+        let parent = await_install(p, run()).await.unwrap();
+        let parent = parent.release().await.unwrap();
+        let child = child.await.unwrap().unwrap();
+        let journal = child.journal.clone();
+        let (send_end, wait_end) = tokio::sync::oneshot::channel();
+        let forward = tokio::spawn(child.forward_until(async move { wait_end.await.unwrap() }));
+        let (parent, live) = parent.next().await.unwrap();
+        assert!(matches!(live, Next::Page(ref page) if page.next == 1));
+        // A refusal the forwarder has not sent when the backend's end comes.
+        journal.record_refusal("late.test", 80);
+        if !whole {
+            journal.record_refusal("not a host", 443);
+        }
+        send_end.send(end()).unwrap();
+        let mut parent = parent;
+        if let Some(code) = record {
+            let (next, last) = parent.next().await.unwrap();
+            let Next::Page(last) = last else {
+                panic!("the last page first: {last:?}")
+            };
+            assert_eq!((last.next, last.events.len()), (2, 1));
+            assert_eq!(last.events[0].host, "late.test");
+            let (next, read) = next.next().await.unwrap();
+            assert_eq!(read, Next::Ended(code));
+            parent = next;
+        }
+        assert!(
+            matches!(parent.next().await, Err(Error::Disconnected)),
+            "{record:?}"
+        );
+        assert_eq!(forward.await.unwrap(), result(), "{record:?}");
+    }
+}
+
+/// The parent takes one end record, of its run, at its cursor; after it, only EOF.
+#[tokio::test]
+async fn the_parent_takes_one_end_record_at_its_cursor_then_only_eof() {
+    let other = SealRun {
+        instance: 4,
+        ..run()
+    };
+    let page = SealEventPage {
+        run: run(),
+        events: Vec::new(),
+        next: 3,
+        dropped: 1,
+    };
+    let record = |run: &SealRun, next| Frame::Ended {
+        run: run.clone(),
+        code: 3,
+        next,
+    };
+    for (case, frames, ok) in [
+        ("at the cursor", vec![record(&run(), 2)], true),
+        ("before the cursor", vec![record(&run(), 1)], false),
+        ("past the cursor", vec![record(&run(), 3)], false),
+        ("another run", vec![record(&other, 2)], false),
+        (
+            "a page after it",
+            vec![record(&run(), 2), Frame::Events(page)],
+            false,
+        ),
+        (
+            "a second one",
+            vec![record(&run(), 2), record(&run(), 2)],
+            false,
+        ),
+    ] {
+        let (p, mut c) = duplex(4096);
+        let parent = Parent {
+            io: p,
+            run: run(),
+            boundary: SealBoundary::Jail,
+            next: 2,
+            ended: false,
+        };
+        let count = frames.len();
+        for frame in &frames {
+            send(&mut c, frame).await.unwrap();
+        }
+        drop(c);
+        let mut parent = Some(parent);
+        let mut result = Ok(());
+        for _ in 0..count {
+            match parent.take().unwrap().next().await {
+                Ok((next, read)) => {
+                    assert_eq!(read, Next::Ended(3), "{case}");
+                    parent = Some(next);
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if ok {
+            assert_eq!(result, Ok(()), "{case}");
+            let eof = parent.unwrap().next().await;
+            assert!(matches!(eof, Err(Error::Disconnected)), "{case}");
+        } else {
+            assert_eq!(result, Err(Error::Protocol), "{case}");
         }
     }
 }

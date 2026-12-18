@@ -637,18 +637,25 @@ fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
 
 /// In order: the manager's stop that the boot owner obeyed within the grace, or its
 /// exit 0 (its workload ended while its journal was whole), with no provider loss.
-/// Any other end has no final page.
+/// Its own exit with another code is in order only with its end record of that code
+/// (`Reaped::Exited`). Any other end has no final page.
 fn end_order(
     provider_failed: bool,
     stopped: bool,
     escalated: bool,
     status: std::process::ExitStatus,
 ) -> Reaped {
-    if !provider_failed && !escalated && (stopped || status.success()) {
-        Reaped::InOrder
-    } else {
-        Reaped::Lost
+    if provider_failed || escalated {
+        return Reaped::Lost;
     }
+    if stopped || status.success() {
+        return Reaped::InOrder;
+    }
+    status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .and_then(std::num::NonZeroU8::new)
+        .map_or(Reaped::Lost, Reaped::Exited)
 }
 
 /// `ordered`: `invalidate` runs only on escalation, after the kill; the
@@ -1133,19 +1140,25 @@ mod tests {
         }
     }
 
-    /// Only an obeyed stop or an exit 0 without provider loss keeps a final page.
+    /// An obeyed stop or an exit 0 without provider loss keeps a final page. A
+    /// boot owner's own exit with another code waits for its end record
+    /// (`Exited`); a signal, an escalation or a provider loss has none.
     #[test]
     fn only_an_obeyed_stop_or_exit_zero_ends_in_order() {
         use std::os::unix::process::ExitStatusExt;
-        let (zero, one) = (
-            std::process::ExitStatus::from_raw(0),
-            std::process::ExitStatus::from_raw(1 << 8),
-        );
+        let code = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let (zero, one, three) = (code(0), code(1), code(3));
         let killed = std::process::ExitStatus::from_raw(libc::SIGKILL);
+        let exited = |code| Reaped::Exited(std::num::NonZeroU8::new(code).unwrap());
         for (provider_failed, stopped, escalated, status, expected) in [
             (false, true, false, one, Reaped::InOrder),
             (false, false, false, zero, Reaped::InOrder),
-            (false, false, false, one, Reaped::Lost),
+            (false, false, false, one, exited(1)),
+            (false, false, false, three, exited(3)),
+            (false, false, false, code(137), exited(137)),
+            (false, false, false, killed, Reaped::Lost),
+            (false, false, true, three, Reaped::Lost),
+            (true, false, false, three, Reaped::Lost),
             (false, true, true, killed, Reaped::Lost),
             (true, true, false, zero, Reaped::Lost),
             (true, false, false, zero, Reaped::Lost),

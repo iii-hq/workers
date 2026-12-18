@@ -583,3 +583,63 @@ async fn a_run_not_reaped_in_order_or_not_read_to_eof_has_no_final_page() {
         drop(held);
     }
 }
+
+/// A boot owner that exits by itself with another code than 0 keeps its final
+/// page only with its end record of that code, at the end of its pages, read
+/// to a clean EOF. Every refusal it sent stays in the page. No record, a record
+/// of another code or at another cursor, a frame after it, or an end that is
+/// no own exit (a signal, a provider loss) has no final page.
+#[tokio::test]
+async fn an_own_exit_keeps_its_final_page_only_with_its_end_record() {
+    use serde_json::json;
+    let code = |code| Reaped::Exited(std::num::NonZeroU8::new(code).unwrap());
+    let record =
+        |r: &SealRun, code: u8, next: u64| json!({"ended":{"run":r,"code":code,"next":next}});
+    for (case, reaped, kept) in [
+        ("record", code(3), true),
+        ("record-137", code(137), true),
+        ("exit-0-record", Reaped::InOrder, true),
+        ("no-record", code(3), false),
+        ("other-code", code(3), false),
+        ("other-cursor", code(3), false),
+        ("frame-after", code(3), false),
+        ("lost", Reaped::Lost, false),
+    ] {
+        let r = run(1);
+        let (owner, process, mut c, mut notices) = released(&r).await;
+        write_frame(&mut c, events_frame(&r, 1)).await;
+        through(&mut notices, &r, 1).await;
+        // The last page: a refusal right before the end.
+        write_frame(&mut c, events_frame(&r, 2)).await;
+        let ending = owner.ending();
+        let recorded = match (case, reaped) {
+            ("no-record", _) => None,
+            ("other-code", _) => Some(record(&r, 1, 2)),
+            ("other-cursor", _) => Some(record(&r, 3, 1)),
+            ("exit-0-record", _) => Some(record(&r, 0, 2)),
+            (_, Reaped::Exited(code)) => Some(record(&r, code.get(), 2)),
+            _ => Some(record(&r, 3, 2)),
+        };
+        if let Some(recorded) = recorded {
+            write_frame(&mut c, recorded).await;
+        }
+        if case == "frame-after" {
+            write_frame(&mut c, events_frame(&r, 3)).await;
+        }
+        drop(c); // The boot owner exits.
+        process.reaped.send(reaped).unwrap();
+        let page = ending.page(&request(&r, 0), FINAL_PAGE_WAIT).await;
+        if kept {
+            let page = page.unwrap_or_else(|e| panic!("{case}: {e}"));
+            let sequences: Vec<_> = page.events.iter().map(|e| e.sequence.get()).collect();
+            assert_eq!(
+                (sequences, page.next, page.dropped),
+                (vec![1, 2], 2, 0),
+                "{case}"
+            );
+        } else {
+            assert!(matches!(page, Err(Error::Closed)), "{case}");
+        }
+        owner.close().await.unwrap();
+    }
+}
