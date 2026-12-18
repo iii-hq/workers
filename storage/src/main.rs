@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
     let secrets = Arc::new(storage::secrets::SecretCache::new(
         storage::secrets::bus_fetch(iii.clone()),
     ));
-    let state = AppState::with_secrets(HashMap::new(), secrets);
+    let state = AppState::with_secrets(HashMap::new(), secrets).with_caller(iii.clone());
     let wired_buckets = Arc::new(RwLock::new(HashSet::new()));
     let store: Arc<dyn configuration::ConfigStore> =
         Arc::new(configuration::EngineStore::new(iii.as_ref().clone()));
@@ -314,7 +314,7 @@ async fn main() -> Result<()> {
                 async move { copy_object::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); otherwise it goes through the worker, up to 64 MiB.",
+                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved).",
             ),
         );
     }

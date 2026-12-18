@@ -42,10 +42,11 @@ pub struct PutResp {
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
-    // Reject before allocating: a base64 string of length L decodes to at
-    // most (L*3)/4 bytes. If even the upper bound exceeds the cap, refuse
-    // without ever allocating the decode buffer.
-    let max_decoded: u64 = (req.body_base64.len() as u64).saturating_mul(3) / 4;
+    // Reject before allocating: the encoded length and its padding give
+    // the decoded length (exact for valid base64, which is all the decoder
+    // takes). If it exceeds the cap, refuse without ever allocating the
+    // decode buffer.
+    let max_decoded = super::decoded_len(&req.body_base64);
     if max_decoded > INLINE_BODY_CAP {
         return Err(err_to_str(StorageError::BodyTooLarge {
             size: max_decoded,
@@ -57,6 +58,8 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
             reason: e.to_string(),
         })
     })?;
+    // decoded_len is exact for anything the decoder takes, so this only
+    // holds the invariant should the two ever disagree.
     if bytes.len() as u64 > INLINE_BODY_CAP {
         return Err(err_to_str(StorageError::BodyTooLarge {
             size: bytes.len() as u64,
@@ -75,13 +78,21 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
             metadata: req.metadata,
         })
         .await
-        .map_err(|e| {
-            err_to_str(backend_error_to_storage(
+        .map_err(|e| match e {
+            // A body the backend refuses for its size (a worker bucket's
+            // service with a lower limit) is this function's own error.
+            crate::backend::BackendError::ObjectTooLarge { actual_size, cap } => {
+                err_to_str(StorageError::BodyTooLarge {
+                    size: actual_size,
+                    cap,
+                })
+            }
+            e => err_to_str(backend_error_to_storage(
                 e,
                 backend.provider(),
                 &req.bucket,
                 &req.key,
-            ))
+            )),
         })?;
     Ok(PutResp {
         etag: resp.etag,
@@ -94,8 +105,8 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::Backend;
     use crate::backend::mock::{MockBackend, MockCall};
+    use crate::backend::{Backend, BackendError};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -233,6 +244,46 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("BODY_TOO_LARGE"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_body_the_backend_refuses_for_its_size_is_body_too_large() {
+        let (st, mock) = state();
+        mock.responses.lock().unwrap().put = Some(Err(BackendError::ObjectTooLarge {
+            actual_size: 6,
+            cap: 4,
+        }));
+        let err = super::handle(
+            &st,
+            req(json!({"bucket":"uploads","key":"k","body_base64":B64.encode(b"abcdef")})),
+        )
+        .await
+        .unwrap_err();
+        let err: serde_json::Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(
+            (
+                err["code"].as_str(),
+                err["size"].as_u64(),
+                err["cap"].as_u64()
+            ),
+            (Some("BODY_TOO_LARGE"), Some(6), Some(4)),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_of_exactly_the_cap_is_accepted() {
+        // 10 MiB is not a multiple of 3: its base64 ends in padding, and
+        // `len * 3 / 4` alone counts two bytes more than it holds.
+        let (st, _mock) = state();
+        let body = B64.encode(vec![0u8; INLINE_BODY_CAP as usize]);
+        assert!(body.ends_with('='));
+        super::handle(
+            &st,
+            req(json!({"bucket":"uploads","key":"k","body_base64":body})),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
