@@ -659,17 +659,105 @@ mod tests {
         );
     }
 
+    /// The vmm payload side. Role vmm passes no environment and a mode that
+    /// no libtest filter can match, so no test can see the payload: this
+    /// runs before `main` in every start of the test binary and acts only
+    /// when argv[0] is the vmm payload's. It reports argv and the size of
+    /// the initial environment block, from `/proc/self` (musl passes no
+    /// arguments to `.init_array` functions).
+    #[used]
+    #[unsafe(link_section = ".init_array")]
+    static VMM_PAYLOAD_SIDE: extern "C" fn() = vmm_payload_side;
+
+    const VMM_MARK: &str = "VMM-PAYLOAD-SIDE";
+
+    extern "C" fn vmm_payload_side() {
+        let Ok(cmdline) = std::fs::read("/proc/self/cmdline") else {
+            return;
+        };
+        let argv: Vec<&[u8]> = cmdline
+            .strip_suffix(b"\0")
+            .unwrap_or(&cmdline)
+            .split(|&c| c == 0)
+            .collect();
+        if argv.first() != Some(&Role::Vmm.argv0().as_bytes()) {
+            return;
+        }
+        let env = std::fs::read("/proc/self/environ").map_or(usize::MAX, |e| e.len());
+        let args: Vec<String> = argv
+            .iter()
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        let line = format!("{VMM_MARK} argv={args:?} env-bytes={env}\n");
+        // SAFETY: write a buffer to stdout, then leave before `main`.
+        unsafe {
+            libc::write(1, line.as_ptr().cast(), line.len());
+            libc::_exit(0);
+        }
+    }
+
     #[test]
-    fn exec_runs_the_vmm_caller_descriptor_with_argc_two() {
-        // libtest takes `__sealed-vmm` as a filter that matches no test.
-        let out = run_helper("vmm");
+    fn exec_runs_the_vmm_caller_descriptor_with_argc_two_and_no_environment() {
+        // The door side runs with an environment (at least HELPER_ENV and
+        // LD_PRELOAD): none of it may reach the vmm payload, which is a
+        // dynamic glibc program under a profile whose exec is not secure.
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "exec::tests::door_side",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HELPER_ENV, "vmm")
+            .env("LD_PRELOAD", "/nonexistent/iii-door-test.so")
+            .output()
+            .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
+        let want = format!(
+            "{VMM_MARK} argv=[{:?}, \"__sealed-vmm\"] env-bytes=0",
+            Role::Vmm.argv0()
+        );
         assert!(
-            out.status.success() && stdout.contains("running 0 tests"),
+            out.status.success() && stdout.contains(&want),
             "{:?}\n{stdout}\n{}",
             out.status,
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// The door's own reading of an empty environment, in a child started
+    /// with none ([`env_is_empty_reads_the_raw_environment`]).
+    #[test]
+    fn empty_env_side() {
+        if !std::env::args().any(|a| a == "empty-env-probe") {
+            return;
+        }
+        assert!(env_is_empty());
+        assert_eq!(crate::entry::check_env(Role::Vmm, env_is_empty()), Ok(()));
+        println!("{MARK}");
+    }
+
+    #[test]
+    fn env_is_empty_reads_the_raw_environment() {
+        let probe = |env: &[(&str, &str)]| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "exec::tests::empty_env_side",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                    "empty-env-probe",
+                ])
+                .env_clear()
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains(MARK)
+        };
+        assert!(probe(&[]));
+        // One variable, even an empty one, makes the environment not empty.
+        assert!(!probe(&[("A", "")]));
+        assert!(!probe(&[("LD_PRELOAD", "/nonexistent/x.so")]));
     }
 
     #[test]
