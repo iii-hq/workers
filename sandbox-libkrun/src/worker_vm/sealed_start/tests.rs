@@ -345,7 +345,7 @@ fn only_a_jail_host_refuses_for_groups() {
     let refused = jail_groups(Some(SealBoundary::Jail), blocking).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "VM boot failed: the jail refuses the adapter's supplementary groups 4"
+        "boot failed: the jail refuses the adapter's supplementary groups 4"
     );
 }
 

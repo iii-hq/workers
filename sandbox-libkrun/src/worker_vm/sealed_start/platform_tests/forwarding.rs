@@ -157,7 +157,7 @@ fn only_normal_exits_can_finish_a_session() {
     );
     let noisy = [b"a\x1b[31m\tb\r\xff".as_slice(), &[b'z'; 300]].concat();
     assert_eq!(last_line(&noisy), format!("a?[31m?b??{}", "z".repeat(190)));
-    let said = b"iii jail: install failed: stage\nError: VM boot failed\n";
+    let said = b"iii jail: install failed: stage\nError: boot failed\n";
     assert_eq!(start_detail(said), "iii jail: install failed: stage");
     let said = b"iii exact files: peer lost: a\niii exact files: peer lost: b\nc\niii jail: d\n";
     assert_eq!(
@@ -202,7 +202,7 @@ fn every_stop_stage_is_the_managers_last_line() {
                 std::os::unix::process::ExitStatusExt::from_raw(1 << 8),
                 said.as_bytes()
             ),
-            Some(format!("exit status: 1: Error: VM boot failed: {stage}"))
+            Some(format!("exit status: 1: Error: boot failed: {stage}"))
         );
     }
 }
@@ -387,7 +387,7 @@ async fn lost_evidence_or_unconfirmed_cleanup_fails_closed() -> Result<()> {
 #[tokio::test]
 async fn a_failed_teardown_names_the_managers_reason_and_the_session_error() -> Result<()> {
     let deadline = Clock::now() + Duration::from_secs(1);
-    let stage = "exit status: 1: Error: VM boot failed: sealed-stop/cgroup-witness";
+    let stage = "exit status: 1: Error: boot failed: sealed-stop/cgroup-witness";
     let (mut ctrl, mut base) = AsyncStream::pair()?;
     let err = finish(
         &mut ctrl,
