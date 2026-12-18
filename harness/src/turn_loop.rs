@@ -2152,6 +2152,27 @@ async fn finish_step(
         record.abort = true;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
     }
+    // A provider that will not take the native JSON schema (Anthropic refuses
+    // `oneOf`, `not`, recursion) refused before producing anything: ask again,
+    // once, with `submit_result`, whose arguments are not strict. The refused
+    // attempt produced no reply, so it is not counted against `max_turns`;
+    // its budget reservation was released (`budget::settle_send`).
+    if matches!(
+        strategy,
+        crate::contract::OutputStrategy::ProviderNativeJson { .. }
+    ) && !record.native_json_refused
+        && outcome.refused_as_invalid()
+    {
+        record.native_json_refused = true;
+        // Replayed outcomes are never refusals, so this one was counted above.
+        record.turn_count = record.turn_count.saturating_sub(1);
+        tracing::info!(
+            session_id = %record.session_id,
+            turn_id = %record.turn_id,
+            "the provider refused the JSON schema; retrying with submit_result"
+        );
+        return Box::pin(advance(deps, &mut record)).await;
+    }
     if !outcome.ok {
         let generation_error = outcome.error.clone().unwrap_or_else(|| ChatError {
             code: None,
@@ -3745,7 +3766,7 @@ async fn finalize_with_contract(
         }
         crate::contract::OutputStrategy::ProviderNativeJson { schema } => {
             match crate::contract::parse_json_text(&text) {
-                Ok(value) => match crate::contract::validate_json(&value, schema.as_ref()) {
+                Ok(value) => match crate::contract::validate_json(&value, Some(schema)) {
                     Ok(()) => complete_validated(deps, session, record, value).await,
                     Err(msg) => retry_or_giveup(deps, session, record, &msg, json!(text)).await,
                 },

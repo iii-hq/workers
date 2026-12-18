@@ -622,6 +622,12 @@ pub struct TurnRecord {
     /// is no reply and leaves it, so a retried error gives no more cuts.
     #[serde(default)]
     pub length_cuts: u32,
+    /// The provider refused this turn's provider-native JSON schema before
+    /// producing anything (a `oneOf` Anthropic does not take, say): the
+    /// turn's later steps use `submit_result`. Set once, so a refused schema
+    /// is retried that way at most once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_json_refused: bool,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -824,6 +830,7 @@ pub(crate) mod tests {
             transient_resumes: 0,
             transient_resumes_total: 0,
             length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
