@@ -291,16 +291,28 @@ pub async fn call_with_token(
         .send()
         .await
         .map_err(|e| Error::Handler(format!("slack http {method}: {}", e.without_url())))?;
-    let payload: Value = resp
-        .json()
-        .await
-        .map_err(|e| Error::Handler(format!("slack json {method}: {}", e.without_url())))?;
+    let status = resp.status();
+    let payload: Value = resp.json().await.map_err(|e| {
+        if status.is_success() {
+            Error::Handler(format!("slack json {method}: {}", e.without_url()))
+        } else {
+            Error::Handler(format!("slack {method} failed: HTTP {}", status.as_u16()))
+        }
+    })?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = payload
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("unknown_error");
         return Err(Error::Handler(format!("slack {method} failed: {err}")));
+    }
+    // Slack's own failures say ok: false (a 429 too); an answer that is not a
+    // success yet says ok: true is no success.
+    if !status.is_success() {
+        return Err(Error::Handler(format!(
+            "slack {method} failed: HTTP {}",
+            status.as_u16()
+        )));
     }
     Ok(payload)
 }
@@ -317,6 +329,27 @@ pub async fn auth_test_with(
     kind: TokenKind,
 ) -> Result<crate::deps::Identity, Error> {
     let v = call_kind(deps, workspace, kind, "auth.test", serde_json::json!({})).await?;
+    Ok(identity(&v))
+}
+
+/// [`auth_test_with`] against a given configuration rather than the live one,
+/// so a status reports the tokens of the configuration it lists.
+pub async fn auth_test_in(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    workspace: Option<&str>,
+    kind: TokenKind,
+) -> Result<crate::deps::Identity, Error> {
+    let c = credentials_of(deps, "auth.test", cfg, workspace, kind).await?;
+    let v = call_with_token(
+        deps,
+        &c.api_base,
+        "auth.test",
+        serde_json::json!({}),
+        &c.token,
+        c.timeout_ms,
+    )
+    .await?;
     Ok(identity(&v))
 }
 

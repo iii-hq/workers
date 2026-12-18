@@ -46,16 +46,25 @@ pub async fn apply(deps: &Arc<Deps>) {
 /// a fingerprint of its configured bot token (the literal or its reference).
 pub fn bot_key(cfg: &WorkerConfig) -> [u8; 32] {
     let ws = cfg.default_ws();
+    let root = api_root_key(&ws);
     let mut hash = Sha256::new();
     for part in [
         ws.name,
-        ws.api_base_url.trim(),
+        root.as_str(),
         ws.bot_token.unwrap_or_default().trim(),
     ] {
         hash.update(part.as_bytes());
         hash.update([0]);
     }
     hash.finalize().into()
+}
+
+/// The API root as the HTTP clients reach it (validated and canonical), so two
+/// spellings of one root are one key; a root that does not validate keys as
+/// written, and a different accepted root still changes the key.
+fn api_root_key(ws: &crate::workspaces::Workspace<'_>) -> String {
+    ws.api_base()
+        .unwrap_or_else(|_| ws.api_base_url.trim().trim_end_matches('/').to_string())
 }
 
 /// Refresh the bot identity with `auth.test`. A failure keeps the cached identity
@@ -75,14 +84,34 @@ async fn refresh_identity(deps: &Arc<Deps>) {
         return;
     }
     let key = bot_key(&cfg);
-    match crate::clients::slack::auth_test(deps).await {
-        Ok(id) => {
+    // The same snapshot as the key: a reload between them cannot check one bot
+    // and store it as another.
+    let checked = crate::clients::slack::auth_test_in(
+        deps,
+        &cfg,
+        None,
+        crate::clients::slack::TokenKind::Bot,
+    )
+    .await;
+    match checked {
+        // Stored only while the configuration still names the bot the call was
+        // made for: a reload during the call queues its own apply, which checks
+        // the new bot, and the old bot's identity must not meet its events meanwhile.
+        Ok(id) if bot_key(&*deps.cfg().await) == key => {
             *deps.identity.write().await = Some(id);
             *deps.identity_bot.lock().await = Some(key);
         }
+        Ok(_) => {
+            *deps.identity.write().await = None;
+            *deps.identity_bot.lock().await = None;
+            tracing::info!("the default bot changed during auth.test; its result was discarded");
+        }
         Err(e) => {
+            // Kept only while it is still the configured bot's: a reload to another
+            // bot during the failed call must not leave this one's id in place.
+            let still = bot_key(&*deps.cfg().await) == key;
             let mut bot = deps.identity_bot.lock().await;
-            if *bot == Some(key) {
+            if still && *bot == Some(key) {
                 tracing::warn!(error = %e, "failed to refresh Slack identity (keeping cached)");
             } else {
                 *deps.identity.write().await = None;
@@ -116,7 +145,7 @@ impl SocketIdentity {
         Some(Self {
             workspace: ws.name.to_string(),
             app_token: Sha256::digest(app_token.as_bytes()).into(),
-            api_base_url: ws.api_base_url.trim().trim_end_matches('/').to_string(),
+            api_base_url: api_root_key(&ws),
         })
     }
 }
@@ -142,7 +171,8 @@ impl RunningSocket {
         let cancel = CancellationToken::new();
         let child = cancel.clone();
         let deps = deps.clone();
-        tokio::spawn(async move { socket::run(deps, child).await });
+        let wanted = identity.clone();
+        tokio::spawn(async move { socket::run(deps, child, wanted).await });
         Self { identity, cancel }
     }
 

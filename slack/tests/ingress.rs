@@ -256,3 +256,118 @@ async fn a_failed_auth_test_keeps_only_the_same_bots_identity() {
     slack::ingress::apply(&deps).await;
     assert_eq!(user_id(&deps).await, None);
 }
+
+#[tokio::test]
+async fn an_auth_test_for_a_bot_replaced_during_the_call_is_discarded() {
+    let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+    let reloaded: Arc<Mutex<Option<WorkerConfig>>> = Arc::default();
+    let slack = standin::start({
+        let cell = cell.clone();
+        let reloaded = reloaded.clone();
+        move |r| {
+            if r.path == "/api/auth.test"
+                && let Some(next) = reloaded.lock().unwrap().take()
+            {
+                // The default bot is replaced while the old bot's auth.test is in flight.
+                *cell.try_write().expect("nobody holds the config") = Arc::new(next);
+            }
+            Response::json(json!({ "ok": true, "user_id": "UBOT_OLD" }))
+        }
+    })
+    .await;
+    let boot = WorkerConfig {
+        bot_token: "xoxb-old".into(),
+        api_base_url: format!("{}/api", slack.origin),
+        ..WorkerConfig::default()
+    };
+    *reloaded.lock().unwrap() = Some(WorkerConfig {
+        bot_token: "xoxb-new".into(),
+        ..boot.clone()
+    });
+    *cell.write().await = Arc::new(boot);
+
+    let iii = Arc::new(IIIClient::new("ws://127.0.0.1:9"));
+    let deps = Arc::new(Deps::with_secret_fetch(iii, cell, fetch(Arc::default())));
+    slack::ingress::apply(&deps).await;
+
+    assert!(
+        deps.identity.read().await.is_none(),
+        "the old bot's identity is not kept for the new bot's events"
+    );
+    assert!(deps.identity_bot.lock().await.is_none());
+}
+
+#[test]
+fn two_spellings_of_one_api_root_are_one_bot() {
+    let with_root = |root: &str| WorkerConfig {
+        bot_token: "xoxb-bot".into(),
+        api_base_url: root.into(),
+        ..WorkerConfig::default()
+    };
+    let key = |root: &str| slack::ingress::bot_key(&with_root(root));
+    assert_eq!(key("https://slack.com/api"), key("https://SLACK.COM/api/"));
+    assert_ne!(
+        key("https://slack.com/api"),
+        key("https://slack-gov.com/api")
+    ); // The Socket Mode connection's identity keys the root the same way.
+    let socket = |root: &str| {
+        slack::ingress::SocketIdentity::of(&WorkerConfig {
+            app_token: Some("xapp-1".into()),
+            ..with_root(root)
+        })
+    };
+    assert!(socket("https://slack.com/api").is_some());
+    assert_eq!(
+        socket("https://slack.com/api"),
+        socket("https://SLACK.COM/api/")
+    );
+    assert_ne!(
+        socket("https://slack.com/api"),
+        socket("https://slack-gov.com/api")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_auth_test_while_the_bot_changes_keeps_no_identity() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+    let reloaded: Arc<Mutex<Option<WorkerConfig>>> = Arc::default();
+    let slack = standin::start({
+        let (calls, cell, reloaded) = (calls.clone(), cell.clone(), reloaded.clone());
+        move |_| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Response::json(json!({ "ok": true, "user_id": "UBOT_B" }));
+            }
+            // The second check fails while a reload to another bot lands.
+            if let Some(next) = reloaded.lock().unwrap().take() {
+                *cell.try_write().expect("nobody holds the config") = Arc::new(next);
+            }
+            Response::json(json!({ "ok": false, "error": "ratelimited" }))
+        }
+    })
+    .await;
+    let bot_b = WorkerConfig {
+        bot_token: "xoxb-b".into(),
+        api_base_url: format!("{}/api", slack.origin),
+        ..WorkerConfig::default()
+    };
+    *cell.write().await = Arc::new(bot_b.clone());
+    let iii = Arc::new(IIIClient::new("ws://127.0.0.1:9"));
+    let deps = Arc::new(Deps::with_secret_fetch(iii, cell, fetch(Arc::default())));
+
+    slack::ingress::apply(&deps).await;
+    assert!(
+        deps.identity.read().await.is_some(),
+        "B's identity is cached"
+    );
+
+    *reloaded.lock().unwrap() = Some(WorkerConfig {
+        bot_token: "xoxb-c".into(),
+        ..bot_b
+    });
+    slack::ingress::apply(&deps).await;
+    assert!(
+        deps.identity.read().await.is_none(),
+        "B's id is not kept for C's events"
+    );
+}

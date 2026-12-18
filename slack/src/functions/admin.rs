@@ -145,12 +145,13 @@ impl WorkspaceStatus {
     }
 }
 
-async fn workspace_status(deps: &Deps, ws: &Workspace<'_>) -> WorkspaceStatus {
+async fn workspace_status(deps: &Deps, cfg: &WorkerConfig, ws: &Workspace<'_>) -> WorkspaceStatus {
     let name = Some(ws.name);
+    // The tokens of the configuration this status lists, not of a reload since.
     let check = |set: bool, kind: TokenKind| async move {
         match set {
             true => Some(TokenStatus::from_result(
-                &slack::auth_test_with(deps, name, kind).await,
+                &slack::auth_test_in(deps, cfg, name, kind).await,
             )),
             false => None,
         }
@@ -205,7 +206,7 @@ pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
     let all = cfg.all_workspaces();
     let (secret_errors, workspaces) = join(
         secret_errors(deps, &cfg),
-        join_all(all.iter().map(|ws| workspace_status(deps, ws))),
+        join_all(all.iter().map(|ws| workspace_status(deps, &cfg, ws))),
     )
     .await;
     let default = workspaces
