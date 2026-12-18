@@ -27,6 +27,7 @@ use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
@@ -635,6 +636,12 @@ impl Manager {
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
     pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+        // One that arrives after the chat moved on would stop the next
+        // agent's process and empty what the chat picked there. Asked before
+        // anything is stopped: one that cannot tell leaves the agent session.
+        if self.runs_elsewhere(key, &req.session_id).await? {
+            return Err(MOVED.into());
+        }
         // The chat's options as they are now: a release that gets to them
         // after they changed leaves them.
         let rev = self.options_rev(&req.session_id).await?;
@@ -666,7 +673,7 @@ impl Manager {
             save_row(host, &row.released()).await?;
         }
         // A chat that comes back to this agent starts from the settings.
-        self.release_options(&req.session_id, key, rev).await?;
+        self.release_options(&req.session_id, rev).await?;
         Ok(ReleaseResponse::Released)
     }
 

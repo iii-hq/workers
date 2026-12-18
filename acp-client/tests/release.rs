@@ -446,7 +446,7 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
 }
 
 #[tokio::test]
-async fn a_late_release_keeps_what_the_chat_picked_since() {
+async fn a_release_that_is_late_or_cannot_tell_leaves_the_chat_as_it_is() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     s.add_agent("other").await;
     let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
@@ -454,35 +454,29 @@ async fn a_late_release_keeps_what_the_chat_picked_since() {
         .invoke("acp-fake::harness::options::set", set)
         .await
         .unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    turn_over(&s, "s1").await;
     let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
 
-    // The other agent's release, asked before the chat moved here, arrives now.
-    let here = json!({"meta": {"harness": "acp-fake"}});
-    s.host.answer("session::get", here);
-    let answer = release_as(&s, "acp-other::harness::release", "s1").await;
-    assert_eq!(answer, json!({"status": "released"}));
-    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
-}
-
-#[tokio::test]
-async fn a_release_that_cannot_read_the_chats_harness_keeps_its_options() {
-    let s = boot(says("ok"), json!({}), fast_run()).await;
-    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
-    s.host
-        .invoke("acp-fake::harness::options::set", set)
-        .await
-        .unwrap();
-    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
-
-    s.host
-        .answer_with("session::get", |_| Err("session-manager is away".into()));
-    let refused = s
-        .host
-        .invoke(RELEASE, json!({"session_id": "s1"}))
-        .await
-        .unwrap_err();
-    assert!(refused.contains("session-manager is away"), "{refused}");
-    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+    type Harness = fn(&Value) -> Result<Value, String>;
+    // The other agent's release, asked before the chat moved here, arrives
+    // now. Then one that cannot read which harness the chat runs in.
+    let late: Harness = |_| Ok(json!({"meta": {"harness": "acp-fake"}}));
+    let away: Harness = |_| Err("session-manager is away".into());
+    for (harness, through, why) in [
+        (late, "acp-other::harness::release", "another harness"),
+        (away, RELEASE, "session-manager is away"),
+    ] {
+        s.host.answer_with("session::get", harness);
+        let asked = s.host.invoke(through, json!({"session_id": "s1"}));
+        let refused = asked.await.unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(live_sessions(&s).await, 1);
+        assert_eq!(s.host.state_value(SESSION_SCOPE, "s1").unwrap(), row);
+        assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+    }
 }
 
 #[tokio::test]

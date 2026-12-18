@@ -103,6 +103,9 @@ pub struct OptionsReset {
     pub session_id: String,
 }
 
+/// What a call for a chat that left this agent's harness is refused with.
+pub(crate) const MOVED: &str = "This chat runs in another harness now.";
+
 #[derive(Default)]
 pub(crate) struct Records {
     /// Every chat read since boot, by session id; an empty record for one with none.
@@ -327,16 +330,9 @@ impl Manager {
     }
 
     /// Empties the chat's record, if it has one, and tells the windows of
-    /// the agent it belongs to; `rev` goes on. A release that arrives late
-    /// leaves what the chat picked since: the record is no longer at `rev`,
-    /// where the release began, or the chat runs in another harness than
-    /// that of `key`, the agent asked. Not knowing which harness fails it.
-    pub(crate) async fn release_options(
-        &self,
-        session_id: &str,
-        key: &str,
-        rev: u64,
-    ) -> Result<(), String> {
+    /// the agent it belongs to; `rev` goes on. Leaves a record that is no
+    /// longer at `rev`, where the release began: the chat picked since.
+    pub(crate) async fn release_options(&self, session_id: &str, rev: u64) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
             self.load_options(session_id).await?;
@@ -345,7 +341,7 @@ impl Manager {
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
-            if stored.rev != rev || self.runs_elsewhere(key, session_id).await? {
+            if stored.rev != rev {
                 return Ok(());
             }
             let record = ChatRecord {
@@ -412,7 +408,7 @@ impl Manager {
 
     /// True when the chat runs in a harness other than this agent's. A
     /// draft has none yet.
-    async fn runs_elsewhere(&self, key: &str, session_id: &str) -> Result<bool, String> {
+    pub(crate) async fn runs_elsewhere(&self, key: &str, session_id: &str) -> Result<bool, String> {
         let payload = json!({"session_id": session_id});
         let chat = self.host().call("session::get", payload, 10_000).await;
         let chat =
@@ -437,7 +433,7 @@ impl Manager {
         // A late write of the chat's former agent must not drop the picks
         // that make the chat ask, nor wait there for the chat to come back.
         if self.runs_elsewhere(key, session_id).await? {
-            return Err("This chat runs in another harness now.".into());
+            return Err(MOVED.into());
         }
         // `rev` grows across agents too, so a window never takes the new
         // record for an old one.
