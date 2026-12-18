@@ -396,6 +396,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   error, whatever `RUST_BACKTRACE` said. The error body is now only `code`
   (`invocation_failed`) and `message` (`handler error: {...}`), the same
   bytes as before. The backtrace stays on the adapter's span.
+- **A sealed jail worker resolves a declared name.** glibc's `getaddrinfo`
+  with no address family (Python's `urllib`, for example) sends its A and
+  AAAA queries to the guest resolver in one `sendmmsg`. The jail's guest
+  filter did not list it, so the call was EPERM and the name failed with
+  EAI_AGAIN ("Temporary failure in name resolution"); the VM was not
+  affected. The filter now allows `sendmmsg` and `recvmmsg`, batches of the
+  `sendmsg` and `recvmsg` it already allowed. The network policy is the
+  same: the adapter's stack still decides every flow. The filter is in the
+  `iii-jail` launcher, so on a host that needs the root step, run it again.
 
 ## 0.5.3
 
