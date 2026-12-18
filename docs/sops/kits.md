@@ -28,7 +28,8 @@ version again after a failure, run **Publish kits** by hand
 - The `REGISTRY_API_KEY` repository secret: a Registry API key of the `iii`
   organization, allowed to publish kits.
 - The registry CLI, installed by the workflow at the version in
-  `REGISTRY_CLI_VERSION` (`https://workers.iii.dev/install/registry-cli/<version>.sh`).
+  `REGISTRY_CLI_VERSION` (for 0.10.0,
+  `https://workers.iii.dev/install/registry-cli/0.10.0.sh`).
 
 ## By hand
 
