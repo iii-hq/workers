@@ -17,7 +17,35 @@ INFRA = ROOT / '.github/r7-ci'
 DRIVER = INFRA / 'qualify.sh'
 GRANT = INFRA / 'grant.sh'
 WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
-INSTALL = ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs'
+# The door's profile text and test vectors; absent in a tree without the door.
+DOOR_PATHS = ROOT / 'sandbox-libkrun/crates/iii-door/src/paths.rs'
+VECTORS = ROOT / 'sandbox-libkrun/crates/iii-door/tests/vectors'
+# The COPIES list of the last v1 product (jail/install.rs), for a v1 base: the
+# door removes that file, and the controller reads it only from a v1 base.
+V1_INSTALL = '''pub struct InstalledCopy {
+    /// The profile name.
+    pub name: &'static str,
+    pub installed: &'static str,
+    pub profile: &'static str,
+    /// What the profile's comment says the copy does.
+    what: &'static str,
+}
+
+pub const COPIES: [InstalledCopy; 2] = [
+    InstalledCopy {
+        name: "iii-jail",
+        installed: INSTALLED,
+        profile: PROFILE,
+        what: "the iii sandbox launcher create a\\n# user namespace",
+    },
+    InstalledCopy {
+        name: "iii-sealed-vmm",
+        installed: VMM_INSTALLED,
+        profile: VMM_PROFILE,
+        what: "the iii sealed VMM helper create the\\n# VMM's user namespace",
+    },
+];
+'''
 CASES = {
     ('x86_64', 'exact-files'): ('Exact files (KVM)', 'ubuntu-24.04'),
     ('aarch64', 'exact-ro'): ('Exact files RO (jail)', 'ubuntu-24.04-arm'),
@@ -61,13 +89,28 @@ profile iii-sealed-vmm /usr/local/libexec/iii/iii-sealed-vmm flags=(unconfined) 
   include if exists <local/iii-sealed-vmm>
 }
 '''
+DOOR_TEXT = '''# Written by `iii-door install`. Lets the iii signed door, and the signed
+# payloads it runs in place, create a user namespace and keep its
+# capabilities there.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile iii-door /usr/local/libexec/iii/iii-door flags=(unconfined) {
+  userns,
+
+  include if exists <local/iii-door>
+}
+'''
 
 
-def grant(script, *args, base_copies=None):
+def grant(script, *args, base_copies=None, kind='v1'):
     """Run one pure grant.sh function; nothing here touches the host.
-    base_copies stands in for qualify.sh's r7_base_copies (the reference)."""
+    base_copies stands in for qualify.sh's r7_base_copies (the reference),
+    kind for its r7_kind (None: unset)."""
     if base_copies is not None:
         script = f'r7_base_copies={shlex.quote(base_copies)}; ' + script
+    if kind is not None:
+        script = f'r7_kind={shlex.quote(kind)}; ' + script
     return subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; ' + script,
                            'test', str(GRANT), *map(str, args)],
                           env={'PATH': os.defpath}, capture_output=True, text=True, timeout=10)
@@ -140,7 +183,8 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 for name in names:
                     self.assertTrue((root / 'infra' / name).is_file(), name)
-                mounts = ['usr/local/libexec/iii/iii-jail', 'usr/local/libexec/iii/iii-sealed-vmm']
+                mounts = ['usr/local/libexec/iii/iii-jail', 'usr/local/libexec/iii/iii-sealed-vmm',
+                          'usr/local/libexec/iii/iii-door', 'usr/local/libexec/iii/iii-door.trust']
                 if role == 'reference':
                     mounts += ['infra/adapter', 'infra/iii-jail']
                 for mount in mounts:
@@ -568,7 +612,10 @@ class ControllerTests(unittest.TestCase):
         # PrivateUsers= is not in the set: a policy load needs CAP_MAC_ADMIN
         # in the initial user namespace.
         body = text[text.index('r7_root_step() {'):]
-        self.assertIn('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "$base/adapter/iii-jail" install\n'
+        self.assertIn('  local command=("$base/adapter/iii-jail" install)\n'
+                      '  if [[ ${r7_kind:?} == door ]]; then command=("$base/adapter/iii-door" install --trust-key '
+                      '"$base/door-key/key.pub"); fi\n', body)
+        self.assertIn('/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${command[@]}"\n'
                       '  unit_gone r7-root-step\n', body)
 
     def test_tighten_requires_the_restriction_and_fresh_product_paths(self):
@@ -576,7 +623,8 @@ class ControllerTests(unittest.TestCase):
         body = text[text.index('r7_tighten() {'):text.index('\n}\n', text.index('r7_tighten() {'))]
         for line in ('[[ $value == Y ]]', 'value=$(< /proc/sys/kernel/apparmor_restrict_unprivileged_userns)',
                      '[[ -f $knob ]]', 'printf 1 > "$knob"', '[[ ! -e /usr/local/libexec/iii && ! -L /usr/local/libexec/iii ]]',
-                     "if grep -qE '^(iii-jail|iii-sealed-vmm) ' <<< \"$value\"; then return 1; fi"):
+                     'for name in iii-jail iii-sealed-vmm iii-door; do',
+                     "if grep -qE '^(iii-jail|iii-sealed-vmm|iii-door) ' <<< \"$value\"; then return 1; fi"):
             self.assertIn(line, body)
         self.assertIn('knob=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined', body)
 
@@ -672,12 +720,19 @@ class ControllerTests(unittest.TestCase):
 class BaseCopies(unittest.TestCase):
     """The reference expects what the base product installs. A fixed list (the
     jail only) failed every reference once the base installed the VMM copy too
-    (run 49678588567: profile=1 tree=2 on both arches)."""
+    (run 49678588567: profile=1 tree=2 on both arches). Since the signed door
+    the list is read only from a v1 base; V1_INSTALL is the last v1 list."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.install = Path(tmp.name) / 'install.rs'
+        self.install.write_text(V1_INSTALL)
 
     @staticmethod
     def copies():
         # An independent read of the product's list: the name of each entry.
-        block = re.search(r'^pub const COPIES: \[InstalledCopy; (\d+)\] = \[\n(.*?)^\];$', INSTALL.read_text(), re.M | re.S)
+        block = re.search(r'^pub const COPIES: \[InstalledCopy; (\d+)\] = \[\n(.*?)^\];$', V1_INSTALL, re.M | re.S)
         names = re.findall(r'^ +name: "([^"]+)",$', block.group(2), re.M)
         assert len(names) == int(block.group(1)), names
         return names
@@ -696,14 +751,18 @@ class BaseCopies(unittest.TestCase):
 
     def test_the_controller_reads_the_copies_of_the_base_tree(self):
         driver = DRIVER.read_text()
-        line = 'r7_base_copies=$(r7_product_names "$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs")\n'
+        kind = ('base_kind=v1 r7_base_copies=\'\' r7_kind=\'\'\n'
+                'if [[ -f $trusted/sandbox-libkrun/crates/iii-door/EPOCH && ! -L $trusted/sandbox-libkrun/crates/iii-door/EPOCH ]]; '
+                'then base_kind=door; fi\n')
+        line = ('if [[ $base_kind == v1 ]]; then r7_base_copies=$(r7_product_names '
+                '"$trusted/sandbox-libkrun/crates/iii-init/src/jail/install.rs"); fi\n')
         self.assertEqual(driver.count(line), 1)
-        self.assertEqual(driver.count('r7_base_copies'), 1)
+        self.assertEqual(driver.count('r7_base_copies'), 2)
         # Both roles, after the tighten and before any package, image or unit.
-        order = ['trap ', 'r7_tighten\n', 'stage=base-copies\n' + line, 'apt-get update -qq', 'r7_unit peer']
+        order = ['trap ', 'r7_tighten\n', 'stage=base-copies\n' + kind + line, 'apt-get update -qq', 'r7_unit peer']
         positions = [driver.index(s) for s in order]
         self.assertEqual(positions, sorted(positions))
-        r = grant('r7_product_names "$1"', INSTALL)
+        r = grant('r7_product_names "$1"', self.install)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, ' '.join(self.copies()) + '\n', ''))
         self.assertEqual(self.copies(), ['iii-jail', 'iii-sealed-vmm'])
 
@@ -715,7 +774,7 @@ class BaseCopies(unittest.TestCase):
             s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n')
             s1.write_text(self.s1_for(s0, names, launcher, raw))
             r = grant('r7_base_copies=$(r7_product_names "$1"); shift; r7_effects_check reference "$@"',
-                      INSTALL, s0, s1, launcher, *raw)
+                      self.install, s0, s1, launcher, *raw)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'R7 root step effects: exact (reference)\n', ''))
 
     def test_the_former_jail_only_reference_gives_the_counts_of_the_live_failure(self):
@@ -803,12 +862,21 @@ class GrantEffects(unittest.TestCase):
             self.assertEqual(grant('r7_expected_names reference', base_copies=copies).stdout, copies + '\n')
         self.assertEqual(grant('r7_expected_names candidate').stdout, 'iii-jail iii-sealed-vmm\n')
         self.assertNotEqual(grant('r7_expected_names other').returncode, 0)
-        # The product's own jail text: this base's format string, or the
-        # literal that a later product pins in its unit test.
-        source = (ROOT / 'sandbox-libkrun/crates/iii-init/src/jail/install.rs').read_text()
-        self.assertTrue(JAIL_TEXT in source or 'profile iii-jail {path} flags=(unconfined) {{\\n  userns,\\n\\n'
-                        '  include if exists <local/iii-jail>\\n}}\\n' in source)
-        self.assertIn(VMM_TEXT, source)
+        # A door installs one profile in both roles; no kind, no names.
+        for role in ('reference', 'candidate'):
+            self.assertEqual(grant('r7_expected_names "$1"', role, kind='door').stdout, 'iii-door\n')
+            self.assertEqual(grant('r7_expected_names "$1"', role, kind='door', base_copies='iii-jail').stdout,
+                             'iii-door\n')
+            self.assertNotEqual(grant('r7_expected_names "$1"', role, kind=None).returncode, 0)
+            self.assertNotEqual(grant('r7_expected_names "$1"', role, kind='other').returncode, 0)
+        r = grant('r7_profile_text iii-door')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, DOOR_TEXT, ''))
+
+    @unittest.skipUnless(DOOR_PATHS.exists(), 'a tree without the signed door')
+    def test_the_door_text_is_the_products_profile_text(self):
+        source = DOOR_PATHS.read_text()
+        literal = re.search(r'pub const PROFILE_TEXT: &str = "\\\n(.*?)";\n', source, re.S).group(1)
+        self.assertEqual(literal, DOOR_TEXT)
 
     def test_expected_s1_adds_exactly_the_reviewed_files_and_profiles(self):
         import hashlib
@@ -1050,7 +1118,7 @@ class GrantEffects(unittest.TestCase):
             def run(script):
                 return subprocess.run(
                     ['/bin/bash', '-c', 'set -euo pipefail; shopt -s inherit_errexit; source "$1"; shift; '
-                     'r7_base_copies=iii-jail; ' + script,
+                     'r7_kind=v1; r7_base_copies=iii-jail; ' + script,
                      'test', str(GRANT), 'reference', s0, nc9, launcher, raw], env={'PATH': os.defpath},
                     capture_output=True, text=True, timeout=30, restore_signals=False,
                     preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN))
@@ -1323,3 +1391,187 @@ class GrantEffects(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def driver_block(start, end):
+    """The lines of qualify.sh from `start` up to (not including) `end`."""
+    driver = DRIVER.read_text()
+    first = driver.index(start)
+    return driver[first:driver.index(end, first)]
+
+
+class DoorRootStep(unittest.TestCase):
+    """The signed door's root step (r7_kind=door): `iii-door install
+    --trust-key` with a key the controller makes, one profile, the door 0711
+    and its trust file 0644, signatures beside the candidate's binaries."""
+
+    def test_expected_s1_adds_the_door_its_trust_file_and_one_profile(self):
+        import hashlib
+        door, trust, raw = 'a' * 64, 'e' * 64, 'b' * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = Path(tmp) / 's0'
+            s0.write_text('profile other enforce ' + 'd' * 64 + '\ntree d 0:0 755 - /etc/apparmor.d -\n')
+            for role in ('reference', 'candidate'):
+                with self.subTest(role=role):
+                    r = grant('r7_expected_s1 "$@"', role, s0, door, trust, raw, kind='door')
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    added = sorted(set(r.stdout.splitlines()) - set(s0.read_text().splitlines()))
+                    self.assertEqual(added, sorted([
+                        'tree d 0:0 755 - /usr/local/libexec/iii -',
+                        f'tree f 0:0 644 1 /usr/local/libexec/iii/iii-door.trust {trust}',
+                        f'profile iii-door unconfined {raw}',
+                        f'tree f 0:0 644 1 /etc/apparmor.d/iii-door {hashlib.sha256(DOOR_TEXT.encode()).hexdigest()}',
+                        f'tree f 0:0 711 1 /usr/local/libexec/iii/iii-door {door}',
+                    ]))
+            # The trust hash and one compiled hash, both hex digests; nothing more.
+            for args in ((door,), (door, trust), (door, raw, trust, raw), (door, 'x' * 64, raw), (door, trust, 'B' * 64)):
+                with self.subTest(args=len(args)):
+                    self.assertNotEqual(grant('r7_expected_s1 "$@"', 'candidate', s0, *args, kind='door').returncode, 0)
+
+    @unittest.skipUnless(VECTORS.exists(), 'a tree without the signed door')
+    def test_the_signature_is_the_crates_vector_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'key'
+            key.mkdir()
+            (key / 'key.pem').write_bytes((VECTORS / 'test-only-key.pem').read_bytes())
+            # The id as r7_door_key derives it from the public key.
+            r = grant('r7_hex_bytes "$(tr -d "\\n" < "$1")" | sha256sum | cut -c1-16', VECTORS / 'test-only-key.pub')
+            self.assertEqual(r.stdout, '30e136a4bc5601f4\n')
+            (key / 'key.id').write_text(r.stdout)
+            out = Path(tmp) / 'payload.iii-sig'
+            r = grant('r7_door_sign "$@"', key, VECTORS / 'payload', 'jail', 'x86_64', '1', out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(out.read_bytes(), (VECTORS / 'payload.iii-sig').read_bytes())
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o444)
+            for bad in (('vmm', 'riscv64', '1'), ('root', 'x86_64', '1'), ('jail', 'x86_64', '0'),
+                        ('jail', 'x86_64', '01'), ('jail', 'x86_64', '4294967296')):
+                with self.subTest(bad=bad):
+                    r = grant('r7_door_sign "$@"', key, VECTORS / 'payload', *bad, Path(tmp) / 'bad.iii-sig')
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertFalse((Path(tmp) / 'bad.iii-sig').exists())
+
+    def test_the_key_is_new_root_only_and_in_the_doors_forms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'door-key'
+            r = grant('r7_door_key "$1"', key)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((key / 'key.pem').stat().st_mode), 0o600)
+            pub, kid = (key / 'key.pub').read_text(), (key / 'key.id').read_text()
+            self.assertRegex(pub, r'\A[0-9a-f]{64}\n\Z')
+            import hashlib
+            self.assertEqual(kid, hashlib.sha256(bytes.fromhex(pub.strip())).hexdigest()[:16] + '\n')
+            # One key per job: an existing folder stops it.
+            self.assertNotEqual(grant('r7_door_key "$1"', key).returncode, 0)
+
+    def test_the_trust_file_holds_only_comments_and_the_jobs_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'key'
+            key.mkdir()
+            (key / 'key.pub').write_text('ab' * 32 + '\n')
+            (key / 'key.id').write_text('0123456789abcdef\n')
+            line = 'key 0123456789abcdef ' + 'ab' * 32
+            trust = Path(tmp) / 'iii-door.trust'
+            for text, ok in [
+                (f'# Written by `iii-door install`.\n\n{line}\n', True),
+                (f'{line}\n', True),
+                (f'# x\n{line}', False),  # no final LF
+                ('# no key\n', False),
+                (f'{line}\n{line}\n', False),
+                (f'{line}\npin jail ' + 'c' * 64 + '\n', False),
+                (f'{line}\nkey fedcba9876543210 ' + 'cd' * 32 + '\n', False),
+                (f' {line}\n', False),
+                (f'{line} \n', False),
+                ('key 0123456789abcdef ' + 'AB' * 32 + '\n', False),
+            ]:
+                with self.subTest(text=text):
+                    trust.write_text(text)
+                    r = grant('r7_trust_check "$@"', trust, key, kind='door')
+                    self.assertEqual(r.returncode == 0, ok, r.stderr)
+
+    def kind_block(self, role, base_kind, built, arch='x86_64'):
+        block = driver_block('stage=product-kind\n', 'stage=snapshot-before\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'adapter').mkdir()
+            for name in built:
+                (base / 'adapter' / name).write_text('x')
+            (base / 'EPOCH').write_text('7\n')
+            stub = ('r7_door_key() { echo "key $1"; }; r7_door_sign() { echo "sign $2 $3 $4 $5 $6"; }; '
+                    'rm() { echo "rm $*"; }; r7_snapshot() { :; }; '
+                    'role=$1 base_kind=$2 arch=$3 base=$4 r=/r '
+                    'jail=/j vmm=/v door=/d trust=/t\n')
+            r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail\n' + stub + block + 'echo "kind $r7_kind"',
+                                'k', role, base_kind, arch, base], env={'PATH': os.defpath},
+                               capture_output=True, text=True, timeout=10)
+            return r.returncode, r.stdout.replace(str(base), '$base').splitlines()
+
+    def test_the_kind_follows_the_build_and_never_goes_back_to_v1(self):
+        door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
+                'sign $base/adapter/iii-jail jail x86_64 7 /r/infra/iii-jail.iii-sig',
+                'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', 'kind door']
+        self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail', 'iii-door']), (0, door))
+        self.assertEqual(self.kind_block('candidate', 'door', ['adapter', 'iii-jail', 'iii-door']), (0, door))
+        # aarch64 signs no vmm payload.
+        self.assertEqual(self.kind_block('candidate', 'door', ['iii-door'], 'aarch64')[1],
+                         ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
+                          'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', 'kind door'])
+        self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail']),
+                         (0, ['R7 root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
+        # The reference signs nothing (no acceptance run) and must match its base.
+        self.assertEqual(self.kind_block('reference', 'door', ['iii-jail', 'iii-door']),
+                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', 'kind door']))
+        self.assertEqual(self.kind_block('reference', 'v1', ['iii-jail']),
+                         (0, ['R7 root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
+        for role, base_kind, built in (('candidate', 'door', ['iii-jail']), ('reference', 'door', ['iii-jail']),
+                                       ('reference', 'v1', ['iii-jail', 'iii-door'])):
+            with self.subTest(role=role, base_kind=base_kind, built=built):
+                code, out = self.kind_block(role, base_kind, built)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, [])
+
+    def test_the_controls_follow_the_kind(self):
+        before = driver_block('stage=controls-before\n', 'stage=baseline\n')
+        after = driver_block('stage=controls-after\n', 'r7_survivor_control\n')
+        stub = ('r7_control() { echo "$1 $2 $3 $5"; }; r7_jail_probe() { echo "$1 $2"; }; '
+                'role=$1 arch=$2 r7_kind=$3 base=/b jail=/j vmm=/v door=/d neutral=/n\n')
+        for role, kind, arch, copies, want in [
+            ('candidate', 'door', 'x86_64', None,
+             ['NC1 denied /n unconfined', 'NC2 denied /d unconfined', 'NC2v denied /d unconfined',
+              'PC3 granted /d iii-door', 'NC4 denied /n unconfined', 'NC5 no-grant /n iii-door',
+              'PC3v granted /d iii-door']),
+            ('reference', 'door', 'x86_64', None,
+             ['NC1 denied /n unconfined', 'NC2 denied /d unconfined', 'NC2v denied /d unconfined',
+              'PC3 granted /d iii-door', 'NC4 denied /n unconfined', 'NC5 no-grant /n iii-door',
+              'PC3v granted /d iii-door', 'NC8 denied /infra/adapter unconfined']),
+            ('reference', 'v1', 'aarch64', 'iii-jail iii-sealed-vmm',
+             ['NC1 denied /n unconfined', 'NC2 denied /j unconfined', 'NC2v denied /v unconfined', 'NC7a refused',
+              'PC3 granted /j iii-jail', 'NC4 denied /n unconfined', 'NC5 no-grant /n iii-jail',
+              'PC3v granted /v iii-sealed-vmm', 'NC7b refused', 'NC7c works']),
+            ('candidate', 'v1', 'x86_64', None,
+             ['NC1 denied /n unconfined', 'NC2 denied /j unconfined', 'NC2v denied /v unconfined',
+              'PC3 granted /j iii-jail', 'NC4 denied /n unconfined', 'NC5 no-grant /n iii-jail',
+              'PC3v granted /v iii-sealed-vmm']),
+        ]:
+            with self.subTest(role=role, kind=kind, arch=arch):
+                r = grant(stub + before.replace('stage=controls-before\n', '') + after, role, arch, kind,
+                          kind=None, base_copies=copies)
+                self.assertEqual((r.returncode, r.stdout.splitlines(), r.stderr), (0, want, ''))
+
+    def test_acceptance_binds_the_door_and_its_trust_file(self):
+        driver = DRIVER.read_text()
+        self.assertIn('door=/usr/local/libexec/iii/iii-door trust=/usr/local/libexec/iii/iii-door.trust\n', driver)
+        self.assertIn('  if [[ $r7_kind == door ]]; then\n    accept_props+=(-p "BindReadOnlyPaths=$door $trust")\n'
+                      '  else\n    accept_props+=(-p "BindReadOnlyPaths=$jail $vmm")\n  fi\n', driver)
+
+    def test_the_build_gives_the_door_its_epoch_and_the_release_form(self):
+        build = (INFRA / 'build.sh').read_text()
+        self.assertIn('export III_RELEASE_BUILD=1\n', build)
+        self.assertIn('  if [[ -f crates/iii-door/EPOCH ]]; then\n'
+                      '    install "$CARGO_TARGET_DIR/$1-unknown-linux-musl/release/iii-door" /out/iii-door\n'
+                      '    install -m 0644 crates/iii-door/EPOCH /out/EPOCH\n  fi\n', build)
+        self.assertEqual(build.count('door "$1"\n'), 2)
+        transfer = (INFRA / 'transfer.py').read_text()
+        self.assertIn("DOOR = {'iii-door': (ADAPTER,), 'EPOCH': (BASE + '/',)}\n", transfer)
+        self.assertIn("if door not in ([], list(DOOR)):\n            raise ValueError('partial door artifacts')\n",
+                      transfer)
