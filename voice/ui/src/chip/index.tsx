@@ -67,3 +67,5 @@ export function createVoiceSessionChip(host: Host, controller: DictationControll
 
   return { id: 'voice-mic', render: VoiceMicChip }
 }
+
+// CI probe for #2353: exercises the voice interface boot smoke. Do not merge.
