@@ -11,6 +11,7 @@ use crate::sealed::mounts::{PinnedMount, PinnedMountSet};
 use iii_filesystem::GrantMode;
 use std::os::fd::AsFd;
 
+pub(super) mod ended;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) mod fixture;
 mod index;
@@ -638,6 +639,9 @@ impl WorkerVms {
                 },
             )
         };
+        // Smoke case 47: the staging folders of released claims, removed
+        // after the flock and `claims`, which drop first.
+        let mut released = ended::Released::default();
         // No path waits for the flock while it holds `slots` (review M3: a
         // spawn waits for `slots` while it holds the flock). `slots` is let
         // go above and taken again after the flock is released.
@@ -648,6 +652,8 @@ impl WorkerVms {
         if self.builds().contains(&vm) {
             return Err(SandboxError::BuildInProgress(vm.clone()));
         }
+        // Smoke case 47: a claim whose run ended with its adapter is released.
+        let kept = ended::reclaim(&self.base, &mut released)?;
         let records = ledger::seals(&self.base)?;
         if !ledger::has_room(&records) {
             return Err(ledger::full("sealed generations with a write claim"));
@@ -705,7 +711,10 @@ impl WorkerVms {
         let mine = RootSet::of(roots);
         for record in records.into_iter().chain(ledger::writers(&self.base)?) {
             if record.vm == vm {
-                return Err(refused("state key already has a write generation"));
+                return Err(refused(match kept.iter().find(|(_, id)| *id == vm) {
+                    Some((refusal, _)) => refusal,
+                    None => "state key already has a write generation",
+                }));
             }
             if !writes && roots.is_empty() {
                 continue;

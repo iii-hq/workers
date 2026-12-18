@@ -57,6 +57,7 @@ async fn started(mode: &str, count: usize) -> (FolderProxy, UnixStream, tempfile
         folders(dir.path(), count),
         vec![(7, 8)],
         LONG,
+        |_| (),
     )
     .await
     .unwrap();
@@ -129,6 +130,7 @@ async fn no_ready_byte_in_time_refuses_the_start() {
         folders(dir.path(), 1),
         vec![],
         Duration::from_millis(300),
+        |_| (),
     )
     .await
     .err()
@@ -325,7 +327,7 @@ async fn admission_refuses_before_any_spawn() {
         assert!(matches!(error, SandboxError::SourceRejected(_)), "{error}");
     }
     let none = vms.admit_run_folders(&[], 0).unwrap();
-    assert!(vms.start_folder_proxy(&run(), none).await.is_err());
+    assert!(vms.start_folder_proxy(&run(), none, |_| ()).await.is_err());
 }
 
 /// Rev 3.3: the descriptor check comes before any folder is checked or

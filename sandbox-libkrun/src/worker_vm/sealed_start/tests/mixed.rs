@@ -153,10 +153,11 @@ async fn mixed_admission_matrix() {
                         )
                         .await
                         .unwrap_err();
-                    assert_eq!(
-                        error.to_string(),
-                        "worker source rejected: state key already has a write generation",
-                        "{k} folders, {n} files"
+                    assert!(
+                        error.to_string().starts_with(
+                            "worker source rejected: state key already has a write generation"
+                        ),
+                        "{k} folders, {n} files: {error}"
                     );
                     assert_eq!(selections.load(Ordering::SeqCst), 1);
                     assert!(vms.slot(&vm_id("mixed")).is_err());

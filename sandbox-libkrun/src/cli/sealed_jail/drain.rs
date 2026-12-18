@@ -219,6 +219,56 @@ impl LeafOwner {
         result
     }
 }
+/// For a run whose manager and boot owner are gone (a later adapter that
+/// would release the run's write claim): no cgroup leaf of the run is left,
+/// as its witness was never claimed or the leaf was retired; and on the jail
+/// no stage is left, as its drain witness was never taken or completed. On
+/// the VM that witness only orders the exact files' lanes: the leaf holds the
+/// VMM. A missing witness was never armed. Else the reason the run is not
+/// known to have ended.
+pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'static str> {
+    use std::io::Read;
+    const UNREAD: &str = "a witness of its run cannot be read";
+    let read = |name: &str| match open_named(scratch, name, OFlag::O_RDONLY) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREAD),
+        Ok(f) => {
+            let mut data = Vec::new();
+            f.take(64 * 1024)
+                .read_to_end(&mut data)
+                .map_err(|_| UNREAD)?;
+            match data.split_first() {
+                Some((&byte, record)) => Ok(Some((byte, record.to_vec()))),
+                None => Err(UNREAD),
+            }
+        }
+    };
+    let ours = |run: &SealRun| (run.vm_id == vm_id).then_some(()).ok_or(UNREAD);
+    let boundary = match read(LEAF)? {
+        None => None,
+        Some((byte, record)) => {
+            let (run, boundary): (SealRun, crate::wire::SealBoundary) =
+                serde_json::from_slice(&record).map_err(|_| UNREAD)?;
+            ours(&run)?;
+            if !matches!(byte, 0 | COMPLETE) {
+                return Err("its cgroup leaf was not confirmed retired");
+            }
+            Some(boundary)
+        }
+    };
+    match read(NAME)? {
+        None => Ok(()),
+        Some((byte, record)) => {
+            ours(&serde_json::from_slice(&record).map_err(|_| UNREAD)?)?;
+            if boundary == Some(crate::wire::SealBoundary::Vm) || matches!(byte, 0 | COMPLETE) {
+                Ok(())
+            } else {
+                Err("its jail stages were not confirmed unmounted")
+            }
+        }
+    }
+}
+
 /// A failed install's drain is whole only when no stage helper ran, the
 /// launcher is reaped and its group retired: nothing can serve a stage then.
 pub(crate) fn failed_install_whole(
