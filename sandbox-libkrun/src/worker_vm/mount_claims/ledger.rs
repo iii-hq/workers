@@ -86,6 +86,10 @@ impl Record {
     pub(super) fn is_seal(&self) -> bool {
         self.start.is_some()
     }
+    /// The claim's generation, which names its run's staging folder.
+    pub(super) fn generation(&self) -> Uuid {
+        self.generation
+    }
     /// The proved scopes; none for a writer with an unproved footprint.
     pub(super) fn proved(&self) -> &[Witness] {
         self.scopes.as_deref().unwrap_or(&[])
@@ -241,6 +245,7 @@ pub(in crate::worker_vm) struct Marker {
     path: PathBuf,
     file: File,
     data: Vec<u8>,
+    generation: Uuid,
     unlink: AtomicBool,
     // Prevent inode reuse while preparing or waiting for the exact spawned child.
     _pins: Vec<std::os::fd::OwnedFd>,
@@ -306,6 +311,7 @@ impl Marker {
             path,
             file,
             data,
+            generation: record.generation,
             unlink: AtomicBool::new(true),
             _pins: pins,
         })
@@ -318,6 +324,11 @@ impl Marker {
             return Err(refused("refusing to release a different mount generation"));
         }
         Ok(())
+    }
+
+    /// The generation of the claim, which names its run's staging folder.
+    pub(in crate::worker_vm) fn generation(&self) -> Uuid {
+        self.generation
     }
 
     pub(in crate::worker_vm) fn retain(&self) {
@@ -416,6 +427,21 @@ pub(in crate::worker_vm) fn launch_key(
             "sealed state key is reserved for another generation",
         )),
     }
+}
+
+/// Under the base lock: removes the claim of a sealed run that `ended`
+/// proved over. Unlink is the commit, as in `Marker::release`.
+pub(super) fn forget(base: &Path, record: &Record) -> Result<(), SandboxError> {
+    let path = record.path(base);
+    if !record.is_seal() || read(base, &path)?.generation != record.generation {
+        return Err(refused("refusing to release a different mount generation"));
+    }
+    std::fs::remove_file(&path).map_err(state_io)?;
+    // Released: a lost sync only risks the record coming back after a crash.
+    if let Err(e) = File::open(base.join(SEALS)).and_then(|d| d.sync_all()) {
+        tracing::warn!(error = %e, "cannot sync the folder of the sealed write claims");
+    }
+    Ok(())
 }
 
 pub(super) fn has_room(records: &[Record]) -> bool {

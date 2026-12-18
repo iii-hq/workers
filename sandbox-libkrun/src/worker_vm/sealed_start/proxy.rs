@@ -190,16 +190,26 @@ impl WorkerVms {
     /// Spawns `__folder-proxy` with the admitted pins, sends `ProxyStart`
     /// and the roots, and waits for its ready byte. Returns the TreeFs
     /// stream end for `FRV3`. All or none.
+    /// `spawned` gets the proxy's pid before the proxy gets any root.
     pub(super) async fn start_folder_proxy(
         &self,
         run: &SealRun,
         admitted: AdmittedFolders,
+        spawned: impl FnOnce(u32) + Send + 'static,
     ) -> Result<(FolderProxy, UnixStream), SandboxError> {
         let AdmittedFolders { folders, reserved } = admitted;
         if folders.is_empty() {
             return Err(boot_error("a folder proxy needs at least one folder"));
         }
-        spawn_proxy(proxy_command(), run, folders, reserved, PROXY_LIMIT).await
+        spawn_proxy(
+            proxy_command(),
+            run,
+            folders,
+            reserved,
+            PROXY_LIMIT,
+            spawned,
+        )
+        .await
     }
 }
 
@@ -264,6 +274,7 @@ async fn spawn_proxy(
     folders: Vec<AdmittedFolder>,
     reserved: Vec<ObjectIdentity>,
     ready_within: Duration,
+    spawned: impl FnOnce(u32) + Send + 'static,
 ) -> Result<(FolderProxy, UnixStream), SandboxError> {
     let start = ProxyStart {
         run: run.clone(),
@@ -278,10 +289,12 @@ async fn spawn_proxy(
         reserved,
     };
     let roots: Vec<File> = folders.into_iter().map(|f| f.pin).collect();
-    tokio::task::spawn_blocking(move || FolderProxy::start(cmd, &start, &roots, ready_within))
-        .await
-        .map_err(boot_error)?
-        .map_err(|e| SandboxError::BoundaryUnavailable(format!("folder proxy did not start: {e}")))
+    tokio::task::spawn_blocking(move || {
+        FolderProxy::start(cmd, &start, &roots, ready_within, spawned)
+    })
+    .await
+    .map_err(boot_error)?
+    .map_err(|e| SandboxError::BoundaryUnavailable(format!("folder proxy did not start: {e}")))
 }
 
 /// Waits for `fd` to accept a write until `end`.
@@ -310,6 +323,7 @@ impl FolderProxy {
         start: &ProxyStart,
         roots: &[File],
         ready_within: Duration,
+        spawned: impl FnOnce(u32),
     ) -> io::Result<(Self, UnixStream)> {
         let end = std::time::Instant::now() + ready_within;
         let (control, child_control) = UnixStream::pair()?;
@@ -336,6 +350,7 @@ impl FolderProxy {
             });
         }
         let mut child = cmd.spawn()?;
+        spawned(child.id());
         // Close the parent's copies of the child ends: EOF must mean the child.
         drop(cmd);
         // SAFETY: no pointer arguments; the unreaped child keeps its pid.

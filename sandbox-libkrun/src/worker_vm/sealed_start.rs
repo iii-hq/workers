@@ -6,6 +6,7 @@
 //! reconnect. Every run the route starts is leased; a private manager session instead ends
 //! with its own socket.
 
+use super::mount_claims::ended;
 use super::*;
 use crate::sealed::{
     boot_plan::BootPlan,
@@ -19,7 +20,6 @@ use crate::wire::{
     SealBoundary, SealRun, WorkerSealBreach, WorkerSealEventsRequest, WorkerSealEventsResponse,
     WorkerStartSealedRequest, WorkerStartSealedResponse,
 };
-use std::os::unix::fs::DirBuilderExt;
 use tokio::sync::broadcast;
 use tokio::time::{Instant, timeout_at};
 
@@ -723,11 +723,24 @@ impl WorkerVms {
         let mut scratch = PathBuf::new();
         let prepared = async {
             process.check_start()?;
+            // Before any helper: the staging folder holds the records by which
+            // a later adapter proves this run over (`mount_claims::ended`).
+            attempting!(Staging);
+            let path = self
+                .base
+                .canonicalize()
+                .map_err(boot_error)?
+                .join(ended::stage_name(reservation.marker().generation()));
+            blocking(|| ended::make_stage(&path)).map_err(boot_error)?;
+            scratch = path;
             // One proxy serves every folder, all or none (R9).
             #[cfg(target_os = "linux")]
             if let Some(admitted) = admitted {
                 attempting!(FolderEnrollment);
-                let (proxy, tree) = self.start_folder_proxy(&run, admitted).await?;
+                let helper = ended::Helper::expect(&scratch, ended::PROXY).map_err(boot_error)?;
+                let (proxy, tree) = self
+                    .start_folder_proxy(&run, admitted, move |pid| helper.spawned(pid))
+                    .await?;
                 let lease = grants.folders.insert(proxy).watch()?;
                 grants.tree = Some(tree);
                 process.watch_folders(&[lease])?;
@@ -749,16 +762,6 @@ impl WorkerVms {
                 })
                 .transpose()?;
             attempting!(Staging);
-            let path = self
-                .base
-                .canonicalize()
-                .map_err(boot_error)?
-                .join(format!(".sealed-stage-{}", uuid::Uuid::new_v4()));
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&path)
-                .map_err(boot_error)?;
-            scratch = path;
             #[cfg(test)]
             {
                 let gate = process
@@ -848,7 +851,10 @@ impl WorkerVms {
             let io = tokio::net::UnixStream::from_std(parent.control).map_err(boot_error)?;
             process.check_start()?;
             attempting!(ProcessSpawn);
+            // Recorded before the boot owner reads its plan, the input below.
+            let boot = ended::Helper::expect(&scratch, ended::BOOT).map_err(boot_error)?;
             let spawned = reservation.spawn_sealed(cmd, process.clone())?;
+            boot.spawned(spawned.vm.pid.as_raw() as u32);
             Ok::<_, SandboxError>((spawned, selected, io, input))
         }
         .await;
@@ -857,7 +863,9 @@ impl WorkerVms {
             Err(e) => {
                 let provider_lost = !process.provider_live();
                 let drained = grants.drain().await;
-                let scratch_clean = remove_entry(&scratch).is_ok();
+                // An undrained run keeps its staging folder: its records let a
+                // later adapter prove the end (`mount_claims::ended`).
+                let scratch_clean = drained && remove_entry(&scratch).is_ok();
                 if drained {
                     drop(grants);
                 } else {

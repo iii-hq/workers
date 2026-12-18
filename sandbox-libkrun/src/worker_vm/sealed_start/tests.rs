@@ -15,6 +15,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 mod folders;
 mod mixed;
+mod reclaim;
 
 const TOKEN: &str = "private-fixture-project-authority";
 const CHILD: &str = "worker_vm::sealed_start::tests::trusted_child";

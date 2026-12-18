@@ -315,6 +315,19 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   "already has a write generation" after a restart. The boot owner now
   writes it when no stage helper started, the launcher was reaped and the
   run's cgroup was retired; once a helper started, the key stays held.
+- **A killed adapter no longer locks its keys.** After a `kill -9` of the
+  adapter while a sealed run with a writable mount ran, the run's write
+  claim and staging folder stayed, and every later start of the key got
+  S501 "state key already has a write generation" (smoke case 47). The
+  staging folder is now named by the claim and made first; it records the
+  adapter, then the folder proxy and the boot owner (machine, boot, pid
+  namespace, pid and start time) before each gets anything of the run. A
+  later sealed start releases the claim and removes the folder when every
+  recorded process is gone and the boot owner's witnesses show no cgroup
+  leaf and, on the jail, no stage left; or when this machine booted again
+  since. Else the claim stays, and the refusal says why and what to do.
+  A claim of an earlier release, or of an adapter in another pid namespace,
+  stays as before.
 - **Shells, CPython and musl threads run in the managed jail.** Its syscall
   filter refused `getpgrp` on x86_64 (bash exited 1: "initialize_job_control:
   getpgrp failed"), the `FIOCLEX` and `FIONCLEX` ioctls (CPython exited 2: it

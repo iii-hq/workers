@@ -92,6 +92,22 @@ the overlay rootfs mode`). The feature comes with two routes:
   signal. The workload's output is discarded.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
+- **A killed adapter.** A run's write claim
+  (`~/.iii/sandbox/workers/.sealed-write-claims-v1/<vm_id>`) normally ends
+  with the run. When the adapter dies first (`kill -9`), the claim and the
+  staging folder `.sealed-stage-<generation>` stay, and only a sealed start
+  releases them (until then an ordinary start or a build of that key is
+  refused). A sealed start on that state folder releases both when the end
+  is proved: the adapter, the folder proxy and the boot owner recorded in the
+  staging folder (pid and start time, in the same pid namespace) are gone,
+  and the boot owner's witnesses show no cgroup leaf and, on the jail, no
+  stage left; or this machine (`/etc/machine-id`) booted again since. Else
+  the start of that key is S501 "state key already has a write generation",
+  with why and what to do: restart the adapter that holds it, start again
+  when a process of the run has ended, or, when the end cannot be proved (a
+  claim of an earlier release, an adapter in another pid namespace, as after
+  a container restart, or another machine that shares the folder), delete
+  that claim file and the staging folder once no process of the run is left.
 
 The network layer restricts destinations and records refusals only for a
 sealed run; it does not change ordinary worker starts or ephemeral
