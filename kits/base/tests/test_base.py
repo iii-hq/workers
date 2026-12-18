@@ -130,7 +130,15 @@ class ProfileTests(unittest.TestCase):
         # harness::spawn at the session's observer limit starts the child and says no report will come.
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("The spawn result says how the child reports", "do what it says instead of waiting for one",
-                       "\"No report will come\"", "arm a wake on what the task writes"):
+                       "before spawning, unobserve those you no longer need", "\"No report will come\"",
+                       "removing an observer now does not bring it back", "the result is pending"):
+            self.assertIn(needed, lifecycle)
+
+    def test_a_wake_of_its_own_gets_each_child_its_own_destination(self):
+        # harness child_report::spawn_mode: an own wake armed in the turn makes later children report failures only.
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("report only its failures", "Give each such child its own result destination",
+                       "spawn the children before you arm anything"):
             self.assertIn(needed, lifecycle)
         self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
 
@@ -191,6 +199,11 @@ class SkillTests(unittest.TestCase):
         for needed in ("do { // every page, not only the first", "cursor = page.next_cursor;", "while (cursor);",
                        "the newer revision wins", "for (const id of noticed)"):
             self.assertIn(needed, load)
+        # Reconnect handling is in place before the first read, which may fail on a later page.
+        tail = text.split("async function loadAll() {", 1)[1].split("\n}\n", 1)[1]
+        listener = tail.index("addConnectionStateListener")
+        self.assertLess(listener, tail.index("await loadAll()"))
+        self.assertIn("loadAll().catch(showRetry)", tail)
 
     def test_backend_sections_are_numbered_in_order(self):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()

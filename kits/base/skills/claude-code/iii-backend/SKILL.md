@@ -360,8 +360,9 @@ async function loadAll() {
   for (const [id, o] of next) shown.set(id, o);
   renderList([...shown.values()]);
 }
-await loadAll();
-iii.addConnectionStateListener((s) => { if (s === "connected") loadAll(); });
+// The reconnect reader is in place before the first read, so a read that fails (on any page) is tried again.
+iii.addConnectionStateListener((s) => { if (s === "connected") loadAll().catch(showRetry); });
+await loadAll().catch(showRetry); // showRetry: the list did not load, with a button that calls loadAll
 ```
 
 More rules for clients:

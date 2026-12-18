@@ -200,8 +200,15 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 - Once spawned, end your turn. Do not poll and do not announce a result before the
   `[notification] child ... finished` arrives. Use `harness::status { session_id }` only to check health.
 - The spawn result says how the child reports; when it is not that notification, do what it says instead of
-  waiting for one. "No report will come" (the session already holds 64 observers): arm a wake on what the task
-  writes and read it once, or unobserve an observer you no longer need.
+  waiting for one.
+- A wake you arm yourself in a turn makes every child you spawn after it, in that turn, report only its failures:
+  its result must reach that wake. Give each such child its own result destination (a file or a state key its
+  `task` names) with a wake on it, or spawn the children before you arm anything.
+- A session holds at most 64 observers, and each child's report takes one: before spawning, unobserve those you no
+  longer need. A spawn result that says "No report will come" started the child without one; removing an observer
+  now does not bring it back. If its `task` names a result destination, arm a wake there and read it once;
+  otherwise check `harness::status { session_id }` when you next act, and tell the user the result is pending
+  until the child ends.
 - In an external harness, permission questions go straight to the person and, where an approval gate
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
