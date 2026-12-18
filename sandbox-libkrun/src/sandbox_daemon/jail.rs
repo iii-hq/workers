@@ -108,8 +108,17 @@ pub fn resolve_launcher() -> Result<Launcher, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let folder = exe.parent().ok_or("the adapter binary has no folder")?;
     let sibling = folder.join(LAUNCHER_NAME);
-    write_if_different(&sibling, embedded)?;
-    door_launcher(folder).unwrap_or(Ok(Launcher::File(sibling)))
+    let written = write_if_different(&sibling, embedded);
+    match door_launcher(folder) {
+        // The door runs the memfd: the copy matters only to `--trust-build`.
+        Some(door) => {
+            if let Err(e) = written {
+                tracing::warn!(error = %e, "cannot write the jail launcher beside the adapter");
+            }
+            door
+        }
+        None => written.map(|()| Launcher::File(sibling)),
+    }
 }
 
 /// Whether this host runs the launcher only through the door.
@@ -514,7 +523,14 @@ impl JailLauncher {
         let booted =
             crate::sandbox_daemon::adapters::spawn_boundary("__jail-boot", args, params).await;
         match booted {
-            Err(failed) if launcher == Launcher::Door => Err(door_refusal().unwrap_or(failed)),
+            Err(failed) if launcher == Launcher::Door => {
+                // The door's check runs processes: not on a runtime thread.
+                let refused = tokio::task::spawn_blocking(door_refusal)
+                    .await
+                    .ok()
+                    .flatten();
+                Err(refused.unwrap_or(failed))
+            }
             booted => booted,
         }
     }

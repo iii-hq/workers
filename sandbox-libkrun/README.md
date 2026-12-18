@@ -350,11 +350,11 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   can reach reaches the host.
 - **Nested user namespaces.** On a host with no root step, a command in a
   jail can make a new user namespace, which opens more of the kernel to it.
-  Under the door (the process label is `iii-door`), `iii-jail run` adds a
-  second seccomp filter that refuses them: `unshare`, and `clone` with a
-  `CLONE_NEW*` flag, give EPERM, `setns` gives EPERM, `clone3` gives ENOSYS,
-  and any syscall of another architecture (for example `int 0x80` on x86-64)
-  kills the process. A jail build's filter and a sealed jail's filter refuse
+  Under the door (the process label is `iii-door`, or the host restricts
+  user namespaces), `iii-jail run` adds a second seccomp filter that refuses
+  them: `unshare` and `clone` with a `CLONE_NEW*` flag give EPERM, `setns`
+  gives EPERM, `clone3` gives ENOSYS, and any syscall of another architecture
+  (for example `int 0x80` on x86-64) kills the process. A jail build's filter and a sealed jail's filter refuse
   new namespaces on every host.
 - **One small filter.** On a host with no root step, the plain jail
   (`iii-jail run`) has one small seccomp filter: an ioctl that injects
@@ -371,11 +371,15 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   statement. `iii-jail` makes it dumpable for one short step only, around
   `unshare` and the writes of its own `uid_map`, `setgroups` and `gid_map`
   (the kernel refuses those files to a task that is not dumpable); with Yama
-  `ptrace_scope` 1, as on Ubuntu, only a process that started it can attach in
-  that step, which is the same case.
+  `ptrace_scope` 1, as on Ubuntu, only an ancestor can attach in that step,
+  which is the same case. The door gives no protection against other
+  programs of the same user (they can read a process's `/proc` entries, and
+  two of them can share a user namespace with `setns`); it protects against
+  the workload.
 - **The adapter writes to its own folder.** It writes `iii-door` and
   `iii-jail` beside its binary, and the root step runs `iii-door` from there.
-  If the adapter cannot write there, `adapter::info` offers no `jail`.
+  If the adapter cannot write there, `adapter::info` offers no `jail` on a
+  host that needs no door (through the door the adapter runs its memfd).
 - **The first check can block.** The first `adapter::info` or `sandbox::create`
   that checks for a jail runs `iii-jail probe` (through the door when the host
   needs it), which can take up to 10 s. A probe that works is kept until the

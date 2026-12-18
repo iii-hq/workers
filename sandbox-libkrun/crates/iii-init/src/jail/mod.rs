@@ -195,19 +195,24 @@ fn enter_namespaces() -> Res<()> {
 }
 
 /// Whether this process runs under the signed door: its AppArmor label is
-/// `iii-door` (kernel state, never argv or env). `read` reads a file. The
-/// first label file that reads decides; when none does, an enabled AppArmor
-/// counts as the door (the filter then stays on).
+/// `iii-door`, or the host restricts unprivileged user namespaces (there
+/// only a profile, such as the door's, gives the jail one). Kernel state,
+/// never argv or env. `read` reads a file. The first label file that reads
+/// names the label; when none does, an enabled AppArmor counts as the door.
+/// Any doubt keeps the filter on.
 fn under_door(read: impl Fn(&str) -> std::io::Result<String>) -> bool {
+    let setting = |file: &str| read(file).ok().map(|v| v.trim().to_string());
+    let apparmor = setting(iii_door::paths::APPARMOR_ENABLED).as_deref() == Some("Y");
+    if apparmor && setting(iii_door::paths::RESTRICT_USERNS).as_deref() == Some("1") {
+        return true;
+    }
     for file in iii_door::paths::LABEL_FILES {
         if let Ok(text) = read(file) {
             return label_name(&text) == iii_door::paths::PROFILE_NAME;
         }
     }
-    read(APPARMOR_ENABLED).is_ok_and(|v| v.trim() == "Y")
+    apparmor
 }
-
-const APPARMOR_ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
 
 /// The profile name of a label: `iii-door (unconfined)` is `iii-door`.
 fn label_name(text: &str) -> &str {
@@ -708,7 +713,9 @@ mod tests {
         );
         assert_eq!(stacked, "/proc/self/attr/apparmor/current");
         assert_eq!(plain, "/proc/self/attr/current");
+        const APPARMOR_ENABLED: &str = iii_door::paths::APPARMOR_ENABLED;
         let on = (APPARMOR_ENABLED, "Y\n");
+        let restricting = [on, (iii_door::paths::RESTRICT_USERNS, "1\n")];
         for (files, door) in [
             (vec![(stacked, "iii-door (unconfined)\n"), on], true),
             (vec![(plain, "iii-door (unconfined)\n"), on], true),
@@ -729,12 +736,50 @@ mod tests {
             (vec![on], true),
             (vec![(APPARMOR_ENABLED, "N\n")], false),
             (vec![], false),
+            // A restricting host keeps the filter whatever the label says
+            // (a stacked or namespaced label, a profile that is not ours).
+            (
+                vec![
+                    (stacked, "iii-door//&x (mixed)\n"),
+                    restricting[0],
+                    restricting[1],
+                ],
+                true,
+            ),
+            (
+                vec![(plain, "unconfined\n"), restricting[0], restricting[1]],
+                true,
+            ),
+            (
+                vec![
+                    (plain, "unconfined\n"),
+                    on,
+                    (iii_door::paths::RESTRICT_USERNS, "0\n"),
+                ],
+                false,
+            ),
+            // The setting without AppArmor on is not a restriction.
+            (
+                vec![
+                    (plain, "unconfined\n"),
+                    (APPARMOR_ENABLED, "N\n"),
+                    (iii_door::paths::RESTRICT_USERNS, "1\n"),
+                ],
+                false,
+            ),
         ] {
             assert_eq!(under_door(fixture(&files)), door, "{files:?}");
         }
-        // The live process: not under the door (tests run unconfined or in
-        // another profile).
-        assert!(!under_door(|f| std::fs::read_to_string(f)) || cfg!(miri));
+        // The live process (tests never run with the door's label): under
+        // the door exactly where the host restricts user namespaces.
+        let setting = |f: &str| {
+            std::fs::read_to_string(f)
+                .map(|v| v.trim().to_string())
+                .ok()
+        };
+        let restricting = setting(APPARMOR_ENABLED).as_deref() == Some("Y")
+            && setting(iii_door::paths::RESTRICT_USERNS).as_deref() == Some("1");
+        assert_eq!(under_door(|f| std::fs::read_to_string(f)), restricting);
     }
 
     /// `run`'s filters under the door, in a child: a new user namespace is
