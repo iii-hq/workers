@@ -30,8 +30,10 @@
 // `door_pre_exec`); until they land some items have no caller.
 #![allow(dead_code)]
 
+#[cfg(door_dev_sign)]
+use iii_door::Arch;
 use iii_door::{
-    Arch, Role,
+    Role,
     abi::AbiLine,
     paths::{self, RootPath},
     sigfile::{SIG_FILE_MAX, SignatureFile},
@@ -121,12 +123,18 @@ pub(crate) const KNOWN_TOKENS: &[&str] = &[
     "install-input",
     "install-io",
     "apparmor",
+    // Exec part (workers#2370): the door runs only outside a user namespace;
+    // role jail takes a static payload only.
+    "userns",
+    "dynamic-payload",
     // This module's: the check did not run or did not answer.
     "image",
     "sig-memfd",
     "spawn",
     "timeout",
     "signal",
+    // The adapter's file was replaced while it runs (an upgrade).
+    "restart",
     "unknown",
 ];
 
@@ -216,7 +224,8 @@ impl DoorUnready {
     /// characters). `{folder}` below is the folder, or `<adapter folder>` when
     /// the line would be longer than [`REASON_MAX`] with it. `{trust}` is
     /// ` --trust-dev-key` in a build with [`DEV_SIGN`] (`install` replaces
-    /// the trust file, so every hint keeps the dev key), empty in a release:
+    /// the trust file, so every key hint keeps the dev key; the pin hint
+    /// keeps the pin), empty in a release:
     ///
     /// | reason              | text |
     /// |---------------------|------|
@@ -232,6 +241,11 @@ impl DoorUnready {
     /// | MemfdNoexec         | `vm.memfd_noexec=2 forbids the door's memfd exec` |
     /// | SuidDumpable        | `fs.suid_dumpable=1 makes the door refuse: set it to 0 or 2` |
     /// | Seccomp             | `the adapter runs under a seccomp filter (systemd SystemCallFilter= or a container): the door refuses` |
+    /// | Refused(image, sig-memfd, spawn) | `the adapter could not start the door check: {token}` |
+    /// | Refused(timeout, signal) | `the door check did not finish: {token}` |
+    /// | Refused(userns)     | `the adapter runs inside a user namespace (a container or a rootless runtime): the door refuses` |
+    /// | Refused(dynamic-payload) | `the door refuses a jail payload that is not static: reinstall the adapter` |
+    /// | Refused(restart)    | `the adapter's file was replaced while it runs: restart the adapter` |
     /// | Refused(token)      | `the installed door refused: {token}` |
     pub(crate) fn reason(&self, folder: &Path) -> String {
         self.reason_within(folder, REASON_MAX)
@@ -285,6 +299,21 @@ impl DoorUnready {
             DoorUnready::Seccomp => "the adapter runs under a seccomp filter (systemd \
                  SystemCallFilter= or a container): the door refuses"
                 .into(),
+            DoorUnready::Refused(token @ ("image" | "sig-memfd" | "spawn")) => {
+                format!("the adapter could not start the door check: {token}")
+            }
+            DoorUnready::Refused(token @ ("timeout" | "signal")) => {
+                format!("the door check did not finish: {token}")
+            }
+            DoorUnready::Refused("userns") => "the adapter runs inside a user namespace \
+                 (a container or a rootless runtime): the door refuses"
+                .into(),
+            DoorUnready::Refused("dynamic-payload") => {
+                "the door refuses a jail payload that is not static: reinstall the adapter".into()
+            }
+            DoorUnready::Refused("restart") => {
+                "the adapter's file was replaced while it runs: restart the adapter".into()
+            }
             DoorUnready::Refused(token) => format!("the installed door refused: {token}"),
         }
     }
@@ -408,7 +437,16 @@ fn ttl(readiness: &DoorReadiness) -> Duration {
     }
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
+/// One cache per role (`role_index`): a check of one role never waits for
+/// the other's.
+static CACHE: [Mutex<Cache>; 2] = [Mutex::new(Cache::new()), Mutex::new(Cache::new())];
+
+fn role_index(role: Role) -> usize {
+    match role {
+        Role::Vmm => 0,
+        Role::Jail => 1,
+    }
+}
 
 /// The readiness of `role` on this host, cached (module diagram).
 pub(crate) fn door_ready(role: Role) -> DoorReadiness {
@@ -417,7 +455,9 @@ pub(crate) fn door_ready(role: Role) -> DoorReadiness {
         return readiness;
     }
     // One check at a time: a second caller waits and reads the first's.
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE[role_index(role)]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(readiness) = cache.get(role, Instant::now()) {
         return readiness;
     }
@@ -428,7 +468,9 @@ pub(crate) fn door_ready(role: Role) -> DoorReadiness {
 
 /// Drop the cache: a start refusal makes the next `door_ready` check again.
 pub(crate) fn forget_readiness() {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    for cache in &CACHE {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 fn compute(role: Role) -> DoorReadiness {
@@ -453,6 +495,11 @@ type Admitted = (Arc<InstalledDoor>, Option<Arc<SignatureFile>>);
 fn ready_on_restricting_host(role: Role) -> Result<Admitted, DoorUnready> {
     if iii_filesystem::init::DOOR_BYTES.is_empty() {
         return Err(DoorUnready::NoDoorInBuild);
+    }
+    // An upgraded adapter in the same folder: its siblings and signatures are
+    // the new build's. Never write this build's over them.
+    if replaced_on_disk(std::fs::read_link("/proc/self/exe").ok().as_deref()) {
+        return Err(DoorUnready::Refused("restart"));
     }
     // The hints name `<folder>/iii-door install` and `--trust-build <folder>`,
     // which hashes `<folder>/iii-jail`: both must be this build's.
@@ -591,7 +638,8 @@ pub(crate) fn pin_installed() -> Result<InstalledDoor, DoorUnready> {
         RootPath::Absent => DoorUnready::Absent,
         _ => DoorUnready::UnsafeInstall,
     })?;
-    if meta.mode() & 0o111 == 0 {
+    // Root-owned 0711: the adapter runs it as "other".
+    if meta.mode() & 0o001 == 0 {
         return Err(DoorUnready::UnsafeInstall);
     }
     let fd: OwnedFd = std::fs::OpenOptions::new()
@@ -727,10 +775,18 @@ fn run_check(
     let keep: Vec<RawFd> = std::iter::once(payload.as_raw_fd())
         .chain(signature.as_ref().map(AsRawFd::as_raw_fd))
         .collect();
-    // SAFETY: door_pre_exec makes only async-signal-safe syscalls; `keep` is
-    // allocated before the fork and only read in the child.
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: door_pre_exec and getppid make only async-signal-safe syscalls;
+    // `keep` is allocated before the fork and only read in the child.
     unsafe {
-        cmd.pre_exec(move || door_pre_exec(&keep));
+        cmd.pre_exec(move || {
+            door_pre_exec(&keep)?;
+            // The parent died before PDEATHSIG was set: do not run orphaned.
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
     }
     let out = match run_bounded(cmd, CHECK_TIMEOUT) {
         Ok(out) => out,
@@ -751,6 +807,8 @@ fn run_check(
 /// starts alike (design section 12, Readiness): no inheritable or ambient
 /// capability, `no_new_privs`, `PDEATHSIG` = SIGKILL, every descriptor >= 3
 /// close-on-exec but `keep` (the payload and signature descriptors).
+/// `PDEATHSIG` fires when the spawning thread exits; the caller checks
+/// `getppid()` after this call (the parent may die before it).
 ///
 /// # Safety
 /// Call only in a `pre_exec` closure: raw async-signal-safe syscalls only,
@@ -1003,12 +1061,21 @@ pub(crate) const VMM_IMAGE_ARG: &str = "--vmm-image-fd";
 
 /// Daemon side: when this daemon made the `vmm` image, pass it to the boot
 /// owner `cmd` (appends [`VMM_IMAGE_ARG`] `<fd>`; the descriptor stays open
-/// across that exec only). Nothing when there is none (a host that needs no
-/// door, or no sealed VM).
+/// across that exec only); when no readiness ran yet, [`door_ready`] runs
+/// and makes it. Nothing on a host that needs no door or where the door is
+/// not ready (the boot owner's start then refuses with the reason).
 pub(crate) fn attach_vmm_image(cmd: &mut Command) {
-    let made = match *VMM.lock().unwrap_or_else(|e| e.into_inner()) {
-        VmmImage::Made(image) => image,
-        VmmImage::Unmade | VmmImage::NotPassed => return,
+    let made = || match *VMM.lock().unwrap_or_else(|e| e.into_inner()) {
+        VmmImage::Made(image) => Some(image),
+        VmmImage::Unmade | VmmImage::NotPassed => None,
+    };
+    // No readiness made it yet (none ran in this process since the root
+    // step): a ready door makes it, since the boot owner never makes one.
+    let Some(made) = made().or_else(|| {
+        let ready = matches!(door_ready(Role::Vmm), DoorReadiness::Ready { .. });
+        ready.then(made).flatten()
+    }) else {
+        return;
     };
     let raw = made.fd.as_raw_fd();
     cmd.arg(VMM_IMAGE_ARG).arg(raw.to_string());
@@ -1108,10 +1175,16 @@ fn sealed_memfd(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<OwnedFd> {
     let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    // A data memfd (the signature) is never executable: MFD_NOEXEC_SEAL.
+    // Both flags are Linux 6.3; an older kernel says EINVAL and gets neither.
+    let mode = if exec {
+        libc::MFD_EXEC
+    } else {
+        libc::MFD_NOEXEC_SEAL
+    };
     // SAFETY: a valid C string and flags.
-    let mut raw =
-        unsafe { libc::memfd_create(name.as_ptr(), flags | if exec { libc::MFD_EXEC } else { 0 }) };
-    if raw < 0 && exec && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+    let mut raw = unsafe { libc::memfd_create(name.as_ptr(), flags | mode) };
+    if raw < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
         // SAFETY: as above.
         raw = unsafe { libc::memfd_create(name.as_ptr(), flags) };
     }
@@ -1170,6 +1243,11 @@ fn hash_fd(fd: BorrowedFd<'_>) -> io::Result<[u8; 32]> {
 // Signatures
 
 /// The folder of this adapter binary.
+/// `/proc/self/exe` names a file removed or replaced since this exec.
+fn replaced_on_disk(exe: Option<&Path>) -> bool {
+    exe.is_some_and(|p| p.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
+}
+
 fn own_folder() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()?
@@ -1219,7 +1297,13 @@ pub(crate) fn dev_key_path() -> Option<PathBuf> {
 /// when no dev key is readable (`devkey` read rules).
 #[cfg(door_dev_sign)]
 pub(crate) fn dev_sign(role: Role, payload_sha256: &[u8; 32]) -> Option<SignatureFile> {
-    let seed = read_dev_key(&dev_key_path()?)?;
+    sign_with_key_at(&dev_key_path()?, role, payload_sha256)
+}
+
+/// [`dev_sign`] with the key at `path`.
+#[cfg(door_dev_sign)]
+fn sign_with_key_at(path: &Path, role: Role, payload_sha256: &[u8; 32]) -> Option<SignatureFile> {
+    let seed = read_dev_key(path)?;
     Some(iii_door::sign::sign_payload(
         &seed,
         role,
@@ -1246,6 +1330,11 @@ fn read_dev_key(path: &Path) -> Option<[u8; 32]> {
         || meta.mode() & 0o077 != 0
         || meta.len() != KEY_FILE_LEN as u64
     {
+        tracing::warn!(
+            path = %path.display(),
+            "the dev key is ignored: it must be a regular file of this user, mode 0600, \
+             64 hex digits and a newline"
+        );
         return None;
     }
     let mut bytes = Vec::with_capacity(KEY_FILE_LEN);
@@ -1317,7 +1406,11 @@ fn write_if_different(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let name = path
         .file_name()
         .map_or_else(|| "sibling".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}", std::process::id()));
+    // Unique per call: two threads (or `jail::resolve_launcher`, which uses
+    // `.<name>.<pid>`) never share a temporary file.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.door{n}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let write = || -> io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
