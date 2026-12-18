@@ -4,7 +4,7 @@ The v1 root step installed `iii-sealed-vmm`, which ran ANY descriptor it got
 with the userns grant (F25a). With the door, an arbitrary program given to
 the installed door must be refused, and a payload signed by a trusted key
 must run with the grant. Run as the unprivileged CI user after
-`door_ci_root_step.sh` (design §9: "an arbitrary binary through the installed
+`door_ci.sh install` (design §9: "an arbitrary binary through the installed
 door is refused; a signed payload runs; check matches exec").
 
     python3 -I door_regression.py --launcher <this build's iii-jail> --key <trusted key.pem> \\

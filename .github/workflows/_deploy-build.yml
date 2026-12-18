@@ -471,9 +471,11 @@ jobs:
             echo 'sccache metrics unavailable' > release-output/sccache-stats.txt
           fi
 
+      # A unit whose payloads the sign job signs uploads its archive as
+      # release-unsigned-*: only the sign job makes its release-build-*.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: release-build-${{ inputs.worker }}-${{ inputs.unit }}
+          name: ${{ inputs.door_payloads && 'release-unsigned' || 'release-build' }}-${{ inputs.worker }}-${{ inputs.unit }}
           path: release-output/
           if-no-files-found: error
           retention-days: 7

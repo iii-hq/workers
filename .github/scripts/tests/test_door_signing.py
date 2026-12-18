@@ -98,8 +98,13 @@ def test_the_sign_job_is_gated_minimal_and_runs_no_repository_code() -> None:
     uses = [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s]
     assert uses == ["actions/download-artifact", "actions/download-artifact", "actions/upload-artifact"]
     scripts = "\n".join(s.get("run", "") for s in job["steps"])
-    for word in ("python", ".github/", "cargo", "./", "source ", "bash ", "sh "):
-        assert word not in scripts, word
+    # (.github/ only as the descriptor workflow's path that the API run must have)
+    scripts_without_path = scripts.replace("--arg path .github/workflows/deploy-descriptor-index.yml", "")
+    for word in (".github/", "cargo", "./", "source ", "bash ", "sh "):
+        assert word not in scripts_without_path, word
+    # Python only as an inline stock-interpreter check, isolated (-I).
+    assert scripts.count("python") == 1 and "python3 -I -c '" in scripts
+    assert job["runs-on"] == "ubuntu-24.04"
     for name in ("sandbox-libkrun", "iii-jail", "iii-door"):
         for line in scripts.splitlines():
             assert not line.strip().startswith(f'"$door/{name}"'), line
@@ -122,13 +127,21 @@ def test_assemble_packs_the_signed_archive_in_place_of_the_built_one() -> None:
     assemble = next(s for s in jobs["assemble"]["steps"] if s.get("with", {}).get("pattern"))
     upload = sign_job()["steps"][-1]
     assert upload["with"]["name"] == "release-build-${{ inputs.worker }}-${{ matrix.unit }}"
-    assert upload["with"]["overwrite"] is True
+    assert "overwrite" not in upload["with"]
     assert assemble["with"]["pattern"] == "release-build-${{ inputs.worker }}-*"
-    # The raw payloads never match assemble's pattern.
+    # A door unit's own archive is release-unsigned-*: only the sign job makes
+    # its release-build-*, so assemble misses the unit without it.
+    downloads = [s["with"]["name"] for s in sign_job()["steps"] if s.get("uses", "").startswith("actions/download")]
+    assert downloads == ["release-unsigned-${{ inputs.worker }}-${{ matrix.unit }}",
+                         "release-door-${{ inputs.worker }}-${{ matrix.unit }}"]
     unit = workflow("_deploy-build.yml")["jobs"]["build"]
+    names = [s["with"]["name"] for s in unit["steps"] if s.get("uses", "").startswith("actions/upload-artifact")
+             and s["with"].get("name", "").endswith("-${{ inputs.worker }}-${{ inputs.unit }}")]
+    assert names == ["release-door-${{ inputs.worker }}-${{ inputs.unit }}",
+                     "${{ inputs.door_payloads && 'release-unsigned' || 'release-build' }}-${{ inputs.worker }}-${{ inputs.unit }}"]
+    # The raw payloads never match assemble's pattern.
     raw = next(s for s in unit["steps"] if s.get("with", {}).get("name", "").startswith("release-door-"))
     assert raw["if"] == "inputs.door_payloads"
-    assert not raw["with"]["name"].startswith("release-build-")
     assert jobs["build"]["with"]["door_payloads"] == (
         "${{ needs.resolve.outputs.door_sign == 'true' && endsWith(matrix.target, '-unknown-linux-gnu') }}"
     )
@@ -238,15 +251,31 @@ def fake_gh(tmp_path: Path, responses: dict[str, str]) -> Path:
     return bin_dir
 
 
+MAIN = "a" * 40
+RUN_ID = "4242"
+
+
+def descriptor_run(**change: object) -> dict:
+    run = {
+        "path": ".github/workflows/deploy-descriptor-index.yml", "event": "push", "head_branch": "main",
+        "head_sha": SHA, "conclusion": "success", "repository": {"full_name": REPOSITORY},
+        "head_repository": {"full_name": REPOSITORY},
+    }
+    return {**run, **change}
+
+
 def source_responses(
-    status: str = "behind", epoch: str = "1\n", keys: list[dict] | None = None, public: str | None = None
+    status: str = "behind", epoch: str = "1\n", keys: list[dict] | None = None, public: str | None = None,
+    run: dict | None = None,
 ) -> dict[str, str]:
     door = "sandbox-libkrun/crates/iii-door"
     public = key_hex("test-only-key.pub") if public is None else public
     if keys is None:
         keys = [{"type": "file", "name": ".gitkeep"}, {"type": "file", "name": f"release-{KEY_ID}.pub"}]
     return {
-        f"repos/{REPOSITORY}/compare/main...{SHA}": json.dumps({"status": status}),
+        f"repos/{REPOSITORY}/git/ref/heads/main": json.dumps({"object": {"sha": MAIN}}),
+        f"repos/{REPOSITORY}/compare/{MAIN}...{SHA}": json.dumps({"status": status}),
+        f"repos/{REPOSITORY}/actions/runs/{RUN_ID}": json.dumps(descriptor_run() if run is None else run),
         f"repos/{REPOSITORY}/contents/{door}/EPOCH?ref={SHA}": epoch,
         f"repos/{REPOSITORY}/contents/{door}/keys?ref={SHA}": json.dumps(keys),
         f"repos/{REPOSITORY}/contents/{door}/keys/release-{KEY_ID}.pub?ref={SHA}": public + "\n",
@@ -261,9 +290,42 @@ def run_source(tmp_path: Path, responses: dict[str, str], ref: str = "refs/heads
     env = {
         "WORKER": "sandbox-libkrun", "SOURCE_SHA": SHA, "UNIT": "sandbox-libkrun-x86_64-unknown-linux-gnu",
         "GITHUB_REF": ref, "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_OUTPUT": str(out),
-        "FAKE_GH": str(tmp_path / "gh"), "GH_TOKEN": "x",
+        "FAKE_GH": str(tmp_path / "gh"), "GH_TOKEN": "x", "DESCRIPTOR_RUN_ID": RUN_ID,
     }
     return run_step(script, env, tmp_path, path)
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        descriptor_run(event="workflow_dispatch"),
+        descriptor_run(path=".github/workflows/deploy-descriptor-index.yml@refs/heads/main"),
+    ],
+)
+def test_main_runs_of_the_descriptor_index_are_accepted(tmp_path: Path, run: dict) -> None:
+    done = run_source(tmp_path, source_responses(run=run))
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        descriptor_run(path=".github/workflows/other.yml"),
+        descriptor_run(event="pull_request"),
+        descriptor_run(head_branch="feat/effects"),
+        descriptor_run(head_sha="e" * 40),
+        descriptor_run(conclusion="failure"),
+        descriptor_run(head_repository={"full_name": "someone/workers"}),
+        descriptor_run(repository={"full_name": "someone/workers"}),
+    ],
+)
+def test_the_sign_job_refuses_a_descriptor_run_that_is_not_mains(tmp_path: Path, run: dict) -> None:
+    done = run_source(tmp_path, source_responses(run=run))
+
+    assert done.returncode != 0
+    assert f"descriptor run {RUN_ID} is not main's deploy-descriptor-index run" in done.stdout
+    assert (tmp_path / "out").read_text() == ""
 
 
 @pytest.mark.parametrize("status", ["behind", "identical"])
@@ -323,10 +385,11 @@ def build_outputs(tmp_path: Path, arch: str, *, abi: str | None = "default", mem
     door, build, sources = tmp_path / "door", tmp_path / "build", tmp_path / "sources"
     for folder in (door, build, sources):
         folder.mkdir(exist_ok=True)
-    raw = elf(machine, b"adapter " + arch.encode() + b"\0" + RELEASE_MARKER + b"\0")
+    launcher, door_bytes = elf(machine, b"launcher"), elf(machine, b"door keys " + KEY_ID.encode())
+    raw = elf(machine, b"adapter " + arch.encode() + b"\0" + RELEASE_MARKER + b"\0" + launcher + door_bytes)
     (door / "sandbox-libkrun").write_bytes(raw)
-    (door / "iii-jail").write_bytes(elf(machine, b"launcher"))
-    (door / "iii-door").write_bytes(elf(machine, b"door keys " + KEY_ID.encode()))
+    (door / "iii-jail").write_bytes(launcher)
+    (door / "iii-door").write_bytes(door_bytes)
     if abi == "default":
         abi = f"iii-door 1 rev 1 epoch-min 1 keys {KEY_ID}\n"
     if abi is not None:
@@ -407,7 +470,9 @@ def test_the_sign_job_refuses_a_build_result_of_another_unit_or_commit(tmp_path:
     [b"", DEV_MARKER, RELEASE_MARKER + b"\0" + DEV_MARKER, b"iii-door-build:release:v2"],
 )
 def test_the_sign_job_refuses_an_adapter_that_is_not_a_release_build(tmp_path: Path, markers: bytes) -> None:
-    raw = elf(62, b"adapter\0" + markers + b"\0")
+    env = build_outputs(tmp_path, "x86_64")
+    embedded = (tmp_path / "door/iii-jail").read_bytes() + (tmp_path / "door/iii-door").read_bytes()
+    raw = elf(62, b"adapter\0" + markers + b"\0" + embedded)
     env = build_outputs(tmp_path, "x86_64", adapter=raw)
     (tmp_path / "door/sandbox-libkrun").write_bytes(raw)
 
@@ -415,6 +480,25 @@ def test_the_sign_job_refuses_an_adapter_that_is_not_a_release_build(tmp_path: P
 
     assert done.returncode != 0
     assert "the adapter is not a release build" in done.stdout
+
+
+@pytest.mark.parametrize("payload", ["iii-jail", "iii-door"])
+@pytest.mark.parametrize("copies", [0, 2])
+def test_the_sign_job_refuses_payloads_the_adapter_does_not_embed_once(tmp_path: Path, payload: str, copies: int) -> None:
+    env = build_outputs(tmp_path, "x86_64")
+    launcher, door_bytes = (tmp_path / "door/iii-jail").read_bytes(), (tmp_path / "door/iii-door").read_bytes()
+    embedded = {"iii-jail": launcher, "iii-door": door_bytes}
+    body = b"adapter\0" + RELEASE_MARKER + b"\0"
+    for name, data in embedded.items():
+        body += data * (copies if name == payload else 1)
+    raw = elf(62, body)
+    env = build_outputs(tmp_path, "x86_64", adapter=raw)
+    (tmp_path / "door/sandbox-libkrun").write_bytes(raw)
+
+    done = run_check(tmp_path, env)
+
+    assert done.returncode != 0
+    assert f"{payload} is not embedded exactly once in the adapter" in done.stdout
 
 
 def test_the_sign_job_refuses_a_door_without_the_key(tmp_path: Path) -> None:
@@ -601,3 +685,16 @@ def test_the_assembled_signed_archive_unpacks_as_a_prepared_archive(tmp_path: Pa
     ]
     assert os.access(tmp_path / "x/sandbox-libkrun", os.X_OK)
     assert not os.access(tmp_path / "x/iii-jail.iii-sig", os.X_OK)
+
+
+def test_the_rebuild_needs_the_adapter_signature_on_x86_64(tmp_path: Path) -> None:
+    env = build_outputs(tmp_path, "x86_64")
+    assert run_sign(tmp_path, "x86_64", {}).returncode == 0
+    (tmp_path / "stage" / "sandbox-libkrun.iii-sig").unlink()
+    script = step(sign_job(), "Rebuild the archive with the signatures beside the binary")["run"]
+
+    done = run_step(script, env, tmp_path)
+
+    assert done.returncode != 0
+    assert "unexpected files to pack: iii-jail.iii-sig sandbox-libkrun" in done.stdout
+    assert not (tmp_path / "signed").exists()

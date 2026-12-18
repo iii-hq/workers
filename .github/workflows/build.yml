@@ -282,7 +282,8 @@ jobs:
   sign:
     needs: [resolve, build]
     if: ${{ !cancelled() && !failure() && needs.resolve.outputs.door_sign == 'true' }}
-    runs-on: workers-release-linux-8core
+    # A fresh standard hosted VM: no runner pool shared with build jobs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: iii-door-signing
     permissions:
@@ -296,7 +297,9 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       # Only a commit on main is signed, with the EPOCH and the one release
-      # key of keys/ at that commit, read through the API (no checkout).
+      # key of keys/ at that commit, read through the API (no checkout). The
+      # descriptor run that chose the build commands must be main's
+      # deploy-descriptor-index run of that commit.
       - name: Check the source commit and read its epoch and release key
         id: source
         env:
@@ -306,10 +309,19 @@ jobs:
           [[ "$WORKER" == sandbox-libkrun ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$UNIT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          [[ "$DESCRIPTOR_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::the release key signs only from a run of main"; exit 1; }
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SOURCE_SHA" --jq .status)
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$main...$SOURCE_SHA" --jq .status)
           [[ "$status" == behind || "$status" == identical ]] \
             || { echo "::error::$SOURCE_SHA is not on main (compare: $status)"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DESCRIPTOR_RUN_ID" | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$SOURCE_SHA" --arg path .github/workflows/deploy-descriptor-index.yml '
+              (.path | split("@")[0]) == $path and (.event == "push" or .event == "workflow_dispatch")
+              and .head_branch == "main" and .head_sha == $sha and .conclusion == "success"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null \
+            || { echo "::error::descriptor run $DESCRIPTOR_RUN_ID is not main's deploy-descriptor-index run of $SOURCE_SHA"; exit 1; }
           door=sandbox-libkrun/crates/iii-door
           raw() { gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$SOURCE_SHA"; }
           epoch=$(raw "$door/EPOCH")
@@ -336,7 +348,7 @@ jobs:
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: release-build-${{ inputs.worker }}-${{ matrix.unit }}
+          name: release-unsigned-${{ inputs.worker }}-${{ matrix.unit }}
           path: ${{ runner.temp }}/build
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -346,7 +358,7 @@ jobs:
 
       # The build job ran the source's build scripts: its outputs are checked,
       # never trusted. The archive is listed and its one member streamed to
-      # sha256sum; nothing of it is written to disk.
+      # sha256sum; nothing of it is written to disk. Nothing built runs here.
       - name: Check the build's outputs
         id: unit
         env:
@@ -390,6 +402,15 @@ jobs:
           # EPOCH. Its --abi line comes from the build job (only a native build
           # can run it); the key id must appear in every door.
           grep -qaF "$KEY_ID" "$door/iii-door" || { echo "::error::the built door lacks key $KEY_ID"; exit 1; }
+          # The raw launcher and door are the bytes the adapter embeds, once each.
+          python3 -I -c '
+          import sys
+          adapter = open(sys.argv[1], "rb").read()
+          for path in sys.argv[2:]:
+              if adapter.count(open(path, "rb").read()) != 1:
+                  print(f"::error::{path} is not embedded exactly once in the adapter")
+                  sys.exit(1)
+          ' "$door/sandbox-libkrun" "$door/iii-jail" "$door/iii-door"
           # A release adapter leaves out the dev self-sign (III_RELEASE_BUILD=1
           # unsets cfg door_dev_sign): its build-kind marker must say release.
           if ! grep -qaF 'iii-door-build:release:v1' "$door/sandbox-libkrun" \
@@ -461,7 +482,9 @@ jobs:
           archive=sandbox-libkrun-$TARGET.tar.gz sidecar=sandbox-libkrun-$TARGET.sha256
           install -m 0755 "$RUNNER_TEMP/door/sandbox-libkrun" "$stage/sandbox-libkrun"
           mapfile -t members < <(cd "$stage" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort)
-          [[ "${members[*]}" == 'iii-jail.iii-sig sandbox-libkrun' || "${members[*]}" == 'iii-jail.iii-sig sandbox-libkrun sandbox-libkrun.iii-sig' ]]
+          expected='iii-jail.iii-sig sandbox-libkrun'
+          if [[ "$TARGET" == x86_64-* ]]; then expected+=' sandbox-libkrun.iii-sig'; fi
+          [[ "${members[*]}" == "$expected" ]] || { echo "::error::unexpected files to pack: ${members[*]}"; exit 1; }
           mkdir "$out"
           tar --create --format=pax --pax-option=delete=atime,delete=ctime --owner=0 --group=0 --numeric-owner \
             --mtime=@0 --no-recursion -C "$stage" -f - "${members[@]}" | gzip -9 -n >"$out/$archive"
@@ -478,14 +501,14 @@ jobs:
                  {name: $sidecar, role: "checksum", sha256: $sidecar_sha256, size: $sidecar_size}]}' \
             >"$out/build-result.json"
 
-      # Replaces the build's artifact of this unit: assemble packs the signed one.
+      # The only release-build artifact of this unit (the build named its
+      # archive release-unsigned-*): without this job assemble misses the unit.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-build-${{ inputs.worker }}-${{ matrix.unit }}
           path: ${{ runner.temp }}/signed/
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
   assemble:
     needs: [resolve, build, sign]
