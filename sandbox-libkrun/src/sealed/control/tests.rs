@@ -350,6 +350,42 @@ async fn a_backends_own_end_sends_its_last_page_then_its_end_record() {
     }
 }
 
+/// A parent that is gone at the backend's end gets no record: the boot owner keeps the
+/// workload's code, and an exit 0 becomes 1, so its manager holds no final page.
+#[tokio::test]
+async fn an_end_record_that_cannot_be_sent_keeps_no_end_in_order() {
+    for (ended, after, want) in [
+        (Ok(()), 0, Error::Ended(None)),
+        (Ok(()), 1, Error::Ended(None)),
+        (
+            Err(Error::Ended(std::num::NonZeroU8::new(3))),
+            0,
+            Error::Ended(std::num::NonZeroU8::new(3)),
+        ),
+        (
+            Err(Error::Ended(std::num::NonZeroU8::new(3))),
+            1,
+            Error::Ended(std::num::NonZeroU8::new(3)),
+        ),
+    ] {
+        let (p, c) = duplex(4096);
+        let child = tokio::spawn(install_and_wait(c, run(), |journal| async move {
+            journal.record_refusal("example.test", 443);
+            Ok(installed(SealBoundary::Vm))
+        }));
+        let parent = await_install(p, run()).await.unwrap();
+        drop(parent.release().await.unwrap());
+        let Released {
+            mut io,
+            run,
+            journal,
+        } = child.await.unwrap().unwrap();
+        // `after` 0: the last page fails; 1: no page, the record fails.
+        let result = events::finish(&mut io, &run, &journal, after, ended).await;
+        assert_eq!(result, Err(want), "{after}");
+    }
+}
+
 /// The parent takes one end record, of its run, at its cursor; after it, only EOF.
 #[tokio::test]
 async fn the_parent_takes_one_end_record_at_its_cursor_then_only_eof() {

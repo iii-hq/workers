@@ -584,7 +584,7 @@ async fn a_run_not_reaped_in_order_or_not_read_to_eof_has_no_final_page() {
     }
 }
 
-/// A boot owner that exits by itself with another code than 0 keeps its final
+/// A boot owner that exits by itself, with code 0 too, keeps its final
 /// page only with its end record of that code, at the end of its pages, read
 /// to a clean EOF. Every refusal it sent stays in the page. No record, a record
 /// of another code or at another cursor, a frame after it, or an end that is
@@ -592,14 +592,15 @@ async fn a_run_not_reaped_in_order_or_not_read_to_eof_has_no_final_page() {
 #[tokio::test]
 async fn an_own_exit_keeps_its_final_page_only_with_its_end_record() {
     use serde_json::json;
-    let code = |code| Reaped::Exited(std::num::NonZeroU8::new(code).unwrap());
+    let code = Reaped::Exited;
     let record =
         |r: &SealRun, code: u8, next: u64| json!({"ended":{"run":r,"code":code,"next":next}});
     for (case, reaped, kept) in [
         ("record", code(3), true),
         ("record-137", code(137), true),
-        ("exit-0-record", Reaped::InOrder, true),
+        ("exit-0-record", code(0), true),
         ("no-record", code(3), false),
+        ("exit-0-no-record", code(0), false),
         ("other-code", code(3), false),
         ("other-cursor", code(3), false),
         ("frame-after", code(3), false),
@@ -613,11 +614,10 @@ async fn an_own_exit_keeps_its_final_page_only_with_its_end_record() {
         write_frame(&mut c, events_frame(&r, 2)).await;
         let ending = owner.ending();
         let recorded = match (case, reaped) {
-            ("no-record", _) => None,
+            ("no-record" | "exit-0-no-record", _) => None,
             ("other-code", _) => Some(record(&r, 1, 2)),
             ("other-cursor", _) => Some(record(&r, 3, 1)),
-            ("exit-0-record", _) => Some(record(&r, 0, 2)),
-            (_, Reaped::Exited(code)) => Some(record(&r, code.get(), 2)),
+            (_, Reaped::Exited(code)) => Some(record(&r, code, 2)),
             _ => Some(record(&r, 3, 2)),
         };
         if let Some(recorded) = recorded {

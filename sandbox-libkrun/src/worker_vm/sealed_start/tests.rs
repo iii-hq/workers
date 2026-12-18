@@ -179,13 +179,7 @@ async fn inert_boot(
         }));
         loop {
             let byte = tokio::select! {
-                result = &mut forward => {
-                    // After its end record, the workload's own code, as the boot owner exits.
-                    if let Err(control::Error::Ended(Some(code))) = result {
-                        std::process::exit(code.get().into());
-                    }
-                    None
-                }
+                _ = &mut forward => None,
                 b = peer.read_u8() => b.ok(),
             };
             match byte {
@@ -203,19 +197,26 @@ async fn inert_boot(
                 // itself: 1 after a memory-limit kill (a signal keeps no
                 // code); a workload's own code is passed on instead.
                 Some(b'N') => std::process::exit(1),
-                // 'C': the workload ends by itself with code 3: the boot owner sends
-                // its end record, then exits 3.
-                Some(b'C') => {
-                    if let Some(end) = end.take() {
-                        let _ = end.send(Err(control::Error::Ended(std::num::NonZeroU8::new(3))));
+                // 'E' or 'C': the workload ends by itself with code 0 or 3. The boot
+                // owner sends its last page and end record, then exits with that
+                // code; with no record, 1 for an exit 0.
+                Some(own @ (b'E' | b'C')) => {
+                    let ended = if own == b'E' {
+                        if let Some(proof) = proof.take() {
+                            proof().unwrap();
+                        }
+                        Ok(())
+                    } else {
+                        Err(control::Error::Ended(std::num::NonZeroU8::new(3)))
+                    };
+                    let _ = end.take().expect("one end").send(ended);
+                    match (&mut forward).await {
+                        Ok(()) => return,
+                        Err(control::Error::Ended(code)) => {
+                            std::process::exit(code.map_or(1, |code| code.get().into()))
+                        }
+                        Err(_) => break,
                     }
-                }
-                // 'E': the workload ends by itself; control closes as the boot owner exits.
-                Some(b'E') => {
-                    if let Some(proof) = proof.take() {
-                        proof().unwrap();
-                    }
-                    return;
                 }
                 _ => break,
             }
@@ -873,9 +874,9 @@ async fn received(notices: &mut tokio::sync::broadcast::Receiver<WorkerSealBreac
 
 /// After the confirmed reap of a stop, the run's final page: every event read
 /// to EOF, under the same authorization as a live page. A run that ended by
-/// itself in order has one too: exit 0, or another code after the boot owner's
-/// end record of it. A lost control stream, or another code without that
-/// record, has none.
+/// itself in order has one too: its code, 0 too, after the boot owner's end
+/// record of it. A lost control stream, or a code without that record, has
+/// none.
 #[tokio::test]
 async fn seal_events_after_reap_answers_the_final_page() {
     if !isolated("seal_events_after_reap_answers_the_final_page") {

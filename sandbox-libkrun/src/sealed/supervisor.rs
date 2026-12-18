@@ -4,7 +4,7 @@
 //! One volatile supervisor per reserved boot. Its control reader is the only owner of
 //! ready state and history. No lookup by PID, reconstruction from disk or reconnection.
 //! A run that ended in order keeps its history, read to EOF, as its final page: after an
-//! obeyed stop or an exit 0, or after the boot owner's end record of its own exit code.
+//! obeyed stop, or after the boot owner's end record of its own exit code (0 too).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -52,13 +52,13 @@ type Result<T> = std::result::Result<T, Error>;
 /// What the process owner sends after a positive wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reaped {
-    /// The manager stopped the run, or its boot owner exited 0, and no grant
-    /// provider was lost: its control stream ended in order.
+    /// The manager stopped the run, and no grant provider was lost: its
+    /// control stream ended in order.
     InOrder,
-    /// The boot owner exited by itself with this code, with no provider loss
-    /// and no escalation: the workload's own code, or the boot owner's failure.
-    /// In order only with the boot owner's end record of the same code.
-    Exited(std::num::NonZeroU8),
+    /// The boot owner exited by itself with this code (0 too), with no provider
+    /// loss and no escalation: its backend's code, or its own failure. In order
+    /// only with the boot owner's end record of the same code.
+    Exited(u8),
     /// Any other end, such as a signal or a provider loss: no final page.
     Lost,
 }
@@ -451,7 +451,7 @@ fn in_order(
 ) -> bool {
     match (reaped, eof) {
         (Ok(Reaped::InOrder), Some(_)) => true,
-        (Ok(Reaped::Exited(code)), Some(Some(recorded))) => code.get() == recorded,
+        (Ok(Reaped::Exited(code)), Some(Some(recorded))) => *code == recorded,
         _ => false,
     }
 }

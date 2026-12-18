@@ -90,6 +90,7 @@ impl<S: AsyncRead + Unpin> Parent<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Released<S> {
     /// [`Self::forward_until`] a backend end that never comes: it returns only on a failure.
+    #[cfg(test)]
     pub(crate) async fn forward(self) -> Result<()> {
         self.forward_until(std::future::pending()).await
     }
@@ -151,7 +152,7 @@ async fn send_from(
 /// The backend ended by itself: for exit 0 or the workload's own code, the
 /// last page, then, with the journal whole, the end record. Without the record
 /// the manager holds no final page; the exit code stays the workload's.
-async fn finish(
+pub(super) async fn finish(
     io: &mut (impl AsyncWrite + Unpin),
     run: &SealRun,
     journal: &SealJournal,
