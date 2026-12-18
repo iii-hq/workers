@@ -675,8 +675,9 @@ fn insecure_registries(reference: &oci_client::Reference) -> Vec<String> {
 pub struct RegistryLimits {
     /// Setup of one connection: DNS, TCP connect and TLS handshake.
     pub connect: Duration,
-    /// Silence on an open request: until the response head, then between two
-    /// body chunks.
+    /// Silence on a request: from its send (connect included) to the
+    /// response head, then between two body chunks. Keep it above `connect`,
+    /// or a slow connect reports as a read timeout.
     pub read: Duration,
     /// Pull attempts in all, a timed-out manifest pre-fetch included. Each
     /// attempt uses a new client, so no connection of a failed attempt is
@@ -720,8 +721,10 @@ impl std::fmt::Display for RegistryPhase {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("registry {host} did not answer: {phase} timeout after {limit:?}")]
 pub struct RegistryTimeout {
-    /// The host (and port, when not the default) of the request that timed
-    /// out; the image's registry when the error does not name it.
+    /// The host (and port, when not the default) of the URL that reqwest
+    /// gives the error, the first URL of a redirect chain; the image's
+    /// registry when the error has no URL (a body chunk). A stall on a blob
+    /// CDN that the registry redirects to names the registry.
     pub host: String,
     pub phase: RegistryPhase,
     pub limit: Duration,
@@ -788,6 +791,37 @@ fn with_registry_timeout(
     match registry_timeout(&err, registry, limits) {
         Some(timeout) => err.context(timeout),
         None => err,
+    }
+}
+
+/// Fetch the client's pull token for `reference` before its first request.
+/// oci-client drops an error of the token step it makes on its own and goes
+/// on without a token, which turns a token server that does not answer into
+/// a wait on every request and then "not authorized". Here a timeout fails
+/// the attempt; any other error goes on without a token, as before.
+async fn authenticate(
+    client: &oci_client::Client,
+    reference: &oci_client::Reference,
+    registry: &str,
+    limits: &RegistryLimits,
+) -> Result<()> {
+    use oci_client::RegistryOperation;
+    use oci_client::secrets::RegistryAuth;
+
+    match client
+        .auth(reference, &RegistryAuth::Anonymous, RegistryOperation::Pull)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = anyhow::Error::new(e).context("failed to get a pull token");
+            if registry_timeout(&e, registry, limits).is_some() {
+                Err(e)
+            } else {
+                tracing::debug!(error = %format!("{e:#}"), "registry token step failed; going on without a token");
+                Ok(())
+            }
+        }
     }
 }
 
@@ -890,6 +924,9 @@ pub async fn pull_and_extract_rootfs_with(
     };
     let new_client = || registry_client(protocol.clone(), limits, &available_platforms, host_arch);
     let attempts = limits.attempts.max(1);
+    // The pre-fetch's client also serves the first attempt, so a pull that
+    // works authenticates once.
+    let mut client = new_client()?;
     let mut prefetch_timeout = None;
     let mut last_err = None;
 
@@ -903,10 +940,14 @@ pub async fn pull_and_extract_rootfs_with(
     // summary rather than do the full platform resolution dance — the
     // pull below handles that path natively. A timeout here counts as the
     // first attempt, so a registry that does not answer costs no extra wait.
-    let manifest_summary: String = match new_client()?
-        .pull_manifest(&reference, &RegistryAuth::Anonymous)
-        .await
-    {
+    let prefetch = match authenticate(&client, &reference, &registry, limits).await {
+        Ok(()) => client
+            .pull_manifest(&reference, &RegistryAuth::Anonymous)
+            .await
+            .map_err(|e| anyhow::Error::new(e).context("failed to pull image manifest")),
+        Err(e) => Err(e),
+    };
+    let manifest_summary: String = match prefetch {
         Ok((oci_client::manifest::OciManifest::Image(m), _)) => {
             let bytes = m
                 .layers
@@ -921,7 +962,6 @@ pub async fn pull_and_extract_rootfs_with(
         }
         Ok(_) => String::new(),
         Err(e) => {
-            let e = anyhow::Error::new(e).context("failed to pull image manifest");
             if let Some(timeout) = registry_timeout(&e, &registry, limits) {
                 last_err = Some(e.context(timeout.clone()));
                 prefetch_timeout = Some(timeout);
@@ -955,6 +995,9 @@ pub async fn pull_and_extract_rootfs_with(
                 attempts
             );
             tokio::time::sleep(delay).await;
+            // A new client for a retry: no connection of a failed attempt,
+            // which may be the one that stalled, is used again.
+            client = new_client()?;
         }
 
         // Streaming pull: fetch manifest, then pull each layer via
@@ -963,10 +1006,15 @@ pub async fn pull_and_extract_rootfs_with(
         // real progress line:
         //   "Pulling <image>: 412.6/1247.3 MiB (33%, 41.2 MiB/s, 10s)"
         // so the adapter's log shows genuine download progress.
-        // A new client per attempt: no connection of a failed attempt,
-        // which may be the one that stalled, is used again.
-        let client = new_client()?;
-        let pull_result = pull_with_progress(&client, &reference, image, host_arch).await;
+        let pull_result = if attempt > 0 {
+            authenticate(&client, &reference, &registry, limits).await
+        } else {
+            Ok(())
+        };
+        let pull_result = match pull_result {
+            Ok(()) => pull_with_progress(&client, &reference, image, host_arch).await,
+            Err(e) => Err(e),
+        };
 
         match pull_result {
             Ok((data, digests)) => {

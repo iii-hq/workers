@@ -128,6 +128,38 @@ enum LayerBody {
     },
 }
 
+/// How the mock registry answers the token step.
+#[derive(Clone, Copy, PartialEq)]
+enum Token {
+    /// `/v2/` asks for no token.
+    None,
+    /// `/v2/` asks for a bearer token, and the token server grants it.
+    Grant,
+    /// `/v2/` asks for a bearer token, and the token server never answers.
+    Stall,
+}
+
+struct Mock {
+    image: Image,
+    layer_body: LayerBody,
+    token: Token,
+    /// The token server's URL, on the registry's own address.
+    realm: String,
+    token_requests: AtomicUsize,
+}
+
+impl Mock {
+    fn new(addr: SocketAddr, layer_body: LayerBody, token: Token) -> Arc<Self> {
+        Arc::new(Self {
+            image: image(),
+            layer_body,
+            token,
+            realm: format!("http://{addr}/token"),
+            token_requests: AtomicUsize::new(0),
+        })
+    }
+}
+
 struct Image {
     manifest: Vec<u8>,
     config: Vec<u8>,
@@ -183,12 +215,13 @@ fn image() -> Image {
     }
 }
 
-/// Serve `image` on `listener`, one request per connection.
-fn serve(listener: TcpListener, image: Arc<Image>, layer_body: LayerBody) {
+/// Serve `mock` on `listener`, one request per connection.
+fn serve(listener: TcpListener, mock: Arc<Mock>) {
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let image = Arc::clone(&image);
+            let mock = Arc::clone(&mock);
             tokio::spawn(async move {
+                let image = &mock.image;
                 let mut buf = vec![0u8; 8192];
                 let mut n = 0;
                 loop {
@@ -208,8 +241,24 @@ fn serve(listener: TcpListener, image: Arc<Image>, layer_body: LayerBody) {
                         "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
                     )
                 };
+                if path == "/v2/" && mock.token != Token::None {
+                    let challenge = format!(
+                        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"{}\",service=\"mock\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        mock.realm
+                    );
+                    let _ = sock.write_all(challenge.as_bytes()).await;
+                    return;
+                }
+                if path.starts_with("/token") {
+                    mock.token_requests.fetch_add(1, Ordering::SeqCst);
+                    if mock.token == Token::Stall {
+                        std::future::pending::<()>().await;
+                    }
+                }
                 let (ct, body, is_layer) = if path == "/v2/" {
                     ("application/json", &b"{}"[..], false)
+                } else if path.starts_with("/token") {
+                    ("application/json", &br#"{"token":"t"}"#[..], false)
                 } else if path.contains("/manifests/") {
                     (
                         "application/vnd.oci.image.manifest.v1+json",
@@ -227,7 +276,7 @@ fn serve(listener: TcpListener, image: Arc<Image>, layer_body: LayerBody) {
                     return;
                 };
                 let _ = sock.write_all(head(ct, body.len()).as_bytes()).await;
-                match (is_layer, layer_body) {
+                match (is_layer, mock.layer_body) {
                     (true, LayerBody::StallAfterHalf) => {
                         let _ = sock.write_all(&body[..body.len() / 2]).await;
                         let _ = sock.flush().await;
@@ -250,11 +299,16 @@ fn serve(listener: TcpListener, image: Arc<Image>, layer_body: LayerBody) {
     });
 }
 
-async fn registry(layer_body: LayerBody) -> SocketAddr {
+async fn registry_with(layer_body: LayerBody, token: Token) -> (SocketAddr, Arc<Mock>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    serve(listener, Arc::new(image()), layer_body);
-    addr
+    let mock = Mock::new(addr, layer_body, token);
+    serve(listener, Arc::clone(&mock));
+    (addr, mock)
+}
+
+async fn registry(layer_body: LayerBody) -> SocketAddr {
+    registry_with(layer_body, Token::None).await.0
 }
 
 /// F22: a connection that is open but never answers held a pull for minutes.
@@ -285,12 +339,11 @@ async fn a_registry_that_accepts_and_never_answers_fails_in_the_read_phase() {
         "{message}"
     );
     // Two attempts in all, the timed-out pre-fetch being the first; each
-    // opens at most the version probe and the manifest request.
-    let connections = accepted.load(Ordering::SeqCst);
-    assert!(
-        (2..=2 * limits.attempts as usize).contains(&connections),
-        "{connections} connections for {} attempts",
-        limits.attempts
+    // ends at its token step's version probe.
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        limits.attempts as usize,
+        "one connection per attempt"
     );
     assert!(
         started.elapsed() < Duration::from_secs(20),
@@ -336,6 +389,49 @@ async fn a_slow_layer_that_keeps_sending_is_not_cut_off() {
     let _ = std::fs::remove_dir_all(rootfs.parent().unwrap().parent().unwrap());
 }
 
+/// A token server that never answers fails the attempt on the read limit,
+/// with the token server as the host; oci-client alone would drop that error
+/// and go on without a token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_server_that_never_answers_fails_in_the_read_phase() {
+    let (addr, mock) = registry_with(LayerBody::Whole, Token::Stall).await;
+    let limits = limits(2_000, 300);
+
+    let err = pull(&format!("{addr}/smoke/token:1"), &limits)
+        .await
+        .expect_err("a silent token server must fail the pull");
+
+    assert_eq!(
+        timeout_of(&err),
+        &RegistryTimeout {
+            host: addr.to_string(),
+            phase: RegistryPhase::Read,
+            limit: limits.read,
+        },
+        "{err:#}"
+    );
+    assert_eq!(
+        mock.token_requests.load(Ordering::SeqCst),
+        limits.attempts as usize,
+        "one token request per attempt"
+    );
+}
+
+/// A pull that works asks for its token once: the pre-fetch's client serves
+/// the first attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_that_works_asks_for_one_token() {
+    let (addr, mock) = registry_with(LayerBody::Whole, Token::Grant).await;
+
+    let rootfs = pull(&format!("{addr}/smoke/once:1"), &limits(2_000, 2_000))
+        .await
+        .unwrap_or_else(|e| panic!("the pull must work: {e:#}"));
+
+    assert!(rootfs.join("bin").is_dir());
+    assert_eq!(mock.token_requests.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(rootfs.parent().unwrap().parent().unwrap());
+}
+
 /// F22's other shape: TCP connects but the TLS handshake never ends.
 /// `127.0.0.2` is not a plain-HTTP registry, so the client speaks TLS.
 #[cfg(target_os = "linux")]
@@ -376,7 +472,7 @@ async fn a_dropped_syn_fails_in_the_connect_phase() {
     assert_eq!(timeout.host, hole.addr.to_string(), "{err:#}");
 }
 
-/// Connection racing (RFC 8305) in the HTTP stack: `localhost` names `::1`
+/// Happy Eyeballs (RFC 6555) in the HTTP stack: `localhost` names `::1`
 /// first and `::1` drops every SYN, so the client must reach the same port on
 /// `127.0.0.1` long before the connect limit. Skipped where `localhost` does
 /// not name `::1` first.
@@ -404,7 +500,8 @@ async fn a_family_that_drops_syn_falls_back_to_the_other_family() {
         eprintln!("skipped: localhost resolves to {resolved:?}, not ::1 then 127.0.0.1");
         return;
     }
-    serve(listener, Arc::new(image()), LayerBody::Whole);
+    let v4 = listener.local_addr().unwrap();
+    serve(listener, Mock::new(v4, LayerBody::Whole, Token::None));
     let limits = RegistryLimits {
         connect: Duration::from_secs(30),
         read: Duration::from_secs(30),
