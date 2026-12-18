@@ -60,6 +60,11 @@ pub struct TrustedKey {
     pub public: [u8; 32],
 }
 
+/// The id of the TEST-ONLY key pair of `tests/vectors/` (its private key is
+/// in the repository): never trusted. `build.rs` refuses it in `keys/`, the
+/// trust file parser refuses it in a `key` line.
+pub const TEST_ONLY_KEY_ID: KeyId = KeyId(*b"30e136a4bc5601f4");
+
 /// The release keys compiled from `keys/release-<id>.pub`, sorted by id.
 /// Empty until the owner commits the production public key.
 pub const RELEASE_KEYS: &[TrustedKey] = include!(concat!(env!("OUT_DIR"), "/release_keys.rs"));
@@ -106,6 +111,8 @@ mod tests {
             keyfiles::TEST_ONLY_PUBLIC_HEX.as_bytes(),
             TEST_ONLY_PUB.strip_suffix(b"\n").unwrap()
         );
+        assert_eq!(KeyId::of(&test_only), TEST_ONLY_KEY_ID);
+        assert!(release_key(&TEST_ONLY_KEY_ID).is_none());
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub enum Admission {
 
 /// Admit or refuse a payload, in this order (the first failure wins):
 ///
+/// 0. `arch` not in `role.signed_arches()` (role `vmm` on aarch64) →
+///    [`DoorError::UnsupportedArch`], pinned or not;
 /// 1. a pin of `role` equal to `sha256` → [`Admission::Pinned`] (the
 ///    signature, if any, is not read further);
 /// 2. no signature (`sig-fd` was `-`) → [`DoorError::PinMismatch`] when the
@@ -34,8 +36,9 @@ pub enum Admission {
 /// 7. Ed25519 strict verify of `signed_message(role, arch, sig.epoch, sha256)`
 ///    → else [`DoorError::BadSignature`].
 ///
-/// `arch` is the door's own arch (the payload's ELF arch was already checked
-/// against it).
+/// `arch` must be the door's own arch (the payload's ELF arch was already
+/// checked against it), never a value from the signature file: the door
+/// calls [`admit_native`], which takes it from [`Arch::native`].
 pub fn admit(
     role: Role,
     arch: Arch,
@@ -45,6 +48,9 @@ pub fn admit(
     release: &[TrustedKey],
     epoch_min: u32,
 ) -> Result<Admission, DoorError> {
+    if !role.signed_arches().contains(&arch) {
+        return Err(DoorError::UnsupportedArch);
+    }
     if trust.pinned(role, sha256) {
         return Ok(Admission::Pinned);
     }
@@ -77,6 +83,30 @@ pub fn admit(
     })
 }
 
+/// [`admit`] for the door: the arch is [`Arch::native`] (`None` →
+/// [`DoorError::UnsupportedArch`]), and `sig` is the signature file's raw
+/// bytes (`None` for `-`), parsed only when no pin admits the payload, so a
+/// stale signature file beside a pinned build does not refuse it. An
+/// unparsable file is [`DoorError::SignatureFormat`].
+pub fn admit_native(
+    role: Role,
+    sha256: &[u8; 32],
+    sig: Option<&[u8]>,
+    trust: &TrustFile,
+    release: &[TrustedKey],
+    epoch_min: u32,
+) -> Result<Admission, DoorError> {
+    let arch = Arch::native().ok_or(DoorError::UnsupportedArch)?;
+    if !role.signed_arches().contains(&arch) {
+        return Err(DoorError::UnsupportedArch);
+    }
+    if trust.pinned(role, sha256) {
+        return Ok(Admission::Pinned);
+    }
+    let sig = sig.map(SignatureFile::parse).transpose()?;
+    admit(role, arch, sha256, sig.as_ref(), trust, release, epoch_min)
+}
+
 /// Whether `public` is an Ed25519 public key the door can trust: the
 /// canonical encoding of a curve point that has no small-order (torsion)
 /// part. Every honestly made key (`a·B`) passes. The trust file refuses any
@@ -90,9 +120,13 @@ pub fn valid_public_key(public: &[u8; 32]) -> bool {
 }
 
 /// Ed25519 strict verification (`ed25519-dalek` `verify_strict`: rejects
-/// small-order keys and non-canonical `R`/`S`). A public key that is not a
-/// valid point is [`DoorError::BadSignature`] too.
+/// small-order keys and non-canonical `R`/`S`). A public key that fails
+/// [`valid_public_key`] is [`DoorError::BadSignature`] too: a compiled
+/// release key gets the same check as a trust file key.
 pub fn verify_strict(public: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> Result<(), DoorError> {
+    if !valid_public_key(public) {
+        return Err(DoorError::BadSignature);
+    }
     let key =
         ed25519_dalek::VerifyingKey::from_bytes(public).map_err(|_| DoorError::BadSignature)?;
     key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(sig))
@@ -181,27 +215,125 @@ mod tests {
             admit_jail(Some(&sig), &TrustFile::default(), &[trusted(&SEED)], 1),
             ok
         );
-        // Every role and arch, each with its own message.
+        // Every role and arch, each with its own message; role vmm exists
+        // only on x86_64, pinned or signed.
         for role in crate::role::ROLES {
             for arch in [Arch::X86_64, Arch::Aarch64] {
                 let sig = signed(&SEED, role, arch, 7, &HASH);
-                assert_eq!(
-                    admit(
-                        role,
-                        arch,
-                        &HASH,
-                        Some(&sig),
-                        &TrustFile::default(),
-                        &[trusted(&SEED)],
-                        7
-                    ),
-                    Ok(Admission::Signed {
-                        key: sig.key,
-                        epoch: 7
-                    })
+                let pin = Pin { role, sha256: HASH };
+                let got = admit(
+                    role,
+                    arch,
+                    &HASH,
+                    Some(&sig),
+                    &TrustFile::default(),
+                    &[trusted(&SEED)],
+                    7,
                 );
+                let pinned = admit(role, arch, &HASH, None, &trust_with(&[], &[pin]), &[], 7);
+                if role.signed_arches().contains(&arch) {
+                    assert_eq!(
+                        got,
+                        Ok(Admission::Signed {
+                            key: sig.key,
+                            epoch: 7
+                        })
+                    );
+                    assert_eq!(pinned, Ok(Admission::Pinned));
+                } else {
+                    assert_eq!((role, arch), (Role::Vmm, Arch::Aarch64));
+                    assert_eq!(got, Err(DoorError::UnsupportedArch));
+                    assert_eq!(pinned, Err(DoorError::UnsupportedArch));
+                }
             }
         }
+    }
+
+    #[test]
+    fn admit_native_takes_the_door_arch_and_checks_the_pin_first() {
+        let Some(arch) = Arch::native() else { return };
+        let trust = trust_with(&[trusted(&SEED)], &[]);
+        let good = signed(&SEED, Role::Jail, arch, 2, &HASH).to_text();
+        assert_eq!(
+            admit_native(Role::Jail, &HASH, Some(good.as_bytes()), &trust, &[], 1),
+            Ok(Admission::Signed {
+                key: trusted(&SEED).id,
+                epoch: 2
+            })
+        );
+        // A signature for the other arch is refused for its arch.
+        let other = match arch {
+            Arch::X86_64 => Arch::Aarch64,
+            Arch::Aarch64 => Arch::X86_64,
+        };
+        let foreign = signed(&SEED, Role::Jail, other, 2, &HASH).to_text();
+        assert_eq!(
+            admit_native(Role::Jail, &HASH, Some(foreign.as_bytes()), &trust, &[], 1),
+            Err(DoorError::SignatureArch)
+        );
+        // Garbage or nothing: format error, or the pin decides.
+        assert_eq!(
+            admit_native(Role::Jail, &HASH, Some(b"junk"), &trust, &[], 1),
+            Err(DoorError::SignatureFormat)
+        );
+        assert_eq!(
+            admit_native(Role::Jail, &HASH, None, &trust, &[], 1),
+            Err(DoorError::NoSignature)
+        );
+        let pinned = trust_with(
+            &[],
+            &[Pin {
+                role: Role::Jail,
+                sha256: HASH,
+            }],
+        );
+        assert_eq!(
+            admit_native(Role::Jail, &HASH, Some(b"junk"), &pinned, &[], 1),
+            Ok(Admission::Pinned)
+        );
+        let vmm_pin = trust_with(
+            &[],
+            &[Pin {
+                role: Role::Vmm,
+                sha256: HASH,
+            }],
+        );
+        let vmm = admit_native(Role::Vmm, &HASH, None, &vmm_pin, &[], 1);
+        if arch == Arch::X86_64 {
+            assert_eq!(vmm, Ok(Admission::Pinned));
+        } else {
+            assert_eq!(vmm, Err(DoorError::UnsupportedArch));
+        }
+    }
+
+    /// A compiled key that is not a strict point is refused at verify time:
+    /// `build.rs` does not check points.
+    #[test]
+    fn a_mixed_order_release_key_is_refused() {
+        let a = ed25519_dalek::VerifyingKey::from_bytes(&public_of(&SEED))
+            .unwrap()
+            .to_edwards();
+        let t = ed25519_dalek::VerifyingKey::from_bytes(&hex32(
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ))
+        .unwrap()
+        .to_edwards();
+        let mixed = (a + t).compress().to_bytes();
+        let key = TrustedKey {
+            id: KeyId::of(&mixed),
+            public: mixed,
+        };
+        let mut sig = signed(&SEED, Role::Jail, Arch::X86_64, 1, &HASH);
+        sig.key = key.id;
+        assert_eq!(
+            admit_jail(Some(&sig), &TrustFile::default(), &[key], 1),
+            Err(DoorError::BadSignature)
+        );
+        let message = signed_message(Role::Jail, Arch::X86_64, 1, &HASH);
+        assert_eq!(
+            verify_strict(&mixed, message.as_bytes(), &sig.sig),
+            Err(DoorError::BadSignature)
+        );
     }
 
     #[test]

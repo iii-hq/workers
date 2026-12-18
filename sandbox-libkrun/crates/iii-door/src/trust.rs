@@ -11,11 +11,13 @@
 //!
 //! - UTF-8, LF line ends, every line ends in LF (an empty file is allowed).
 //!   No control character other than LF anywhere, comments included (no CR,
-//!   no tab, no NUL, no DEL).
+//!   no tab, no NUL, no DEL, no C1), and no zero-width, bidi, line separator
+//!   or BOM character.
 //! - Fields are separated by exactly one space; no leading or trailing space.
 //! - `key`: the id must be `KeyId::of(public key)`, must not be a compiled
-//!   release id, and must not repeat; the key must be a canonical,
-//!   torsion-free Ed25519 point (`verify::valid_public_key`).
+//!   release id or the test-only id (`keys::TEST_ONLY_KEY_ID`), and must not
+//!   repeat; the key must be a canonical, torsion-free Ed25519 point
+//!   (`verify::valid_public_key`).
 //! - `pin`: several per role are allowed; the same line twice is refused.
 //! - Anything else refuses the whole file: the door then refuses to start
 //!   (`DoorError::TrustFile`); it never skips a line it does not know.
@@ -57,10 +59,11 @@ impl TrustFile {
     /// in the door): an id that equals one is refused.
     pub fn parse(bytes: &[u8], release: &[TrustedKey]) -> Result<TrustFile, DoorError> {
         let bad = || DoorError::TrustFile;
-        if bytes.len() > TRUST_FILE_MAX
-            || std::str::from_utf8(bytes).is_err()
-            || bytes.iter().any(|&c| (c < b' ' && c != b'\n') || c == 0x7f)
-        {
+        if bytes.len() > TRUST_FILE_MAX {
+            return Err(bad());
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
+        if text.chars().any(|c| c != '\n' && hidden_char(c)) {
             return Err(bad());
         }
         let mut trust = TrustFile::default();
@@ -83,6 +86,7 @@ impl TrustFile {
                     let id = KeyId::parse(a).ok_or_else(bad)?;
                     let public = crate::hex::decode_lower::<32>(b).ok_or_else(bad)?;
                     if KeyId::of(&public) != id
+                        || id == crate::keys::TEST_ONLY_KEY_ID
                         || !crate::verify::valid_public_key(&public)
                         || release.iter().any(|k| k.id == id)
                         || trust.keys.iter().any(|k| k.id == id)
@@ -123,6 +127,23 @@ impl TrustFile {
             .iter()
             .any(|p| p.role == role && p.sha256 == *sha256)
     }
+}
+
+/// A character the file refuses: any control character (C0, DEL, C1), and
+/// the format characters that hide or reorder text on a terminal (zero
+/// width, bidi controls, line and paragraph separators, BOM). `install`
+/// prints removed lines to root's terminal.
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
 }
 
 /// The `key` line for a public key (no LF).
@@ -289,6 +310,9 @@ mod tests {
         let id_1 = KeyId::of(&public(1)).to_string();
         let mut small = [0u8; 32];
         small[0] = 1; // the identity point, small order
+        let test_only =
+            crate::devkey::parse_key_file(include_bytes!("../tests/vectors/test-only-key.pub"))
+                .unwrap();
         let mut variants: Vec<String> = vec![
             good.trim_end_matches('\n').to_string(),      // no final LF
             good.replace('\n', "\r\n"),                   // CRLF
@@ -328,7 +352,14 @@ mod tests {
             good.replacen(&"01".repeat(32), &"01".repeat(31), 1),
             good.replacen(&"01".repeat(32), &"0G".repeat(32), 1),
             format!("\u{feff}{good}"), // a byte order mark
+            good.replacen(&key_1, &key_line(&test_only), 1), // the test-only key
         ];
+        for hidden in [
+            '\u{85}', '\u{9b}', '\u{80}', '\u{9f}', '\u{61c}', '\u{200b}', '\u{200e}', '\u{2028}',
+            '\u{2029}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{feff}',
+        ] {
+            variants.push(good.replacen("# written", &format!("# written{hidden}"), 1));
+        }
         let mut bad_utf8 = good.clone().into_bytes();
         bad_utf8.splice(2..2, [0xff, 0xfe]);
         for text in variants.drain(..) {
@@ -432,6 +463,11 @@ mod tests {
             );
             for mode in [0o664, 0o646, 0o666, 0o4644, 0o2644] {
                 write(&file, b"# x\n", mode);
+                // The kernel may drop a set-ID bit it does not allow here.
+                let set = std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777;
+                if set != mode {
+                    continue;
+                }
                 assert_eq!(
                     read_owned(&file, me()),
                     Err(DoorError::TrustFile),

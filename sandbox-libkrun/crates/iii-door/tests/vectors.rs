@@ -74,11 +74,40 @@ fn ed25519_dalek_signs_the_same_bytes_as_openssl() {
     );
 }
 
+/// The vector trust file without its `key` line (its pins only).
+fn vector_trust_pins_only() -> String {
+    String::from_utf8(vector("iii-door.trust"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("key "))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+#[test]
+fn the_door_never_trusts_the_test_only_key() {
+    assert_eq!(KeyId::of(&public()), iii_door::keys::TEST_ONLY_KEY_ID);
+    assert_eq!(
+        TrustFile::parse(&vector("iii-door.trust"), RELEASE_KEYS),
+        Err(iii_door::DoorError::TrustFile)
+    );
+    let key_line = format!("{}\n", iii_door::trust::key_line(&public()));
+    assert_eq!(
+        TrustFile::parse(key_line.as_bytes(), RELEASE_KEYS),
+        Err(iii_door::DoorError::TrustFile)
+    );
+    assert!(TrustFile::parse(vector_trust_pins_only().as_bytes(), RELEASE_KEYS).is_ok());
+}
+
 #[test]
 fn the_trust_file_admits_by_key_and_by_pin() {
-    let trust = TrustFile::parse(&vector("iii-door.trust"), RELEASE_KEYS).unwrap();
-    assert_eq!(trust.keys.len(), 1);
-    assert_eq!(trust.keys[0].public, public());
+    // The test-only key is added by hand: no trust file can name it.
+    let mut trust = TrustFile::parse(vector_trust_pins_only().as_bytes(), RELEASE_KEYS).unwrap();
+    assert!(trust.keys.is_empty());
+    trust.keys.push(iii_door::TrustedKey {
+        id: KeyId::of(&public()),
+        public: public(),
+    });
     let sig = SignatureFile::parse(&vector("payload.iii-sig")).unwrap();
     let hash = payload_sha256();
     let only_keys = TrustFile {
@@ -157,10 +186,16 @@ fn the_trust_file_admits_by_key_and_by_pin() {
 
 #[test]
 fn the_trust_file_is_strict() {
-    let good = String::from_utf8(vector("iii-door.trust")).unwrap();
-    let key_line = good.lines().find(|l| l.starts_with("key ")).unwrap();
+    // The vector with another (fresh, not test-only) key in its key line.
+    let other = ed25519_dalek::SigningKey::from_bytes(&[0x11; 32])
+        .verifying_key()
+        .to_bytes();
+    let other_line = iii_door::trust::key_line(&other);
+    let good = format!("{other_line}\n{}", vector_trust_pins_only());
+    assert!(TrustFile::parse(good.as_bytes(), RELEASE_KEYS).is_ok());
+    let key_line = other_line.as_str();
     let pin_line = good.lines().find(|l| l.starts_with("pin ")).unwrap();
-    let wrong_id = key_line.replacen("key 3", "key 4", 1);
+    let wrong_id = key_line.replacen(KeyId::of(&other).as_str(), KeyId::of(&public()).as_str(), 1);
     for text in [
         format!("{good}frobnicate\n"),
         format!("{good}{key_line}\n"),
@@ -180,8 +215,8 @@ fn the_trust_file_is_strict() {
     }
     // An id that a compiled key has is refused.
     let release = [iii_door::TrustedKey {
-        id: KeyId::of(&public()),
-        public: [0; 32],
+        id: KeyId::of(&other),
+        public: other,
     }];
     assert!(TrustFile::parse(good.as_bytes(), &release).is_err());
     assert_eq!(
@@ -198,6 +233,11 @@ fn the_openssl_commands_still_make_the_vector() {
         .arg("version")
         .output();
     if !version.is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"OpenSSL 3")) {
+        // CI on Linux must prove that the openssl commands still work.
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
+            "CI needs an OpenSSL 3 openssl on PATH"
+        );
         eprintln!("skipped: no OpenSSL 3 openssl on PATH");
         return;
     }

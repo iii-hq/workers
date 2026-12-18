@@ -59,6 +59,11 @@ fn last_32(der: &[u8]) -> [u8; 32] {
 #[test]
 fn openssl_signatures_verify_for_every_role_arch_and_epoch() {
     if !openssl_3() {
+        // CI on Linux must prove that openssl and the verifier agree.
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
+            "CI needs an OpenSSL 3 openssl on PATH"
+        );
         eprintln!("skipped: no OpenSSL 3 openssl on PATH");
         return;
     }
@@ -125,6 +130,10 @@ fn openssl_signatures_verify_for_every_role_arch_and_epoch() {
                 assert_eq!(ours, file.sig, "{role:?} {arch:?} {epoch}");
 
                 let got = admit(role, arch, &sha256, Some(&file), &trust, &[], 1);
+                if !role.signed_arches().contains(&arch) {
+                    assert_eq!(got, Err(DoorError::UnsupportedArch));
+                    continue;
+                }
                 if epoch >= 1 {
                     assert_eq!(
                         got,

@@ -15,6 +15,22 @@ fn main() {
     println!("cargo:rerun-if-changed=keys");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
+    // Neither EPOCH nor keys/ may be a symlink (it could point outside the
+    // reviewed files).
+    let kind = |name: &str| {
+        fs::symlink_metadata(dir.join(name))
+            .unwrap_or_else(|e| panic!("iii-door: {name}: {e}"))
+            .file_type()
+    };
+    assert!(
+        kind("EPOCH").is_file(),
+        "iii-door: EPOCH must be a regular file"
+    );
+    assert!(
+        kind("keys").is_dir(),
+        "iii-door: keys/ must be a real folder"
+    );
+
     let epoch = fs::read(dir.join("EPOCH")).expect("iii-door: read EPOCH");
     let epoch = keyfiles::parse_epoch_file(&epoch).unwrap_or_else(|e| panic!("iii-door: {e}"));
     fs::write(out.join("epoch_min.rs"), format!("{epoch}\n")).unwrap();

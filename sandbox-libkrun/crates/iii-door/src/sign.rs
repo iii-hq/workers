@@ -68,7 +68,8 @@ mod tests {
                 let file = sign_payload(&seed, role, arch, 5, &[3; 32]);
                 let parsed = SignatureFile::parse(file.to_text().as_bytes()).unwrap();
                 assert_eq!(parsed, file);
-                assert!(admit(role, arch, &[3; 32], Some(&parsed), &trust, &[], 5).is_ok());
+                let got = admit(role, arch, &[3; 32], Some(&parsed), &trust, &[], 5);
+                assert_eq!(got.is_ok(), role.signed_arches().contains(&arch));
             }
         }
     }
