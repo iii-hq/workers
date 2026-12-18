@@ -372,15 +372,20 @@ impl Manager {
             return;
         };
         // One try each: this runs each time the chat is read or takes a turn.
+        // The first to fail ends it, the rest wait: every chat's writes wait
+        // behind this, and the state worker that failed one is away.
         let host = self.host();
         let mut left = Vec::new();
-        for (refused, before) in refused {
+        let mut rest = refused.into_iter();
+        for (refused, before) in rest.by_ref() {
             let back = private_restore_once(host.as_ref(), SCOPE, session_id, &refused, &before);
             if let Err(error) = back.await {
                 tracing::warn!(%session_id, %error, "could not put a chat's options back yet");
                 left.push((refused, before));
+                break;
             }
         }
+        left.extend(rest);
         let mut pending = lock(&self.records.unsettled);
         match left.is_empty() {
             true => drop(pending.remove(session_id)),

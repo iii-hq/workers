@@ -370,6 +370,25 @@ async fn a_second_refused_write_keeps_the_first_to_put_back() {
 }
 
 #[tokio::test]
+async fn a_state_worker_that_is_away_is_asked_once_for_all_that_is_left_to_put_back() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    get(&s, "s1").await;
+    s.host.fail_state_after(STATE_SET, SCOPE, 0, 2);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    set(&s, "s1", "mode", json!("default")).await.unwrap_err();
+
+    // Every write of every chat waits while a chat's changes are put back.
+    let asked = || s.host.calls().iter().filter(|c| c.0 == STATE_SET).count();
+    let before = asked();
+    s.host.fail_state_after(STATE_SET, SCOPE, 0, 1);
+    get(&s, "s1").await;
+    assert_eq!(asked() - before, 1);
+    // Both are still tried once it answers.
+    get(&s, "s1").await;
+    assert_eq!(asked() - before, 3);
+}
+
+#[tokio::test]
 async fn a_state_worker_that_does_not_store_a_pick_at_once_refuses_it() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let fresh = get(&s, "s1").await;
