@@ -1454,23 +1454,42 @@ pub struct UnqueueResponse {
     pub removed: bool,
 }
 
+/// A drain can append a row and fail to delete it. Hold its guard while
+/// checking the transcript and through the edit or withdrawal. If the
+/// session worker cannot answer, leave the row and its receipt untouched.
+async fn claim_parked(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+        return Ok(None);
+    };
+    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
+        return Ok(None);
+    };
+    let session = deps.session().await;
+    if session.entry(session_id, entry_id).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some((row, guard)))
+}
+
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
 /// keyed by an internal row id, so match on the client-visible `entry_id` and
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    else {
         return Ok(UnqueueResponse { removed: false });
     };
-    // Claimed, not blindly deleted: a drain that listed this row may be
-    // delivering it right now, and then the console must hear `false` (it
-    // went to the agent) rather than `true` while the original goes out.
-    let removed = crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await?;
-    Ok(UnqueueResponse { removed })
+    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    Ok(UnqueueResponse { removed: true })
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1505,34 +1524,14 @@ pub async fn edit_queued(
             "/compact cannot replace a queued message; send it on its own".into(),
         ));
     }
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(mut row) = rows
-        .into_iter()
-        .find(|r| r.session_id == req.session_id && r.entry_id == req.entry_id)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((mut row, guard)) =
+        claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    let message = normalize_message(req.message)?;
-    // A drain may have appended this row but failed to delete it. Check
-    // the transcript under the drain's guard, and keep the guard through
-    // the receipt refresh so the two versions cannot race delivery.
-    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
-    else {
-        return Ok(EditQueuedResponse { updated: false });
-    };
-    if deps
-        .session()
-        .await
-        .entry(&req.session_id, &row.entry_id)
-        .await?
-        .is_some()
-    {
-        return Ok(EditQueuedResponse { updated: false });
-    }
-    let original = std::mem::replace(&mut row.message, message);
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
         &req.session_id,

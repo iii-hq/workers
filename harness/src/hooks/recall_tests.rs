@@ -564,11 +564,56 @@ async fn a_delivered_row_left_queued_cannot_rewrite_its_recall_receipt() {
         ),
         json!(rows)
     );
+    // A recovered state worker can now delete the row, but the console
+    // must not offer the delivered text for withdrawal and resubmission.
     stack.data.lock().unwrap().queue_delete_fails = false;
+    let pulled = crate::functions::send::unqueue(
+        &stack.deps,
+        crate::functions::send::UnqueueRequest {
+            session_id: id.into(),
+            entry_id: rows[0].entry_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!pulled.removed);
     crate::turn_loop::drain_queued(&stack.deps, &session, id)
         .await
         .unwrap();
     assert_eq!(stack.context(id).await["query"]["text"], "Original query");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_message_can_still_be_withdrawn_before_delivery() {
+    let stack = Stack::new().await;
+    let id = "withdraw";
+    stack
+        .reset_turn(id, crate::types::turn::TurnStatus::Running)
+        .await;
+    crate::functions::send::handle(&stack.deps, request(id, "Still waiting", None))
+        .await
+        .unwrap();
+    let row = crate::state::list_queued(&stack.deps.iii, id, 1000)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let pulled = crate::functions::send::unqueue(
+        &stack.deps,
+        crate::functions::send::UnqueueRequest {
+            session_id: id.into(),
+            entry_id: row.entry_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pulled.removed);
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, id, 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
