@@ -557,12 +557,14 @@ mod tests {
         }
     }
 
-    /// The VMM is not dumpable from `main` on. Its namespace step (all of
-    /// its namespaces) still writes its maps, and the task is not dumpable
-    /// after it, whether the kernel allows the namespaces or not. On a host
-    /// that restricts user namespaces, without the door's label the map write
-    /// gives EPERM (no capability in the namespace), never EACCES (the /proc
-    /// file of a non-dumpable task).
+    /// The VMM is not dumpable from `main` on, and stays not dumpable after
+    /// its namespace step (all of its namespaces), whatever the kernel allows.
+    /// The step gets past the dumpable check: where the kernel refuses, it is
+    /// the namespace (EPERM from `unshare`) or, on a host that restricts user
+    /// namespaces and without the door's label, the map write (EPERM: no
+    /// capability in the namespace), never EACCES (the /proc file of a task
+    /// that is not dumpable, so no window). The CI door lane proves the maps
+    /// under the label.
     #[test]
     fn the_namespace_step_leaves_the_task_undumpable() {
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -575,5 +577,43 @@ mod tests {
             [OK, UNSHARE, MAPS_EPERM].contains(&result),
             "namespace step result {result}"
         );
+    }
+
+    #[test]
+    fn namespace_local_source_must_match_the_still_open_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("object");
+        let original = File::create_new(&path).unwrap();
+        require_same_object(&original.metadata().unwrap(), &File::open(&path).unwrap()).unwrap();
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        let replacement = File::create_new(path).unwrap();
+        assert!(require_same_object(&original.metadata().unwrap(), &replacement).is_err());
+    }
+
+    #[test]
+    fn staged_inputs_are_relative_to_the_held_root_and_require_the_original_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        let stage = scratch.join("staged");
+        fs::create_dir_all(stage.join("source")).unwrap();
+        let lower = File::create_new(stage.join("lower.erofs")).unwrap();
+        let workspace = File::open(stage.join("source")).unwrap();
+        let root = File::open(&scratch).unwrap();
+        fs::rename(&scratch, dir.path().join("moved")).unwrap();
+        let select = |ws| stage_inputs(&root, lower.as_raw_fd(), ws);
+        let (disk, ws) = select(Some(workspace.as_raw_fd())).unwrap();
+        require_same_object(&lower.metadata().unwrap(), &disk).unwrap();
+        require_same_object(&workspace.metadata().unwrap(), &ws.unwrap()).unwrap();
+        let stage = dir.path().join("moved/staged");
+        fs::rename(stage.join("source"), stage.join("previous")).unwrap();
+        fs::create_dir(stage.join("source")).unwrap();
+        assert!(select(Some(workspace.as_raw_fd())).is_err());
+        assert!(select(None).unwrap().1.is_none());
+        fs::rename(stage.join("lower.erofs"), stage.join("previous.erofs")).unwrap();
+        std::os::unix::fs::symlink("previous.erofs", stage.join("lower.erofs")).unwrap();
+        assert!(select(None).is_err());
+        fs::remove_file(stage.join("lower.erofs")).unwrap();
+        File::create_new(stage.join("lower.erofs")).unwrap();
+        assert!(select(None).is_err());
     }
 }

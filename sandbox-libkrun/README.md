@@ -57,7 +57,8 @@ Every id is prefixed with `sandbox-libkrun::`.
 
 `adapter::info` reports wire contract 1.8. The overlay mode advertises
 `worker.seal` only when a sealed backend works on this host (the sealed VM's
-prerequisites, else the jail's); the legacy mode never does. Without it,
+prerequisites and, on a host that restricts user namespaces, the signed door;
+else the jail's); the legacy mode never does. Without it,
 `adapter::info.seal_unavailable` lists why, one line per failed check,
 prefixed `vm:`, `jail:` or `cgroup:` (the legacy mode: `worker.seal needs
 the overlay rootfs mode`). The feature comes with two routes:
@@ -306,47 +307,37 @@ first command. `worker::*` runs in VMs, except a sealed start in a jail (see
 KVM (see "Builds in a jail").
 
 On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so a
-jail, and a sealed worker in either boundary, need the launcher installed once
-as root:
+jail, and a sealed worker in either boundary, need the signed door installed
+once as root:
 
 ```bash
-sudo <adapter folder>/iii-jail install
+sudo <adapter folder>/iii-door install
 ```
 
-This copies the launcher to two paths, both owned by root, and loads one
-AppArmor profile for each path that allows user namespaces for that file
-only:
+This copies `iii-door` to `/usr/local/libexec/iii/iii-door`, owned by root,
+writes its trust file and loads one AppArmor profile, `iii-door`, that allows
+user namespaces for that file only. It also removes the v1 root step
+(`iii-jail` and `iii-sealed-vmm` in that folder, and their profiles). The
+door runs only a payload that a trusted key signed for its role: role `jail`
+runs `iii-jail` (modes `__managed-v1`, `run`, `build` and `probe`), role `vmm`
+runs this adapter. The adapter starts every jail mode as `iii-door v1 jail
+<payload> <signature> -- <mode> …`, with a sealed memfd of the launcher
+embedded in this build; it never runs a launcher by path on such a host, and
+refuses `III_JAIL_LAUNCHER` there. An adapter upgrade signed with the same
+key needs no new root step.
 
-| File | Profile | Used for |
-|---|---|---|
-| `/usr/local/libexec/iii/iii-jail` | `iii-jail` | jails |
-
-The adapter writes `iii-jail` beside itself the first time it checks for a
-jail, and uses an installed copy only when its bytes are the same; after an
-upgrade, run the step again. On such a host, a sealed start without a matching
-copy stops before it runs anything: `worker::start-sealed` answers S300 with
-the message "VM boot failed: this host restricts unprivileged user namespaces:
-run the root step `sudo <adapter folder>/iii-jail install` (again after an
-upgrade)", with the same prefix on `jail`. Compose records it in the
-worker's `last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload,
-and never retries the worker unsealed.
-`sudo <adapter folder>/iii-jail uninstall` removes both copies and both
-profiles. Ubuntu 22.04, Debian and most other distributions need no root step.
-
-#### A sealed VM on such a host
-
-A sealed worker's VMM runs through the signed door `iii-door` (role `vmm`):
-the boot owner gives the door the daemon's sealed memfd of the adapter and
-its signature, and the door runs it only as `__sealed-vmm` with an empty
-environment, in place (same PID). `__sealed-vmm` makes its own namespaces
-under the door's label. It is not dumpable from the first statement of
-`main`, except for a short window around `unshare` and its id map writes (a
-task that is not dumpable cannot write them). No copy of the adapter is
-installed, and the door runs no other program in this role. Limits that stay:
-a process of the same user that starts the door itself can trace the VMM
-before that first statement and in that window, or control it with a seccomp
-user-notification supervisor that it installed before the exec. See
-`src/cli/sealed_vm/PLATFORM.md`.
+The adapter writes `iii-door` and `iii-jail` beside itself the first time it
+checks for a jail. On such a host, a start that the door cannot run stops
+before it runs anything: `adapter::info` offers no `jail` and gives the door's
+reason (for example `root step needed: sudo <adapter folder>/iii-door
+install`), a sealed start answers S300 with "this host restricts unprivileged
+user namespaces: " and the same reason on both boundaries, and a jail never
+reports it as a failed VM boot. Compose records it in the worker's
+`last_error` under `FX_SEAL_START_REFUSED`, with the S300 payload, and never
+retries the worker unsealed. `sudo <adapter folder>/iii-door uninstall`
+removes the door, its trust file and its profile. `iii-jail` has no install
+step since v2. Ubuntu 22.04, Debian and most other distributions need no root
+step.
 
 ### Jail limits
 
@@ -366,9 +357,11 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
   other syscall is allowed. Its PID 1 starts a new session, so the adapter's
   terminal is never the jail's controlling tty.
-- **Any local user can run the installed copy.** The profile grants user
-  namespaces to the file, not to the adapter's user: `iii-jail run` works for
-  every user of the host.
+- **Any local user can run the installed copies.** The profiles grant user
+  namespaces to the two files, not to the adapter's user: `iii-jail run`, and
+  `iii-sealed-vmm` for the program that its caller gives it, work for every
+  user of the host. `iii-sealed-vmm` runs only that one step, and
+  `iii-jail` never runs it.
 - **The adapter writes to its own folder.** It writes `iii-jail` beside its
   binary, and the root step runs that file, which installs both copies. If the
   adapter cannot write
@@ -381,6 +374,23 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
 - **Small differences from a VM.** A process can see that it runs as uid 0
   in a namespace, and a `ping` socket is refused (EACCES) where a VM allows
   it.
+
+### A sealed VM on a host that restricts user namespaces
+
+On such a host the boot owner runs the VMM through the signed door, role
+`vmm`: it gives the door the daemon's sealed memfd of this adapter and its
+signature, and the door runs it in place (same PID), only as `__sealed-vmm`
+with an empty environment, and only when a key that the door trusts signed it
+for role `vmm` (or root pinned this build). `__sealed-vmm` makes its own
+namespaces under the door's label. It is not dumpable from the first statement
+of `main`, except for a short window around `unshare` and the writes of its id
+maps (the kernel refuses those files to a task that is not dumpable). No copy
+of the adapter is installed. When the door cannot run the VMM but a jail can
+start, a sealed start selects the jail, as on a host with no KVM, and
+`adapter::info` has no `vm:` line. Limits that stay: a process of the same
+user that starts the door itself can trace the VMM before that first statement
+and in that window, or control it with a seccomp user-notification supervisor
+that it installed before the exec. See `src/cli/sealed_vm/PLATFORM.md`.
 
 ## Worker VMs
 

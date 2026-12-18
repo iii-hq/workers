@@ -515,8 +515,12 @@ async fn boot(
 ) -> io::Result<Box<dyn InstalledBackend>> {
     prerequisites()?;
     // Before any resource or exec: the signed door that runs this adapter as
-    // the VMM, or its refusal (S300 with the reason).
-    let door = door::start(Role::Vmm).map_err(root_step::refused)?;
+    // the VMM, or its refusal (S300 with the reason). Its readiness check can
+    // take seconds, so not on this runtime's only thread.
+    let door = tokio::task::spawn_blocking(|| door::start(Role::Vmm))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(root_step::refused)?;
     attempting(VmStage::Image);
     let run = (&plan.run).try_into().map_err(io::Error::other)?;
     journal.snapshot(&run, 0)?;
@@ -862,6 +866,12 @@ mod tests {
             std::env::var_os("SEALED_TEST_ADAPTER").expect("SEALED_TEST_ADAPTER"),
         );
         assert!(door::needed(), "the door lane needs a restricting host");
+        // `__sealed-vmm` opens /dev/kvm before its namespace step.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .expect("the door lane needs /dev/kvm");
         let installed = door::pin_installed().expect("the installed door");
         let signature = std::fs::read(adapter.with_file_name("sandbox-libkrun.iii-sig")).unwrap();
         let signature = iii_door::sigfile::SignatureFile::parse(&signature).unwrap();
@@ -934,6 +944,33 @@ mod tests {
         cmd.get_args()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// The door's reason is the VM's line in `seal_unavailable` (G4), within
+    /// Compose's limit after `vm: `; a host that needs no door, or a door
+    /// that is ready, adds none.
+    #[test]
+    fn the_vm_is_unavailable_with_the_doors_reason() {
+        use door::{DoorReadiness, DoorUnready};
+        for why in [
+            DoorUnready::Absent,
+            DoorUnready::V1Leftovers,
+            DoorUnready::KeyNotTrusted,
+            DoorUnready::Refused("traced"),
+        ] {
+            door::set_test_readiness(Role::Vmm, Some(DoorReadiness::Unready(why)));
+            let line = door_unavailable().expect("a reason");
+            assert!(
+                line.chars().count() + "vm: ".len() <= door::REASON_MAX,
+                "{line}"
+            );
+            let full = why.reason(std::path::Path::new("/x"));
+            let head = full.split(": sudo").next().unwrap();
+            assert!(line.starts_with(head), "{line} / {full}");
+        }
+        door::set_test_readiness(Role::Vmm, Some(DoorReadiness::NotNeeded));
+        assert_eq!(door_unavailable(), None);
+        door::set_test_readiness(Role::Vmm, None);
     }
 
     /// Through the door: the pinned door with role `vmm`, the image and the

@@ -51,6 +51,16 @@ fn a_door_token_from_the_channel_is_a_known_token_or_unknown() {
             "{odd:?}"
         );
     }
+    // Every token the door or the adapter's check prints comes back as itself.
+    for &token in crate::sealed::door::KNOWN_TOKENS {
+        let json = serde_json::to_string(&serde_json::json!({ "root_step": { "refused": token } }))
+            .unwrap();
+        assert_eq!(
+            read(&json),
+            StartupFailure::RootStep(RootStepReason::Refused(DoorToken(token))),
+            "{token:?}"
+        );
+    }
     assert_eq!(
         read(r#"{"root_step":"absent"}"#),
         StartupFailure::RootStep(RootStepReason::Absent)
