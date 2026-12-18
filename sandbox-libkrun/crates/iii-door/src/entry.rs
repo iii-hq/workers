@@ -678,6 +678,10 @@ mod seccomp_tests {
         let fake: Vec<i64> = match case.as_str() {
             "none" => Vec::new(),
             "allow-all" => vec![-1],
+            // musl opens with SYS_open on x86_64, glibc with SYS_openat.
+            #[cfg(target_arch = "x86_64")]
+            "fake-openat" => vec![libc::SYS_openat, libc::SYS_open],
+            #[cfg(not(target_arch = "x86_64"))]
             "fake-openat" => vec![libc::SYS_openat],
             "fake-fstatfs" => vec![libc::SYS_fstatfs],
             "fake-read" => vec![libc::SYS_read],
