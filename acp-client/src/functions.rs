@@ -207,10 +207,10 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             // Names no agent, so a rename keeps it registered.
             "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
             serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
-            handler(manager, &entry.key, |m, key, input| async move {
+            handler(manager, &entry.key, |m, _, input| async move {
                 let request: ReleaseRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a release request: {e}"))?;
-                Ok(json!(m.release(&key, request).await?))
+                Ok(json!(m.release(request).await?))
             }),
         ),
         wanted(

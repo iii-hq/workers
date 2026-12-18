@@ -110,9 +110,9 @@ pub(crate) struct Records {
     /// Held by each write. A read from state needs no lock: it never replaces
     /// a record in memory.
     writes: tokio::sync::Mutex<()>,
-    /// The refused change the state worker may still hold, and the record
+    /// Each refused change the state worker may still hold, with the record
     /// that goes back in its place, by session id.
-    unsettled: Mutex<HashMap<String, (Value, Value)>>,
+    unsettled: Mutex<HashMap<String, Vec<(Value, Value)>>>,
 }
 
 /// One option as the view lists it, with the chat's `value`.
@@ -318,11 +318,19 @@ impl Manager {
         }
     }
 
+    /// The `rev` of the chat's record, 0 for a chat with none.
+    pub(crate) async fn options_rev(&self, session_id: &str) -> Result<u64, String> {
+        self.load_options(session_id).await?;
+        Ok(lock(&self.records.chats)
+            .get(session_id)
+            .map_or(0, |r| r.rev))
+    }
+
     /// Empties the chat's record, if it has one, and tells the windows of
-    /// the agent it belongs to; `rev` goes on. `key` is the agent asked to
-    /// release: when the chat runs in another harness by now, the release
-    /// arrived late and what the chat picked since stays.
-    pub(crate) async fn release_options(&self, session_id: &str, key: &str) -> Result<(), String> {
+    /// the agent it belongs to; `rev` goes on. Refuses when the record is no
+    /// longer at `rev`, where the release began: it arrived late, and what
+    /// the chat picked since stays.
+    pub(crate) async fn release_options(&self, session_id: &str, rev: u64) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
             self.load_options(session_id).await?;
@@ -331,9 +339,8 @@ impl Manager {
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
-            // Unknown fails the release: it may be the late one.
-            if self.runs_elsewhere(key, session_id).await? {
-                return Ok(());
+            if stored.rev != rev {
+                return Err("The chat's options changed while it was released. Try again.".into());
             }
             let record = ChatRecord {
                 session_id: session_id.to_string(),
@@ -359,16 +366,23 @@ impl Manager {
         }
         let _write = self.records.writes.lock().await;
         // None once a change stored since replaced what was there.
-        let Some((refused, before)) = lock(&self.records.unsettled).get(session_id).cloned() else {
+        let Some(refused) = lock(&self.records.unsettled).get(session_id).cloned() else {
             return;
         };
-        // One try: this runs each time the chat is read or takes a turn.
+        // One try each: this runs each time the chat is read or takes a turn.
         let host = self.host();
-        match private_restore_once(host.as_ref(), SCOPE, session_id, &refused, &before).await {
-            Ok(()) => drop(lock(&self.records.unsettled).remove(session_id)),
-            Err(error) => {
-                tracing::warn!(%session_id, %error, "could not put a chat's options back yet")
+        let mut left = Vec::new();
+        for (refused, before) in refused {
+            let back = private_restore_once(host.as_ref(), SCOPE, session_id, &refused, &before);
+            if let Err(error) = back.await {
+                tracing::warn!(%session_id, %error, "could not put a chat's options back yet");
+                left.push((refused, before));
             }
+        }
+        let mut pending = lock(&self.records.unsettled);
+        match left.is_empty() {
+            true => drop(pending.remove(session_id)),
+            false => drop(pending.insert(session_id.to_string(), left)),
         }
     }
 
@@ -453,15 +467,16 @@ impl Manager {
             true => private_restore(host.as_ref(), SCOPE, id, &value, &before).await,
             false => Err(e.clone()),
         };
-        let mut pending = lock(&self.records.unsettled);
-        match back {
-            Ok(()) => drop(pending.remove(id)),
-            Err(error) => {
-                tracing::warn!(session_id = %id, %error, "a chat's stored options may not be as before; put back when the chat is next used");
-                pending.insert(id.clone(), (value, before));
+        if let Err(error) = back {
+            tracing::warn!(session_id = %id, %error, "a chat's stored options may not be as before; put back when the chat is next used");
+            // Beside the earlier ones: the state worker may hold any of them.
+            let mut pending = lock(&self.records.unsettled);
+            let refused = pending.entry(id.clone()).or_default();
+            let entry = (value, before);
+            if !refused.contains(&entry) {
+                refused.push(entry);
             }
         }
-        drop(pending);
         Err(format!("Could not save the chat's options: {e}"))
     }
 

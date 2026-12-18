@@ -354,6 +354,22 @@ async fn a_write_whose_answer_never_came_is_put_back_when_the_chat_is_used_again
 }
 
 #[tokio::test]
+async fn a_second_refused_write_keeps_the_first_to_put_back() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let fresh = get(&s, "s1").await;
+    s.host.fail_flush_after(0);
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 3);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    // The next one never reaches the state worker, which still holds the first.
+    s.host.fail_state_after(STATE_SET, SCOPE, 0, 1);
+    set(&s, "s1", "mode", json!("default")).await.unwrap_err();
+    let stored = || s.host.state_value(SCOPE, "s1").unwrap()["values"].clone();
+    assert_eq!(stored(), json!({"mode": "auto"}));
+    assert_eq!(get(&s, "s1").await, fresh);
+    assert_eq!(stored(), json!({}));
+}
+
+#[tokio::test]
 async fn a_state_worker_that_does_not_store_a_pick_at_once_refuses_it() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let fresh = get(&s, "s1").await;
