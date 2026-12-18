@@ -179,17 +179,29 @@ async fn open_connection(deps: &Arc<Deps>, identity: &SocketIdentity) -> Result<
         .map_err(|reason| Error::Handler(format!("socket mode: {reason}")))?
         .ok_or_else(|| Error::Handler("socket mode: app_token not configured".into()))?;
     let base = cfg.default_ws().api_base().map_err(Error::Handler)?;
-    let resp: Value = deps
+    let answer = deps
         .http
         .post(format!("{base}/apps.connections.open"))
         .bearer_auth(&token)
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .map_err(|e| Error::Handler(format!("apps.connections.open http: {}", e.without_url())))?
-        .json()
-        .await
-        .map_err(|e| Error::Handler(format!("apps.connections.open json: {}", e.without_url())))?;
+        .map_err(|e| Error::Handler(format!("apps.connections.open http: {}", e.without_url())))?;
+    let status = answer.status();
+    let resp: Value = answer.json().await.map_err(|e| {
+        Error::Handler(format!(
+            "apps.connections.open json (HTTP {}): {}",
+            status.as_u16(),
+            e.without_url()
+        ))
+    })?;
+    // No socket is opened from an answer that is not a success, whatever its body says.
+    if !status.is_success() && resp.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Err(Error::Handler(format!(
+            "apps.connections.open failed: HTTP {}",
+            status.as_u16()
+        )));
+    }
     if resp.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = resp
             .get("error")
