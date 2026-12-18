@@ -174,11 +174,17 @@ process starts.
   newer (statx `STATX_MNT_ID`). A writable folder whose chain cannot be read
   is refused with S501.
 - **Exact files.** One host-side mediator serves them, with the same
-  semantics on both boundaries. A read-write file allows positional reads
-  and writes only: no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
-  time change, or shared writable `mmap`. **`fsync` on an exact file is not
-  durable on the host, on either boundary:** it succeeds, but the mediator
-  never syncs the host file.
+  semantics on both boundaries. In the jail, the guest filter answers EPERM
+  first to every system call not on its list, among them `fallocate` and
+  the vector positional calls (`preadv`, `pwritev`, `preadv2`, `pwritev2`).
+  A read-write file allows positional reads and writes only: no truncate,
+  `O_TRUNC`, `O_APPEND`, mode or time change, or shared writable `mmap`,
+  and the `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
+  in the jail). After EOPNOTSUPP, glibc's `posix_fallocate` falls back to
+  positional writes, which the grant allows, so in the VM it can succeed and
+  grow the file. **`fsync` on an exact file is not durable on the host, on
+  either boundary:** it succeeds, but the mediator never syncs the host
+  file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
