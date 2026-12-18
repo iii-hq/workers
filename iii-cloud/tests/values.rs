@@ -1195,6 +1195,15 @@ async fn a_vault_only_name_shaped_like_the_address_is_a_secret() {
     let v = read(&w).await;
     assert_eq!(item(&v, "APP_BASE_URL").kind, ValueKind::Secret);
     assert_eq!(item(&v, "SITE_URL").kind, ValueKind::Variable);
+    // Nor is the environment's address suggested for it: saving that would write a variable.
+    let env_url = |name: &str| {
+        item(&v, name)
+            .suggestions
+            .iter()
+            .any(|s| matches!(s, Suggestion::EnvUrl { .. }))
+    };
+    assert!(!env_url("APP_BASE_URL"));
+    assert!(env_url("SITE_URL"));
 }
 
 /// A name only an env file's example lists reaches its container from that file, never from the run's `.env`: the row

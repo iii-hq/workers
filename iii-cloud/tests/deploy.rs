@@ -5609,6 +5609,64 @@ async fn a_value_the_person_has_in_a_declared_env_file_is_never_filled() {
     assert_eq!(put, ["NEW_KEY"]);
 }
 
+/// Answers a variable PUT, and stops the hand-off with the first one: the person pressed Stop while the fill ran.
+struct StopsTheHandoff {
+    ctx: std::sync::Arc<iii_cloud::ctx::Ctx>,
+}
+
+impl Respond for StopsTheHandoff {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        self.ctx.store.update(|st| {
+            st.handoffs
+                .iter_mut()
+                .for_each(|h| h.agent.state = AgentPhase::Stopped)
+        });
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_hand_off_stopped_while_the_fill_runs_writes_nothing_more() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "variables": [] })))
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(StopsTheHandoff {
+            ctx: s.h.ctx.clone(),
+        })
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let err = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(
+            &auto,
+            &[
+                ("SESSION_SECRET", AutoHow::Generate),
+                ("TOKEN", AutoHow::Placeholder),
+            ],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FILLED");
+    assert!(
+        err.message.contains("has ended")
+            && err.message.contains("Filled before it: SESSION_SECRET"),
+        "{}",
+        err.message
+    );
+    let sent: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(sent, ["SESSION_SECRET"]);
+}
+
 /// Answers the variables list: `set` after `after` reads.
 struct BecomesSet {
     reads: std::sync::atomic::AtomicUsize,

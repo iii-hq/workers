@@ -459,12 +459,11 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             (Some(_), Some(s)) if s.set => InCloud::Set,
             (Some(_), _) => InCloud::Unset,
         };
-        let address = url.is_some() && address_name(&item.name);
         // A name read only through the `secrets` worker is a credential of its vault: a secret, as
-        // `secret::provide` saves it, whatever its shape. A kind iii cloud already keeps stays.
-        if stored.is_some_and(|s| s.kind == "variable")
-            || (address && !vault_only.contains(&item.name))
-        {
+        // `secret::provide` saves it, whatever its shape, and never the environment's address. A
+        // kind iii cloud already keeps stays.
+        let address = url.is_some() && address_name(&item.name) && !vault_only.contains(&item.name);
+        if stored.is_some_and(|s| s.kind == "variable") || address {
             item.kind = ValueKind::Variable;
         }
         if let Some(s) = stored.filter(|s| s.set) {

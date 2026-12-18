@@ -202,21 +202,28 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 format!("{why} Filled before it: {}.", done.join(", ")),
             )
         };
-        // Read again right before the write: the person may have made the environment production,
-        // or set the name, since the checks above.
+        // Read again right before the write: the person may have stopped or paused the hand-off,
+        // made the environment production, or set the name, since the checks above.
         // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no
         // conditional write, so the window is the one round trip.
-        let env_now = crate::status::refresh_environment(ctx, &sel)
-            .await
-            .ok_or_else(unreadable)?;
-        if env_now.production {
-            return Err(stop(
-                format!(
-                    "{} is production now: nothing more was filled.",
-                    sel.env.name
-                ),
-                &filled,
-            ));
+        match own(ctx, &request.handoff_id).await {
+            Ok(_) => {}
+            Err(e) if e.code == "PRODUCTION_IS_THE_PERSONS" => {
+                return Err(stop(
+                    format!(
+                        "{} is production now: nothing more was filled.",
+                        sel.env.name
+                    ),
+                    &filled,
+                ));
+            }
+            Err(e) if e.code == "CLOUD_UNREADABLE" => return Err(unreadable()),
+            Err(e) => {
+                return Err(stop(
+                    format!("{} Nothing more was filled.", e.message),
+                    &filled,
+                ));
+            }
         }
         let now = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
             .await
