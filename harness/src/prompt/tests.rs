@@ -190,7 +190,8 @@ fn runtime_model() {
     assert!(out.contains("worker → engine → worker"));
     assert!(out.contains("Workers never talk to each other directly"));
     assert!(out.contains("The function id is the only contract"));
-    assert!(out.contains("workers registering the same id load-balance"));
+    assert!(out.contains("one worker owns each id"));
+    assert!(!out.contains("load-balance and restarts"));
     assert!(out.contains("observe it with `harness::observe`; do not poll"));
 }
 
