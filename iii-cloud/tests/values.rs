@@ -911,7 +911,7 @@ async fn the_runs_env_is_written_only_where_git_says_it_is_untracked() {
 #[tokio::test]
 async fn an_uncommitted_env_files_example_names_are_values_the_container_needs() {
     let w = world(false, "developer").await;
-    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: [./.env]\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n  web:\n    worker: path://./workers/web\n    env_file: ./web.env\n";
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: [./.env]\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n  web:\n    worker: path://./workers/web\n    env_file: ./web.env\n  vm:\n    worker: package://sandbox-libkrun\n    env_file: ./vm.env\n";
     for dir in [&w.checkout, &w.ws] {
         std::fs::write(dir.join(MANIFEST), compose).unwrap();
     }
@@ -923,6 +923,8 @@ async fn an_uncommitted_env_files_example_names_are_values_the_container_needs()
     // A committed env file: its names come from the file itself, never asked for.
     std::fs::write(w.ws.join("api/web.env"), "FROM_FILE=1\n").unwrap();
     std::fs::write(w.ws.join("api/web.env.example"), "FROM_EXAMPLE=\n").unwrap();
+    // The sandbox adapter's env file: the cloud leaves the adapter out before it reads anything.
+    std::fs::write(w.ws.join("api/vm.env.example"), "VM_ONLY=\n").unwrap();
     git(
         &w.ws,
         &[
@@ -930,6 +932,7 @@ async fn an_uncommitted_env_files_example_names_are_values_the_container_needs()
             "api/web.env",
             "api/web.env.example",
             "api/.env.example",
+            "api/vm.env.example",
         ],
     );
     let v = read(&w).await;
@@ -1063,6 +1066,73 @@ async fn a_name_read_through_the_secrets_worker_is_a_value_for_its_vault_never_t
             .unwrap();
     assert_eq!(asked.local, Some(LocalOutcome::Skipped));
     assert_eq!(asked.local_skipped, Some(LocalSkip::Vault));
+}
+
+/// A name read with a real default in one container and through the `secrets` worker in another: the row needs a
+/// value (for the vault), but the run here takes the default, so nothing is needed for the local run, as
+/// `required_variables` says.
+#[tokio::test]
+async fn a_name_the_run_reads_with_a_default_and_the_vault_reads_is_not_needed_here() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      TOKEN: ${TOKEN:-fallback}\n",
+        "  web:\n",
+        "    worker: path://./workers/web\n",
+        "    environment:\n",
+        "      KEY: secret://TOKEN\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    let token = item(&v, "TOKEN");
+    assert_eq!(
+        token.need,
+        Need::Required,
+        "the vault's read has no default"
+    );
+    assert_eq!(token.here, Here::NotNeeded);
+}
+
+/// A copy is marked as a saved value before iii cloud is asked for it: a deploy while the copy goes refuses a
+/// check made before it.
+#[tokio::test]
+async fn a_copy_is_marked_saved_before_it_is_asked_for() {
+    struct SeesMark {
+        ctx: Arc<iii_cloud::ctx::Ctx>,
+        seen: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl wiremock::Respond for SeesMark {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let marked = self.ctx.store.read(|s| s.values_saved_at.contains_key(ENV));
+            self.seen.store(marked, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"copied": ["SESSION_SECRET"], "skipped": []}))
+        }
+    }
+    let w = world(false, "developer").await;
+    let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v1{}/copy", vars(ENV))))
+        .respond_with(SeesMark {
+            ctx: w.h.ctx.clone(),
+            seen: seen.clone(),
+        })
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([{"name": "SESSION_SECRET", "from": "copy", "environment_id": PROD}])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 /// A value iii cloud refused falls back to the run's `.env` only for a name the run reads from there: a name read

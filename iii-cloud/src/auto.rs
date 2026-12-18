@@ -142,12 +142,17 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
+    // The env files the compose file names (an uncommitted one whose example gives its names): a value the
+    // person has there is theirs too.
+    let declared: Vec<String> = m.env_examples().into_iter().map(|e| e.file).collect();
+    local.extend(crate::values::names_in(&sel.workspace, &declared));
     if let Some(checkout) = checkout {
         local.extend(
             crate::values::fill_here(&checkout, &manifest, &sel.env, &names)
                 .into_iter()
                 .map(|(k, _, _)| k),
         );
+        local.extend(crate::values::names_in(&checkout, &declared));
     }
     for (i, item) in request.items.iter().enumerate() {
         let name = item.name.as_str();

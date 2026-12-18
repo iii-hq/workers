@@ -5573,6 +5573,42 @@ async fn a_value_the_person_has_in_a_dot_env_here_is_never_filled() {
     assert!(puts(&s).await.is_empty());
 }
 
+/// A name the compose file takes from an uncommitted env file it names (its committed example lists it): a value the
+/// person has in that file, in the worktree or their own folder, is theirs, never replaced by a generated one.
+#[tokio::test]
+async fn a_value_the_person_has_in_a_declared_env_file_is_never_filled() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    std::fs::write(
+        s.ws.join("worker-compose.yaml"),
+        "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.ws.join("custom.env.example"),
+        "APP_KEY=\nWS_KEY=\nNEW_KEY=\n",
+    )
+    .unwrap();
+    git(&s.ws, &["add", "custom.env.example"]);
+    std::fs::write(s.ws.join("custom.env"), "WS_KEY=mine\n").unwrap();
+    std::fs::write(s.repo.checkout.join("custom.env"), "APP_KEY=mine-too\n").unwrap();
+    for name in ["APP_KEY", "WS_KEY"] {
+        let err = iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[(name, AutoHow::Generate)]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ALREADY_SET", "{name}");
+    }
+    assert!(puts(&s).await.is_empty());
+    // A name the files lack is still filled.
+    iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[("NEW_KEY", AutoHow::Generate)]))
+        .await
+        .unwrap();
+    let put: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(put, ["NEW_KEY"]);
+}
+
 /// Answers the variables list: `set` after `after` reads.
 struct BecomesSet {
     reads: std::sync::atomic::AtomicUsize,

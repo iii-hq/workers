@@ -669,6 +669,58 @@ async fn api_reads_only_and_api_write_is_the_pages() {
     );
 }
 
+/// A variable the page sets or deletes through `api::write` changes iii cloud's plan: the environment's checks before
+/// it are refused at deploy (`values_saved_at`). A refused write, a read or another route marks nothing.
+#[tokio::test]
+async fn a_variable_the_page_writes_through_api_write_marks_the_environments_values_saved() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let one = |name: &str| format!("/teams/{TEAM}/environments/{ENV}/variables/{name}");
+    for (verb, name, status) in [
+        ("PUT", "OK_PUT", 200),
+        ("DELETE", "OK_DELETE", 204),
+        ("PUT", "REFUSED", 403),
+    ] {
+        Mock::given(method(verb))
+            .and(path(format!("/api/v1{}", one(name))))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let call = |method: HttpMethod, path: String| ApiRequest {
+        method,
+        path,
+        query: None,
+        body: Some(json!({"type": "variable", "value": "v"})),
+        if_match: None,
+        idempotency_key: None,
+    };
+    let marked = || h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV));
+    let clear = || h.ctx.store.update(|s| s.values_saved_at.clear());
+    let _ = iii_cloud::api::write(&h.ctx, call(HttpMethod::Put, one("REFUSED"))).await;
+    assert!(!marked(), "a refused write");
+    let _ = iii_cloud::api::write(
+        &h.ctx,
+        call(HttpMethod::Put, format!("/teams/{TEAM}/environments/{ENV}")),
+    )
+    .await;
+    assert!(!marked(), "another route");
+    iii_cloud::api::write(&h.ctx, call(HttpMethod::Put, one("OK_PUT")))
+        .await
+        .unwrap();
+    assert!(marked(), "a variable set");
+    clear();
+    let mut delete = call(HttpMethod::Delete, one("OK_DELETE"));
+    delete.body = None;
+    iii_cloud::api::write(&h.ctx, delete).await.unwrap();
+    assert!(marked(), "a variable deleted");
+}
+
 #[tokio::test]
 async fn a_key_pasted_as_the_secret_name_is_never_echoed() {
     let server = MockServer::start().await;

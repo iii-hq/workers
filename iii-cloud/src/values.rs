@@ -140,6 +140,17 @@ pub fn fill_here(
     out
 }
 
+/// The names the env files `files` (from the repository root) hold in `root`. Names only: an unreadable or
+/// absent file has none.
+pub fn names_in(root: &Path, files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| read_env(root, f))
+        .flatten()
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The names the run here needs that its own `.env` lacks: `${NAME}` with no
 /// default, never iii's own, a binding or a database URL (the run makes its
 /// databases, and a production one must never be used here).
@@ -513,14 +524,23 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
-    // A name read only through the `secrets` worker reaches the run from that worker's vault,
-    // never from the run's `.env`: the run needs nothing here for it. One read for every row.
-    let vault_only = crate::local::vault_only(&reads);
+    // What the run here needs, from its own reads: a read through the `secrets` worker reaches the
+    // run from that worker's vault, never from its `.env`, so it makes nothing needed here (the
+    // row's `need` still counts it). The same rule as `required_variables` and
+    // `empty_default_variables`, from the one read.
+    let run_reads: Vec<&crate::local::VarUse> =
+        reads.iter().filter(|u| u.vault.is_none()).collect();
+    let required_here = |n: &str| run_reads.iter().any(|u| u.name == n && u.default.is_none());
+    let optional_here = |n: &str| {
+        !required_here(n)
+            && run_reads
+                .iter()
+                .any(|u| u.name == n && u.default.as_deref() == Some(""))
+    };
     for item in &mut items {
         let applies = !item.containers.is_empty()
-            && !vault_only.contains(&item.name)
-            && (item.need == Need::Required
-                || (item.need == Need::Optional && in_cloud.contains(&item.name)));
+            && (required_here(&item.name)
+                || (optional_here(&item.name) && in_cloud.contains(&item.name)));
         (item.here, item.here_file) = if !applies {
             (Here::NotNeeded, None)
         } else if have.contains(&item.name) {
@@ -891,6 +911,9 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             continue;
         }
         let wanted: Vec<&str> = picked.iter().map(|&i| request.items[i].name()).collect();
+        // Marked before the copy is asked for: a deploy meanwhile refuses a check made before it. A copy that
+        // fails costs one more check at most.
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
         let answer = ctx
             .call(&Req::post(
                 format!(

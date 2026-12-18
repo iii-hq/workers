@@ -427,7 +427,7 @@ impl Manifest {
             .flatten()
         {
             let Some(name) = key.as_str() else { continue };
-            if sandbox_adapter(container) {
+            if sandbox_adapter(container.get("worker").and_then(Yaml::as_str)) {
                 continue;
             }
             match container.as_mapping() {
@@ -571,6 +571,9 @@ impl Manifest {
         };
         let mut out: Vec<EnvExample> = vec![];
         for (name, container) in self.containers() {
+            if sandbox_adapter(container.get("worker").and_then(Value::as_str)) {
+                continue;
+            }
             let entries: Vec<&str> = match container.get("env_file") {
                 Some(Value::String(one)) => vec![one.as_str()],
                 Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
@@ -691,7 +694,7 @@ impl Manifest {
             .flatten()
         {
             let Some(name) = key.as_str() else { continue };
-            if sandbox_adapter(container) {
+            if sandbox_adapter(container.get("worker").and_then(Yaml::as_str)) {
                 continue;
             }
             let resource = parsed.iter().any(|(n, c)| {
@@ -760,12 +763,11 @@ pub fn vault_only(uses: &[VarUse]) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// The sandbox adapter (`package://sandbox-libkrun`, from the official registry): the cloud leaves
-/// it out before it reads anything, its `${NAME}` and `secret://NAME` alike.
-fn sandbox_adapter(container: &serde_yaml_ng::Value) -> bool {
-    container
-        .get("worker")
-        .and_then(serde_yaml_ng::Value::as_str)
+/// Whether a container's `worker` is the sandbox adapter (`package://sandbox-libkrun`, from the
+/// official registry): the cloud leaves it out before it reads anything, its `${NAME}`,
+/// `secret://NAME` and `env_file` alike.
+fn sandbox_adapter(worker: Option<&str>) -> bool {
+    worker
         .and_then(|w| w.strip_prefix("package://"))
         .is_some_and(|r| {
             let (host, package) = r.rsplit_once('/').unwrap_or(("", r));

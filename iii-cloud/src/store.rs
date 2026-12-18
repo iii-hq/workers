@@ -227,12 +227,14 @@ impl State {
     }
 
     /// A value reached iii cloud for the check's environment after the check: its plan read
-    /// another set of names than iii cloud's plan now (`VALUES_CHANGED`).
+    /// another set of names than iii cloud's plan now (`VALUES_CHANGED`). The times are to the
+    /// millisecond: a value saved in the check's own millisecond may be missing from its plan, so
+    /// it counts as after.
     pub fn values_changed_since(&self, check_id: &str) -> bool {
         self.find_check(check_id).is_some_and(|c| {
             self.values_saved_at
                 .get(&c.environment_id)
-                .is_some_and(|at| at.as_str() > c.checked_at.as_str())
+                .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
         })
     }
 

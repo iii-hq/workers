@@ -86,6 +86,10 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
         Some(Value::Null) | None => vec![],
         Some(_) => return Err(CloudError::invalid("query must be an object")),
     };
+    let changed_env = matches!(request.method, HttpMethod::Put | HttpMethod::Delete)
+        .then(|| variable_env(&request.path))
+        .flatten()
+        .map(str::to_owned);
     let (status, body) = ctx
         .raw(&Req {
             verb: Some(verb(request.method)),
@@ -96,5 +100,23 @@ pub async fn write(ctx: &Arc<Ctx>, request: ApiRequest) -> Res<ApiResponse> {
             idempotency_key: request.idempotency_key,
         })
         .await?;
+    // A variable the page set or deleted changes iii cloud's plan: the checks before it are of another one.
+    if let Some(env) = changed_env
+        && (200..300).contains(&status)
+    {
+        crate::secret::mark_values_saved(ctx, &env);
+    }
     Ok(ApiResponse { status, body })
+}
+
+/// The environment of `/teams/{team}/environments/{env}/variables/{name}`, the route of one variable.
+fn variable_env(path: &str) -> Option<&str> {
+    match path.split('/').collect::<Vec<_>>()[..] {
+        ["", "teams", _, "environments", env, "variables", name]
+            if !env.is_empty() && !name.is_empty() =>
+        {
+            Some(env)
+        }
+        _ => None,
+    }
 }
