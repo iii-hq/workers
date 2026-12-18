@@ -112,7 +112,13 @@ export function useAgentOptions({
   client?: AgentOptionsClient
 }): AgentOptionsHandle | null {
   const [view, setView] = useState<AgentOptionsView | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // What the person was refused, by option (none for a reset): each stays
+  // until that option is changed again.
+  const [errors, setErrors] = useState<Array<{ id: unknown; text: string }>>([])
+  const error = useMemo(
+    () => [...new Set(errors.map((e) => e.text))].join(' ') || null,
+    [errors],
+  )
   const linkRef = useRef<Link | null>(null)
 
   const take = useCallback((link: Link, raw: unknown) => {
@@ -148,7 +154,7 @@ export function useAgentOptions({
 
   useEffect(() => {
     setView(null)
-    setError(null)
+    setErrors([])
     if (!sessionId || !harness) return
     let link: Link | null = null
     let alive = true
@@ -160,11 +166,8 @@ export function useAgentOptions({
       const told = refusals
         .filter((r) => r.harness === harness && r.link !== link)
         .filter((r) => !link?.changed.has(r.id))
-        .map((r) => errText(r.err))
-      if (told.length === 0) return
-      setError((shown) =>
-        [...new Set([...(shown ? [shown] : []), ...told])].join(' '),
-      )
+        .map((r) => ({ id: r.id, text: errText(r.err) }))
+      if (told.length > 0) setErrors((shown) => [...shown, ...told])
     })
     const cleanups: Array<() => void> = []
     void (async () => {
@@ -238,8 +241,12 @@ export function useAgentOptions({
     (functionSuffix: string, payload: Record<string, unknown>) => {
       const link = linkRef.current
       if (!link) return
-      setError(null)
-      link.changed.add(payload.id)
+      const { id } = payload
+      // A reset replaces what was said of every option.
+      const others = (shown: typeof errors) =>
+        id === undefined ? [] : shown.filter((e) => e.id !== id)
+      setErrors(others)
+      link.changed.add(id)
       link.out++
       const earlier = tails.get(link.sessionId) ?? Promise.resolve([])
       const tail = earlier.then(async (before): Promise<Refusal[]> => {
@@ -254,11 +261,9 @@ export function useAgentOptions({
           )
           return refusals
         } catch (err) {
-          if (link.alive) setError(errText(err))
-          return [
-            ...refusals,
-            { harness: link.harness, id: payload.id, err, link },
-          ]
+          const text = errText(err)
+          if (link.alive) setErrors((shown) => [...others(shown), { id, text }])
+          return [...refusals, { harness: link.harness, id, err, link }]
         }
       })
       tails.set(link.sessionId, tail)

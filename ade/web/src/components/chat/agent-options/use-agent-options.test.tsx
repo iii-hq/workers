@@ -577,6 +577,27 @@ describe('useAgentOptions', () => {
     expect(handle?.error).toBe('no auto no fast')
   })
 
+  it('a_refusal_stays_until_its_own_option_is_changed_again', async () => {
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: (payload) => {
+        if ((payload as { id: string }).id === 'fast') return wire(3)
+        throw { code: 'invocation_failed', message: 'no plan' }
+      },
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    await settle()
+    expect(handle?.error).toBe('no plan')
+    // Another option taken says nothing of the mode that was not.
+    act(() => handle?.pick('fast', true))
+    await settle()
+    expect(handle?.error).toBe('no plan')
+    act(() => handle?.pick('mode', 'auto'))
+    expect(handle?.error).toBeNull()
+    await settle()
+  })
+
   it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {
     let view: object = { ...wire(0), options: [] }
     const fake = fakeClient({ [GET]: () => view })
