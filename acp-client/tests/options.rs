@@ -342,6 +342,18 @@ async fn a_write_never_put_back_is_put_back_before_the_chats_next_turn() {
 }
 
 #[tokio::test]
+async fn a_write_whose_answer_never_came_is_put_back_when_the_chat_is_used_again() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let fresh = get(&s, "s1").await;
+    s.host.lose_answer_after(0);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    let stored = || s.host.state_value(SCOPE, "s1").unwrap()["values"].clone();
+    assert_eq!(stored(), json!({"mode": "auto"}));
+    assert_eq!(get(&s, "s1").await, fresh);
+    assert_eq!(stored(), json!({}));
+}
+
+#[tokio::test]
 async fn a_state_worker_that_does_not_store_a_pick_at_once_refuses_it() {
     let s = boot(json!({}), json!({}), fast_run()).await;
     let fresh = get(&s, "s1").await;

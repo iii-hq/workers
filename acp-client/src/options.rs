@@ -331,8 +331,8 @@ impl Manager {
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
-            // Unknown is not elsewhere: the release goes on as asked.
-            if self.runs_elsewhere(key, session_id).await.unwrap_or(false) {
+            // Unknown fails the release: it may be the late one.
+            if self.runs_elsewhere(key, session_id).await? {
                 return Ok(());
             }
             let record = ChatRecord {
@@ -440,25 +440,28 @@ impl Manager {
         // The state worker changed the record and only could not store it on
         // disk: what the chat had goes back, or a restart brings the change
         // this refuses.
-        if e.contains("FLUSH_ERROR") || e.contains(NOT_DURABLE) {
-            let before = lock(&self.records.chats).get(id).cloned();
-            let before = ChatRecord {
-                session_id: id.clone(),
-                ..before.unwrap_or_default()
-            };
-            let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
-            // Until it arrives, it is tried again each time the chat is used.
-            let mut unsettled = None;
-            if let Err(error) = private_restore(host.as_ref(), SCOPE, id, &value, &before).await {
-                tracing::warn!(session_id = %id, %error, "could not put a chat's options back yet");
-                unsettled = Some((value, before));
-            }
-            let mut pending = lock(&self.records.unsettled);
-            match unsettled {
-                Some(entry) => drop(pending.insert(id.clone(), entry)),
-                None => drop(pending.remove(id)),
+        let before = lock(&self.records.chats).get(id).cloned();
+        let before = ChatRecord {
+            session_id: id.clone(),
+            ..before.unwrap_or_default()
+        };
+        let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
+        // The state worker swapped it for sure: put back now. With any other
+        // error, an answer that never came, that is unknown: it is looked at
+        // when the chat is next used.
+        let back = match e.contains("FLUSH_ERROR") || e.contains(NOT_DURABLE) {
+            true => private_restore(host.as_ref(), SCOPE, id, &value, &before).await,
+            false => Err(e.clone()),
+        };
+        let mut pending = lock(&self.records.unsettled);
+        match back {
+            Ok(()) => drop(pending.remove(id)),
+            Err(error) => {
+                tracing::warn!(session_id = %id, %error, "a chat's stored options may not be as before; put back when the chat is next used");
+                pending.insert(id.clone(), (value, before));
             }
         }
+        drop(pending);
         Err(format!("Could not save the chat's options: {e}"))
     }
 

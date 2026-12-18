@@ -465,6 +465,27 @@ async fn a_late_release_keeps_what_the_chat_picked_since() {
 }
 
 #[tokio::test]
+async fn a_release_that_cannot_read_the_chats_harness_keeps_its_options() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
+    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+
+    s.host
+        .answer_with("session::get", |_| Err("session-manager is away".into()));
+    let refused = s
+        .host
+        .invoke(RELEASE, json!({"session_id": "s1"}))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("session-manager is away"), "{refused}");
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+}
+
+#[tokio::test]
 async fn release_empties_the_chats_options() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});

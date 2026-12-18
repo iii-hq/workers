@@ -51,6 +51,8 @@ struct State {
     faults: Vec<StateFault>,
     /// The durable writes still stored on disk before one is not.
     flushes_left: Option<u32>,
+    /// What that write answers; none: the state worker's flush error.
+    flush_answer: Option<&'static str>,
     /// A state worker from before a durable write was acknowledged.
     no_durable_ack: bool,
 }
@@ -252,6 +254,14 @@ impl FakeHost {
     /// refused, as the state worker does when its disk fails.
     pub fn fail_flush_after(&self, stored: u32) {
         self.state().flushes_left = Some(stored);
+        self.state().flush_answer = None;
+    }
+
+    /// The durable write after the next `stored` ones is stored, and its
+    /// answer never comes: the call times out.
+    pub fn lose_answer_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+        self.state().flush_answer = Some("invocation timed out");
     }
 
     /// Every injected failure and delay ends.
@@ -378,7 +388,8 @@ impl Host for FakeHost {
                     match s.flushes_left {
                         Some(0) => {
                             s.flushes_left = None;
-                            return Err("FLUSH_ERROR: private state could not be persisted".into());
+                            let flush = "FLUSH_ERROR: private state could not be persisted";
+                            return Err(s.flush_answer.unwrap_or(flush).into());
                         }
                         Some(left) => s.flushes_left = Some(left - 1),
                         None => {}
