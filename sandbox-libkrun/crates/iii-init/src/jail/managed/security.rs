@@ -240,6 +240,11 @@ fn policy() -> Vec<Ins> {
         SYS_recvfrom,
         SYS_sendmsg,
         SYS_recvmsg,
+        // Batches of sendmsg and recvmsg. glibc's getaddrinfo(AF_UNSPEC)
+        // sends its A and AAAA queries in one sendmmsg (EPERM: EAI_AGAIN);
+        // UDP stacks that batch receives use recvmmsg.
+        SYS_sendmmsg,
+        SYS_recvmmsg,
         SYS_getsockname,
         SYS_getpeername,
         SYS_getsockopt,
@@ -559,6 +564,8 @@ mod tests {
             SYS_recvfrom,
             SYS_sendmsg,
             SYS_recvmsg,
+            SYS_sendmmsg,
+            SYS_recvmmsg,
             SYS_getsockname,
             SYS_getpeername,
             SYS_getsockopt,
@@ -769,6 +776,22 @@ mod tests {
         }
     }
 
+    /// glibc's resolver sends the A and AAAA queries of getaddrinfo(AF_UNSPEC)
+    /// in one sendmmsg; without it a declared name does not resolve
+    /// (EAI_AGAIN). recvmmsg is recvmsg in a batch.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn the_batch_socket_calls_pass() {
+        let p = policy();
+        for nr in [libc::SYS_sendmmsg, libc::SYS_recvmmsg] {
+            assert_eq!(
+                run(&p, ARCH, nr as u32, [0; 3]),
+                libc::SECCOMP_RET_ALLOW,
+                "syscall {nr}"
+            );
+        }
+    }
+
     /// A thread starts and joins. The test below runs it again under the
     /// policy; in the musl lane this test binary is static musl.
     #[test]
@@ -776,9 +799,77 @@ mod tests {
         assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
     }
 
+    /// Two datagrams go in one sendmmsg (with MSG_NOSIGNAL, as glibc's
+    /// resolver sends them) and come back in one recvmmsg. The test below
+    /// runs it again under the policy. Raw syscalls: 64-bit musl's
+    /// sendmmsg() is a loop of sendmsg. Its zeroed pads make the headers the
+    /// kernel's on these little-endian ABIs.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn a_datagram_batch_goes_and_comes_back() {
+        use std::net::UdpSocket;
+        use std::os::fd::AsRawFd;
+        fn batch(bufs: &mut [Vec<u8>]) -> (Vec<libc::iovec>, Vec<libc::mmsghdr>) {
+            let mut iov: Vec<_> = bufs
+                .iter_mut()
+                .map(|b| libc::iovec {
+                    iov_base: b.as_mut_ptr().cast(),
+                    iov_len: b.len(),
+                })
+                .collect();
+            let msgs = iov
+                .iter_mut()
+                .map(|v| {
+                    // SAFETY: an all-zero mmsghdr is valid (no name, no control).
+                    let mut m: libc::mmsghdr = unsafe { std::mem::zeroed() };
+                    m.msg_hdr.msg_iov = v;
+                    m.msg_hdr.msg_iovlen = 1;
+                    m
+                })
+                .collect();
+            (iov, msgs)
+        }
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        let mut queries = [b"A query".to_vec(), b"AAAA query".to_vec()];
+        let (_iov, mut out) = batch(&mut queries);
+        // SAFETY: each header points to one live iovec over a live buffer.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_sendmmsg,
+                tx.as_raw_fd(),
+                out.as_mut_ptr(),
+                2 as libc::c_uint,
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        assert_eq!(sent, 2, "sendmmsg: {}", io::Error::last_os_error());
+        let mut answers = [vec![0u8; 32], vec![0u8; 32]];
+        let (_iov, mut inbox) = batch(&mut answers);
+        // SAFETY: as above; no timeout (SO_RCVTIMEO bounds each wait).
+        let got = unsafe {
+            libc::syscall(
+                libc::SYS_recvmmsg,
+                rx.as_raw_fd(),
+                inbox.as_mut_ptr(),
+                2 as libc::c_uint,
+                0 as libc::c_int,
+                std::ptr::null_mut::<libc::timespec>(),
+            )
+        };
+        assert_eq!(got, 2, "recvmmsg: {}", io::Error::last_os_error());
+        for ((m, answer), query) in inbox.iter().zip(&answers).zip(&queries) {
+            assert_eq!(&answer[..m.msg_len as usize], &query[..]);
+        }
+    }
+
     /// The policy on real programs: bash starts (glibc's getpgrp on x86_64),
     /// CPython opens its script (FIOCLEX), and this test binary starts a
-    /// thread (musl's CLONE_DETACHED). A missing program is skipped.
+    /// thread (musl's CLONE_DETACHED) and sends and receives a datagram batch
+    /// (glibc's resolver). A missing program is skipped.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn real_programs_run_under_the_policy() {
@@ -837,15 +928,21 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&out).unwrap(), "1");
         }
         let me = std::env::current_exe().unwrap();
-        let name = "jail::managed::security::tests::a_thread_starts_and_joins";
-        let args = [
-            name.as_ref(),
-            "--exact".as_ref(),
-            "--test-threads=1".as_ref(),
-        ];
-        let o = run(me.to_str().unwrap(), &args).expect("this test binary");
-        assert!(o.status.success(), "thread: {}", said(&o));
-        assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"));
+        for test in [
+            "a_thread_starts_and_joins",
+            "a_datagram_batch_goes_and_comes_back",
+        ] {
+            let name = format!("jail::managed::security::tests::{test}");
+            let args = [
+                name.as_ref(),
+                "--exact".as_ref(),
+                "--test-threads=1".as_ref(),
+            ];
+            let o = run(me.to_str().unwrap(), &args).expect("this test binary");
+            let out = String::from_utf8_lossy(&o.stdout);
+            assert!(o.status.success(), "{test}: {}\n{out}", said(&o));
+            assert!(out.contains("1 passed"), "{test}: {out}");
+        }
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
