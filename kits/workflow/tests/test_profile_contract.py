@@ -1576,17 +1576,17 @@ class ProfileContractTests(unittest.TestCase):
         # 346 more for a review of a change only, a ticket read before Search, and the user's uncommitted work in the
         # fixer's task. Its last round took 44 off: 29 more for no ticket key in a fixer's file, and 73 fewer once the
         # two exceptions left the first paragraph and the closing line for one paragraph at the end of Search.
-        self.assertLessEqual(len(body), 18123)
+        self.assertLessEqual(len(body), 18166)
         # 0.2.6: the whole file too, front matter included (16,681 bytes before 0.2.6's edits, 16,679 after). 0.2.7: Search,
         # and the `runs` helps and the description that name a review's readers and fixers, the same 233 and 346, and
         # the last round's 44 fewer, less the 19 bytes of `harness::spawn` in the `functions` list.
-        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 21158)
+        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 21201)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
         # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus the
         # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420062)
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420105)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -2622,9 +2622,9 @@ class ProfileContractTests(unittest.TestCase):
         # its own words (no function is denied). On Haiku the fixers broke behaviour that worked in 12 of 15 sessions:
         # what is real, and what works stays.
         self.assertEqual(fixer["task"],
-                         "No git but status and diff, no board, install, migration or rm, and no ticket key in a file: your "
-                         "changes stay uncommitted in the folder, and its AGENTS.md and CLAUDE.md bind you.< The user's "
-                         "uncommitted work is in "
+                         "No git but status and diff, no board, install, migration or rm, and no ticket key in a file but "
+                         "one the goal gives as a value to write: your changes stay uncommitted in the folder, and its "
+                         "AGENTS.md and CLAUDE.md bind you.< The user's uncommitted work is in "
                          "<the paths git status listed>: never revert it.> Goal of the work: <the goal, "
                          "verbatim>. Your part: the problems below were reported in <file>. "
                          "Fix each one that is real, in place, and change another file only where a fix needs it; start "
@@ -2754,7 +2754,7 @@ class ProfileContractTests(unittest.TestCase):
             "and the goal is not always passed on whole. One pass of readers runs, never a second.",
             # The fixer's task carries the protected rules, but as text: no deny list, and the agent's own words.
             "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations, `rm` and a ticket key "
-            "in a file, binds "
+            "in a file, but for one the goal gives as a value to write, binds "
             "the fixer to the folder's `AGENTS.md` and `CLAUDE.md` and, when `git status` listed any, names the files "
             "that hold the person's uncommitted work, never to be reverted, but no function is denied to a fixer and its "
             "task is in the agent's own words: this is a rule in the text, not a block.",
@@ -2820,6 +2820,13 @@ class ProfileContractTests(unittest.TestCase):
             "The last round's text then ran four full sessions, also not in the numbers above: 38 and 41 on Sonnet, "
             "with 16 and 20 defects fixed, and 45 and 40 on Haiku, with 24 and 20.",
             "All four started readers and fixers, and every reader was started with its deny list.",
+            # Two edits came after those sessions: one kept, one tried and left out.
+            "After those sessions the fixer's ban on ticket keys gained its exception for a key the goal gives as a "
+            "value to write; that text ran short tries and one full session on Sonnet, which scored 28 with 13 "
+            "defects fixed and in which the agent cut the fixer's first sentence down to its ban on git, the board, "
+            "installs, migrations and `rm`.",
+            "Search states no path for a spawn that is refused: a sentence that gave one was tried, and Haiku then "
+            "started readers in 10 of 16 short tries against 35 of 40 without it, so it was left out.",
             "Not measured: other kinds of goals, a review asked for in other words, a goal that names a ticket, and the "
             "model of the continuous-integration suite.",
             # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
@@ -2860,7 +2867,7 @@ class ProfileContractTests(unittest.TestCase):
             "6.5", "17", "15", "15", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
             "29", "17", "6", "6", "4", "4", "46", "48", "24", "20", "30", "39", "21", "17", "4", "4", "4", "4", "6", "6",
             "2", "2", "2", "2", "38", "43", "16", "24", "29", "21", "33", "11", "23", "24", "10", "16", "6", "8", "2",
-            "8", "4", "4", "4", "4", "4", "4", "5", "6", "38", "41", "16", "20", "45", "40", "24", "20",
+            "8", "4", "4", "4", "4", "4", "4", "5", "6", "38", "41", "16", "20", "45", "40", "24", "20", "28", "13", "10", "16", "35", "40",
             "73,000", "127,000", "15,000", "32,000", "14",
             "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
         self.assertIn("version: 0.2.7\n", self.manifest)
@@ -2885,7 +2892,7 @@ class ProfileContractTests(unittest.TestCase):
             "These agents are no workflow run: they start with no question, also when nobody can answer. Only `runs=off` "
             "holds them, and the agent then reads the areas itself.",
             "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations, `rm` and a ticket key "
-            "in a file, binds "
+            "in a file, but for one the goal gives as a value to write, binds "
             "the fixer to the folder's `AGENTS.md` and `CLAUDE.md` and names the files that hold your uncommitted work, "
             "never to be reverted; no function is denied to a fixer, and the agent writes its task in its own words, so "
             "this is a rule in the text, not a block. A review of a change only (a diff, a commit, a pull request) is not "
