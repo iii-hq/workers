@@ -128,7 +128,7 @@ export class ActivityTracker {
     return this.sessions.has(sessionId);
   }
 
-  /** Headless runs load the same plugin, but executeRun settles their turns. */
+  /** Headless runs whose hooks reach the sink: executeRun settles their turns. */
   private async settle(
     sessionId: string,
     settle: Omit<TurnSettle, 'id' | 'source' | 'claude_session_id' | 'settled_at_ms'>,

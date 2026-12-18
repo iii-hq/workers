@@ -47,10 +47,8 @@ function setup(hostOver: Partial<HostPrepared> = {}) {
     },
   } as unknown as IIIClient;
   const host: HostPrepared = {
-    home: '/ide-root/claude-code',
     executable: CLAUDE,
     env: { III_URL: 'ws://127.0.0.1:49134' },
-    bridge: '/usr/local/bin/iii',
     detail: '',
     ...hostOver,
   };
@@ -76,6 +74,7 @@ describe('claude::terminal::describe', () => {
       expect.arrayContaining(['program', 'args', 'cwd', 'env', 'project_dir', 'copy']),
     );
     expect(response.properties).not.toHaveProperty('plugin');
+    expect(response.properties).not.toHaveProperty('activity_bridge');
   });
 
   it('describes a session in the folder asked for, with no plugin command run', async () => {
@@ -85,7 +84,6 @@ describe('claude::terminal::describe', () => {
       program: CLAUDE,
       cwd: '/work/app',
       project_dir: '/home/u/proj',
-      activity_bridge: '/usr/local/bin/iii',
     });
     expect(spec).not.toHaveProperty('plugin');
     expect(claude.claudeCalls()).toEqual([]);

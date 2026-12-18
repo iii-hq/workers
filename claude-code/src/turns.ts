@@ -1,9 +1,9 @@
 /**
  * Turn settles on engine state. Scope `claude_turns`, key = the session id:
  * every Claude Code turn this worker sees end (a headless run, or a session
- * whose activity hooks reach it) writes one record there, so a caller
- * observes `state::on-changed` once and is woken when a turn settles, with no
- * polling.
+ * whose hooks reach `claude::terminal::activity`) writes one record there, so
+ * a caller observes `state::on-changed` once and is woken when a turn
+ * settles, with no polling.
  */
 
 import type { IIIClient } from 'iii-sdk';

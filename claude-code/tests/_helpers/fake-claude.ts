@@ -1,8 +1,7 @@
 /**
  * The terminal host's programs, as far as the worker runs them through
  * `shell::exec` with argv: `pwd -P` for the real folder. Any `claude` call is
- * recorded (`claudeCalls`) so a test can check the worker runs none: it
- * attaches mcp-server itself and installs no plugin.
+ * recorded (`claudeCalls`) so a test can check the worker runs none.
  */
 
 export type ClaudeRun = { program: string; args: string[]; cwd: string };

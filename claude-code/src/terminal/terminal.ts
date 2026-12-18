@@ -2,9 +2,8 @@
  * What the console page opens. The page never picks a program: it asks here,
  * with the folder it wants the session in (or a listed session to open), and
  * gets the binary, argv, folder and environment of a session prepared for it
- * NOW (`prepareSession`): mcp-server attached at the http worker's current
- * address, the activity hooks, the profile file written. That is what keeps
- * the page a Claude terminal rather than a shell with extra steps.
+ * NOW (`prepareSession`). That is what keeps the page a Claude terminal
+ * rather than a shell with extra steps.
  */
 
 import type { IIIClient } from 'iii-sdk';
@@ -66,7 +65,7 @@ export function registerTerminal(
     },
     {
       description:
-        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Attaches mcp-server and the activity hooks through the argv; installs nothing in the folder. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
+        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
       request_format: jsonSchema(DescribePayloadSchema),
       response_format: {
         type: 'object',
@@ -76,11 +75,6 @@ export function registerTerminal(
           args: { type: 'array', items: { type: 'string' } },
           cwd: { type: 'string', description: 'The folder, resolved (symlinks followed).' },
           env: { type: 'object', additionalProperties: { type: 'string' } },
-          activity_bridge: {
-            type: 'string',
-            description:
-              "The `iii` CLI on the terminal host that carries this session's activity to the bus (III_CLI). Empty means the hooks use `iii` on PATH.",
-          },
           detail: {
             type: 'string',
             description: 'Anything wrong that does not stop a session from opening.',

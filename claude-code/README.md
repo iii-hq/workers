@@ -2,7 +2,7 @@
 
 Claude Code as an iii worker: the Claude Code API exposed as functions on the iii bus, nothing else. The worker spawns the same `claude` binary the user runs in their terminal, with the same login, the same filesystem, and the same tools (file edits, shell, web). `claude::run` executes one headless turn and returns the result; the raw Claude Code messages are published verbatim on the `claude::on-raw-event` function, and a translated AgentEvent view on `claude::on-agent-event`, so the iii console, the acp worker, and any sibling worker observe a Claude Code run exactly like a native harness turn. The acp worker drives it with `--brain-fn claude::run`.
 
-The same worker also runs Claude Code as a **terminal on the console**: `claude::terminal::*` installs the CLI on the terminal host, equips a workspace with the iii skills, and opens Claude in a `shell::pty` session on its own page — always Claude, never a shell. Both halves report onto one feed, `claude::on-agent-event`, so a headless turn and a typed turn look the same in the console. Whether they also share one login depends on where each half runs: from a local checkout both are host processes and read the same `~/.claude`, while a worker installed from the registry runs the headless half in a microVM that cannot (see [Logging in](#logging-in)). Its sibling [`pi`](https://github.com/iii-hq/workers/tree/main/pi) is the same shape for the pi agent.
+The same worker also runs Claude Code as a **terminal on the console**: `claude::terminal::*` installs the CLI on the terminal host and opens Claude in a `shell::pty` session on its own page — always Claude, never a shell. Headless turns report onto `claude::on-agent-event`. Whether they also share one login depends on where each half runs: from a local checkout both are host processes and read the same `~/.claude`, while a worker installed from the registry runs the headless half in a microVM that cannot (see [Logging in](#logging-in)). Its sibling [`pi`](https://github.com/iii-hq/workers/tree/main/pi) is the same shape for the pi agent.
 
 ## Install
 
@@ -16,7 +16,7 @@ The terminal half adds three companions:
 
 | Worker | Why |
 |---|---|
-| [`ide`](https://github.com/iii-hq/workers/tree/main/ide) | Owns the terminal through its `shell::*` functions: `shell::pty::open` runs the CLI, `shell::exec` installs it and equips the workspace, `coder::read-file` reads the files back. The workspace must be inside its jail (`fs.host_roots`). |
+| [`ide`](https://github.com/iii-hq/workers/tree/main/ide) | Owns the terminal through its `shell::*` functions: `shell::pty::open` runs the CLI, `shell::exec` installs it and resolves the session folder. |
 | [`ade`](https://github.com/iii-hq/workers/tree/main/ade) | Renders the injected **claude** page. |
 | `configuration` (built in) | Holds the settings below. |
 
@@ -182,11 +182,11 @@ pubsub"). The acp worker observes `claude::on-agent-event` for the brain
 
 Every turn this worker sees end writes one record to state scope
 `claude_turns`: headless turns (`claude::run`, `claude::start`,
-`claude::task`) under their `session_id`, and every console terminal session
-under its Claude Code session id, from the `Stop` and `SessionEnd` activity
-hooks the worker gives it (`claude::terminal::activity` also settles a
+`claude::task`) under their `session_id`, and any session whose hooks post to
+`claude::terminal::activity` under its Claude Code session id, from its
+`Stop` and `SessionEnd` events (`claude::terminal::activity` also settles a
 `StopFailure`, the event Claude Code sends instead of `Stop` when a turn ends
-on an API error, when a hook reports it).
+on an API error). The worker does not add such hooks itself.
 Observe `state::on-changed` once and be woken by it; no polling.
 
 ```jsonc
@@ -298,8 +298,6 @@ session is live.
 
 By default every turn's system prompt carries the iii runtime context: the same engine-grounded rules as the harness identity prompts, retargeted to the `iii` CLI the agent reaches through its shell. The agent discovers capabilities from the live engine instead of memory — `iii call engine::functions::list` to find function ids, `iii call <fn> --help` as the contract before every first call, the registry flow (`directory::registry::workers::list/info`, `compose::add`) when nothing registered fits — plus the calling rules and error-handling discipline that go with them. The matching `Bash(iii *)` allow rule is added automatically so those calls run headless. Local file edits stay on Claude Code's native tools; backend actions go through registered functions.
 
-When the engine runs [`mcp-server`](../mcp-server/README.md), a turn gets the `default` profile and the `iii` MCP tools instead, and this CLI text is left out: the profile's engine guide already covers both ways in (the `iii` MCP tools and the CLI).
-
 ```bash
 # the agent answers this by querying the live engine itself
 iii call claude::run --timeout-ms 300000 \
@@ -336,11 +334,8 @@ The approval step is whatever sits between the two calls — a human reading the
 ## The terminal on the console
 
 A **claude** page appears in the console nav; opening it starts a session. The
-first run installs the CLI and the skills, so it takes a minute. Answer the
-login prompt in the terminal, then ask Claude to build something on the engine
-— the default profile and the iii skills, read through mcp-server, teach it how to register
-functions and observers. Every prompt and tool call it runs is published on
-`claude::on-agent-event`, exactly like a `claude::run` turn.
+first run installs the CLI, so it takes a minute. Answer the login prompt in
+the terminal, then ask Claude to build something on the engine.
 
 ```bash
 iii call claude::terminal::describe   # what a session runs, and where
@@ -379,32 +374,9 @@ calls; it prepares the session right then, every time. A session opened from
 the Sessions panel (`session`: a `claude::agents::list` row id) is prepared in
 that session's own folder, and its resume argv goes after the prepared one.
 
-When `terminal.setup_workspace` is on, that preparation:
-
-- **attaches the engine's mcp-server** as the MCP server `iii` with
-  `--mcp-config`, at the http worker's address from `http::status` plus
-  `/mcp`, read at that start, when mcp-server runs on the engine. Its tools
-  are `mcp__iii__iii_*`; the read-only ones are pre-approved. A moved http
-  worker therefore reaches the next session without a worker restart.
-- **adds the activity hooks** with `--settings`: every `SessionStart`,
-  `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and `SessionEnd` is
-  passed to `claude::terminal::activity` through the `iii` CLI. Claude Code
-  merges these settings over the user's own, so the user's settings and
-  plugins stay as they are. Nothing is installed or written in the folder.
-- **sets the environment of the Claude process**: `III_MCP_URL` (the same
-  address), `III_CLI` (the `iii` CLI on the terminal host, which the
-  activity hooks report through) and `III_URL`.
-- **writes the default profile** to `<workspace_dir>/iii-profile.md` (the worker's own
-  folder on the terminal host) and checks it is there before appending it with
-  `--append-system-prompt-file`; a session never starts with a path to a
-  missing file. An `--append-system-prompt` in `terminal.args` wins.
-
-Headless `claude::run` turns with `iii_context` on get the same mcp-server as
-an `mcpServers` entry (`iii`, over HTTP) when it runs on the engine, the
-default profile appended, and the same `III_MCP_URL` / `III_CLI`
-environment. A headless turn reads no settings files (`settingSources: []`).
-`III_MCP_URL` in the worker's own environment overrides the address (a
-custom `api_path`); the older `III_PLUGIN_MCP_URL` is still read.
+The preparation resolves the folder on the terminal host (`pwd -P`) and adds
+nothing to the session: no plugin, MCP server, settings, hooks or profile.
+Only the operator's `terminal.args` are passed.
 
 ## Billing: which plan a session spends
 
@@ -515,9 +487,7 @@ external_sessions: false       # claude::agents::list shows every session on the
 terminal:                      # the console terminal page — a DIFFERENT host: the ide worker's
   executable: ""               # path to `claude` there; empty = resolve on PATH there
   args: []                     # extra argv for every terminal session
-  workspace_dir: ""            # the worker's own files (iii-profile.md); empty = `claude-code` under the ide worker's root. NOT where sessions run
   auto_install: true           # install Claude Code from https://claude.ai/install.sh when missing
-  setup_workspace: true        # attach mcp-server and the activity hooks to each session; append the default profile
 ```
 
 Settings live in the `configuration` worker under the **Claude Code** entry —
