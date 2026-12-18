@@ -335,6 +335,11 @@ mod tests {
             eprintln!("[skip] not in the initial user namespace");
             return;
         }
+        // A non-dumpable task's /proc files belong to kuid 0: root still opens them.
+        if uid_gid().0 == 0 {
+            eprintln!("[skip] runs as root");
+            return;
+        }
         let code = in_child(
             || {
                 // SAFETY: plain unshare in the single-threaded child.
