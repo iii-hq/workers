@@ -13,4 +13,5 @@
 - **`iii-backend`**, the design guide for lean backends on iii workers, without iii cloud: no `cloud:` block, no
   deploy section and no other skills to point to. It keeps the `secrets` worker and `secret://NAME` references,
   says to keep nothing on the worker's disk and to retry the first `database::*` call while the resource workers
-  start.
+  start. Its live-list example reads every page of `orders::list`, and a notice applied while the list is being
+  read keeps its newer revision.

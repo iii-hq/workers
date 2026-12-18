@@ -325,22 +325,40 @@ In the browser (recipe 2):
 ```ts
 import { registerWorker } from "iii-browser-sdk";
 
+type Order = { id: string; revision: number };
 const iii = registerWorker(`wss://api.example.com/?token=${token}`);
-const applied = new Map<string, number>(); // id -> highest revision applied
+const shown = new Map<string, Order>(); // id -> the newest revision on screen
+const noticed = new Set<string>();      // ids a notice updated since the last list read began
 
 iii.registerFunction("ui::order-changed", async ({ input }: { input: { order_id: string; revision: number } }) => {
-  if ((applied.get(input.order_id) ?? 0) >= input.revision) return; // a repeat or an old one
-  const order = await iii.call({ function_id: "orders::get", payload: { order_id: input.order_id } });
-  applied.set(order.id, order.revision);
+  if ((shown.get(input.order_id)?.revision ?? 0) >= input.revision) return; // a repeat or an old one
+  const order: Order = await iii.call({ function_id: "orders::get", payload: { order_id: input.order_id } });
+  if ((shown.get(order.id)?.revision ?? 0) >= order.revision) return;
+  shown.set(order.id, order);
+  noticed.add(order.id);
   render(order);
 });
 
 // 1. Observe first, 2. read next, 3. read again on every reconnect.
 await iii.observe({ function_id: "orders::on-changed", capture: ["input"] }, "ui::order-changed").ready();
 async function loadAll() {
-  const { items } = await iii.call({ function_id: "orders::list", payload: { limit: 50 } });
-  for (const o of items) applied.set(o.id, o.revision);
-  renderList(items);
+  noticed.clear();
+  const items: Order[] = [];
+  let cursor: string | undefined;
+  do { // every page, not only the first
+    const page = await iii.call({ function_id: "orders::list", payload: { limit: 50, cursor } });
+    items.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor);
+  // A notice applied while the list was being read can be newer than the list: the newer revision wins.
+  const next = new Map(items.map((o) => [o.id, o]));
+  for (const id of noticed) {
+    const o = shown.get(id)!;
+    if ((next.get(id)?.revision ?? 0) < o.revision) next.set(id, o);
+  }
+  shown.clear();
+  for (const [id, o] of next) shown.set(id, o);
+  renderList([...shown.values()]);
 }
 await loadAll();
 iii.addConnectionStateListener((s) => { if (s === "connected") loadAll(); });

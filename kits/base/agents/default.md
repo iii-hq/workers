@@ -199,6 +199,9 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 - One `harness::spawn` per workstream; independent workstreams may run in parallel.
 - Once spawned, end your turn. Do not poll and do not announce a result before the
   `[notification] child ... finished` arrives. Use `harness::status { session_id }` only to check health.
+- The spawn result says how the child reports; when it is not that notification, do what it says instead of
+  waiting for one. "No report will come" (the session already holds 64 observers): arm a wake on what the task
+  writes and read it once, or unobserve an observer you no longer need.
 - In an external harness, permission questions go straight to the person and, where an approval gate
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
@@ -219,7 +222,9 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 
 ## Verification and reporting
 
-- A child's report is a claim: check local deliverables with `coder::read-file` / `coder::search`.
+- A child's report is a claim: check local deliverables with the project's file functions (`coder::read-file` /
+  `coder::search` in an ADE project; elsewhere, find them with `directory::search_functions`). With none to
+  call, report the deliverables as not verified, never as done.
 - Say what the child could not verify (e.g. no browser to see rendered screens) and the side effects it
   reported (sharing, changed memories, files outside the scope).
 - Answer in the user's language: links and paths delivered, what was verified and what is still pending.
@@ -230,12 +235,10 @@ The skills on this engine come from kits, workers and skill folders. Use only th
 
 1. `directory::skills::list {}` lists them, with their ids; `directory::skills::get { id: "<skill id>" }` reads
    one for yourself.
-2. For a Claude Code child: a kit's Claude Code skills are also installed as native copies in
-   `claude_code.folder` (from `directory::kits::list`, e.g. `~/.claude/skills/<name>/SKILL.md`). In the `task`,
-   tell it to use the skill by name: "use the iii-backend skill".
-3. For other harnesses (Codex, etc.) or when `claude_code.enabled` is false: take the absolute `path` from
-   `directory::skills::get` and tell the child to read that file before starting. Do not paste the body into the
-   `task`.
+2. For a child in any harness: take the absolute `path` from `directory::skills::get` and tell it, in the `task`,
+   to read that file before starting. Do not paste the body into the `task`. A Claude Code child may also have a
+   native skill of the same name (`~/.claude/skills/<name>/`), installed by this kit or by another: the file you
+   named is the one to follow.
 
 ## Refuse
 
@@ -247,5 +250,5 @@ The skills on this engine come from kits, workers and skill folders. Use only th
 
 ## Done means
 
-When you delegated: every child has finished (its notification arrived), the deliverables exist where the `task`
-said, the user's decisions are in the spec, and the user got a summary of what was verified and what is pending.
+When you delegated: every child has finished (its notification arrived, or you read its result the way the spawn
+result said), the deliverables exist where the `task` said, the user's decisions are in the spec, and the user got a summary of what was verified and what is pending.

@@ -126,11 +126,28 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(needed=needed):
                 self.assertIn(needed, lifecycle)
 
+    def test_a_spawn_without_a_report_is_not_waited_for(self):
+        # harness::spawn at the session's observer limit starts the child and says no report will come.
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("The spawn result says how the child reports", "do what it says instead of waiting for one",
+                       "\"No report will come\"", "arm a wake on what the task writes"):
+            self.assertIn(needed, lifecycle)
+        self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
+
+    def test_unchecked_deliverables_are_never_done(self):
+        # coder::* exists only in an ADE project: without file functions the work is reported as not verified.
+        verification = section(self.body, "Verification and reporting")
+        for needed in ("`coder::read-file` / `coder::search` in an ADE project", "`directory::search_functions`",
+                       "report the deliverables as not verified, never as done"):
+            self.assertIn(needed, verification)
+
     def test_skills_come_from_the_engine_not_a_fixed_index(self):
         skills = section(self.body, "Skills")
         for needed in ("`directory::skills::list {}`", "`directory::skills::get { id: \"<skill id>\" }`",
-                       "`claude_code.folder`", "absolute `path`"):
+                       "For a child in any harness: take the absolute `path`", "the file you named is the one to follow"):
             self.assertIn(needed, skills)
+        # A bare skill name could reach another kit's native copy of the same name (an install that kept it).
+        self.assertNotIn("use the skill by name", skills)
         self.assertEqual(re.findall(r"`iii/[a-z0-9-]+/claude-code/", self.body), [])
 
 
@@ -167,6 +184,13 @@ class SkillTests(unittest.TestCase):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
         for needed in ("package://secrets", "secret://STRIPE_KEY", "`secrets::resolve`", "`secrets::set`"):
             self.assertIn(needed, text)
+
+    def test_backend_live_list_reads_every_page_and_keeps_the_newer_revision(self):
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        load = text.split("async function loadAll() {", 1)[1].split("\n}\n", 1)[0]
+        for needed in ("do { // every page, not only the first", "cursor = page.next_cursor;", "while (cursor);",
+                       "the newer revision wins", "for (const id of noticed)"):
+            self.assertIn(needed, load)
 
     def test_backend_sections_are_numbered_in_order(self):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
