@@ -23,8 +23,8 @@ export interface AgentOptionsHandle {
   reset(): void
 }
 
-/** A refused change: its harness, and its option (none for a reset). */
-type Refusal = { harness: string; id: unknown; err: unknown }
+/** A refused change: its harness, its option (none for a reset), and the view it was made in. */
+type Refusal = { harness: string; id: unknown; err: unknown; link: object }
 
 /**
  * The last change out of each chat, by session; none once it is answered. One
@@ -153,13 +153,18 @@ export function useAgentOptions({
     let link: Link | null = null
     let alive = true
     // Those made before the person left the chat and came back, but for
-    // the options they changed again since.
+    // the options they changed again since: told beside what this view
+    // was refused.
     void drained(sessionId).then((refusals) => {
       if (!alive || link?.changed.has(undefined)) return
       const told = refusals
-        .filter((r) => r.harness === harness && !link?.changed.has(r.id))
+        .filter((r) => r.harness === harness && r.link !== link)
+        .filter((r) => !link?.changed.has(r.id))
         .map((r) => errText(r.err))
-      if (told.length > 0) setError([...new Set(told)].join(' '))
+      if (told.length === 0) return
+      setError((shown) =>
+        [...new Set([...(shown ? [shown] : []), ...told])].join(' '),
+      )
     })
     const cleanups: Array<() => void> = []
     void (async () => {
@@ -250,7 +255,10 @@ export function useAgentOptions({
           return refusals
         } catch (err) {
           if (link.alive) setError(errText(err))
-          return [...refusals, { harness: link.harness, id: payload.id, err }]
+          return [
+            ...refusals,
+            { harness: link.harness, id: payload.id, err, link },
+          ]
         }
       })
       tails.set(link.sessionId, tail)

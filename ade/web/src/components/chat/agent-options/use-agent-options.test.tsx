@@ -555,6 +555,28 @@ describe('useAgentOptions', () => {
     expect(handle?.error).toBe('no fast')
   })
 
+  it('a_new_refusal_is_told_beside_an_older_one_of_another_option', async () => {
+    const mode = deferred<unknown>()
+    const fast = deferred<unknown>()
+    const again = deferred<unknown>()
+    const answers = [mode.promise, fast.promise, again.promise]
+    const fake = fakeClient({
+      [GET]: () => wire(2),
+      [SET]: () => answers.shift(),
+    })
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'plan'))
+    act(() => handle?.pick('fast', true))
+    act(() => root?.unmount())
+    await mount(fake.client)
+    act(() => handle?.pick('mode', 'auto'))
+    mode.reject({ code: 'invocation_failed', message: 'no plan' })
+    fast.reject({ code: 'invocation_failed', message: 'no fast' })
+    again.reject({ code: 'invocation_failed', message: 'no auto' })
+    await settle()
+    expect(handle?.error).toBe('no auto no fast')
+  })
+
   it('reads_again_when_the_agent_gets_ready_and_it_has_no_options', async () => {
     let view: object = { ...wire(0), options: [] }
     const fake = fakeClient({ [GET]: () => view })
