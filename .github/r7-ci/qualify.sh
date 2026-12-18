@@ -278,7 +278,9 @@ if [[ $r7_kind == door ]]; then
     fi
   fi
   # The root step (UID 0) gets only the public half.
-  rm -f -- "$base/door-key/key.pem" "$base/door-key/message" "$base/door-key/signature"
+  rm -- "$base/door-key/key.pem"
+  rm -f -- "$base/door-key/message" "$base/door-key/signature"
+  [[ ! -e $base/door-key/key.pem ]]
 else
   rm -- "$r$door" "$r$trust"
 fi
