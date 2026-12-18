@@ -233,7 +233,14 @@ response built from `{ status_code, headers, body }`.
 | `cors.allowed_origins` | `[]` (permissive) | Allowed CORS origins. An empty list allows any origin. |
 | `cors.allowed_methods` | `[]` (permissive) | Allowed CORS methods. An empty list allows any method. |
 | `concurrency_request_limit` | `1024` | Maximum in-flight requests; requests over the limit wait for a slot. |
+| `expose_error_detail` | on, off when `III_CLOUD=1` | Whether a `500` body carries the failed handler's own error code and message. Off (the default on iii cloud, where `III_CLOUD=1` is set), the body is `{"error":{"code":"INTERNAL_ERROR","message":"Internal Server Error","error_id":"…"}}` and the detail is only in the worker's log line with the same `error_id`. The explicit value always wins; the restricted webhook listener never exposes it. The log line also carries the stack. |
 | `middleware[]` | `[]` | Global middleware, each `{ function_id, phase, priority }`, run on every route in ascending `priority` order before the route's own middleware. |
+
+A route whose observer already runs its `max_in_flight` calls (64 unless the
+observer or the engine's `observers.default_max_in_flight` says otherwise; a
+call through an observer is never queued) answers `503` with `Retry-After: 1`
+and code `OVERFLOW`, not a `500`. A client should retry; to take more
+concurrent requests on a route, raise `max_in_flight` on its observer.
 
 Configuration is owned by the `configuration` worker — edit it from the
 console (**Configuration → Workers → http**) or seed it once via

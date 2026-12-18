@@ -215,16 +215,50 @@ async fn a_targets_response_keeps_its_status_headers_and_content_type() {
 }
 
 #[tokio::test]
-async fn a_targets_error_is_a_500_with_its_code_and_message() {
-    let (engine, boot) = start().await;
+async fn by_default_a_targets_error_is_a_500_with_its_code_and_message() {
+    let (engine, boot) = a_failing_route(None, "CUSTOM_BOOM", "backend exploded").await;
+
+    let resp = client()
+        .get(format!("http://{}/new/boom", boot.local_addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 500);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "CUSTOM_BOOM");
+    assert_eq!(body["error"]["message"], "backend exploded");
+
+    boot.shutdown().await;
+    engine.shutdown().await;
+}
+
+/// Boots on `expose_error_detail`, with a target `test::boom` that fails with
+/// `code`/`message` at `/new/boom`.
+async fn a_failing_route(
+    expose_error_detail: Option<bool>,
+    code: &str,
+    message: &str,
+) -> (FakeEngine, BootHandle) {
+    let engine = FakeEngine::start().await;
+    let config = RestApiConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        expose_error_detail,
+        ..Default::default()
+    };
+    let boot = boot::start(engine.iii.clone(), config).await.unwrap();
+    let (code, message) = (code.to_string(), message.to_string());
     engine.iii.register_function(
         "test::boom".to_string(),
-        RegisterFunction::new_async(|_req: HttpRequest| async move {
-            Err::<Value, Error>(Error::Remote {
-                code: "CUSTOM_BOOM".to_string(),
-                message: "backend exploded".to_string(),
-                stacktrace: None,
-            })
+        RegisterFunction::new_async(move |_req: HttpRequest| {
+            let (code, message) = (code.clone(), message.clone());
+            async move {
+                Err::<Value, Error>(Error::Remote {
+                    code,
+                    message,
+                    stacktrace: Some("at /srv/app/index.js:3".to_string()),
+                })
+            }
         }),
     );
     assert!(
@@ -238,16 +272,57 @@ async fn a_targets_error_is_a_500_with_its_code_and_message() {
         .await
         .is_none()
     );
+    (engine, boot)
+}
 
+#[tokio::test]
+async fn a_500_without_detail_is_generic_and_keeps_the_error_id() {
+    let (engine, boot) = a_failing_route(
+        Some(false),
+        "invocation_failed",
+        "pool.querry is not a function",
+    )
+    .await;
     let resp = client()
         .get(format!("http://{}/new/boom", boot.local_addr))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 500);
-    let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "CUSTOM_BOOM");
-    assert_eq!(body["error"]["message"], "backend exploded");
+    let text = resp.text().await.unwrap();
+    assert!(
+        !text.contains("querry") && !text.contains("/srv/app"),
+        "{text}"
+    );
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["code"], "INTERNAL_ERROR");
+    assert_eq!(body["error"]["message"], "Internal Server Error");
+    assert!(body["error"]["error_id"].is_string());
+
+    boot.shutdown().await;
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_overflowing_route_is_a_503_with_retry_after() {
+    let (engine, boot) = a_failing_route(
+        Some(false),
+        "OVERFLOW",
+        "observer `6e2e` already has 64 calls in flight",
+    )
+    .await;
+    let resp = client()
+        .get(format!("http://{}/new/boom", boot.local_addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.headers()["retry-after"], "1");
+    let text = resp.text().await.unwrap();
+    assert!(!text.contains("6e2e"), "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["code"], "OVERFLOW");
+    assert!(body["error"]["error_id"].is_string());
 
     boot.shutdown().await;
     engine.shutdown().await;

@@ -50,17 +50,53 @@ pub(crate) fn response_value(status_code: u16, body: Value) -> Value {
     json!({ "status_code": status_code, "body": body })
 }
 
-/// Builds the 500 error envelope for a failed `IIIClient::call`,
-/// propagating the invoked function's own error code/message when available
-/// (mirrors the engine's `Error::Remote` -> `{code, message}` propagation, see
-/// `engine/src/workers/rest_api/views.rs:248-251,518`). Falls back to
-/// `"INTERNAL_ERROR"` + the error's `Display` for non-remote errors (timeouts,
-/// transport/serde failures, etc).
-pub(crate) fn error_body_for_call_error(err: &Error, error_id: Option<&str>) -> Value {
-    match err.invocation_error() {
-        Some(inv) => error_body(&inv.code, &inv.message, error_id),
-        None => error_body("INTERNAL_ERROR", &err.to_string(), error_id),
+/// The engine's refusal of a call because the observer already runs its
+/// `max_in_flight` calls. It is load, not a bug: the caller may retry.
+const OVERFLOW: &str = "OVERFLOW";
+
+/// Whether `err` is an `OVERFLOW` refusal. ponytail: decided by the code alone,
+/// so a function that throws `OVERFLOW` itself is a 503 too; give it another code.
+pub(crate) fn is_overflow(err: &Error) -> bool {
+    err.invocation_error()
+        .is_some_and(|inv| inv.code == OVERFLOW)
+}
+
+/// The response (as a function returns one) for a failed `IIIClient::call`.
+///
+/// The response (as a function returns one) for the call of a route's target
+/// through its observer: `OVERFLOW` (the observer is at its `max_in_flight`)
+/// is a `503` with `Retry-After: 1`, whatever `expose_detail` says (it names
+/// no internal text); anything else is [`call_failure`].
+pub(crate) fn observer_call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
+    if !is_overflow(err) {
+        return call_failure(err, error_id, expose_detail);
     }
+    let mut response = response_value(
+        503,
+        error_body(
+            OVERFLOW,
+            "The service is at capacity. Retry shortly.",
+            Some(error_id),
+        ),
+    );
+    response["headers"] = json!({ "retry-after": "1" });
+    response
+}
+
+/// The `500` response (as a function returns one) for a failed call. With
+/// `expose_detail`, the body propagates the invoked function's own error
+/// code/message (mirrors the engine's `Error::Remote` -> `{code, message}`
+/// propagation, see `engine/src/workers/rest_api/views.rs:248-251,518`),
+/// falling back to `"INTERNAL_ERROR"` + the error's `Display`; without it, a
+/// generic `INTERNAL_ERROR` / `Internal Server Error`. Either way the body
+/// carries `error_id`, the one the caller logged with the full error.
+pub(crate) fn call_failure(err: &Error, error_id: &str, expose_detail: bool) -> Value {
+    let body = match (expose_detail, err.invocation_error()) {
+        (true, Some(inv)) => error_body(&inv.code, &inv.message, Some(error_id)),
+        (true, None) => error_body("INTERNAL_ERROR", &err.to_string(), Some(error_id)),
+        (false, _) => error_body("INTERNAL_ERROR", "Internal Server Error", Some(error_id)),
+    };
+    response_value(500, body)
 }
 
 /// Builds the payload sent to a middleware function: the lifecycle phase, the
@@ -113,6 +149,7 @@ pub async fn execute_middleware(
     fn_id: &str,
     input: Value,
     timeout_ms: u64,
+    expose_detail: bool,
 ) -> Result<MiddlewareOutcome, Value> {
     let result = iii
         .call(CallRequest {
@@ -151,13 +188,11 @@ pub async fn execute_middleware(
             tracing::error!(
                 middleware_fn = %fn_id,
                 error = %err,
+                stacktrace = ?err.invocation_error().and_then(|inv| inv.stacktrace),
                 error_id = %error_id,
                 "Middleware execution failed"
             );
-            Err(response_value(
-                500,
-                error_body_for_call_error(&err, Some(&error_id)),
-            ))
+            Err(call_failure(&err, &error_id, expose_detail))
         }
     }
 }
@@ -254,27 +289,64 @@ mod tests {
     }
 
     // =========================================================================
-    // error_body_for_call_error
+    // call_failure
     // =========================================================================
 
-    #[test]
-    fn error_body_for_call_error_propagates_remote_code_and_message() {
-        let err = Error::Remote {
-            code: "CUSTOM".to_string(),
-            message: "boom".to_string(),
-            stacktrace: None,
-        };
-        let body = error_body_for_call_error(&err, Some("abc123"));
-        assert_eq!(body["error"]["code"], "CUSTOM");
-        assert_eq!(body["error"]["message"], "boom");
-        assert_eq!(body["error"]["error_id"], "abc123");
+    fn remote(code: &str, message: &str) -> Error {
+        Error::Remote {
+            code: code.to_string(),
+            message: message.to_string(),
+            stacktrace: Some("at /srv/app/secret.js:1".to_string()),
+        }
     }
 
     #[test]
-    fn error_body_for_call_error_falls_back_to_internal_error_for_non_remote() {
-        let body = error_body_for_call_error(&Error::Timeout, None);
-        assert_eq!(body["error"]["code"], "INTERNAL_ERROR");
-        assert_eq!(body["error"]["message"], "invocation timed out");
-        assert!(body["error"].get("error_id").is_none());
+    fn call_failure_with_detail_propagates_remote_code_and_message() {
+        let r = call_failure(&remote("CUSTOM", "boom"), "abc123", true);
+        assert_eq!(r["status_code"], 500);
+        assert_eq!(r["body"]["error"]["code"], "CUSTOM");
+        assert_eq!(r["body"]["error"]["message"], "boom");
+        assert_eq!(r["body"]["error"]["error_id"], "abc123");
+    }
+
+    #[test]
+    fn call_failure_with_detail_falls_back_to_internal_error_for_non_remote() {
+        let r = call_failure(&Error::Timeout, "abc123", true);
+        assert_eq!(r["body"]["error"]["code"], "INTERNAL_ERROR");
+        assert_eq!(r["body"]["error"]["message"], "invocation timed out");
+    }
+
+    #[test]
+    fn call_failure_without_detail_is_generic_and_keeps_the_error_id() {
+        for err in [
+            remote("invocation_failed", "pool.querry is not a function"),
+            Error::Timeout,
+        ] {
+            let r = call_failure(&err, "abc123", false);
+            assert_eq!(r["status_code"], 500);
+            assert_eq!(
+                r["body"],
+                json!({"error": {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Internal Server Error",
+                    "error_id": "abc123",
+                }})
+            );
+        }
+    }
+
+    #[test]
+    fn call_failure_turns_an_overflow_into_a_503_with_retry_after() {
+        let err = remote("OVERFLOW", "observer `6e2e` already has 64 calls in flight");
+        // Only the route's own observer call: a middleware's `OVERFLOW` is a 500.
+        assert_eq!(call_failure(&err, "abc123", false)["status_code"], 500);
+        for expose in [true, false] {
+            let r = observer_call_failure(&err, "abc123", expose);
+            assert_eq!(r["status_code"], 503);
+            assert_eq!(r["headers"]["retry-after"], "1");
+            assert_eq!(r["body"]["error"]["code"], "OVERFLOW");
+            assert_eq!(r["body"]["error"]["error_id"], "abc123");
+            assert!(!r["body"].to_string().contains("6e2e"));
+        }
     }
 }

@@ -194,17 +194,18 @@ impl RouteHooks {
     /// writes the request's bytes into the first and hands the second's read
     /// end to the server. Returns the ends the target receives (the SDK sends
     /// their refs), or the response for a failure.
-    async fn open_pipes(&self, request: &InFlight) -> Result<(InputStream, OutputStream), Value> {
-        let request_body = self
-            .iii
-            .pipe()
-            .await
-            .map_err(|e| internal_error(&format!("failed to create request pipe: {e}")))?;
-        let response = self
-            .iii
-            .pipe()
-            .await
-            .map_err(|e| internal_error(&format!("failed to create response pipe: {e}")))?;
+    async fn open_pipes(
+        &self,
+        request: &InFlight,
+        expose_detail: bool,
+    ) -> Result<(InputStream, OutputStream), Value> {
+        let failed = |what: &str, e: Error| {
+            let error_id = middleware::generate_error_id();
+            tracing::error!(error = %e, error_id = %error_id, "failed to create the {what} pipe");
+            middleware::call_failure(&e, &error_id, expose_detail)
+        };
+        let request_body = self.iii.pipe().await.map_err(|e| failed("request", e))?;
+        let response = self.iii.pipe().await.map_err(|e| failed("response", e))?;
 
         // The target reads the body concurrently; closing the write end ends
         // the target's read.
@@ -285,7 +286,7 @@ impl DeliverHook for RouteHooks {
 
         // Global middleware (config-driven, sorted by priority at load time),
         // then the route's own, in list order.
-        let (timeout_ms, global) = {
+        let (timeout_ms, expose_detail, global) = {
             let config = self.config.read().await;
             let global: Vec<String> = config
                 .middleware
@@ -293,7 +294,11 @@ impl DeliverHook for RouteHooks {
                 .filter(|mw| mw.phase == "preHandler")
                 .map(|mw| mw.function_id.clone())
                 .collect();
-            (config.default_timeout, global)
+            (
+                config.default_timeout,
+                config.exposes_error_detail() && !public_webhooks_only,
+                global,
+            )
         };
         let middleware_input = middleware::build_middleware_input(
             &path_params,
@@ -307,6 +312,7 @@ impl DeliverHook for RouteHooks {
                 mw_fn_id,
                 middleware_input.clone(),
                 timeout_ms,
+                expose_detail,
             )
             .await
             {
@@ -315,7 +321,7 @@ impl DeliverHook for RouteHooks {
             }
         }
 
-        let (request_body, response) = match self.open_pipes(&in_flight).await {
+        let (request_body, response) = match self.open_pipes(&in_flight, expose_detail).await {
             Ok(ends) => ends,
             Err(response) => return Ok(response),
         };
