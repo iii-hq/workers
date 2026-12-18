@@ -50,16 +50,26 @@ pub async fn run(deps: Arc<Deps>, cancel: CancellationToken) {
 }
 
 async fn connect_once(deps: &Arc<Deps>, cancel: &CancellationToken) -> Result<(), Error> {
-    let url = open_connection(deps).await?;
-    let (ws, _) = tokio_tungstenite::connect_async(&url)
-        .await
-        .map_err(|e| Error::Handler(format!("socket connect: {e}")))?;
+    let connect = async {
+        let url = open_connection(deps).await?;
+        tokio_tungstenite::connect_async(&url)
+            .await
+            .map_err(|e| Error::Handler(format!("socket connect: {e}")))
+    };
+    let (ws, _) = tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        connected = connect => connected?,
+    };
     tracing::info!("socket mode connected");
     let (mut write, mut read) = ws.split();
 
     loop {
         tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
+            _ = cancel.cancelled() => {
+                // Replaced or disabled: close now rather than wait for Slack.
+                let _ = write.send(Message::Close(None)).await;
+                return Ok(());
+            }
             msg = read.next() => {
                 let Some(msg) = msg else { return Ok(()); };
                 let msg = msg.map_err(|e| Error::Handler(format!("socket read: {e}")))?;
@@ -112,18 +122,19 @@ async fn dispatch_frame(deps: &Arc<Deps>, frame: &SocketFrame) {
     }
 }
 
-/// `apps.connections.open` with the app-level token returns a fresh wss URL.
+/// `apps.connections.open` with the app-level token returns a fresh wss URL. A
+/// `secret://` app token is resolved on each connect.
 async fn open_connection(deps: &Arc<Deps>) -> Result<String, Error> {
+    let cfg = deps.cfg().await;
     let token = deps
-        .cfg()
+        .secret("app_token", cfg.app_token.as_deref())
         .await
-        .app_token
-        .clone()
-        .filter(|t| !t.trim().is_empty())
+        .map_err(|reason| Error::Handler(format!("socket mode: {reason}")))?
         .ok_or_else(|| Error::Handler("socket mode: app_token not configured".into()))?;
+    let base = cfg.default_ws().api_base().map_err(Error::Handler)?;
     let resp: Value = deps
         .http
-        .post("https://slack.com/api/apps.connections.open")
+        .post(format!("{base}/apps.connections.open"))
         .bearer_auth(&token)
         .timeout(Duration::from_secs(15))
         .send()
@@ -131,7 +142,7 @@ async fn open_connection(deps: &Arc<Deps>) -> Result<String, Error> {
         .map_err(|e| Error::Handler(format!("apps.connections.open http: {}", e.without_url())))?
         .json()
         .await
-        .map_err(|e| Error::Handler(format!("apps.connections.open json: {e}")))?;
+        .map_err(|e| Error::Handler(format!("apps.connections.open json: {}", e.without_url())))?;
     if resp.get("ok").and_then(Value::as_bool) != Some(true) {
         let err = resp
             .get("error")

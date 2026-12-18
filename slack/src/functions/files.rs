@@ -62,6 +62,14 @@ pub struct UploadReq {
     pub initial_comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_ts: Option<String>,
+    /// Upload with the configured user token (`xoxp-`), as that person, instead
+    /// of the bot. Default false; with no `bot_token` the user token is used.
+    #[serde(default)]
+    pub use_user_token: bool,
+    /// The configured Slack workspace to upload to (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -70,7 +78,7 @@ pub struct UploadResponse {
     pub file_id: String,
 }
 
-async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
+pub async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
     let bytes: Vec<u8> = match (req.content, req.content_base64) {
         (Some(text), None) => text.into_bytes(),
         (None, Some(b64)) => base64::engine::general_purpose::STANDARD
@@ -88,9 +96,19 @@ async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
         }
     };
 
+    // The token and API root are resolved once, so the reservation and the
+    // completion go to the same workspace even if the configuration changes
+    // while the bytes upload.
+    let route = slack::Route {
+        workspace: req.workspace.clone(),
+        use_user_token: req.use_user_token,
+    };
+    let creds = slack::credentials(deps, "files.getUploadURLExternal", &route).await?;
+
     // 1. reserve an upload URL
-    let reserve = slack::call(
+    let reserve = slack::call_with(
         deps,
+        &creds,
         "files.getUploadURLExternal",
         json!({ "filename": req.filename, "length": bytes.len() }),
     )
@@ -140,8 +158,9 @@ async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
     if let Some(t) = req.thread_ts {
         complete.insert("thread_ts".into(), json!(t));
     }
-    slack::call(
+    slack::call_with(
         deps,
+        &creds,
         "files.completeUploadExternal",
         Value::Object(complete),
     )
@@ -153,6 +172,7 @@ async fn upload(deps: &Deps, req: UploadReq) -> Result<UploadResponse, Error> {
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     info(iii, deps);
     list(iii, deps);
+    super::download::register(iii, deps);
     super::register(
         iii,
         deps,
