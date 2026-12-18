@@ -390,6 +390,13 @@ jobs:
           # EPOCH. Its --abi line comes from the build job (only a native build
           # can run it); the key id must appear in every door.
           grep -qaF "$KEY_ID" "$door/iii-door" || { echo "::error::the built door lacks key $KEY_ID"; exit 1; }
+          # A release adapter leaves out the dev self-sign (III_RELEASE_BUILD=1
+          # unsets cfg door_dev_sign): its build-kind marker must say release.
+          if ! grep -qaF 'iii-door-build:release:v1' "$door/sandbox-libkrun" \
+            || grep -qaF 'iii-door-build:dev-self-sign:v1' "$door/sandbox-libkrun"; then
+            echo "::error::the adapter is not a release build: it could self-sign with a dev key"
+            exit 1
+          fi
           if [[ -f "$door/iii-door.abi" || "$arch" == x86_64 ]]; then
             expected="iii-door 1 rev [1-9][0-9]* epoch-min $EPOCH keys $KEY_ID"
             [[ "$(wc -l <"$door/iii-door.abi")" == 1 && "$(<"$door/iii-door.abi")" =~ ^$expected$ ]] \

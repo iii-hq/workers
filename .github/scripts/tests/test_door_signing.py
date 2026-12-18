@@ -78,6 +78,8 @@ def key_hex(name: str) -> str:
 
 
 KEY_ID = "30e136a4bc5601f4"  # the crate's test-only key (tests/vectors)
+RELEASE_MARKER = b"iii-door-build:release:v1"
+DEV_MARKER = b"iii-door-build:dev-self-sign:v1"
 
 
 # ── structure ────────────────────────────────────────────────────────────────
@@ -321,7 +323,7 @@ def build_outputs(tmp_path: Path, arch: str, *, abi: str | None = "default", mem
     door, build, sources = tmp_path / "door", tmp_path / "build", tmp_path / "sources"
     for folder in (door, build, sources):
         folder.mkdir(exist_ok=True)
-    raw = elf(machine, b"adapter " + arch.encode())
+    raw = elf(machine, b"adapter " + arch.encode() + b"\0" + RELEASE_MARKER + b"\0")
     (door / "sandbox-libkrun").write_bytes(raw)
     (door / "iii-jail").write_bytes(elf(machine, b"launcher"))
     (door / "iii-door").write_bytes(elf(machine, b"door keys " + KEY_ID.encode()))
@@ -398,6 +400,21 @@ def test_the_sign_job_refuses_a_build_result_of_another_unit_or_commit(tmp_path:
         (tmp_path / "build/build-result.json").write_text(json.dumps(changed))
         done = run_check(tmp_path, env)
         assert done.returncode != 0 and "unexpected build-result.json" in done.stdout, field
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [b"", DEV_MARKER, RELEASE_MARKER + b"\0" + DEV_MARKER, b"iii-door-build:release:v2"],
+)
+def test_the_sign_job_refuses_an_adapter_that_is_not_a_release_build(tmp_path: Path, markers: bytes) -> None:
+    raw = elf(62, b"adapter\0" + markers + b"\0")
+    env = build_outputs(tmp_path, "x86_64", adapter=raw)
+    (tmp_path / "door/sandbox-libkrun").write_bytes(raw)
+
+    done = run_check(tmp_path, env)
+
+    assert done.returncode != 0
+    assert "the adapter is not a release build" in done.stdout
 
 
 def test_the_sign_job_refuses_a_door_without_the_key(tmp_path: Path) -> None:

@@ -691,23 +691,39 @@ jobs:
 
       # The jail boundary on the same host, then the same live checks on a VM.
       # Ubuntu 24.04 restricts unprivileged user namespaces: the root step
-      # installs the launcher with its AppArmor profile.
-      - name: Jail root step
-        run: sudo target/x86_64-unknown-linux-musl/release/iii-jail install
+      # installs the signed door with its AppArmor profile. It trusts a key
+      # made in this job (no secret), which is also the dev key these test
+      # builds self-sign with.
+      - name: Door root step (ephemeral key)
+        run: bash ../.github/scripts/door_ci.sh install target/x86_64-unknown-linux-musl/release --dev-key
+
+      # F25: the installed door runs no arbitrary binary, only signed payloads.
+      - name: Door regression on a host that restricts user namespaces
+        run: |
+          python3 -I ../.github/scripts/door_regression.py --launcher target/x86_64-unknown-linux-musl/release/iii-jail \
+            --key "$RUNNER_TEMP/door-ci-key/key.pem" --epoch "$(cat crates/iii-door/EPOCH)" \
+            --work "$RUNNER_TEMP/door-regression"
 
       - name: Live sandbox checks on both boundaries (jail, vm)
         env:
           III_SANDBOX_LIVE_IMAGES: node,python,rust
           III_SANDBOX_LIVE_INTERNET: '1'
         run: |
+          features=embed-init,embed-libkrunfw,integration-jail
+          cargo test --locked --features "$features" --test sandbox_boundary_live --no-run
+          # The signatures beside the test binaries and the boot binary.
+          bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release \
+            target/debug/deps target/debug/sandbox-libkrun
           for boundary in jail vm; do
             III_SANDBOX_BOUNDARY=$boundary cargo test --locked \
-              --features embed-init,embed-libkrunfw,integration-jail \
+              --features "$features" \
               --test sandbox_boundary_live -- --test-threads 1 --nocapture
           done
 
       - name: Build the adapter
-        run: cargo build --locked --features embed-init,embed-libkrunfw
+        run: |
+          cargo build --locked --features embed-init,embed-libkrunfw
+          bash ../.github/scripts/door_ci.sh sign target/x86_64-unknown-linux-musl/release target/debug/sandbox-libkrun
 
       - name: Sandbox isolation end to end (UBI 9 image, real microVMs)
         env:
@@ -815,10 +831,18 @@ jobs:
           # Before the root step: the probe fails where AppArmor restricts user namespaces.
           target/aarch64-unknown-linux-musl/release/iii-jail probe --dir "$RUNNER_TEMP/jail-probe" || true
 
-      - name: Jail root step
+      # The signed door with a key made in this job (no secret), also the dev
+      # key these test builds self-sign with.
+      - name: Door root step (ephemeral key)
+        run: bash ../.github/scripts/door_ci.sh install target/aarch64-unknown-linux-musl/release --dev-key
+
+      # F25: the installed door runs no arbitrary binary, only signed payloads
+      # (among them the launcher's probe, which failed above).
+      - name: Door regression on a host that restricts user namespaces
         run: |
-          sudo target/aarch64-unknown-linux-musl/release/iii-jail install
-          /usr/local/libexec/iii/iii-jail probe --dir "$RUNNER_TEMP/jail-probe"
+          python3 -I ../.github/scripts/door_regression.py --launcher target/aarch64-unknown-linux-musl/release/iii-jail \
+            --key "$RUNNER_TEMP/door-ci-key/key.pem" --epoch "$(cat crates/iii-door/EPOCH)" \
+            --work "$RUNNER_TEMP/door-regression"
 
       - name: Live jail checks
         env:
@@ -826,7 +850,12 @@ jobs:
           III_SANDBOX_LIVE_IMAGES: node,python,rust
           III_SANDBOX_LIVE_INTERNET: '1'
         run: |
-          cargo test --locked --features embed-init,integration-jail \
+          features=embed-init,integration-jail
+          cargo test --locked --features "$features" --test sandbox_boundary_live --no-run
+          # The launcher's signature beside the test binaries and the boot binary.
+          bash ../.github/scripts/door_ci.sh sign target/aarch64-unknown-linux-musl/release \
+            target/debug/deps target/debug/sandbox-libkrun
+          cargo test --locked --features "$features" \
             --test sandbox_boundary_live -- --test-threads 1 --nocapture
 
   # ──────────────────────────────────────────────────────────────
