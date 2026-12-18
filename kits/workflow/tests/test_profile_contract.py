@@ -2504,7 +2504,7 @@ class ProfileContractTests(unittest.TestCase):
         # The text as measured but for the trigger and the gain, which read "about three times" where the measures say
         # more than twice. Sonnet skipped the rule on cost ("cheaper") until the text answered that. 0.2.7, last round:
         # the two exceptions it gained after the sessions left its end for a paragraph of their own after step 4. On
-        # Haiku, with `harness::spawn` loaded, 23 of 24 tries started readers with them there, 10 of 16 with them here.
+        # Haiku, with `harness::spawn` loaded, 35 of 40 tries started readers with them there, 10 of 16 with them here.
         paragraph = search.strip().split("\n\n", 1)[0]
         self.assertEqual(paragraph,
                          "When the goal asks " + self.REVIEW_GOAL + ", these steps stand in place of steps 1 to 3 of "
@@ -2749,7 +2749,8 @@ class ProfileContractTests(unittest.TestCase):
             "the mean score went from 24.5 to 30, and the defects fixed from 6.5 to 17",
             "(15 sessions with the rule, 15 without it).",
             "in 12 of 15 sessions (1 to 5 of 37 checks)", "so the gain in score is not secure on Haiku",
-            "On Sonnet no fixer broke anything of its own fault.",
+            "On Sonnet one of the four sessions broke 2 of the 37 checks, and over all 17 Sonnet sessions run on a rule "
+            "text 7 broke 1 or 2.",
             "The agent writes each fixer's task in its own words, so not every word the rule gives a fixer reaches it, "
             "and the goal is not always passed on whole. One pass of readers runs, never a second.",
             # The fixer's task carries the protected rules, but as text: no deny list, and the agent's own words.
@@ -2798,21 +2799,22 @@ class ProfileContractTests(unittest.TestCase):
             "The readers' deny list is part of a call the agent makes itself: in one of these twelve sessions, on "
             "Haiku, it started its readers without it.",
             # The third round's short tries, after the twelve sessions.
-            "In short tries of the third round's text on both models, a review of a change only started no agent in 6 of "
-            "6, a goal that only asked to find started readers and changed no file in 2 of 2, and `runs=off` started no "
-            "agent in 2 of 2.",
+            "In short tries of the third round's text, a review of a change only started no agent in 6 of 6 on both "
+            "models, a goal that only asked to find started readers and changed no file in 2 of 2 on Sonnet, and "
+            "`runs=off` started no agent in 2 of 2 on Haiku.",
             # The third round's text ran live too, and one Haiku session did not follow the rule.
             "The third round's text then ran four full sessions, also not in the numbers above: 38 and 43 on Sonnet, "
             "with 16 and 24 defects fixed, and two on Haiku, one of 29 with 21 defects fixed and one that read alone, "
             "without readers, and scored 33 with 11.",
-            # One start in five read alone before the spawn function was loaded; the last round's short tries since.
-            "On Haiku the rule was not always followed before `harness::spawn` was loaded from the first turn: about one "
-            "start in five read alone; in short tries of the last round's text on Haiku (a try is a start, stopped once "
-            "the agent starts its readers or has read six source files alone), 23 of 24 started readers.",
+            # 20 of 48 short tries read alone before the spawn function was loaded; the last round's short tries since.
+            "On Haiku the rule was not always followed before `harness::spawn` was loaded from the first turn: 20 of 48 "
+            "short tries read alone; in short tries of the last round's text on Haiku (a try is a start, stopped once "
+            "the agent starts its readers or has read six source files alone), 35 of 40 started readers, and 18 of 24 "
+            "once a fixer was allowed a ticket key the goal gives as a value to write.",
             "With the function loaded and the two rules still at the end of the first paragraph and of the closing line, "
             "10 of 16 Haiku tries did; without the loaded function, 6 of 8 did with the two rules at the end of the "
             "Search section, and 2 of 8 with an earlier round's text.",
-            "On Sonnet, with the function loaded, 4 of 4 started readers.",
+            "On Sonnet, with the function loaded and the two rules in that same place, 4 of 4 started readers.",
             "With the last round's text, `runs=off` started no agent in 4 of 4 tries, a goal that only asked to find "
             "started readers and changed no file in 4 of 4, and a review of a change only started no agent in 5 of 6; in "
             "the sixth, the change under review was the whole crate, and readers were started.",
@@ -2827,8 +2829,9 @@ class ProfileContractTests(unittest.TestCase):
             "installs, migrations and `rm`.",
             "Search states no path for a spawn that is refused: a sentence that gave one was tried, and Haiku then "
             "started readers in 10 of 16 short tries against 35 of 40 without it, so it was left out.",
-            "Not measured: other kinds of goals, a review asked for in other words, a goal that names a ticket, and the "
-            "model of the continuous-integration suite.",
+            "Not measured: other kinds of goals, a review asked for in other words, and a goal that names a ticket. On "
+            "DeepSeek, the model of the continuous-integration suite, the agent started no reader in two sessions and "
+            "scored 46 and 47, level with the default agent's 49.",
             # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
             "- **It costs more tokens and minutes than one agent.**",
             "73,000 to 127,000 output tokens against 15,000 to 32,000",
@@ -2864,12 +2867,15 @@ class ProfileContractTests(unittest.TestCase):
         # model's. A number moved to another claim fails too.
         self.assertEqual(re.findall(r"\d+(?:[.,]\d+)*", section), [
             "0.2.6", "0.2.6", "9,100", "68", "105", "37", "5.5", "29", "37", "7.5", "16", "4", "4", "5.5", "24.5", "30",
-            "6.5", "17", "15", "15", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
+            "6.5", "17", "15", "15", "12", "15", "1", "5", "37", "2", "37", "17", "7", "1", "2",
+            "43", "42", "47", "25", "16", "40", "38", "33",
             "29", "17", "6", "6", "4", "4", "46", "48", "24", "20", "30", "39", "21", "17", "4", "4", "4", "4", "6", "6",
-            "2", "2", "2", "2", "38", "43", "16", "24", "29", "21", "33", "11", "23", "24", "10", "16", "6", "8", "2",
+            "2", "2", "2", "2", "38", "43", "16", "24", "29", "21", "33", "11", "20", "48", "35", "40", "18", "24", "10", "16", "6", "8", "2",
             "8", "4", "4", "4", "4", "4", "4", "5", "6", "38", "41", "16", "20", "45", "40", "24", "20", "28", "13", "10", "16", "35", "40",
+            "46", "47", "49",
             "73,000", "127,000", "15,000", "32,000", "14",
-            "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
+            "17", "5", "11", "6", "8", "13", "105,000", "174,000", "12", "19", "7", "12",
+            "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
         self.assertIn("version: 0.2.7\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertIn("A goal to review or find what is wrong is read by agents it starts and, when it asks to fix, "
