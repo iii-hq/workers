@@ -1511,7 +1511,20 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Voice is the one worker this smoke builds as its release archive, and a
+    # binary needs the glibc of the system that builds it. Voice builds in the
+    # pinned image the release builds every glibc target in
+    # (deployment_targets.py, GLIBC_BUILD_IMAGE), so its archive passes the
+    # release's glibc ceiling whatever image ubuntu-latest moves to (Ubuntu
+    # 26.04 ships glibc 2.43). Every other worker runs on the runner itself.
+    container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
+    # Voice compiles without the rust job's target/ cache (see below).
+    timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
+    defaults:
+      run:
+        # A job container's default shell is sh; every run step here is
+        # written for bash, which the runner and the container both ship.
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -1526,14 +1539,38 @@ jobs:
       SCCACHE_GHA_VERSION: ci-rust-v1
       SCCACHE_GHA_RW_MODE: READ_ONLY
     steps:
+      # A job container starts bare. Give it what the steps below expect of a
+      # runner (git before the checkout, so the checkout is a repository), as
+      # the release's "Prepare the build container" step does. Its Python is
+      # the image's own: the runner's tool cache, mounted at /__t, holds
+      # interpreters built for the runner image whose launchers do not resolve
+      # in the container.
+      - name: Prepare the Voice build container
+        if: matrix.worker == 'voice'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip
+          # The container runs as root over a workspace the runner's user owns.
+          # actions/checkout trusts it only in a temporary HOME it drops again,
+          # so every later git call (the SSH rewrite, the build's rev-parse)
+          # would refuse it as dubious ownership. Trust it for the whole job.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          getconf GNU_LIBC_VERSION
+          python3 -c 'import yaml'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.worker != 'voice'
         with:
           python-version: '3.11'
 
       - run: pip install --quiet pyyaml
+        if: matrix.worker != 'voice'
 
       # Some workers have no static Registry interface: stdio servers (e.g. iii-lsp)
       # exit on stdin EOF while backgrounded, and pure discovery consumers
@@ -1562,10 +1599,13 @@ jobs:
         with:
           toolchain: 1.97.1
 
+      # The rust job saves this cache on the runner. Voice builds in the job
+      # container, where build scripts compiled against the runner's newer
+      # glibc would not run, so it restores none.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         with:
-          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
+          shared-key: worker-${{ matrix.worker }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
@@ -1648,9 +1688,13 @@ jobs:
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
+      # Same tools and bindings as the release's Linux build: the container has
+      # no libclang, so whisper-rs-sys uses the bindings it ships.
       - name: Provision Whisper build tools (Voice)
         if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+        run: |
+          sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+          echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
 
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
