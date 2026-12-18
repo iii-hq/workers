@@ -205,6 +205,10 @@ def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
     for tool in ("sudo", "git", "python3", "jq", "build-essential", "safe.directory"):
         assert tool in prepare["run"]
     assert checkout["uses"].startswith("actions/checkout@")
+    # The runner's tool-cache Python does not run in the container: use the image's.
+    assert "python3-yaml" in prepare["run"]
+    setup_python = next(step for step in steps if step.get("uses", "").startswith("actions/setup-python@"))
+    assert setup_python["if"] == "matrix.worker != 'voice'"
     # The rust job's cache holds build scripts linked against the runner's glibc.
     cache = next(step for step in steps if step.get("uses") == RUST_CACHE_ACTION)
     assert "matrix.worker != 'voice'" in cache["if"]

@@ -1541,7 +1541,10 @@ jobs:
     steps:
       # A job container starts bare. Give it what the steps below expect of a
       # runner (git before the checkout, so the checkout is a repository), as
-      # the release's "Prepare the build container" step does.
+      # the release's "Prepare the build container" step does. Its Python is
+      # the image's own: the runner's tool cache, mounted at /__t, holds
+      # interpreters built for the runner image whose launchers do not resolve
+      # in the container.
       - name: Prepare the Voice build container
         if: matrix.worker == 'voice'
         timeout-minutes: 10
@@ -1549,22 +1552,25 @@ jobs:
           set -euo pipefail
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            sudo git ca-certificates curl jq python3 build-essential pkg-config lsb-release xz-utils zstd unzip
+            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip
           # The container runs as root over a workspace the runner's user owns.
           # actions/checkout trusts it only in a temporary HOME it drops again,
           # so every later git call (the SSH rewrite, the build's rev-parse)
           # would refuse it as dubious ownership. Trust it for the whole job.
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
           getconf GNU_LIBC_VERSION
+          python3 -c 'import yaml'
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.worker != 'voice'
         with:
           python-version: '3.11'
 
       - run: pip install --quiet pyyaml
+        if: matrix.worker != 'voice'
 
       # Some workers have no static Registry interface: stdio servers (e.g. iii-lsp)
       # exit on stdin EOF while backgrounded, and pure discovery consumers
