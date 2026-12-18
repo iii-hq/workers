@@ -865,6 +865,17 @@ function needsSignIn(error: unknown): boolean {
 }
 
 /**
+ * A provider rejects a key by answering with no models; when its
+ * `refresh_models` fails instead, it never got an answer from its API
+ * (`provider/upstream_unavailable`: no network, a proxy, a TLS failure), and a
+ * different key would not help.
+ */
+function unreachableMessage(title: string, refusal: string): string {
+  const reason = refusal.trim().replace(/[.\s]+$/, '')
+  return `Could not reach ${title} to list its models: ${reason}. Check this machine's connection (a proxy or firewall can block it), then connect again.`
+}
+
+/**
  * Wait for the provider's chat models to reach the router: re-read once per
  * `router::models::on-changed` / `router::provider::on-changed` event about it (a
  * catalog reconciled, the provider registered or came back).
@@ -929,7 +940,9 @@ async function waitForModels(
           signsIn
             ? (refusal ??
                 `${title} returned no models. Check its sign-in in the model picker.`)
-            : `${title} returned no models for this key. Check that the key is valid and has API access, then connect again — or paste a different key.`,
+            : refusal !== undefined
+              ? unreachableMessage(title, refusal)
+              : `${title} returned no models for this key. Check that the key is valid and has API access, then connect again — or paste a different key.`,
         )
       }
       return null
