@@ -392,35 +392,19 @@ pub fn register_all(
 
 /// This adapter's `adapter::info` reply.
 pub fn adapter_info() -> AdapterInfo {
-    let seal_unavailable = crate::worker_vm::sealed_backend_unavailable();
+    // The signed door's host note (`apparmor_restrict_unprivileged_unconfined`
+    // is 0) goes to the log once: `AdapterInfo` has no field for notes, and a
+    // `seal_unavailable` line is a reason that withholds `worker.seal`.
     #[cfg(target_os = "linux")]
-    let seal_unavailable = with_note(seal_unavailable, crate::sealed::door::unconfined_note());
+    if let Some(note) = crate::sealed::door::unconfined_note() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(note, "signed door host note"));
+    }
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
-        seal_unavailable,
+        crate::worker_vm::sealed_backend_unavailable(),
     )
-}
-
-/// A host note (the signed door's `apparmor_restrict_unprivileged_unconfined`
-/// note) joins the reasons when there are some; otherwise it goes to the log
-/// only, since any `seal_unavailable` line withholds `worker.seal`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn with_note(reasons: Option<Vec<String>>, note: Option<&str>) -> Option<Vec<String>> {
-    let Some(note) = note else {
-        return reasons;
-    };
-    match reasons {
-        Some(mut lines) => {
-            lines.push(format!("note: {note}"));
-            Some(lines)
-        }
-        None => {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(note, "signed door host note"));
-            None
-        }
-    }
 }
 
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
@@ -1098,22 +1082,6 @@ mod registration_tests {
         for line in &reasons {
             assert!(line.chars().count() <= REASON_MAX, "{line}");
         }
-    }
-
-    /// The door's host note joins the reasons, never alone: a lone line
-    /// would withhold `worker.seal`.
-    #[test]
-    fn a_host_note_joins_reasons_only() {
-        assert_eq!(with_note(None, Some("n")), None);
-        assert_eq!(with_note(None, None), None);
-        assert_eq!(
-            with_note(Some(vec!["vm: x".into()]), Some("n")),
-            Some(vec!["vm: x".to_string(), "note: n".to_string()])
-        );
-        assert_eq!(
-            with_note(Some(vec!["vm: x".into()]), None),
-            Some(vec!["vm: x".to_string()])
-        );
     }
 
     /// Only the overlay mode boots a build, a binary package's included, and
