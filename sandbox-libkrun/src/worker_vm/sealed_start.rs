@@ -49,9 +49,12 @@ fn boot_error(e: impl std::fmt::Display) -> SandboxError {
 }
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; every other backend
-/// failure is a boot failure.
+/// failure is a boot failure. Any failure drops the signed door's cached
+/// readiness: a boot owner's door refusal is seen by the next readiness.
 fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
     use crate::sealed::control::{Error, StartupFailure};
+    #[cfg(target_os = "linux")]
+    crate::sealed::door::forget_readiness();
     match e {
         #[cfg(target_os = "linux")]
         crate::sealed::supervisor::Error::Control(Error::Startup(StartupFailure::GroupsDrop)) => {
@@ -283,6 +286,15 @@ fn boot_command(ends: handoff::BootEndpoints) -> io::Result<Command> {
         .arg(control.to_string())
         .arg("--mounts-fd")
         .arg(mounts.to_string());
+    // The signed door: the daemon's one `vmm` image (its pages are shared by
+    // every VMM), and in a dev build the dev key the daemon signs with.
+    #[cfg(target_os = "linux")]
+    {
+        crate::sealed::door::attach_vmm_image(cmd.as_std_mut());
+        if let Some((key, value)) = crate::sealed::door::dev_key_env() {
+            cmd.env(key, value);
+        }
+    }
     Ok(cmd)
 }
 

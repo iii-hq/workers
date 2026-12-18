@@ -103,7 +103,7 @@ missing parent carry no fix and no fix_note: the message names the path.
   S200 exec timeout     raise timeout_ms
   S211 file not found    (parent-missing variants carry fix:{parents:true})
   S215 permission denied
-  S300 VM boot failed   platform / virtualization issue
+  S300 boot failed      VM or jail boot / platform issue (root step: adapter::info seal_unavailable)
   S400 capacity         resource cap reached
 "#;
 
@@ -392,11 +392,35 @@ pub fn register_all(
 
 /// This adapter's `adapter::info` reply.
 pub fn adapter_info() -> AdapterInfo {
+    let seal_unavailable = crate::worker_vm::sealed_backend_unavailable();
+    #[cfg(target_os = "linux")]
+    let seal_unavailable = with_note(seal_unavailable, crate::sealed::door::unconfined_note());
     adapter_info_for(
         crate::cli::overlay::overlay_active(),
         boundary::host_boundaries(),
-        crate::worker_vm::sealed_backend_unavailable(),
+        seal_unavailable,
     )
+}
+
+/// A host note (the signed door's `apparmor_restrict_unprivileged_unconfined`
+/// note) joins the reasons when there are some; otherwise it goes to the log
+/// only, since any `seal_unavailable` line withholds `worker.seal`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn with_note(reasons: Option<Vec<String>>, note: Option<&str>) -> Option<Vec<String>> {
+    let Some(note) = note else {
+        return reasons;
+    };
+    match reasons {
+        Some(mut lines) => {
+            lines.push(format!("note: {note}"));
+            Some(lines)
+        }
+        None => {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| tracing::warn!(note, "signed door host note"));
+            None
+        }
+    }
 }
 
 /// The reply in the overlay rootfs mode or not: only overlay can boot a build,
@@ -1037,6 +1061,58 @@ mod registration_tests {
         assert_eq!(
             why(false, None),
             serde_json::json!(["worker.seal needs the overlay rootfs mode"])
+        );
+    }
+
+    /// G4: on a host that needs the signed door and has none, `adapter::info`
+    /// does not offer `worker.seal` and names the root step, the same line
+    /// for `vm` and `jail`, each within Compose's 200 characters.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_the_door_info_has_no_worker_seal_and_names_the_root_step() {
+        use crate::sealed::door::{self, DoorReadiness, DoorUnready, REASON_MAX};
+        use iii_door::Role;
+        for role in [Role::Vmm, Role::Jail] {
+            door::set_test_readiness(role, Some(DoorReadiness::Unready(DoorUnready::Absent)));
+        }
+        let lines: Vec<String> = [("vm", Role::Vmm), ("jail", Role::Jail)]
+            .into_iter()
+            .map(|(name, role)| {
+                let prefix = format!("{name}: ");
+                let why = door::unavailable(role, REASON_MAX - prefix.len()).unwrap();
+                format!("{prefix}{why}")
+            })
+            .collect();
+        for role in [Role::Vmm, Role::Jail] {
+            door::set_test_readiness(role, None);
+        }
+        let info = adapter_info_for(true, vec![], Some(lines));
+        assert!(!info.features.iter().any(|f| f == FEATURE_WORKER_SEAL));
+        let reasons = info.seal_unavailable.unwrap();
+        assert_eq!(reasons.len(), 2);
+        let vm = reasons[0].strip_prefix("vm: ").unwrap();
+        let jail = reasons[1].strip_prefix("jail: ").unwrap();
+        assert_eq!(vm, jail);
+        assert!(vm.starts_with("root step needed: sudo "), "{vm}");
+        assert!(vm.contains("/iii-door install"), "{vm}");
+        for line in &reasons {
+            assert!(line.chars().count() <= REASON_MAX, "{line}");
+        }
+    }
+
+    /// The door's host note joins the reasons, never alone: a lone line
+    /// would withhold `worker.seal`.
+    #[test]
+    fn a_host_note_joins_reasons_only() {
+        assert_eq!(with_note(None, Some("n")), None);
+        assert_eq!(with_note(None, None), None);
+        assert_eq!(
+            with_note(Some(vec!["vm: x".into()]), Some("n")),
+            Some(vec!["vm: x".to_string(), "note: n".to_string()])
+        );
+        assert_eq!(
+            with_note(Some(vec!["vm: x".into()]), None),
+            Some(vec!["vm: x".to_string()])
         );
     }
 

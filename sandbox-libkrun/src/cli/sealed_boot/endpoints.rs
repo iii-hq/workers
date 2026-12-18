@@ -14,7 +14,10 @@ fn invalid() -> io::Error {
     )
 }
 
-pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<(RawFd, RawFd)> {
+/// `--control-fd <n> --mounts-fd <n> [--vmm-image-fd <n>]`: the two boot
+/// sockets and, on a host that needs the signed door, the daemon's `vmm`
+/// image (`sealed::door::attach_vmm_image`).
+pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Parsed> {
     fn number(arg: Option<OsString>) -> Option<RawFd> {
         let arg = arg?;
         let text = arg.to_str()?;
@@ -31,10 +34,32 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<(Raw
         return Err(invalid());
     }
     let mounts = number(args.next()).ok_or_else(invalid)?;
-    if args.next().is_some() || control == mounts {
+    let image = match args.next() {
+        None => None,
+        Some(flag) if flag == OsStr::new(crate::sealed::door::VMM_IMAGE_ARG) => {
+            Some(number(args.next()).ok_or_else(invalid)?)
+        }
+        Some(_) => return Err(invalid()),
+    };
+    if args.next().is_some()
+        || control == mounts
+        || image.is_some_and(|fd| fd == control || fd == mounts)
+    {
         return Err(invalid());
     }
-    Ok((control, mounts))
+    Ok(Parsed {
+        control,
+        mounts,
+        image,
+    })
+}
+
+/// The descriptor numbers of `__sealed-boot`'s argv.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Parsed {
+    pub(super) control: RawFd,
+    pub(super) mounts: RawFd,
+    pub(super) image: Option<RawFd>,
 }
 
 // Check raw numbers with syscalls, *not* BorrowedFd::borrow_raw or from_raw_fd:
@@ -104,8 +129,26 @@ mod tests {
     #[test]
     fn parser_accepts_only_the_exec_contract() {
         let parse_args = |s: &str| parse(s.split_ascii_whitespace().map(OsString::from));
-        assert_eq!(parse_args("--control-fd 3 --mounts-fd 8").unwrap(), (3, 8));
+        let parsed = |control, mounts, image| Parsed {
+            control,
+            mounts,
+            image,
+        };
+        assert_eq!(
+            parse_args("--control-fd 3 --mounts-fd 8").unwrap(),
+            parsed(3, 8, None)
+        );
+        assert_eq!(
+            parse_args("--control-fd 3 --mounts-fd 8 --vmm-image-fd 9").unwrap(),
+            parsed(3, 8, Some(9))
+        );
         for bad in [
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd",
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd 2",
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd 8",
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd 3",
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd 9 --vmm-image-fd 10",
+            "--control-fd 3 --mounts-fd 8 --vmm-image-fd 9 x",
             "",
             "--control-fd 3",
             "--control-fd +3 --mounts-fd 4",

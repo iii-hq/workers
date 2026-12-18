@@ -148,13 +148,14 @@ pub enum SandboxError {
     #[error("exec timed out after {timeout_ms} ms")]
     ExecTimedOut { timeout_ms: u64 },
 
-    /// S300 means the VM itself failed to boot (or its shell socket
-    /// became unreachable mid-session). Per-exec spawn failures
+    /// S300 means the boundary itself failed to boot, a VM or a jail (or
+    /// its shell socket became unreachable mid-session). The text names no
+    /// boundary: the same variant serves both (F19). Per-exec spawn failures
     /// (`execve` ENOENT/ENOTDIR/EACCES on a healthy VM) must NOT use
     /// this variant — they surface as a normal `ExecResponse` with
     /// `exit_code: 127` (or `126`) per POSIX shell semantics. See
     /// `adapters.rs::classify_dispatcher_spawn_error`.
-    #[error("VM boot failed: {0}")]
+    #[error("boot failed: {0}")]
     BootFailed(String),
 
     /// S300 too (Rev 3.6d): the adapter's own state folder, or a folder
@@ -376,7 +377,7 @@ impl SandboxError {
             // For RunStepFailed (E2), `fix.context` names which step
             // inside sandbox::run failed and the sandbox_id (so a caller
             // with keep_sandbox:true can clean up). Null when the error
-            // has no machine-fixable shape (VM boot failed, allowlist
+            // has no machine-fixable shape (boot failed, allowlist
             // mismatch, etc.); `fix_note` then explains why.
             "fix": fix,
             "fix_note": fix_note,
@@ -453,10 +454,11 @@ impl SandboxError {
                 None,
                 Some(
                     "pick a boundary that adapter::info lists, or omit `boundary`. When it \
-                     lists none, the host must offer one: read-write /dev/kvm for `vm`, or, on \
-                     Linux, the root step `sudo <adapter folder>/iii-jail install` for `jail`. \
-                     On a host that restricts user namespaces, sealed workers need that root \
-                     step for both boundaries: it installs iii-jail and iii-sealed-vmm",
+                     lists none, the host must offer one: read-write /dev/kvm for `vm`, or a \
+                     Linux jail. On a host that restricts user namespaces (Ubuntu 24.04 and \
+                     later), `jail` and sealed workers on both boundaries need the root step \
+                     `sudo <adapter folder>/iii-door install` once; adapter::info \
+                     seal_unavailable says when it is needed and why",
                 ),
             ),
             Self::UnsupportedFilesystem(_) => (
@@ -855,10 +857,13 @@ mod tests {
         assert!(note.contains("omit `boundary`"), "{note}");
         assert!(note.contains("/dev/kvm"), "{note}");
         assert!(
-            note.contains("sudo <adapter folder>/iii-jail install"),
+            note.contains("sudo <adapter folder>/iii-door install"),
             "{note}"
         );
-        assert!(note.contains("iii-jail and iii-sealed-vmm"), "{note}");
+        assert!(note.contains("seal_unavailable"), "{note}");
+        // One root step for both boundaries: the v1 step is gone.
+        assert!(!note.contains("iii-jail install"), "{note}");
+        assert!(!note.contains("iii-sealed-vmm"), "{note}");
     }
 
     /// F18 (smoke case 82): an unstable file system is S305 with the same
@@ -893,6 +898,24 @@ mod tests {
         }
         assert!(!note.contains("pick a boundary"), "{note}");
         assert!(!note.contains("iii-jail install"), "{note}");
+        assert!(!note.contains("iii-door install"), "{note}");
+    }
+
+    /// F19: an S300 names no boundary, so a jail's refusal never reads as
+    /// a VM's.
+    #[test]
+    fn a_boot_failure_names_no_boundary() {
+        let payload = SandboxError::BootFailed(
+            "the jail refuses the adapter's supplementary groups 4".into(),
+        )
+        .to_payload();
+        assert_eq!(payload["code"], "S300");
+        let message = payload["message"].as_str().unwrap();
+        assert_eq!(
+            message,
+            "boot failed: the jail refuses the adapter's supplementary groups 4"
+        );
+        assert!(!message.contains("VM"), "{message}");
     }
 
     #[test]

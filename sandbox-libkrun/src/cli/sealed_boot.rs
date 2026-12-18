@@ -24,9 +24,17 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
     }
     #[cfg(target_os = "linux")]
     return Some((|| {
-        let (control, mounts) = endpoints::parse(args)?;
+        let endpoints::Parsed {
+            control,
+            mounts,
+            image,
+        } = endpoints::parse(args)?;
         // SAFETY: same fresh-exec precondition as this entry; take validates both sockets.
         let ends = unsafe { endpoints::take(control, mounts) }?;
+        // The daemon's one `vmm` image for the signed door, or none: a boot
+        // owner never makes its own.
+        // SAFETY: the same fresh-exec precondition; adopt validates the memfd.
+        unsafe { crate::sealed::door::adopt_vmm_image(image) }?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
