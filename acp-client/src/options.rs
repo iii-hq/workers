@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, HARNESS_PREFIX};
-use crate::host::{private_get, private_restore, private_restore_once, private_set};
+use crate::host::{NOT_DURABLE, private_get, private_restore, private_restore_once, private_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
@@ -319,8 +319,10 @@ impl Manager {
     }
 
     /// Empties the chat's record, if it has one, and tells the windows of
-    /// the agent it belongs to; `rev` goes on.
-    pub(crate) async fn release_options(&self, session_id: &str) -> Result<(), String> {
+    /// the agent it belongs to; `rev` goes on. `key` is the agent asked to
+    /// release: when the chat runs in another harness by now, the release
+    /// arrived late and what the chat picked since stays.
+    pub(crate) async fn release_options(&self, session_id: &str, key: &str) -> Result<(), String> {
         let record = {
             let _write = self.records.writes.lock().await;
             self.load_options(session_id).await?;
@@ -329,6 +331,10 @@ impl Manager {
             let Some(stored) = stored.filter(|r| !r.agent.is_empty()) else {
                 return Ok(());
             };
+            // Unknown is not elsewhere: the release goes on as asked.
+            if self.runs_elsewhere(key, session_id).await.unwrap_or(false) {
+                return Ok(());
+            }
             let record = ChatRecord {
                 session_id: session_id.to_string(),
                 agent: stored.agent,
@@ -384,19 +390,15 @@ impl Manager {
         Ok(())
     }
 
-    /// Refuses when the chat runs in a harness other than this agent's. A
+    /// True when the chat runs in a harness other than this agent's. A
     /// draft has none yet.
-    async fn check_harness(&self, key: &str, session_id: &str) -> Result<(), String> {
+    async fn runs_elsewhere(&self, key: &str, session_id: &str) -> Result<bool, String> {
         let payload = json!({"session_id": session_id});
         let chat = self.host().call("session::get", payload, 10_000).await;
         let chat =
             chat.map_err(|e| format!("Could not read which harness this chat runs in: {e}"))?;
-        match chat["meta"]["harness"].as_str() {
-            Some(harness) if !harness.is_empty() && harness != format!("{HARNESS_PREFIX}{key}") => {
-                Err("This chat runs in another harness now.".into())
-            }
-            _ => Ok(()),
-        }
+        let harness = chat["meta"]["harness"].as_str().unwrap_or_default();
+        Ok(!harness.is_empty() && harness != format!("{HARNESS_PREFIX}{key}"))
     }
 
     /// Applies `f` to the chat's record, a new one when it has none or
@@ -414,7 +416,9 @@ impl Manager {
         self.load_options(session_id).await?;
         // A late write of the chat's former agent must not drop the picks
         // that make the chat ask, nor wait there for the chat to come back.
-        self.check_harness(key, session_id).await?;
+        if self.runs_elsewhere(key, session_id).await? {
+            return Err("This chat runs in another harness now.".into());
+        }
         // `rev` grows across agents too, so a window never takes the new
         // record for an old one.
         let mut record = self.chat_record(session_id, key);
@@ -436,7 +440,7 @@ impl Manager {
         // The state worker changed the record and only could not store it on
         // disk: what the chat had goes back, or a restart brings the change
         // this refuses.
-        if e.contains("FLUSH_ERROR") {
+        if e.contains("FLUSH_ERROR") || e.contains(NOT_DURABLE) {
             let before = lock(&self.records.chats).get(id).cloned();
             let before = ChatRecord {
                 session_id: id.clone(),

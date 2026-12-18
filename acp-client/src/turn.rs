@@ -2,6 +2,7 @@
 //! session, apply the model, effort and mode, prompt, stream what the agent
 //! says into the transcript, and report the end to the harness.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::{Pin, pin};
@@ -811,6 +812,8 @@ impl Turn {
     /// fails the turn, any other is skipped.
     async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
+        // Here, not when the turn is taken: the harness waits only so long for that.
+        self.manager.settle_options(&session_id).await;
         let record = self.manager.chat_record(&session_id, &key);
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
@@ -844,12 +847,15 @@ impl Turn {
             true => "mode".to_string(),
             false => option.name.clone(),
         };
-        // The config options alone confirm one of theirs: the legacy modes
-        // do not speak for an option that a later list leaves out.
-        let config: Vec<String> = (ids.iter())
-            .filter(|id| live.values.is_config_option(id))
-            .cloned()
-            .collect();
+        // The config options alone confirm a picked option that was theirs
+        // at any point of this: the legacy modes do not speak for one that a
+        // later list leaves out.
+        let mut config: BTreeSet<String> = BTreeSet::new();
+        let mut note = |values: &AgentCache| {
+            let theirs = record.picks.iter().filter(|id| values.is_config_option(id));
+            config.extend(theirs.cloned());
+        };
+        note(&live.values);
         for id in ids {
             let picked = record.values.get(&id).cloned();
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
@@ -876,6 +882,7 @@ impl Turn {
                 None => match shared.chat_options().into_iter().find(|o| o.id == id) {
                     Some(option) => {
                         live.values.take_option(&shared, &id);
+                        note(&live.values);
                         AgentOption {
                             current: None,
                             ..option
@@ -925,7 +932,9 @@ impl Turn {
                 // word, unless the agent reports another value than the one
                 // picked. That may be older than the set, so it is set again.
                 for _ in 0..2 {
-                    if self.set(live, method, params.clone(), Some(&id)).await? {
+                    let listed = self.set(live, method, params.clone(), Some(&id)).await?;
+                    note(&live.values);
+                    if listed {
                         break;
                     }
                     match live.values.reported(&id) {

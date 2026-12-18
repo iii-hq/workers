@@ -51,6 +51,8 @@ struct State {
     faults: Vec<StateFault>,
     /// The durable writes still stored on disk before one is not.
     flushes_left: Option<u32>,
+    /// A state worker from before a durable write was acknowledged.
+    no_durable_ack: bool,
 }
 
 /// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
@@ -240,6 +242,12 @@ impl FakeHost {
         s.claiming = false;
     }
 
+    /// From now on the state worker swaps and does not say it stored it, as
+    /// one from before durable writes does.
+    pub fn old_state_worker(&self) {
+        self.state().no_durable_ack = true;
+    }
+
     /// The durable write after the next `stored` ones is swapped and then
     /// refused, as the state worker does when its disk fails.
     pub fn fail_flush_after(&self, stored: u32) {
@@ -376,11 +384,14 @@ impl Host for FakeHost {
                         None => {}
                     }
                 }
-                if swapped {
-                    json!({"swapped": true})
-                } else {
-                    json!({"swapped": false, "current": current})
+                let mut answer = match swapped {
+                    true => json!({"swapped": true}),
+                    false => json!({"swapped": false, "current": current}),
+                };
+                if !s.no_durable_ack {
+                    answer["durable"] = json!(payload["durable"] == true);
                 }
+                answer
             }
             "state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
             "state::set" => {

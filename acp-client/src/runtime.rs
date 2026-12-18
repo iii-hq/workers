@@ -535,7 +535,6 @@ impl Manager {
         let host = self.host().as_ref();
         let saved = async {
             // Read before the turn runs, so its first request knows whether the chat asks.
-            self.settle_options(&session_id).await;
             let (row, ()) =
                 tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
             let row = row.unwrap_or_default();
@@ -634,7 +633,8 @@ impl Manager {
 
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
-    pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    /// `key` is the agent asked: one the chat has left by now keeps its options.
+    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
         let conv = {
             let mut convs = lock(&self.runs.conversations);
             let held = convs.get(&req.session_id);
@@ -663,7 +663,7 @@ impl Manager {
             save_row(host, &row.released()).await?;
         }
         // A chat that comes back to this agent starts from the settings.
-        self.release_options(&req.session_id).await?;
+        self.release_options(&req.session_id, key).await?;
         Ok(ReleaseResponse::Released)
     }
 

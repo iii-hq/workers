@@ -446,6 +446,25 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
 }
 
 #[tokio::test]
+async fn a_late_release_keeps_what_the_chat_picked_since() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
+    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+
+    // The other agent's release, asked before the chat moved here, arrives now.
+    let here = json!({"meta": {"harness": "acp-fake"}});
+    s.host.answer("session::get", here);
+    let answer = release_as(&s, "acp-other::harness::release", "s1").await;
+    assert_eq!(answer, json!({"status": "released"}));
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+}
+
+#[tokio::test]
 async fn release_empties_the_chats_options() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});

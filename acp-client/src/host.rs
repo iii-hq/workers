@@ -207,6 +207,9 @@ pub async fn private_get(host: &dyn Host, scope: &str, key: &str) -> Result<Opti
     Ok(Some(value).filter(|v| !v.is_null()))
 }
 
+/// Starts the error of a write the state worker swapped without saying it is on disk.
+pub const NOT_DURABLE: &str = "NOT_DURABLE";
+
 /// `state_set` in the claimed scope, which only has a compare-and-set. This
 /// worker is the only writer, so what is stored is always replaced. On disk
 /// when this answers: a pick lost in a crash could stop a chat from asking.
@@ -220,7 +223,13 @@ pub async fn private_set(
     for _ in 0..3 {
         let answer = private(host, "compare-and-set", payload.clone()).await?;
         if answer["swapped"] == true {
-            return Ok(());
+            // A state worker from before durable writes stores it later, and says nothing.
+            return match answer["durable"] == true {
+                true => Ok(()),
+                false => Err(format!(
+                    "{NOT_DURABLE}: the state worker did not store {scope} {key} at once; update the state worker"
+                )),
+            };
         }
         payload["expected"] = answer["current"].clone();
     }
