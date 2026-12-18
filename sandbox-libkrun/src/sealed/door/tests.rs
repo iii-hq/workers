@@ -670,6 +670,50 @@ fn a_release_build_has_no_self_sign() {
 #[test]
 fn every_door_token_is_known() {
     use iii_door::DoorError as E;
+    // A new door error fails to compile here until both lists name it.
+    let listed = |e: &E| match e {
+        E::Usage
+        | E::StatusUnreadable
+        | E::Seccomp
+        | E::Root
+        | E::Ids
+        | E::Caps
+        | E::NoNewPrivs
+        | E::Threads
+        | E::Traced
+        | E::Dumpable
+        | E::UnsupportedArch
+        | E::Role
+        | E::Mode
+        | E::VmmArgs
+        | E::VmmEnv
+        | E::Fds
+        | E::UserNamespace
+        | E::TrustFile
+        | E::NotSealedMemfd
+        | E::PayloadSize
+        | E::PayloadNotExecutable
+        | E::MemfdNoexec
+        | E::NotNativeElf
+        | E::PayloadRead
+        | E::PayloadCopy
+        | E::DynamicPayload
+        | E::SignatureRead
+        | E::SignatureFormat
+        | E::SignatureRole
+        | E::SignatureArch
+        | E::Epoch
+        | E::UnknownKey
+        | E::BadSignature
+        | E::NoSignature
+        | E::PinMismatch
+        | E::Exec(_)
+        | E::InstallNotRoot
+        | E::InstallNoSudoUser
+        | E::InstallInput(_)
+        | E::InstallIo(_)
+        | E::InstallAppArmor(_) => (),
+    };
     for error in [
         E::Usage,
         E::StatusUnreadable,
@@ -687,6 +731,7 @@ fn every_door_token_is_known() {
         E::VmmArgs,
         E::VmmEnv,
         E::Fds,
+        E::UserNamespace,
         E::TrustFile,
         E::NotSealedMemfd,
         E::PayloadSize,
@@ -695,6 +740,7 @@ fn every_door_token_is_known() {
         E::NotNativeElf,
         E::PayloadRead,
         E::PayloadCopy,
+        E::DynamicPayload,
         E::SignatureRead,
         E::SignatureFormat,
         E::SignatureRole,
@@ -711,6 +757,7 @@ fn every_door_token_is_known() {
         E::InstallIo(String::new()),
         E::InstallAppArmor(String::new()),
     ] {
+        listed(&error);
         assert!(KNOWN_TOKENS.contains(&error.token()), "{error:?}");
         // The door's own line parses back to its token.
         assert_eq!(
