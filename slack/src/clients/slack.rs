@@ -320,6 +320,27 @@ pub async fn auth_test_with(
     Ok(identity(&v))
 }
 
+/// [`auth_test_with`] against a given configuration rather than the live one,
+/// so a status reports the tokens of the configuration it lists.
+pub async fn auth_test_in(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    workspace: Option<&str>,
+    kind: TokenKind,
+) -> Result<crate::deps::Identity, Error> {
+    let c = credentials_of(deps, "auth.test", cfg, workspace, kind).await?;
+    let v = call_with_token(
+        deps,
+        &c.api_base,
+        "auth.test",
+        serde_json::json!({}),
+        &c.token,
+        c.timeout_ms,
+    )
+    .await?;
+    Ok(identity(&v))
+}
+
 /// The identity fields of an `auth.test` payload.
 pub fn identity(v: &Value) -> crate::deps::Identity {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
