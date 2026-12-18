@@ -986,6 +986,25 @@ describe('Paste a .env: what it says (GP-06)', () => {
     expect(input('GH_ORG').value).toBe('iii-hq')
   })
 
+  it('a set name the run here does not read (an env file example, the vault) can be replaced; only a run-read one waits for this machine', async () => {
+    const set = { need: 'required', default: null, in_cloud: 'set' } as const
+    await editor({
+      ...rcValues,
+      items: [
+        valueItem('EXAMPLE_KEY', { ...set, here: 'not_needed' }),
+        valueItem('RUN_KEY', { ...set, here: 'unset' }),
+      ],
+    })
+    await click(btn('Paste a .env'))
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'EXAMPLE_KEY=new-value-1\nRUN_KEY=new-value-2\n')
+    expect(steps()).toContain('RUN_KEY')
+    expect(steps()).toContain('set in iii cloud, missing on this machine')
+    await click(btn('Use these 1'))
+    expect(input('EXAMPLE_KEY').value).toBe('new-value-1')
+    expect(rowOf('EXAMPLE_KEY')?.textContent).not.toContain('missing on this machine')
+    expect([...select('EXAMPLE_KEY').options].map((o) => o.textContent)).toContain('Replace')
+  })
+
   it('names that are lower case or not read are listed with why, and no line says every name is a secret', async () => {
     await open()
     await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'lower_case=1\nNOT_READ_AT_ALL=2\n')

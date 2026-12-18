@@ -386,7 +386,7 @@
                 "$ref": "#/definitions/ValueKind"
               }
             ],
-            "description": "Secret unless iii cloud stores it as a variable or it is the environment's address."
+            "description": "Secret unless iii cloud stores it as a variable or it is the environment's address (a name read only through the `secrets` worker stays a secret)."
           },
           "updated_at": {
             "type": [

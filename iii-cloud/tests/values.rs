@@ -1005,7 +1005,8 @@ async fn an_example_only_name_is_never_taken_from_the_folders_env_files() {
     let v = read(&w).await;
     assert_eq!(item(&v, "GH_TOKEN").here, Here::FromFile);
     for name in ["SLACK_CHANNEL", "LOCAL_API"] {
-        assert_eq!(item(&v, name).here, Here::Unset, "{name}");
+        // Its container takes it from its env file: nothing is needed from the run's `.env`.
+        assert_eq!(item(&v, name).here, Here::NotNeeded, "{name}");
         assert_eq!(item(&v, name).here_file, None, "{name}");
     }
 }
@@ -1172,6 +1173,53 @@ async fn a_copy_is_marked_saved_before_it_is_asked_for() {
     .unwrap();
     assert!(out.results[0].ok, "{:?}", out.results[0]);
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A name read only through the `secrets` worker is a credential of its vault: its row is a secret even when its name
+/// is shaped like the environment's address, as the request-answer path saves it. The same name read as `${NAME}`
+/// is still the address, a variable.
+#[tokio::test]
+async fn a_vault_only_name_shaped_like_the_address_is_a_secret() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      KEY: secret://APP_BASE_URL\n",
+        "      SITE_URL: ${SITE_URL}\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    assert_eq!(item(&v, "APP_BASE_URL").kind, ValueKind::Secret);
+    assert_eq!(item(&v, "SITE_URL").kind, ValueKind::Variable);
+}
+
+/// A name only an env file's example lists reaches its container from that file, never from the run's `.env`: the row
+/// is not needed here, so a value iii cloud already has can be replaced from the page, whatever this machine has.
+#[tokio::test]
+async fn an_example_only_name_is_not_needed_here_so_its_cloud_value_can_be_replaced() {
+    let w = world(false, "developer").await;
+    let compose =
+        "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    // SET_ONE is set in iii cloud (the world's variables); EXAMPLE_ONLY is not.
+    std::fs::write(
+        w.ws.join("api/custom.env.example"),
+        "SET_ONE=\nEXAMPLE_ONLY=\n",
+    )
+    .unwrap();
+    git(&w.ws, &["add", "api/custom.env.example"]);
+    let v = read(&w).await;
+    let set = item(&v, "SET_ONE");
+    assert_eq!(set.need, Need::Required);
+    assert_eq!(set.in_cloud, InCloud::Set);
+    assert_eq!(set.here, Here::NotNeeded, "not missing on this machine");
+    assert_eq!(item(&v, "EXAMPLE_ONLY").here, Here::NotNeeded);
 }
 
 /// A value iii cloud refused falls back to the run's `.env` only for a name the run reads from there: a name read

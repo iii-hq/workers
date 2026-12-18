@@ -2414,7 +2414,8 @@ pub struct ValueItem {
     pub need: Need,
     /// The file's literal default; `""` for `${X:-}`; null for `${X}`.
     pub default: Option<String>,
-    /// Secret unless iii cloud stores it as a variable or it is the environment's address.
+    /// Secret unless iii cloud stores it as a variable or it is the environment's address (a name
+    /// read only through the `secrets` worker stays a secret).
     #[serde(rename = "type")]
     pub kind: ValueKind,
     /// Shaped like a database URL: iii cloud makes the database.

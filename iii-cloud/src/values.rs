@@ -442,6 +442,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             })
             .collect();
     let url = sel.env.url.clone();
+    let vault_only = crate::local::vault_only(&reads);
     // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
     let marks = ctx.store.read(|s| s.auto_filled.clone());
     for item in &mut items {
@@ -459,7 +460,11 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             (Some(_), _) => InCloud::Unset,
         };
         let address = url.is_some() && address_name(&item.name);
-        if stored.is_some_and(|s| s.kind == "variable") || address {
+        // A name read only through the `secrets` worker is a credential of its vault: a secret, as
+        // `secret::provide` saves it, whatever its shape. A kind iii cloud already keeps stays.
+        if stored.is_some_and(|s| s.kind == "variable")
+            || (address && !vault_only.contains(&item.name))
+        {
             item.kind = ValueKind::Variable;
         }
         if let Some(s) = stored.filter(|s| s.set) {
@@ -532,12 +537,12 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
-    // What the run here needs, from its own reads: a read through the `secrets` worker reaches the
-    // run from that worker's vault, never from its `.env`, so it makes nothing needed here (the
-    // row's `need` still counts it). The same rule as `required_variables` and
-    // `empty_default_variables`, from the one read.
-    let run_reads: Vec<&crate::local::VarUse> =
-        reads.iter().filter(|u| u.vault.is_none()).collect();
+    // What the run here needs: only what the compose file interpolates (`run_needs`'s set). A read
+    // through the `secrets` worker reaches the run from that worker's vault, and a name only an env
+    // file's example lists reaches its container from that file: neither is needed from the run's
+    // `.env` (the row's `need` still counts them), so its cloud value can be replaced from here.
+    let interpolated = m.variable_uses().0;
+    let run_reads: Vec<&crate::local::VarUse> = interpolated.iter().collect();
     let required_here = |n: &str| run_reads.iter().any(|u| u.name == n && u.default.is_none());
     let optional_here = |n: &str| {
         !required_here(n)
