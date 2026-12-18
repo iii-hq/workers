@@ -7,7 +7,10 @@ use std::sync::Arc;
 use iii_network::seal::{SealJournal, SealRun};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::sealed::{control, runtime::InstalledBackend};
+use crate::sealed::{
+    control,
+    runtime::{self, InstalledBackend},
+};
 use crate::wire::SealBoundary;
 
 // The installer is the only injection point: in production it returns an owner only
@@ -61,7 +64,7 @@ where
     tokio::select! {
         biased;
         channel = released.forward() => channel,
-        worker = owner.wait() => worker.map_err(|_| control::Error::Ended),
+        worker = owner.wait() => worker.map_err(|e| control::Error::Ended(runtime::exit_code(&e))),
     }
 }
 

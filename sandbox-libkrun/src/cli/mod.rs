@@ -24,7 +24,7 @@ pub(crate) mod sealed_jail;
 #[cfg(target_os = "linux")]
 pub(crate) mod sealed_vm;
 #[doc(hidden)]
-pub use sealed_boot::try_sealed_boot_early;
+pub use sealed_boot::{exit_code as sealed_boot_exit_code, try_sealed_boot_early};
 
 #[cfg(target_os = "linux")]
 #[doc(hidden)]

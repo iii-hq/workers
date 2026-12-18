@@ -283,6 +283,14 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   failed and the stop after it failed too, the stop's text (for example
   `sealed-stop/filtered-witness`) replaced the start's error. The error is
   now `<first error>; then: <stop stage>`, with the first error's code.
+- **A sealed run keeps its workload's exit code.** The boot owner exited 1
+  for every end after the release, so a worker that exited 3 before it
+  registered showed exit code 1 in `worker::status`, and Compose said
+  "exited with 1". The boot owner now exits with the non-zero code of its
+  VMM or jail launcher: the workload's (128 + a signal that ended it), or
+  the init's own (111 for a jail PID 1 failure). A stop, a kill by the boot
+  owner, a cleanup failure or a failure of the boot owner still gives 1.
+  Only exit 0 is an orderly end, as before.
 - **The jail and supplementary groups.** The jail launcher refuses a service
   user with supplementary groups, so a jail start by a usual desktop or CI
   user failed with only `sealed-stop/filtered-witness`. A jail start now

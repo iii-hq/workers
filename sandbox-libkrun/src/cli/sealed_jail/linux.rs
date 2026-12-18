@@ -12,7 +12,7 @@ use crate::{
     sealed::{
         boot_plan::{BootPlan, ExactSlot, FolderSlot, Lower},
         handoff::ReceivedGrants,
-        runtime::InstalledBackend,
+        runtime::{self, InstalledBackend},
     },
     wire::{SealBoundary, SealMountKind},
 };
@@ -321,6 +321,7 @@ fn run(
         child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace,
     ));
     let mut helped = false;
+    let killed = stop.clone();
     let handshake = (|| {
         stop.attach(&running.child)?;
         running.group.verify(running.child.id())?;
@@ -403,7 +404,26 @@ fn run(
         }
         running.group.retire()
     })();
-    run_end(&status, cleanup).map_or(Ok(()), |end| Err(io::Error::other(end)))
+    run_result(&status, cleanup, killed.killed())
+}
+
+/// [`run_end`] as the run's result. It keeps the launcher's exit code (the
+/// workload's), so that the boot owner exits with it; none after a cleanup
+/// failure (as the VM's), or after this owner `killed` the run (PID 1 then
+/// gives 137).
+fn run_result(
+    status: &io::Result<std::process::ExitStatus>,
+    cleanup: io::Result<()>,
+    killed: bool,
+) -> io::Result<()> {
+    let clean = cleanup.is_ok();
+    let Some(end) = run_end(status, cleanup) else {
+        return Ok(());
+    };
+    Err(match status {
+        Ok(status) if clean && !killed => runtime::exited(*status, end),
+        _ => io::Error::other(end),
+    })
 }
 
 /// The run's end after the release: the launcher's status (its workload's,
@@ -535,6 +555,30 @@ mod tests {
         );
         let lost = run_end(&Err(io::Error::from_raw_os_error(libc::ECHILD)), unmount());
         assert!(lost.unwrap().starts_with("launcher wait failed: "));
+        // The result keeps the launcher's exit code (the workload's) and the
+        // text; a cleanup failure, a signal or a failed wait keeps none.
+        let code = |raw, cleanup| {
+            let end = run_result(&Ok(ExitStatus::from_raw(raw)), cleanup, false).unwrap_err();
+            (runtime::exit_code(&end).map(|c| c.get()), end.to_string())
+        };
+        assert!(run_result(&Ok(ExitStatus::from_raw(0)), Ok(()), false).is_ok());
+        assert_eq!(
+            code(3 << 8, Ok(())),
+            (Some(3), "launcher exit status: 3".into())
+        );
+        assert_eq!(code(3 << 8, unmount()).0, None);
+        assert_eq!(code(9, Ok(())).0, None);
+        assert_eq!(code(0, unmount()).0, None);
+        let lost = run_result(
+            &Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            Ok(()),
+            false,
+        );
+        assert_eq!(runtime::exit_code(&lost.unwrap_err()), None);
+        // After this owner's own kill, PID 1's 137 is not the workload's.
+        let ours = run_result(&Ok(ExitStatus::from_raw(137 << 8)), Ok(()), true).unwrap_err();
+        assert_eq!(runtime::exit_code(&ours), None);
+        assert_eq!(ours.to_string(), "launcher exit status: 137");
     }
     /// At most the limit, one truncation line, and the rest read to EOF.
     #[test]
