@@ -418,7 +418,7 @@ impl Manager {
             };
             let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
             if let Err(error) = private_restore(host.as_ref(), SCOPE, id, value, before).await {
-                tracing::warn!(session_id = %id, %error, "could not put a chat's options back");
+                tracing::warn!(session_id = %id, %error, "could not put a chat's options back; its next change replaces what is stored");
             }
         }
         Err(format!("Could not save the chat's options: {e}"))

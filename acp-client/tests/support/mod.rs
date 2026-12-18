@@ -58,6 +58,8 @@ struct StateFault {
     function: String,
     scope: String,
     key: Option<String>,
+    /// The matching calls it lets through first.
+    skip: u32,
     /// How many calls it still affects.
     times: u32,
     /// Waits this long first; then fails when `fail`.
@@ -218,10 +220,17 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: key.map(str::to_string),
+            skip: 0,
             times,
             delay: Duration::ZERO,
             fail: true,
         });
+    }
+
+    /// As `fail_state` for any key, after the next `skip` such calls.
+    pub fn fail_state_after(&self, function: &str, scope: &str, skip: u32, times: u32) {
+        self.fail_state(function, scope, None, times);
+        self.state().faults.last_mut().unwrap().skip = skip;
     }
 
     /// What a restart of the state worker with a volatile store does.
@@ -248,6 +257,7 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: None,
+            skip: 0,
             times,
             delay,
             fail: false,
@@ -315,9 +325,13 @@ impl Host for FakeHost {
                         && f.scope == scope
                         && f.key.as_deref().is_none_or(|k| k == key)
                 })
-                .map(|f| {
+                .and_then(|f| {
+                    if f.skip > 0 {
+                        f.skip -= 1;
+                        return None;
+                    }
                     f.times -= 1;
-                    (f.delay, f.fail)
+                    Some((f.delay, f.fail))
                 })
         };
         if let Some((delay, fail)) = fault {

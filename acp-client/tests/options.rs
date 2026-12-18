@@ -280,6 +280,21 @@ async fn a_write_the_disk_refused_is_put_back() {
 }
 
 #[tokio::test]
+async fn putting_a_refused_write_back_is_tried_again() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let fresh = get(&s, "s1").await;
+    s.host.fail_flush_after(0);
+    // The first write that puts it back does not reach the state worker.
+    s.host.fail_state_after(STATE_SET, SCOPE, 1, 1);
+    set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    assert_eq!(
+        s.host.state_value(SCOPE, "s1").unwrap()["values"],
+        json!({})
+    );
+    assert_eq!(get(&s, "s1").await, fresh);
+}
+
+#[tokio::test]
 async fn two_sets_at_once_keep_both() {
     let s = boot(with_switch(), json!({}), fast_run()).await;
     s.host
