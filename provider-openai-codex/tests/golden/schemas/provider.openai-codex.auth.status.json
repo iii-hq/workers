@@ -65,6 +65,13 @@
           "null"
         ]
       },
+      "email": {
+        "description": "The ChatGPT account's email, read from its tokens.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "login": {
         "anyOf": [
           {
@@ -73,6 +80,13 @@
           {
             "type": "null"
           }
+        ]
+      },
+      "plan": {
+        "description": "The ChatGPT plan (`plus`, `pro`, `team`, …).",
+        "type": [
+          "string",
+          "null"
         ]
       },
       "source": {

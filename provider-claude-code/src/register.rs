@@ -286,6 +286,14 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     }
     // The observer outlives router restarts: it waits `pending` while
     // llm-router is down, and every router start's ready event reaches it.
+    iii.register_function(
+        surface::AUTH_STATUS_ID,
+        RegisterFunction::new_async(|_: crate::profile::AuthStatusRequest| async move {
+            Ok::<_, Error>(crate::profile::read_status())
+        })
+        .description(surface::AUTH_STATUS_DESC)
+        .metadata(json!({ "internal": true })),
+    );
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     // Boot declare, off the boot path (a missing router must not block boot).
