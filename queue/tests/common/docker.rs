@@ -232,7 +232,7 @@ pub async fn start_rabbitmq() -> Option<RabbitMqContainer> {
 async fn wait_until_amqp_ready(container: &RabbitMqContainer) -> bool {
     use tokio::time::{Duration, Instant, sleep};
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         match lapin::Connection::connect(
             &container.amqp_url(),
