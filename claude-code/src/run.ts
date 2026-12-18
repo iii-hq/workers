@@ -12,9 +12,7 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Emit } from './agent-feed.js';
 import { fetchIiiContext } from './iii-context.js';
-import { headlessPlugin } from './iii-plugin/headless.js';
-import { pluginLoaded } from './iii-plugin/install.js';
-import { headlessTools } from './iii-plugin/shared/mode.js';
+import { headlessMcp, headlessTools, mcpServers } from './iii-mcp.js';
 import {
   lastAssistant,
   makeAssistantMessage,
@@ -479,22 +477,22 @@ async function runReserved(
   // worker keeps no copy of the prompt or of the skills index.
   const iiiContext = payload.iii_context ?? cfg.iii_context;
   const context = iiiContext ? await fetchIiiContext(iii) : null;
-  // The published `iii` plugin, installed in the folder the turn runs in when
-  // it is not (iii-plugin/headless.ts), and the turn's environment read now:
-  // III_MCP_URL (the http worker's current address plus /mcp) and III_CLI.
-  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext);
-  if (plugin.detail) console.warn(`claude-code: ${plugin.detail}`);
-  const loaded = pluginLoaded(plugin.status);
-  const withMcp = plugin.mcp.available;
+  // mcp-server, attached by the worker itself (iii-mcp.ts), and the turn's
+  // environment read now: III_MCP_URL (the http worker's current address
+  // plus /mcp) and III_CLI.
+  const engine = await headlessMcp(iii, iiiContext);
+  if (engine.detail) console.warn(`claude-code: ${engine.detail}`);
+  const withMcp = iiiContext && engine.mcp.available;
   {
     // The default profile is appended to Claude Code's own system prompt: an agent
     // (`--agent`) would replace it, and with it Claude Code's operating rules.
     // The runtime text teaches the `iii` CLI as the only way in: with
     // mcp-server, the default profile and its engine guide (both ways in) take its place.
-    const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
-    const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
+    const runtime = withMcp ? '' : (context?.text ?? '');
+    const append = [runtime, engine.mode, userAppend].filter(Boolean).join('\n\n');
     const options: Options = {
-      env: plugin.env,
+      env: engine.env,
+      ...(withMcp ? { mcpServers: mcpServers(engine.mcp.url) } : {}),
       ...(record.model ? { model: record.model } : {}),
       ...(record.cwd ? { cwd: record.cwd } : {}),
       ...(prior?.claude_session_id ? { resume: prior.claude_session_id } : {}),
@@ -512,15 +510,14 @@ async function runReserved(
         ...(iiiContext ? ['Bash(iii *)'] : []),
         // With mcp-server, the iii tools run without a prompt nobody would
         // answer: rbac-proxy is what bounds them.
-        ...(iiiContext && withMcp ? headlessTools(cfg.approval_gate) : []),
+        ...(withMcp ? headlessTools(cfg.approval_gate) : []),
       ],
       disallowedTools: payload.disallowed_tools ?? d.disallowed_tools,
       systemPrompt: payload.system_prompt
         ? payload.system_prompt
         : { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
-      // The plugin is installed in the folder's local settings: read them
-      // only when it is there, so a turn without it reads no settings.
-      settingSources: loaded ? ['local'] : [],
+      // A headless turn reads no settings files: everything it runs with is here.
+      settingSources: [],
       ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
       // A child session renders its turn live: ask for the stream. Before the
       // caller's options, so a caller can still turn it off.

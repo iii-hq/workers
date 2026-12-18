@@ -92,7 +92,7 @@ const ConfigSchema = z.object({
         .boolean()
         .default(true)
         .describe(
-          'Before every session: install the published iii plugin (iii@iii, scope local) in its folder when missing, and append the default profile',
+          'Before every session: attach mcp-server (--mcp-config), add the activity hooks (--settings), and append the default profile',
         ),
     })
     .prefault({})

@@ -1,7 +1,7 @@
 /**
  * Turn settles on engine state. Scope `claude_turns`, key = the session id:
  * every Claude Code turn this worker sees end (a headless run, or a session
- * whose iii plugin hooks reach it) writes one record there, so a caller
+ * whose activity hooks reach it) writes one record there, so a caller
  * observes `state::on-changed` once and is woken when a turn settles, with no
  * polling.
  */
@@ -46,9 +46,8 @@ export async function recordTurn(iii: IIIClient, settle: TurnSettle): Promise<vo
 }
 
 /**
- * Claude session ids of this worker's headless runs. They load the same
- * plugin, so their hooks reach the activity sink too; their settle comes from
- * executeRun instead.
+ * Claude session ids of this worker's headless runs. Should their hooks reach
+ * the activity sink too, their settle still comes from executeRun instead.
  */
 const headless = new Set<string>();
 const HEADLESS_CAP = 1000;

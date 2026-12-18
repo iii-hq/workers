@@ -73,21 +73,22 @@ describe('claude::terminal::describe', () => {
     expect(Object.keys(schema.properties)).toEqual(expect.arrayContaining(['cwd', 'session']));
     const response = describeFn.options.response_format as { properties: Record<string, unknown> };
     expect(Object.keys(response.properties)).toEqual(
-      expect.arrayContaining(['program', 'args', 'cwd', 'env', 'plugin', 'project_dir', 'copy']),
+      expect.arrayContaining(['program', 'args', 'cwd', 'env', 'project_dir', 'copy']),
     );
+    expect(response.properties).not.toHaveProperty('plugin');
   });
 
-  it('describes a session in the folder asked for, with the plugin checked there', async () => {
+  it('describes a session in the folder asked for, with no plugin command run', async () => {
     const { claude, describeFn } = setup();
     const spec = await describeFn.handler({ cwd: '/work/app' });
     expect(spec).toMatchObject({
       program: CLAUDE,
       cwd: '/work/app',
       project_dir: '/home/u/proj',
-      plugin: { state: 'installed', folder: '/work/app' },
       activity_bridge: '/usr/local/bin/iii',
     });
-    expect(claude.installs.map((i) => i.projectPath)).toEqual(['/work/app']);
+    expect(spec).not.toHaveProperty('plugin');
+    expect(claude.claudeCalls()).toEqual([]);
   });
 
   it('describes a session in the compose project folder when none is asked for', async () => {
@@ -121,10 +122,10 @@ describe('claude::terminal::describe', () => {
     resolveOpen.mockResolvedValueOnce({ args: ['--resume', 'x'], cwd: '/repo' });
     const spec = await describeFn.handler({ session: 's', cwd: '/elsewhere' });
     expect(resolveOpen).toHaveBeenCalledWith('s');
-    expect(spec).toMatchObject({ cwd: '/repo', plugin: { folder: '/repo' } });
+    expect(spec).toMatchObject({ cwd: '/repo' });
     expect(spec.args).toEqual([...(plain.args as string[]), '--resume', 'x']);
     expect(spec).not.toHaveProperty('copy');
-    expect(claude.installs.map((i) => i.projectPath)).toEqual(['/repo']);
+    expect(claude.runs.filter((r) => r.program === 'pwd').map((r) => r.cwd)).toContain('/repo');
   });
 
   it('opens a copy of a session running elsewhere, and says so', async () => {

@@ -2,8 +2,8 @@
  * What the console page opens. The page never picks a program: it asks here,
  * with the folder it wants the session in (or a listed session to open), and
  * gets the binary, argv, folder and environment of a session prepared for it
- * NOW (`prepareSession`): the `iii` plugin checked in that folder, the http
- * worker's current address, the profile file written. That is what keeps
+ * NOW (`prepareSession`): mcp-server attached at the http worker's current
+ * address, the activity hooks, the profile file written. That is what keeps
  * the page a Claude terminal rather than a shell with extra steps.
  */
 
@@ -66,7 +66,7 @@ export function registerTerminal(
     },
     {
       description:
-        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Installs the iii Claude Code plugin in that folder when it is missing. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
+        'Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Attaches the engine's mcp-server and the activity hooks through the argv; installs nothing in the folder. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.',
       request_format: jsonSchema(DescribePayloadSchema),
       response_format: {
         type: 'object',
@@ -84,16 +84,6 @@ export function registerTerminal(
           detail: {
             type: 'string',
             description: 'Anything wrong that does not stop a session from opening.',
-          },
-          plugin: {
-            type: ['object', 'null'],
-            description:
-              'The iii plugin check in cwd: state present, installed, enabled or failed; null when setup_workspace is off.',
-            properties: {
-              state: { type: 'string' },
-              folder: { type: 'string' },
-              detail: { type: 'string' },
-            },
           },
           project_dir: {
             type: 'string',

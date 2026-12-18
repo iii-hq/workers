@@ -4,28 +4,21 @@
  * worker never touches a local path for a terminal):
  *
  *   - `prepareHost`, at worker start and on a config change: the CLI
- *     installed, the `iii` CLI the plugin's activity hooks report through,
+ *     installed, the `iii` CLI the activity hooks report through,
  *     the user a keychain login is looked up by. Slow on a cold host, and
  *     the same for every session.
  *   - `prepareSession`, right before EVERY terminal start (what
  *     `claude::terminal::describe` runs): the folder the session runs in,
- *     the published `iii` plugin installed there when it is not
- *     (`../iii-plugin/install.ts`), the http worker's address read now, and
- *     the default profile written again for `--append-system-prompt-file`.
+ *     mcp-server attached (`--mcp-config`) at the http worker's address read
+ *     now, the activity hooks (`--settings`, `../iii-mcp.ts`), and the
+ *     default profile written again for `--append-system-prompt-file`.
  *     Nothing a session depends on is decided at worker start any more, so a
  *     moved http worker reaches the very next session.
  */
 
 import type { IIIClient } from 'iii-sdk';
 import type { TerminalConfig } from '../config.js';
-import {
-  ensurePlugin,
-  mcpEnv,
-  type PluginStatus,
-  readDefaultProfile,
-  resolveWorkerMcp,
-  type Runner,
-} from '../iii-plugin/install.js';
+import { mcpEnv, readDefaultProfile, resolveWorkerMcp, terminalArgs } from '../iii-mcp.js';
 import { exec, fileExists, hostRoot, mkdir, probe, writeFile } from './host.js';
 
 const INSTALL_CMD = 'curl -fsSL https://claude.ai/install.sh | bash';
@@ -44,7 +37,7 @@ export type HostPrepared = {
   /** What every session runs with, beyond what the host already exports. */
   env: Record<string, string>;
   /**
-   * The `iii` CLI on the terminal host, which is how the plugin's activity
+   * The `iii` CLI on the terminal host, which is how the activity
    * hooks reach the bus (passed as `III_CLI`). Empty: the hooks fall back to
    * `iii` on PATH, and nothing may reach `claude::on-agent-event`.
    */
@@ -87,8 +80,6 @@ export type SessionSpec = {
   activity_bridge: string;
   /** Anything wrong that does not stop the session from opening. */
   detail: string;
-  /** The plugin check in `cwd`; null when `setup_workspace` is off. */
-  plugin: PluginStatus | null;
   /** The compose project's folder: where a session runs when none is asked for. */
   project_dir: string;
 };
@@ -109,15 +100,15 @@ export async function prepareHost(iii: IIIClient, config: TerminalConfig): Promi
   if (!bridge && config.setup_workspace) {
     detail = join(
       detail,
-      'the `iii` CLI is not on the terminal host, so the plugin activity hooks cannot reach the bus: the terminal works, but no turn will reach claude::on-agent-event',
+      'the `iii` CLI is not on the terminal host, so the activity hooks cannot reach the bus: the terminal works, but no turn will reach claude::on-agent-event',
     );
   }
   return { home, executable, env, bridge, detail };
 }
 
-/** `run` for the plugin commands: argv through `shell::exec`, in `cwd`. */
-function hostRunner(iii: IIIClient): Runner {
-  return (program, args, cwd) => exec(iii, program, { args, cwd, timeoutMs: 5 * 60_000 });
+/** Run a program with argv through `shell::exec`, in `cwd`. */
+function hostRun(iii: IIIClient, program: string, args: string[], cwd: string) {
+  return exec(iii, program, { args, cwd, timeoutMs: 5 * 60_000 });
 }
 
 /**
@@ -153,7 +144,6 @@ export async function prepareSession(
   if (!host.executable) {
     throw new Error(host.detail || 'claude is not available on the terminal host');
   }
-  const run = hostRunner(iii);
   const project = await composeProjectDir(iii);
   const asked = request.cwd?.trim() || project;
   if (!asked) {
@@ -162,8 +152,8 @@ export async function prepareSession(
     );
   }
   // The folder must exist on the terminal host, and Claude Code records its
-  // local installs by the resolved path, so the session runs in that one.
-  const real = await run('pwd', ['-P'], asked).catch((err) => ({
+  // sessions by the resolved path, so the session runs in that one.
+  const real = await hostRun(iii, 'pwd', ['-P'], asked).catch((err) => ({
     stdout: '',
     stderr: String(err),
     exit_code: 1,
@@ -180,11 +170,9 @@ export async function prepareSession(
   const env = { ...host.env, ...mcpEnv(mcp.url, host.bridge) };
   const args = [...config.args];
   let detail = mcp.detail;
-  let plugin: PluginStatus | null = null;
 
   if (config.setup_workspace) {
-    plugin = await ensurePlugin(run, host.executable, folder);
-    if (plugin.detail) detail = join(detail, plugin.detail);
+    args.push(...terminalArgs(mcp.available ? mcp.url : null));
     // The default profile is appended to Claude Code's own prompt (an agent would
     // replace it); an append the operator configured is kept, ours left out.
     if (mcp.available) {
@@ -207,7 +195,6 @@ export async function prepareSession(
     env,
     activity_bridge: host.bridge,
     detail,
-    plugin,
     project_dir: project,
   };
 }
@@ -245,7 +232,7 @@ async function writeDefaultMcp(
 /**
  * What a session runs with, beyond what the terminal host already exports.
  *
- * `III_URL` is the engine this worker talks to: the `iii` CLI the plugin's
+ * `III_URL` is the engine this worker talks to: the `iii` CLI the activity
  * hooks run, and any worker Claude writes, connect there.
  *
  * `USER` is the reason it can log in at all. Claude Code keeps its

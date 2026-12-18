@@ -22,7 +22,6 @@ import {
 } from './configuration.js';
 import { registerAgentFeeds } from './agent-feed.js';
 import { registerAgents } from './agents.js';
-import { pluginSourceLine } from './iii-plugin/install.js';
 import { resolveClaudeExecutable } from './executable.js';
 import { ranSinceStart, register, startupScanDone } from './run.js';
 import { startStatusRecovery } from './session-link.js';
@@ -76,7 +75,7 @@ const holder: ConfigHolder = { current: bootConfig };
 // user. It talks to the `ide` worker and can take minutes on a cold host, so
 // it is chained off the config reload rather than awaited: `claude::*` must
 // register whether or not there is a terminal host to prepare. Everything a
-// SESSION depends on (its folder, the plugin there, the http address,
+// SESSION depends on (its folder, mcp-server's address, the activity hooks,
 // the default profile) is prepared when the session starts, by
 // claude::terminal::describe.
 let prepared: HostPrepared = {
@@ -166,7 +165,6 @@ registerAuth(iii, () => prepared);
 registerUi(iii);
 
 console.log(`claude-code worker connected to ${url}`);
-console.log(pluginSourceLine());
 
 const shutdown = async () => {
   try {

@@ -16,7 +16,7 @@ const COMPOSE_FILE = '/home/u/proj/worker-compose.dev.yaml';
 
 /**
  * The engine as the terminal half sees it: the ide worker (`shell::*`) with
- * Claude Code's plugin commands behind `shell::exec`, the http worker, the
+ * `pwd -P` behind `shell::exec`, the http worker, the
  * compose daemon, iii-directory and mcp-server. Everything the worker does
  * goes over the bus, so this is the whole boundary.
  */
@@ -144,7 +144,7 @@ describe('preparing the terminal host (worker start, config change)', () => {
     expect(h.detail).toContain('iii` CLI is not on the terminal host');
   });
 
-  it('writes nothing at all: no plugin copy, no hooks', async () => {
+  it('writes nothing at all at host preparation', async () => {
     const engine = fakeEngine();
     await host(engine);
     expect(Object.keys(engine.files)).toEqual([]);
@@ -175,17 +175,14 @@ describe('composeProjectDir', () => {
 });
 
 describe('preparing one session (every terminal start)', () => {
-  it('runs in the folder it is given, with the plugin installed there', async () => {
+  it('runs in the folder it is given, and runs no claude command there', async () => {
     const engine = fakeEngine();
     const h = await host(engine);
     const spec = await prepareSession(engine.iii, config(), h, { cwd: '/work/app' });
     expect(spec.cwd).toBe('/work/app');
     expect(spec.program).toBe(CLAUDE);
-    expect(spec.plugin).toMatchObject({ state: 'installed', folder: '/work/app' });
-    expect(engine.claude.installs).toEqual([
-      { id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/work/app', version: '0.4.0' },
-    ]);
-    expect(engine.claude.claudeCalls()).toContain('plugin install iii@iii --scope local --json');
+    expect(spec).not.toHaveProperty('plugin');
+    expect(engine.claude.claudeCalls()).toEqual([]);
   });
 
   it("without a folder, runs in the compose project's folder, never the ide worker's", async () => {
@@ -210,7 +207,6 @@ describe('preparing one session (every terminal start)', () => {
       cwd: '/tmp/app',
     });
     expect(spec.cwd).toBe('/private/tmp/app');
-    expect(engine.claude.installs[0].projectPath).toBe('/private/tmp/app');
   });
 
   it('refuses a folder that does not exist on the terminal host', async () => {
@@ -219,25 +215,6 @@ describe('preparing one session (every terminal start)', () => {
     await expect(
       prepareSession(engine.iii, config(), await host(engine), { cwd: '/nope' }),
     ).rejects.toThrow(/\/nope/);
-  });
-
-  it('leaves a folder whose plugin is already installed and enabled alone', async () => {
-    const engine = fakeEngine({
-      claude: fakeClaude({
-        installs: [{ id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/work/app' }],
-      }),
-    });
-    const spec = await prepareSession(engine.iii, config(), await host(engine), {
-      cwd: '/work/app',
-    });
-    expect(spec.plugin?.state).toBe('present');
-    expect(engine.claude.claudeCalls()).toEqual([
-      'plugin marketplace list --json',
-      'plugin marketplace update iii',
-      'plugin list --json',
-      'plugin update iii@iii --scope local --json',
-    ]);
-    expect(engine.claude.installs).toHaveLength(1);
   });
 
   it('passes no --plugin-dir and writes no plugin copy into the folder or anywhere', async () => {
@@ -253,14 +230,20 @@ describe('preparing one session (every terminal start)', () => {
     }
   });
 
-  it('points this process at mcp-server with III_MCP_URL, and configures nothing', async () => {
+  it('attaches mcp-server with --mcp-config and the activity hooks with --settings', async () => {
     const engine = fakeEngine();
     const spec = await prepareSession(engine.iii, config(), await host(engine), {
       cwd: '/work/app',
     });
     expect(spec.env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
-    expect(spec.args).not.toContain('--settings');
-    for (const call of engine.claude.claudeCalls()) expect(call).not.toContain('--config');
+    expect(JSON.parse(flag(spec.args, '--mcp-config') as string)).toEqual({
+      mcpServers: { iii: { type: 'http', url: 'http://127.0.0.1:3111/mcp' } },
+    });
+    const settings = JSON.parse(flag(spec.args, '--settings') as string);
+    expect(settings.hooks.PostToolUse[0].hooks[0].command).toContain(
+      'call claude::terminal::activity',
+    );
+    expect(settings.permissions.allow).toContain('mcp__iii__iii_status');
   });
 
   it('gives each session the http address of its start: no worker restart, no config change', async () => {
@@ -273,7 +256,10 @@ describe('preparing one session (every terminal start)', () => {
     const second = await prepareSession(engine.iii, config(), h, { cwd: '/work/b' });
     expect(first.env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
     expect(second.env.III_MCP_URL).toBe('http://127.0.0.1:4111/mcp');
-    expect(second.env.III_PLUGIN_MCP_URL).toBe('http://127.0.0.1:4111/mcp');
+    expect(JSON.parse(flag(second.args, '--mcp-config') as string).mcpServers.iii.url).toBe(
+      'http://127.0.0.1:4111/mcp',
+    );
+    expect(second.env.III_PLUGIN_MCP_URL).toBeUndefined();
     // The host was prepared once; only the session read the new address.
     expect(h.env.III_MCP_URL).toBeUndefined();
   });
@@ -338,7 +324,9 @@ describe('preparing one session (every terminal start)', () => {
       cwd: '/work/app',
     });
     expect(spec.args.slice(0, 3)).toEqual(['--settings', '/etc/claude.json', '--verbose']);
-    expect(spec.args.filter((a) => a === '--settings')).toHaveLength(1);
+    // Claude Code merges a second --settings over the first: ours only adds
+    // hooks and allow rules.
+    expect(spec.args.filter((a) => a === '--settings')).toHaveLength(2);
   });
 
   it("never starts the session as an agent: that would replace Claude Code's prompt", async () => {
@@ -347,30 +335,21 @@ describe('preparing one session (every terminal start)', () => {
     expect(spec.args).not.toContain('--agent');
   });
 
-  it('without mcp-server, still installs the plugin but appends nothing', async () => {
+  it('without mcp-server, attaches no MCP server, keeps the hooks and appends nothing', async () => {
     const engine = fakeEngine({ noMcpServer: true });
     const spec = await prepareSession(engine.iii, config(), await host(engine), { cwd: '/w' });
-    expect(spec.plugin?.state).toBe('installed');
+    expect(spec.args).not.toContain('--mcp-config');
+    expect(spec.args).toContain('--settings');
     expect(spec.args).not.toContain('--append-system-prompt-file');
     expect(spec.detail).toContain('mcp-server is not running');
   });
 
-  it('opens the terminal anyway when the install fails, saying why', async () => {
-    const engine = fakeEngine();
-    engine.claude.fail.add('plugin install');
-    const spec = await prepareSession(engine.iii, config(), await host(engine), { cwd: '/w' });
-    expect(spec.plugin?.state).toBe('failed');
-    expect(spec.detail).toContain('plugin install failed');
-    expect(spec.program).toBe(CLAUDE);
-  });
-
-  it('touches no plugin and appends nothing when setup_workspace is off', async () => {
+  it('adds nothing and runs no claude command when setup_workspace is off', async () => {
     const engine = fakeEngine();
     const c = config({ setup_workspace: false });
     const spec = await prepareSession(engine.iii, c, await prepareHost(engine.iii, c), {
       cwd: '/w',
     });
-    expect(spec.plugin).toBeNull();
     expect(engine.claude.claudeCalls()).toEqual([]);
     expect(spec.args).toEqual([]);
     expect(Object.keys(engine.files)).toEqual([]);

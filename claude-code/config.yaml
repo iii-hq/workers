@@ -46,4 +46,4 @@ terminal:
   args: []              # extra argv for every terminal session
   workspace_dir: ""     # the worker's own files (iii-profile.md); empty = `claude-code` under the ide root. Sessions run in the folder the page picks
   auto_install: true    # install Claude Code from https://claude.ai/install.sh when missing
-  setup_workspace: true # install the iii plugin (iii@iii, scope local) in each session folder when missing; append the default profile
+  setup_workspace: true # attach mcp-server and the activity hooks to each session; append the default profile
