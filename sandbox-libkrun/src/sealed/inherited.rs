@@ -1,7 +1,7 @@
 //! No inheritable or ambient capability reaches a sealed backend. A systemd
 //! `User=` unit with seccomp settings and the default bounding set keeps
 //! `CAP_SYS_ADMIN` and `CAP_SETPCAP` inheritable, and the backends' entry
-//! checks (`unprivileged`, `vmm_ns.rs`, the managed launcher) refuse any.
+//! checks (`unprivileged`, the signed door, the managed launcher) refuse any.
 //! Dropping them is always permitted; the checks stay strict.
 
 /// `_LINUX_CAPABILITY_VERSION_3`: two 32-bit words per set.

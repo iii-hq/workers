@@ -118,8 +118,8 @@ pub(crate) enum RootStepReason {
     Refused(DoorToken),
 }
 
-/// A door `check` token. It deserializes to a token that
-/// `DoorUnready::from_check_token` gives back unchanged, else to
+/// A door `check` token. It deserializes to the same token of
+/// `door::KNOWN_TOKENS` (a table lookup, nothing else), else to
 /// [`DoorToken::UNKNOWN`]: never to a string from the channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DoorToken(pub(crate) &'static str);
@@ -129,9 +129,9 @@ impl DoorToken {
 
     fn known(token: &str) -> DoorToken {
         #[cfg(target_os = "linux")]
-        if let crate::sealed::door::DoorUnready::Refused(t) =
-            crate::sealed::door::DoorUnready::from_check_token(token)
-            && t == token
+        if let Some(t) = crate::sealed::door::KNOWN_TOKENS
+            .iter()
+            .find(|t| **t == token)
         {
             return DoorToken(t);
         }

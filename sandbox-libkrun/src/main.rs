@@ -35,6 +35,9 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for ResilientStderr {
 }
 
 fn main() -> anyhow::Result<()> {
+    // FIRST: the sealed VMM exec is not dumpable before any other work.
+    #[cfg(target_os = "linux")]
+    sandbox_libkrun::cli::undumpable_first();
     // Single-threaded here: no thread or child keeps an inheritable or
     // ambient capability that a sealed entry check refuses.
     #[cfg(target_os = "linux")]
