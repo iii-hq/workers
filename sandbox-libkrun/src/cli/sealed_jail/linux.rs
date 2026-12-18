@@ -23,11 +23,12 @@ use iii_network::{
 use iii_supervisor::sealed_gate::{HostGate, MountSpec};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use std::{
+    ffi::OsString,
     fs::File,
     io::{self, Read, Write},
     net::ToSocketAddrs,
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
     },
     path::Path,
@@ -125,6 +126,38 @@ fn file_grant(kind: SealMountKind) -> io::Error {
         )
     }
 }
+/// How a sealed jail starts `iii-jail __managed-v1`.
+enum Managed {
+    /// Through the signed door (a host that restricts user namespaces).
+    Door(crate::sealed::door::DoorStart),
+    /// The embedded launcher's sealed memfd, by descriptor.
+    Image(BorrowedFd<'static>),
+}
+
+impl Managed {
+    /// The launcher's mode of a sealed jail.
+    const MODE: &str = "__managed-v1";
+
+    fn command(&self, args: &[OsString]) -> Command {
+        match self {
+            Managed::Door(start) => start.command(Self::MODE, args),
+            Managed::Image(image) => {
+                let mut cmd = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
+                cmd.arg(Self::MODE).args(args);
+                cmd
+            }
+        }
+    }
+
+    /// The door's payload and signature descriptors, for `door_pre_exec`.
+    fn keep(&self) -> Option<Vec<RawFd>> {
+        match self {
+            Managed::Door(start) => Some(start.keep()),
+            Managed::Image(_) => None,
+        }
+    }
+}
+
 fn deadline(s: &UnixStream) -> io::Result<()> {
     s.set_read_timeout(Some(DEADLINE))?;
     s.set_write_timeout(Some(DEADLINE))
@@ -177,7 +210,17 @@ fn run(
             "managed jail requires an unprivileged native Linux x86-64 or AArch64 service",
         ));
     }
-    let image = launcher::trusted()?;
+    // A host that restricts user namespaces runs the launcher only through
+    // the signed door; a refusal there is the root-step refusal (S300) with
+    // the door's reason, the same as the VM's.
+    let launch = match crate::sealed::door::start(iii_door::Role::Jail) {
+        Ok(Some(start)) => Managed::Door(start),
+        Ok(None) => Managed::Image(launcher::trusted()?),
+        Err(why) => {
+            crate::sealed::door::forget_readiness();
+            return Err(crate::sealed::root_step::refused(why));
+        }
+    };
     // With extra groups: A asks for its gid map first (`groups::Plan`).
     let gidmap = groups::plan()?;
     let slash = File::open("/")?;
@@ -251,41 +294,49 @@ fn run(
         lower.as_raw_fd(),
         scratch.as_raw_fd(),
     ];
-    let mut cmd = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
-    cmd.env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .arg("__managed-v1")
-        .arg(id)
-        .arg(net)
-        .arg(w.memory_mib.to_string())
-        .args(fds.iter().map(ToString::to_string));
+    let mut args: Vec<OsString> = vec![id.into(), net.into(), w.memory_mib.to_string().into()];
+    args.extend(fds.iter().map(|fd| fd.to_string().into()));
     if let Some(f) = &workspace {
-        cmd.arg(f.as_raw_fd().to_string());
+        args.push(f.as_raw_fd().to_string().into());
         fds.push(f.as_raw_fd());
     } else {
-        cmd.arg("-");
+        args.push("-".into());
     }
     // R3: one folders stage, then one files stage, counts only. PID 1 takes
     // each entry's mode from the gate plan.
     if served.is_some() {
-        cmd.args(frame::view_args(
-            plan.folders.len(),
-            plan.mediated_files.len(),
-        ));
+        args.extend(
+            frame::view_args(plan.folders.len(), plan.mediated_files.len())
+                .into_iter()
+                .map(Into::into),
+        );
     }
+    let mut cmd = launch.command(&args);
+    cmd.env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // The door's payload and signature, open in the child (none without it).
+    let keep = launch.keep();
+    let through_door = keep.is_some();
     let parent = std::process::id();
     let cgroup_fd = enroll.as_raw_fd();
     // Only async-signal-safe syscalls in the forked child. Enrollment is
     // BEFORE exec, and every granted fd remains CLOEXEC in the boot owner.
     unsafe {
         cmd.pre_exec(move || {
-            crate::sealed::inherited::drop_inherited();
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
-                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
-            {
-                return Err(io::Error::last_os_error());
+            match &keep {
+                // drop_inherited, no_new_privs, PDEATHSIG, every fd >= 3
+                // close-on-exec but the door's; the grants follow below.
+                Some(keep) => crate::sealed::door::door_pre_exec(keep)?,
+                None => {
+                    crate::sealed::inherited::drop_inherited();
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0
+                        || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
             }
             if libc::getppid() as u32 != parent {
                 return Err(io::Error::from_raw_os_error(libc::EPIPE));
@@ -318,7 +369,7 @@ fn run(
     };
     let mut running = Running { child, group };
     drop((
-        child_gate, child_ctl, child_data, image, enroll, lower, scratch, workspace,
+        child_gate, child_ctl, child_data, launch, enroll, lower, scratch, workspace,
     ));
     let mut helped = false;
     let killed = stop.clone();
@@ -352,6 +403,14 @@ fn run(
                 running.group.retire().is_ok()
             });
             end_failed_install(drain, whole);
+            // The door's own refusal at exec (the readiness check passed
+            // before): the root-step refusal with its reason, as the VM's.
+            if through_door && let Some(token) = crate::sandbox_daemon::jail::door_token(&detail) {
+                crate::sealed::door::forget_readiness();
+                return Err(crate::sealed::root_step::refused(
+                    crate::sealed::door::DoorUnready::from_check_token(token),
+                ));
+            }
             let failed = format!("managed jail installation failed: {e}; {}", detail.trim());
             // A failed group drop keeps its type: the manager names the groups.
             if groups::is_failed(&e) {

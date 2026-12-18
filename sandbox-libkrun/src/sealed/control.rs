@@ -23,6 +23,8 @@ use tokio::time::{Instant, timeout_at};
 use crate::wire::SealBoundary;
 
 mod events;
+#[cfg(all(test, target_os = "linux"))]
+mod root_step_tests;
 #[cfg(test)]
 mod tests;
 
@@ -95,6 +97,123 @@ pub(crate) enum VmStage {
     GuestResources,
 }
 
+/// Why the signed door cannot run this adapter's payload: the wire form of
+/// `sealed::door::DoorUnready`, with the same variants. No path or free text:
+/// the receiver renders the reason with its own adapter folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RootStepReason {
+    NoDoorInBuild,
+    Absent,
+    UnsafeInstall,
+    V1Leftovers,
+    DoorTooOld,
+    AdapterRevoked,
+    KeyNotTrusted,
+    PinnedBuildDiffers,
+    SignatureMissing,
+    MemfdNoexec,
+    SuidDumpable,
+    Seccomp,
+    Refused(DoorToken),
+}
+
+/// A door `check` token. It deserializes to the same token of
+/// `door::KNOWN_TOKENS` (a table lookup, nothing else), else to
+/// [`DoorToken::UNKNOWN`]: never to a string from the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DoorToken(pub(crate) &'static str);
+
+impl DoorToken {
+    pub(crate) const UNKNOWN: DoorToken = DoorToken("unknown");
+
+    fn known(token: &str) -> DoorToken {
+        #[cfg(target_os = "linux")]
+        if let Some(t) = crate::sealed::door::KNOWN_TOKENS
+            .iter()
+            .find(|t| **t == token)
+        {
+            return DoorToken(t);
+        }
+        let _ = token;
+        DoorToken::UNKNOWN
+    }
+}
+
+impl Serialize for DoorToken {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DoorToken {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let token = std::borrow::Cow::<'de, str>::deserialize(d)?;
+        Ok(DoorToken::known(&token))
+    }
+}
+
+impl RootStepReason {
+    /// The reason line, with the folder of this running adapter.
+    pub(crate) fn text(&self) -> String {
+        #[cfg(target_os = "linux")]
+        {
+            let exe = std::env::current_exe().ok();
+            let folder = exe
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .unwrap_or(std::path::Path::new("<adapter folder>"));
+            crate::sealed::door::DoorUnready::from(*self).reason(folder)
+        }
+        #[cfg(not(target_os = "linux"))]
+        String::from("root step needed")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<crate::sealed::door::DoorUnready> for RootStepReason {
+    fn from(unready: crate::sealed::door::DoorUnready) -> Self {
+        use crate::sealed::door::DoorUnready as U;
+        match unready {
+            U::NoDoorInBuild => Self::NoDoorInBuild,
+            U::Absent => Self::Absent,
+            U::UnsafeInstall => Self::UnsafeInstall,
+            U::V1Leftovers => Self::V1Leftovers,
+            U::DoorTooOld => Self::DoorTooOld,
+            U::AdapterRevoked => Self::AdapterRevoked,
+            U::KeyNotTrusted => Self::KeyNotTrusted,
+            U::PinnedBuildDiffers => Self::PinnedBuildDiffers,
+            U::SignatureMissing => Self::SignatureMissing,
+            U::MemfdNoexec => Self::MemfdNoexec,
+            U::SuidDumpable => Self::SuidDumpable,
+            U::Seccomp => Self::Seccomp,
+            U::Refused(token) => Self::Refused(DoorToken(token)),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<RootStepReason> for crate::sealed::door::DoorUnready {
+    fn from(reason: RootStepReason) -> Self {
+        use RootStepReason as R;
+        match reason {
+            R::NoDoorInBuild => Self::NoDoorInBuild,
+            R::Absent => Self::Absent,
+            R::UnsafeInstall => Self::UnsafeInstall,
+            R::V1Leftovers => Self::V1Leftovers,
+            R::DoorTooOld => Self::DoorTooOld,
+            R::AdapterRevoked => Self::AdapterRevoked,
+            R::KeyNotTrusted => Self::KeyNotTrusted,
+            R::PinnedBuildDiffers => Self::PinnedBuildDiffers,
+            R::SignatureMissing => Self::SignatureMissing,
+            R::MemfdNoexec => Self::MemfdNoexec,
+            R::SuidDumpable => Self::SuidDumpable,
+            R::Seccomp => Self::Seccomp,
+            R::Refused(DoorToken(token)) => Self::Refused(token),
+        }
+    }
+}
+
 /// Never serialize an underlying I/O or guest error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
@@ -109,11 +228,10 @@ pub(crate) enum StartupFailure {
         "selected sealed backend could not satisfy the requested configuration; check platform prerequisites and grant types"
     )]
     Unsupported,
-    /// Before any exec: no matching root-step copy on a restricting host.
-    #[error(
-        "this host restricts unprivileged user namespaces: run the root step `sudo <adapter folder>/iii-jail install` (again after an upgrade)"
-    )]
-    RootStep,
+    /// Before any exec, on a restricting host: the signed door cannot run
+    /// this adapter's payload. The text is the reason `adapter::info` gives.
+    #[error("this host restricts unprivileged user namespaces: {}", .0.text())]
+    RootStep(RootStepReason),
     #[error("sealed mount admission failed; check the private grant handoff")]
     MountAdmission,
     /// The jail got a raw exact file grant: it takes exact files only
