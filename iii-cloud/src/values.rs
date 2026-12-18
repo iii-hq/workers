@@ -961,10 +961,15 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             };
             results[i] = Some(result(&request.items[i], outcome));
         }
-        if let Err(e) = &answer
-            && stops(e)
-        {
-            stopped = Some(e.code.clone());
+        if let Err(e) = &answer {
+            // A copy whose outcome is unknown (lost answer, a failing cloud) may have landed after a check that
+            // started past the mark above: marked again, as a PUT's is.
+            if crate::secret::write_may_have_landed(e) {
+                crate::secret::mark_values_saved(ctx, &sel.env.id);
+            }
+            if stops(e) {
+                stopped = Some(e.code.clone());
+            }
         }
     }
     // Every other item: one PUT each, WRITE_AT_A_TIME at once. A refusal of the

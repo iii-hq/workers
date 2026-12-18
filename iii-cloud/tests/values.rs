@@ -1175,6 +1175,46 @@ async fn a_copy_is_marked_saved_before_it_is_asked_for() {
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
 }
 
+/// A copy whose answer is a failing cloud (5xx) may still have landed: it is marked again after it, so a check that
+/// started after the first mark is stale too. A copy iii cloud refuses (4xx) is not marked again.
+#[tokio::test]
+async fn a_copy_with_an_unknown_outcome_is_marked_again() {
+    struct ClearsMark {
+        ctx: Arc<iii_cloud::ctx::Ctx>,
+        status: u16,
+    }
+    impl wiremock::Respond for ClearsMark {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            // A check made while the copy goes: the mark before the copy is older than it.
+            self.ctx.store.update(|s| s.values_saved_at.clear());
+            ResponseTemplate::new(self.status).set_body_json(json!({"message": "no"}))
+        }
+    }
+    for (status, marked) in [(503, true), (403, false)] {
+        let w = world(false, "developer").await;
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1{}/copy", vars(ENV))))
+            .respond_with(ClearsMark {
+                ctx: w.h.ctx.clone(),
+                status,
+            })
+            .mount(&w.server)
+            .await;
+        let out = save(
+            &w.h.ctx,
+            request(json!([{"name": "SESSION_SECRET", "from": "copy", "environment_id": PROD}])),
+        )
+        .await
+        .unwrap();
+        assert!(!out.results[0].ok, "{status}: {:?}", out.results[0]);
+        assert_eq!(
+            w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)),
+            marked,
+            "{status}"
+        );
+    }
+}
+
 /// A name read only through the `secrets` worker is a credential of its vault: its row is a secret even when its name
 /// is shaped like the environment's address, as the request-answer path saves it. The same name read as `${NAME}`
 /// is still the address, a variable.
