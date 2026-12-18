@@ -107,4 +107,93 @@ mod tests {
         assert_eq!(AbiLine::parse("iii-door 1 rev 1 epoch-min 1 keys \n"), None);
         assert_eq!(AbiLine::parse("iii-door 1 epoch-min 1 keys -\n"), None);
     }
+
+    const TWO: &str = "iii-door 1 rev 2 epoch-min 3 keys 0123456789abcdef,fedcba9876543210\n";
+
+    #[test]
+    fn fields_parse() {
+        let line = AbiLine::parse(TWO).unwrap();
+        assert_eq!((line.abi, line.rev, line.epoch_min), (1, 2, 3));
+        assert_eq!(
+            line.keys.iter().map(KeyId::as_str).collect::<Vec<_>>(),
+            ["0123456789abcdef", "fedcba9876543210"]
+        );
+        let none = AbiLine::parse("iii-door 1 rev 4294967295 epoch-min 0 keys -\n").unwrap();
+        assert_eq!((none.rev, none.epoch_min), (u32::MAX, 0));
+        assert!(none.keys.is_empty());
+        assert_eq!(
+            none.to_line(),
+            "iii-door 1 rev 4294967295 epoch-min 0 keys -\n"
+        );
+    }
+
+    #[test]
+    fn current_line_shows_the_compiled_values() {
+        let line = AbiLine::current().to_line();
+        assert_eq!(
+            line,
+            format!(
+                "iii-door {} rev {} epoch-min {} keys {}\n",
+                crate::DOOR_ABI,
+                crate::DOOR_REV,
+                crate::EPOCH_MIN,
+                if crate::RELEASE_KEYS.is_empty() {
+                    "-".to_string()
+                } else {
+                    crate::RELEASE_KEYS
+                        .iter()
+                        .map(|k| k.id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn every_malformed_line_is_refused() {
+        let a = "0123456789abcdef";
+        let b = "fedcba9876543210";
+        for text in [
+            String::new(),
+            "\n".into(),
+            TWO.trim_end().into(),     // no LF
+            format!("{TWO}\n"),        // two LFs
+            TWO.replace('\n', "\r\n"), // CRLF
+            format!(" {TWO}"),
+            TWO.replace(" rev", "  rev"),
+            TWO.replace(" rev", "\trev"),
+            TWO.replace("\n", " \n"),
+            TWO.replace("iii-door 1", "iii-doors 1"),
+            TWO.replace("iii-door 1", "III-DOOR 1"),
+            TWO.replace("iii-door 1", "iii-door 01"),
+            TWO.replace("iii-door 1", "iii-door +1"),
+            TWO.replace("iii-door 1", "iii-door -1"),
+            TWO.replace("iii-door 1", "iii-door"),
+            TWO.replace("rev 2", "rev 02"),
+            TWO.replace("rev 2", "rev 4294967296"),
+            TWO.replace("rev 2", "rev"),
+            TWO.replace("rev 2", "revision 2"),
+            TWO.replace("rev 2 ", ""),
+            TWO.replace("epoch-min 3", "epoch-min 03"),
+            TWO.replace("epoch-min 3", "epoch-min x"),
+            TWO.replace("epoch-min 3", "epoch_min 3"),
+            TWO.replace("epoch-min 3 ", ""),
+            TWO.replace(" keys", " ids"),
+            TWO.replace(&format!("{a},{b}"), ""),
+            TWO.replace(&format!("{a},{b}"), &format!("{b},{a}")), // not sorted
+            TWO.replace(&format!("{a},{b}"), &format!("{a},{a}")), // repeated
+            TWO.replace(&format!("{a},{b}"), &format!("{a}, {b}")),
+            TWO.replace(&format!("{a},{b}"), &format!("{a},{b},")),
+            TWO.replace(&format!("{a},{b}"), &format!(",{a}")),
+            TWO.replace(&format!("{a},{b}"), &format!("{a};{b}")),
+            TWO.replace(&format!("{a},{b}"), &format!("-,{a}")),
+            TWO.replace(&format!("{a},{b}"), "--"),
+            TWO.replace(&format!("{a},{b}"), &a.to_uppercase()),
+            TWO.replace(&format!("{a},{b}"), &a[..15]),
+            format!("{} extra\n", TWO.trim_end()),
+        ] {
+            assert_eq!(AbiLine::parse(&text), None, "{text:?}");
+        }
+    }
 }
