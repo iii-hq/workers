@@ -635,9 +635,10 @@ fn then_stopped(first: SandboxError, stage: &str) -> SandboxError {
     }
 }
 
-/// In order: the manager's stop that the boot owner obeyed within the grace, with no
-/// provider loss. Its own exit with a code (0 too) is in order only with its end
-/// record of that code (`Reaped::Exited`). Any other end has no final page.
+/// In order: the manager's stop that the boot owner obeyed within the grace (it exits
+/// with a code), with no provider loss. Its own exit with a code (0 too) is in order
+/// only with its end record of that code (`Reaped::Exited`). Any other end, such as a
+/// signal from another process, has no final page.
 fn end_order(
     provider_failed: bool,
     stopped: bool,
@@ -647,7 +648,7 @@ fn end_order(
     if provider_failed || escalated {
         return Reaped::Lost;
     }
-    if stopped {
+    if stopped && status.code().is_some() {
         return Reaped::InOrder;
     }
     status
@@ -1151,6 +1152,8 @@ mod tests {
         for (provider_failed, stopped, escalated, status, expected) in [
             (false, true, false, one, Reaped::InOrder),
             (false, true, false, zero, Reaped::InOrder),
+            // A signal from another process during the grace: no obeyed stop.
+            (false, true, false, killed, Reaped::Lost),
             (false, false, false, zero, exited(0)),
             (false, false, false, one, exited(1)),
             (false, false, false, three, exited(3)),

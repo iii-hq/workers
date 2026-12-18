@@ -46,8 +46,12 @@ impl<S: AsyncRead + Unpin> Parent<S> {
     /// terminal, not an empty clean page. Consumes self so cancellation cannot retry
     /// partway through a length-prefixed frame.
     pub(crate) async fn next(mut self) -> Result<(Self, Next)> {
-        // Idle is normal. Once a frame starts, bound the time to finish it.
-        let first = self.io.read_u8().await.map_err(|_| Error::Disconnected)?;
+        // Idle is normal. Once a frame starts, bound the time to finish it. Only EOF is a
+        // clean end; any other read error is not.
+        let first = self.io.read_u8().await.map_err(|e| match e.kind() {
+            std::io::ErrorKind::UnexpectedEof => Error::Disconnected,
+            _ => Error::Protocol,
+        })?;
         let prefix = [first];
         // EOF inside a frame is a cut page, never a clean end of the stream.
         let frame = bounded(

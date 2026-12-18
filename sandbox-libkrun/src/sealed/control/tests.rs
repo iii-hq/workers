@@ -386,6 +386,44 @@ async fn an_end_record_that_cannot_be_sent_keeps_no_end_in_order() {
     }
 }
 
+/// Only EOF ends the stream cleanly: any other read error is no clean end.
+#[tokio::test]
+async fn only_eof_is_a_clean_end_of_the_stream() {
+    struct Failing(std::io::ErrorKind);
+    impl tokio::io::AsyncRead for Failing {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(self.0.into()))
+        }
+    }
+    for (kind, want) in [
+        (std::io::ErrorKind::ConnectionReset, Error::Protocol),
+        (std::io::ErrorKind::Other, Error::Protocol),
+    ] {
+        let parent = Parent {
+            io: Failing(kind),
+            run: run(),
+            boundary: SealBoundary::Vm,
+            next: 0,
+            ended: true,
+        };
+        assert_eq!(parent.next().await.err(), Some(want), "{kind:?}");
+    }
+    let (p, c) = duplex(64);
+    drop(c);
+    let parent = Parent {
+        io: p,
+        run: run(),
+        boundary: SealBoundary::Vm,
+        next: 0,
+        ended: true,
+    };
+    assert_eq!(parent.next().await.err(), Some(Error::Disconnected));
+}
+
 /// The parent takes one end record, of its run, at its cursor; after it, only EOF.
 #[tokio::test]
 async fn the_parent_takes_one_end_record_at_its_cursor_then_only_eof() {
