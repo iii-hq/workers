@@ -38,18 +38,23 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   useConversationsCtxOptional: () => ctx.value,
 }))
 const composer = vi.hoisted(() => ({
+  mounts: 0,
   props: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
     agentOptions?: AgentOptionsHandle | null
   },
 }))
-vi.mock('./Composer', () => ({
-  Composer: (props: NonNullable<typeof composer.props>) => {
-    composer.props = props
-    return <textarea />
-  },
-}))
+vi.mock('./Composer', async () => {
+  const { useState } = await import('react')
+  return {
+    Composer: (props: NonNullable<typeof composer.props>) => {
+      useState(() => composer.mounts++)
+      composer.props = props
+      return <textarea />
+    },
+  }
+})
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   MessageList: () => null,
@@ -64,6 +69,7 @@ vi.mock('./ChatAside', () => ({
 import { ChatView } from './ChatView'
 
 const stream = vi.fn(async function* () {})
+const queueMessage = vi.fn(async () => {})
 const appended = vi.fn()
 const setDraftText = vi.fn()
 
@@ -79,13 +85,19 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
-function view(conversation: Conversation, backendId: string, side?: object) {
+function view(
+  conversation: Conversation,
+  backendId: string,
+  side?: object,
+  queues = false,
+) {
   const noop = vi.fn()
+  const backend = { id: backendId, stream, ...(queues ? { queueMessage } : {}) }
   return (
     <TooltipProvider>
       <ChatView
         conversation={conversation}
-        backend={{ id: backendId, stream } as unknown as ChatBackend}
+        backend={backend as unknown as ChatBackend}
         modelOptions={[{ id: 'acp-codex/gpt', label: 'GPT' }]}
         catalogLoading={false}
         onUpdateModel={noop}
@@ -102,9 +114,13 @@ function view(conversation: Conversation, backendId: string, side?: object) {
 
 function render(
   conversation: Conversation = chat,
-  { backendId = 'mock', side }: { backendId?: string; side?: object } = {},
+  {
+    backendId = 'mock',
+    side,
+    queues,
+  }: { backendId?: string; side?: object; queues?: boolean } = {},
 ) {
-  renderToStaticMarkup(view(conversation, backendId, side))
+  renderToStaticMarkup(view(conversation, backendId, side, queues))
   if (!composer.props) throw new Error('the composer did not mount')
   return composer.props
 }
@@ -126,6 +142,7 @@ beforeEach(() => {
   hook.changes = null
   composer.props = null
   stream.mockClear()
+  queueMessage.mockClear()
   appended.mockClear()
   setDraftText.mockClear()
   ctx.value = {
@@ -149,6 +166,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   setChatCapabilitiesForTests(null)
   setHarnessCatalogForTests(null)
 })
@@ -258,6 +276,73 @@ describe("a send and the agent's options", () => {
     withPending(Promise.resolve())
     await onSubmit({ text: 'Go', attachments: [] })
     expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('stop_in_the_reopened_chat_gives_back_a_message_that_waits', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    let answer!: () => void
+    withPending(
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+    )
+    const working = { ...chat, status: 'working' as const }
+    const first = createRoot(document.createElement('div'))
+    await act(async () => first.render(view(working, 'mock')))
+    const sending = composer.props?.onSubmit({
+      text: 'Keep me',
+      attachments: [],
+    })
+    await act(async () => first.unmount())
+    const second = createRoot(document.createElement('div'))
+    await act(async () => second.render(view(working, 'mock')))
+    const mounts = composer.mounts
+    await act(async () => {
+      composer.props?.onStop?.()
+      answer()
+      await sending
+    })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    // The open view's composer takes the draft up.
+    expect(composer.mounts).toBe(mounts + 1)
+    await act(async () => second.unmount())
+  })
+
+  it('stop_while_a_send_is_prepared_gives_the_message_back', async () => {
+    withPending(null)
+    const created: Array<() => void> = []
+    ;(ctx.value as { ensureSession: unknown }).ensureSession = () =>
+      new Promise<void>((resolve) => created.push(resolve))
+    const { onSubmit, onStop } = render(
+      { ...chat, status: 'working' },
+      { backendId: 'real', queues: true },
+    )
+    const sending = onSubmit({ text: 'Keep me', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    onStop?.()
+    created.shift()?.()
+    await sending
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledWith(
+      's_1',
+      expect.objectContaining({
+        content:
+          'Your queued message was not sent. It is back in the composer.',
+      }),
+    )
+    // The next one is queued.
+    const next = onSubmit({ text: 'Go', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    created.shift()?.()
+    await next
+    expect(queueMessage).toHaveBeenCalledTimes(1)
   })
 
   it('hands the options to the composer', () => {

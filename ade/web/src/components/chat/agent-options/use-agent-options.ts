@@ -23,8 +23,8 @@ export interface AgentOptionsHandle {
   reset(): void
 }
 
-/** The first refusal of the changes still out: its harness, and its option (none for a reset). */
-type Refusal = { harness: string; id: unknown; err: unknown } | null
+/** A refused change: its harness, and its option (none for a reset). */
+type Refusal = { harness: string; id: unknown; err: unknown }
 
 /**
  * The last change out of each chat, by session; none once it is answered. One
@@ -33,13 +33,14 @@ type Refusal = { harness: string; id: unknown; err: unknown } | null
  * the last one wins. acp-client refuses one for a harness a started chat has
  * left.
  */
-const tails = new Map<string, Promise<Refusal>>()
+const tails = new Map<string, Promise<Refusal[]>>()
 
-async function drained(sessionId: string): Promise<Refusal> {
-  let refusal: Refusal = null
+/** The refusals of the changes that were out, once none is. */
+async function drained(sessionId: string): Promise<Refusal[]> {
+  let refusals: Refusal[] = []
   for (let tail = tails.get(sessionId); tail; tail = tails.get(sessionId))
-    refusal = await tail
-  return refusal
+    refusals = await tail
+  return refusals
 }
 
 /**
@@ -51,8 +52,9 @@ export function optionChanges(
   harness?: string,
 ): Promise<void> | null {
   if (!tails.has(sessionId)) return null
-  return drained(sessionId).then((refusal) => {
-    if (refusal && refusal.harness === harness) throw refusal.err
+  return drained(sessionId).then((refusals) => {
+    const refusal = refusals.find((r) => r.harness === harness)
+    if (refusal) throw refusal.err
   })
 }
 
@@ -150,12 +152,14 @@ export function useAgentOptions({
     if (!sessionId || !harness) return
     let link: Link | null = null
     let alive = true
-    // One made before the person left the chat and came back, unless they
-    // changed that option again since.
-    void drained(sessionId).then((refusal) => {
-      if (!alive || refusal?.harness !== harness) return
-      if (link?.changed.has(refusal.id) || link?.changed.has(undefined)) return
-      setError(errText(refusal.err))
+    // Those made before the person left the chat and came back, but for
+    // the options they changed again since.
+    void drained(sessionId).then((refusals) => {
+      if (!alive || link?.changed.has(undefined)) return
+      const told = refusals
+        .filter((r) => r.harness === harness && !link?.changed.has(r.id))
+        .map((r) => errText(r.err))
+      if (told.length > 0) setError([...new Set(told)].join(' '))
     })
     const cleanups: Array<() => void> = []
     void (async () => {
@@ -232,9 +236,9 @@ export function useAgentOptions({
       setError(null)
       link.changed.add(payload.id)
       link.out++
-      const earlier = tails.get(link.sessionId) ?? Promise.resolve(null)
-      const tail = earlier.then(async (before): Promise<Refusal> => {
-        const refusal = before?.harness === link.harness ? before : null
+      const earlier = tails.get(link.sessionId) ?? Promise.resolve([])
+      const tail = earlier.then(async (before): Promise<Refusal[]> => {
+        const refusals = before.filter((r) => r.harness === link.harness)
         try {
           take(
             link,
@@ -243,10 +247,10 @@ export function useAgentOptions({
               ...payload,
             }),
           )
-          return refusal
+          return refusals
         } catch (err) {
           if (link.alive) setError(errText(err))
-          return refusal ?? { harness: link.harness, id: payload.id, err }
+          return [...refusals, { harness: link.harness, id: payload.id, err }]
         }
       })
       tails.set(link.sessionId, tail)

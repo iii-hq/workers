@@ -478,6 +478,18 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
 
+/**
+ * The Stops of each chat so far: a send compares the count before and after
+ * it waits, also when the person left the chat and came back meanwhile.
+ */
+const stops = new Map<string, number>()
+
+/**
+ * Remount the composers of each chat's open views, also for a draft that a
+ * view that is gone put back.
+ */
+const composerRefills = new Map<string, Set<() => void>>()
+
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -1138,8 +1150,6 @@ export function ChatView({
   // attempt must not claim its leftovers are `delivering…` (a cancelled
   // turn's queue lands in the transcript unreacted).
   const stopSeenRef = useRef(false)
-  // The Stops so far: a send that waits compares it before and after.
-  const stopsRef = useRef(0)
   useEffect(() => {
     if (!streamingIndicator) {
       stopRequestedRef.current = false
@@ -1189,6 +1199,15 @@ export function ChatView({
   // only checked after that: a send it turns away goes back into the draft, and the Composer
   // remounts to pick the text and chips up again.
   const [composerGeneration, setComposerGeneration] = useState(0)
+  useEffect(() => {
+    const refill = () => setComposerGeneration((generation) => generation + 1)
+    const refills = composerRefills.get(conversation.id) ?? new Set()
+    composerRefills.set(conversation.id, refills.add(refill))
+    return () => {
+      refills.delete(refill)
+      if (refills.size === 0) composerRefills.delete(conversation.id)
+    }
+  }, [conversation.id])
   const queuedDraftsRef = useRef(queuedDrafts)
   queuedDraftsRef.current = queuedDrafts
   // The send path is defined further down (it needs the turn machinery);
@@ -2549,7 +2568,7 @@ export function ChatView({
           ...payload.attachments,
         ])
       }
-      setComposerGeneration((generation) => generation + 1)
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
     [conversationsCtx, conversation.id],
   )
@@ -2563,7 +2582,14 @@ export function ChatView({
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
-      const stopsBefore = stopsRef.current
+      const stopsBefore = stops.get(conversationId) ?? 0
+      // Stop gives back what waits, as it does with the queue.
+      const stopped = () => {
+        if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
+        restoreDraft(payload)
+        onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
+        return true
+      }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
@@ -2579,12 +2605,7 @@ export function ChatView({
           )
           return
         }
-        // Stop gives back what waits, as it does with the queue.
-        if (stopsRef.current !== stopsBefore) {
-          restoreDraft(payload)
-          onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
-          return
-        }
+        if (stopped()) return
         // The rest of this send has the model of the harness it started in.
         if (harnessSendRef.current.harness !== harnessBefore) {
           restoreDraft(payload)
@@ -3038,6 +3059,8 @@ export function ChatView({
       // above the composer stands in until the drained row (same predicted
       // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
+        // Also a Stop pressed while this send was prepared.
+        if (stopped()) return
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
@@ -3543,7 +3566,7 @@ export function ChatView({
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
-    stopsRef.current++
+    stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
     setStopping(true)
     setStopRequested(true)
     abortRef.current?.abort()
