@@ -16,10 +16,16 @@
 //! cgroup limit (`memory_mb` caps only the tmpfs mounts). PID 1 leads a new
 //! session without a controlling tty and opens no tty as one; each TTY
 //! session gets its own pty. The syscall filter refuses only terminal input
-//! injection and console control ([`tty_filter`]).
+//! injection and console control ([`tty_filter`]); under the signed door it
+//! also refuses new namespaces ([`run_filters`]).
+//!
+//! On a host that restricts user namespaces the adapter runs every mode
+//! through the signed door (`iii-door v1 jail …`), which execs this launcher
+//! under the AppArmor label `iii-door`. Every mode starts non-dumpable, and
+//! opens a dumpable window only for its own id maps
+//! (`iii_door::userns`).
 
 pub mod build;
-pub mod install;
 mod managed;
 pub mod net;
 pub mod root;
@@ -92,11 +98,22 @@ const USAGE: &str = "usage: iii-jail run --ctl-fd N --shell-fd N --rootfs DIR --
                      iii-jail build --ctl-fd N --rootfs DIR --state DIR --exec PATH \
                      [--arg A]... [--bind-ro|--bind-rw HOST:GUEST]... [--workdir DIR] \
                      [--net IP,GW,MAC,MTU] [--tmpfs-mb N]\n       \
-                     iii-jail probe --dir DIR\n       \
-                     sudo iii-jail install | uninstall";
+                     iii-jail probe --dir DIR";
+
+/// What `iii-jail install` and `uninstall` say since v2: the one root step
+/// is the signed door's.
+pub const NO_INSTALL: &str = "iii-jail has no install step since v2: \
+                              run sudo <adapter folder>/iii-door install";
 
 /// The `iii-jail` command; `args` as from `std::env::args`.
 pub fn main(args: Vec<String>) -> i32 {
+    // First: no same-uid process attaches to this one or reads its memory
+    // (`PR_SET_DUMPABLE 0`; forks keep it). The id maps open their own
+    // short window (`enter_namespaces`).
+    if !non_dumpable() {
+        eprintln!("iii-jail: prctl(PR_SET_DUMPABLE, 0) failed");
+        return 111;
+    }
     let rest = args.get(2..).unwrap_or_default();
     let mode = args.get(1).map(String::as_str);
     match mode {
@@ -119,8 +136,10 @@ pub fn main(args: Vec<String>) -> i32 {
             [flag, dir] if flag == "--dir" => probe(Path::new(dir)),
             _ => usage_error("probe takes --dir DIR"),
         },
-        Some("install") => report(install::install()),
-        Some("uninstall") => report(install::uninstall()),
+        Some("install" | "uninstall") => {
+            eprintln!("iii-jail: {NO_INSTALL}");
+            1
+        }
         Some("--version") => {
             println!("iii-jail {}", env!("CARGO_PKG_VERSION"));
             0
@@ -134,13 +153,12 @@ fn usage_error(msg: &str) -> i32 {
     2
 }
 
-fn report(result: Result<(), String>) -> i32 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("iii-jail: {e}");
-            1
-        }
+/// `PR_SET_DUMPABLE 0`, confirmed by `PR_GET_DUMPABLE`.
+fn non_dumpable() -> bool {
+    // SAFETY: plain prctl calls.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+            && libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
     }
 }
 
@@ -156,7 +174,11 @@ fn set_pdeathsig() {
 
 /// New user, mount, network, PID, IPC and UTS namespaces, with the host
 /// user as uid 0 (and its group as gid 0) inside, and nothing else mapped.
+/// A non-dumpable task cannot write its own id maps: the shared helper makes
+/// it dumpable around the unshare and the three writes only, and
+/// non-dumpable again on every path.
 fn enter_namespaces() -> Res<()> {
+    use iii_door::userns::{ScopedUserNsError, enter_user_ns_scoped_dumpable};
     // SAFETY: no failure mode.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let flags = libc::CLONE_NEWUSER
@@ -165,20 +187,55 @@ fn enter_namespaces() -> Res<()> {
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWIPC
         | libc::CLONE_NEWUTS;
-    // SAFETY: plain unshare.
-    check(
-        unsafe { libc::unshare(flags) },
-        "unshare(user, mount, net, pid, ipc, uts)",
-    )?;
-    sys::write_file("/proc/self/setgroups", "deny")?;
-    sys::write_file("/proc/self/uid_map", &format!("0 {uid} 1"))?;
-    sys::write_file("/proc/self/gid_map", &format!("0 {gid} 1"))?;
+    enter_user_ns_scoped_dumpable(flags, uid, gid).map_err(|e| match e {
+        ScopedUserNsError::Unshare(e) => sys::fail("unshare(user, mount, net, pid, ipc, uts)", e),
+        ScopedUserNsError::Maps(e) => sys::fail("write the id maps", e),
+        ScopedUserNsError::Dumpable(e) => sys::fail("prctl(PR_SET_DUMPABLE, 1)", e),
+    })
+}
+
+/// Whether this process runs under the signed door: its AppArmor label is
+/// `iii-door`, or the host restricts unprivileged user namespaces (there
+/// only a profile, such as the door's, gives the jail one). Kernel state,
+/// never argv or env. `read` reads a file. The first label file that reads
+/// names the label; when none does, an enabled AppArmor counts as the door.
+/// Any doubt keeps the filter on.
+fn under_door(read: impl Fn(&str) -> std::io::Result<String>) -> bool {
+    let setting = |file: &str| read(file).ok().map(|v| v.trim().to_string());
+    let apparmor = setting(iii_door::paths::APPARMOR_ENABLED).as_deref() == Some("Y");
+    if apparmor && setting(iii_door::paths::RESTRICT_USERNS).as_deref() == Some("1") {
+        return true;
+    }
+    for file in iii_door::paths::LABEL_FILES {
+        if let Ok(text) = read(file) {
+            return label_name(&text) == iii_door::paths::PROFILE_NAME;
+        }
+    }
+    apparmor
+}
+
+/// The profile name of a label: `iii-door (unconfined)` is `iii-door`.
+fn label_name(text: &str) -> &str {
+    let text = text.trim_end_matches(['\n', '\0']);
+    text.split_once(" (").map_or(text, |(name, _)| name)
+}
+
+/// PID 1's syscall filters, before the dispatcher's thread: every command
+/// inherits them. Under the door, the namespace deny-list of `build` mode
+/// as a second filter: the label lets the jail create user namespaces, and
+/// no command may (another ABI, such as `int 0x80`, is killed).
+fn run_filters(under_door: bool) -> std::io::Result<()> {
+    tty_filter::install()?;
+    if under_door {
+        build::deny::install_namespaces()?;
+    }
     Ok(())
 }
 
 /// Process A. It never returns.
 fn run(args: &RunArgs) -> i32 {
     set_pdeathsig();
+    let under_door = under_door(|file| std::fs::read_to_string(file));
     let keep = [0, 1, 2, args.ctl_fd, args.shell_fd];
     if let Err(e) = sys::close_other_fds(&keep)
         .and_then(|()| cloexec(args.ctl_fd))
@@ -206,7 +263,7 @@ fn run(args: &RunArgs) -> i32 {
         die(sys::fail("fork (PID 1)", std::io::Error::last_os_error()))
     }
     if pid == 0 {
-        init(args);
+        init(args, under_door);
     }
     // Only PID 1 holds the sockets: the host sees them close when it ends.
     // SAFETY: closing fds this process owns.
@@ -218,7 +275,7 @@ fn run(args: &RunArgs) -> i32 {
 }
 
 /// Process B: PID 1 of the jail. It never returns.
-fn init(args: &RunArgs) -> ! {
+fn init(args: &RunArgs, under_door: bool) -> ! {
     set_pdeathsig();
     // A new session: the adapter's terminal is no controlling tty here, and
     // no command joins the adapter's session. Every exec mode makes its own
@@ -257,8 +314,8 @@ fn init(args: &RunArgs) -> ! {
         die(e)
     }
     // After `no_new_privs`, before the dispatcher's thread: every command
-    // inherits it.
-    if let Err(e) = tty_filter::install() {
+    // inherits them.
+    if let Err(e) = run_filters(under_door) {
         die(sys::fail("install the jail's syscall filter", e))
     }
     // After the filter, so the holder has it too; before any thread.
@@ -552,6 +609,304 @@ mod tests {
         }
     }
 
+    /// `main` in a forked child: its exit code, and whether the child was
+    /// non-dumpable after it (main changes this process's state).
+    fn main_in_child(list: &[&str]) -> (i32, bool) {
+        let argv = args(list);
+        let mut pipe = [0; 2];
+        // SAFETY: valid out array.
+        assert_eq!(
+            unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: the child runs `main` and reports, then `_exit`s.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: start dumpable, as a plain exec of a readable file.
+            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) };
+            let code = main(argv);
+            // SAFETY: plain prctl; a valid buffer to our pipe.
+            unsafe {
+                let report = [
+                    code as u8,
+                    libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) as u8,
+                ];
+                libc::write(pipe[1], report.as_ptr().cast(), 2);
+                libc::_exit(0)
+            }
+        }
+        let mut report = [0u8; 2];
+        // SAFETY: our fds and child.
+        unsafe {
+            libc::close(pipe[1]);
+            assert_eq!(libc::read(pipe[0], report.as_mut_ptr().cast(), 2), 2);
+            libc::close(pipe[0]);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        (i32::from(report[0]), report[1] == 0)
+    }
+
+    /// Every mode, and even a usage error, leaves the process non-dumpable.
+    #[test]
+    fn every_mode_starts_non_dumpable() {
+        assert_eq!(main_in_child(&["iii-jail", "--version"]), (0, true));
+        assert_eq!(main_in_child(&["iii-jail"]), (2, true));
+        assert_eq!(main_in_child(&["iii-jail", "run"]), (2, true));
+        assert_eq!(main_in_child(&["iii-jail", "build"]), (2, true));
+        assert_eq!(main_in_child(&["iii-jail", "probe"]), (2, true));
+        // The first statement of `main`, before any mode.
+        let src = include_str!("mod.rs");
+        let body = &src[src.find("pub fn main(args").unwrap()..];
+        let first = body.lines().skip(1).find(|l| !l.trim().starts_with("//"));
+        assert_eq!(first.map(str::trim), Some("if !non_dumpable() {"));
+    }
+
+    /// v2 has no root step of its own: `install` and `uninstall` name the
+    /// door's, change nothing and exit 1, and the v1 VMM step is gone.
+    #[test]
+    fn install_and_the_vmm_step_are_gone() {
+        assert_eq!(main_in_child(&["iii-jail", "install"]), (1, true));
+        assert_eq!(main_in_child(&["iii-jail", "uninstall"]), (1, true));
+        assert!(NO_INSTALL.contains("sudo <adapter folder>/iii-door install"));
+        assert_eq!(main_in_child(&["iii-jail", "__vmm-ns-v1", "3"]), (2, true));
+    }
+
+    #[test]
+    fn the_label_name_is_the_profile_before_its_mode() {
+        for (text, name) in [
+            ("iii-door (unconfined)\n", "iii-door"),
+            ("iii-door (enforce)", "iii-door"),
+            ("unconfined\n", "unconfined"),
+            ("unprivileged_userns (enforce)\n", "unprivileged_userns"),
+            ("iii-jail (unconfined)\n", "iii-jail"),
+            ("iii-door-x (unconfined)\n", "iii-door-x"),
+            (
+                "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0",
+                "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023",
+            ),
+        ] {
+            assert_eq!(label_name(text), name, "{text:?}");
+        }
+    }
+
+    /// Fixtures of `/proc/self/attr/*` and the AppArmor switch.
+    fn fixture(files: &[(&str, &str)]) -> impl Fn(&str) -> std::io::Result<String> {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |path| {
+            files
+                .iter()
+                .find(|(k, _)| k == path)
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOENT))
+        }
+    }
+
+    #[test]
+    fn under_the_door_is_the_label_iii_door() {
+        let (stacked, plain) = (
+            iii_door::paths::LABEL_FILES[0],
+            iii_door::paths::LABEL_FILES[1],
+        );
+        assert_eq!(stacked, "/proc/self/attr/apparmor/current");
+        assert_eq!(plain, "/proc/self/attr/current");
+        const APPARMOR_ENABLED: &str = iii_door::paths::APPARMOR_ENABLED;
+        let on = (APPARMOR_ENABLED, "Y\n");
+        let restricting = [on, (iii_door::paths::RESTRICT_USERNS, "1\n")];
+        for (files, door) in [
+            (vec![(stacked, "iii-door (unconfined)\n"), on], true),
+            (vec![(plain, "iii-door (unconfined)\n"), on], true),
+            // The stacked file decides when it reads.
+            (
+                vec![
+                    (stacked, "unconfined\n"),
+                    (plain, "iii-door (unconfined)\n"),
+                    on,
+                ],
+                false,
+            ),
+            (vec![(stacked, "unconfined\n"), on], false),
+            (vec![(plain, "iii-jail (unconfined)\n"), on], false),
+            (vec![(plain, "iii-door-dev (unconfined)\n"), on], false),
+            (vec![(plain, "system_u:system_r:unconfined_t:s0\0")], false),
+            // No label readable: the door only where AppArmor is on.
+            (vec![on], true),
+            (vec![(APPARMOR_ENABLED, "N\n")], false),
+            (vec![], false),
+            // A restricting host keeps the filter whatever the label says
+            // (a stacked or namespaced label, a profile that is not ours).
+            (
+                vec![
+                    (stacked, "iii-door//&x (mixed)\n"),
+                    restricting[0],
+                    restricting[1],
+                ],
+                true,
+            ),
+            (
+                vec![(plain, "unconfined\n"), restricting[0], restricting[1]],
+                true,
+            ),
+            (
+                vec![
+                    (plain, "unconfined\n"),
+                    on,
+                    (iii_door::paths::RESTRICT_USERNS, "0\n"),
+                ],
+                false,
+            ),
+            // The setting without AppArmor on is not a restriction.
+            (
+                vec![
+                    (plain, "unconfined\n"),
+                    (APPARMOR_ENABLED, "N\n"),
+                    (iii_door::paths::RESTRICT_USERNS, "1\n"),
+                ],
+                false,
+            ),
+        ] {
+            assert_eq!(under_door(fixture(&files)), door, "{files:?}");
+        }
+        // The live process (tests never run with the door's label): under
+        // the door exactly where the host restricts user namespaces.
+        let setting = |f: &str| {
+            std::fs::read_to_string(f)
+                .map(|v| v.trim().to_string())
+                .ok()
+        };
+        let restricting = setting(APPARMOR_ENABLED).as_deref() == Some("Y")
+            && setting(iii_door::paths::RESTRICT_USERNS).as_deref() == Some("1");
+        assert_eq!(under_door(|f| std::fs::read_to_string(f)), restricting);
+    }
+
+    /// `run`'s filters under the door, in a child: a new user namespace is
+    /// EPERM natively, and through the i386 ABI (`int 0x80`) the process is
+    /// killed; fork and threads still work. Unprivileged; no AppArmor.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn under_the_door_run_refuses_nested_namespaces() {
+        // SAFETY: the child makes raw syscalls only, then `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: raw syscalls on this child's own state.
+            unsafe { libc::_exit(nested_namespace_child()) }
+        }
+        assert_eq!(sys::wait_for(pid), 0, "failed step");
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: the child makes raw syscalls only, then `_exit`.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0);
+            if pid == 0 {
+                // SAFETY: raw syscalls on this child's own state.
+                unsafe {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                        || run_filters(true).is_err()
+                    {
+                        libc::_exit(10);
+                    }
+                    // i386 unshare is 310: the second filter kills.
+                    let r = int80(310, libc::CLONE_NEWUSER as u32);
+                    libc::_exit(if r == -libc::ENOSYS { 9 } else { 11 })
+                }
+            }
+            let mut status = 0;
+            // SAFETY: valid out pointer.
+            assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+            if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGSEGV
+                || libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 9
+            {
+                eprintln!("no IA32 emulation: int 0x80 step skipped");
+            } else {
+                assert!(
+                    libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGSYS,
+                    "{status:#x}"
+                );
+            }
+        }
+    }
+
+    /// 0, or the number of the step that failed.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn nested_namespace_child() -> i32 {
+        let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        // SAFETY: raw syscalls on this child's own state.
+        unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || run_filters(true).is_err()
+            {
+                return 1;
+            }
+            for flags in [
+                libc::CLONE_NEWUSER,
+                libc::CLONE_NEWUSER | libc::CLONE_NEWNS,
+                libc::CLONE_NEWNS,
+                libc::CLONE_NEWNET,
+            ] {
+                if libc::unshare(flags) != -1 || errno() != libc::EPERM {
+                    return 2;
+                }
+            }
+            let fd = libc::open(
+                c"/proc/self/ns/user".as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            );
+            if fd < 0 || libc::setns(fd, 0) != -1 || errno() != libc::EPERM {
+                return 3;
+            }
+            if libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0) != -1
+                || errno() != libc::ENOSYS
+            {
+                return 4;
+            }
+            match libc::fork() {
+                0 => libc::_exit(0),
+                child if child > 0 => {
+                    if sys::wait_for(child) != 0 {
+                        return 5;
+                    }
+                }
+                _ => return 5,
+            }
+            #[cfg(target_arch = "x86_64")]
+            if libc::syscall(0x4000_0000 | libc::SYS_unshare, libc::CLONE_NEWUSER) != -1
+                || errno() != libc::EPERM
+            {
+                return 6;
+            }
+            // The tty filter is still there.
+            if libc::ioctl(-1, libc::TIOCSTI, c"x".as_ptr()) != -1 || errno() != libc::EPERM {
+                return 7;
+            }
+        }
+        0
+    }
+
+    /// One i386 syscall with one argument: eax = `nr`, ebx = `a`.
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn int80(nr: i32, a: u32) -> i32 {
+        let ret: i32;
+        // SAFETY: rbx is LLVM's, so it is swapped around the trap; the
+        // kernel can zero r8-r11 on this path.
+        unsafe {
+            std::arch::asm!(
+                "xchg {a}, rbx",
+                "int 0x80",
+                "xchg {a}, rbx",
+                a = inout(reg) u64::from(a) => _,
+                inlateout("eax") nr => ret,
+                lateout("r8") _,
+                lateout("r9") _,
+                lateout("r10") _,
+                lateout("r11") _,
+            );
+        }
+        ret
+    }
+
     #[test]
     fn the_probe_leaves_a_folder_it_did_not_make() {
         let dir = tempfile::tempdir().unwrap();
@@ -572,8 +927,8 @@ mod tests {
 
     #[test]
     fn main_without_a_command_is_a_usage_error() {
-        assert_eq!(main(args(&["iii-jail"])), 2);
-        assert_eq!(main(args(&["iii-jail", "probe"])), 2);
+        assert_eq!(main_in_child(&["iii-jail"]).0, 2);
+        assert_eq!(main_in_child(&["iii-jail", "probe"]).0, 2);
     }
 
     /// The holder keeps none of its parent's descriptors.
@@ -607,8 +962,8 @@ mod tests {
         let init = &src[src.find("fn init(args").unwrap()..src.find("\nfn fork_holder").unwrap()];
         let at = |step: &str| init.find(step).unwrap_or_else(|| panic!("{step}"));
         assert!(at("drop_capabilities()") < at("PR_SET_DUMPABLE"));
-        assert!(at("PR_SET_DUMPABLE") < at("tty_filter::install()"));
-        assert!(at("tty_filter::install()") < at("fork_holder()"));
+        assert!(at("PR_SET_DUMPABLE") < at("run_filters(under_door)"));
+        assert!(at("run_filters(under_door)") < at("fork_holder()"));
         assert!(at("fork_holder()") < at("thread::Builder"));
 
         // The same steps in a child (no securebits: they need privilege).

@@ -349,28 +349,43 @@ A jail is a weaker boundary than a VM. These limits apply to 0.5.4:
   jail").
 - **Shared host kernel.** A kernel bug that an unprivileged user namespace
   can reach reaches the host.
-- **Nested user namespaces.** A command in a jail can make a new user
-  namespace, which opens more of the kernel to it. A jail build's seccomp
-  filter refuses new namespaces.
-- **One small filter.** The plain jail (`iii-jail run`) has one small seccomp
-  filter: an ioctl that injects terminal input (TIOCSTI) or controls the
-  console (TIOCLINUX) gives EPERM on the native, 32-bit and x32 ABIs; every
-  other syscall is allowed. Its PID 1 starts a new session, so the adapter's
-  terminal is never the jail's controlling tty.
-- **Any local user can run the installed copies.** The profiles grant user
-  namespaces to the two files, not to the adapter's user: `iii-jail run`, and
-  `iii-sealed-vmm` for the program that its caller gives it, work for every
-  user of the host. `iii-sealed-vmm` runs only that one step, and
-  `iii-jail` never runs it.
-- **The adapter writes to its own folder.** It writes `iii-jail` beside its
-  binary, and the root step runs that file, which installs both copies. If the
-  adapter cannot write
-  there, and no installed copy of this build exists, `adapter::info` offers
-  no `jail`.
+- **Nested user namespaces.** On a host with no root step, a command in a
+  jail can make a new user namespace, which opens more of the kernel to it.
+  Under the door (the process label is `iii-door`, or the host restricts
+  user namespaces), `iii-jail run` adds a second seccomp filter that refuses
+  them: `unshare` and `clone` with a `CLONE_NEW*` flag give EPERM, `setns`
+  gives EPERM, `clone3` gives ENOSYS, and any syscall of another architecture
+  (for example `int 0x80` on x86-64) kills the process. A jail build's filter and a sealed jail's filter refuse
+  new namespaces on every host.
+- **One small filter.** On a host with no root step, the plain jail
+  (`iii-jail run`) has one small seccomp filter: an ioctl that injects
+  terminal input (TIOCSTI) or controls the console (TIOCLINUX) gives EPERM on
+  the native, 32-bit and x32 ABIs; every other syscall is allowed. Its PID 1
+  starts a new session, so the adapter's terminal is never the jail's
+  controlling tty.
+- **Any local user can run the door.** The profile grants user namespaces to
+  the door, not to the adapter's user, and the door runs only signed payloads
+  in their allowed modes. A user who starts the door can attach to it before
+  its exec (ptrace, or a seccomp user-notification supervisor) and so get
+  user namespaces: no unprivileged door can close this, and Ubuntu's own
+  `userns` profiles share it. The payload is not dumpable from its first
+  statement. `iii-jail` makes it dumpable for one short step only, around
+  `unshare` and the writes of its own `uid_map`, `setgroups` and `gid_map`
+  (the kernel refuses those files to a task that is not dumpable); with Yama
+  `ptrace_scope` 1, as on Ubuntu, only an ancestor can attach in that step,
+  which is the same case. The door gives no protection against other
+  programs of the same user (they can read a process's `/proc` entries, and
+  two of them can share a user namespace with `setns`); it protects against
+  the workload.
+- **The adapter writes to its own folder.** It writes `iii-door` and
+  `iii-jail` beside its binary, and the root step runs `iii-door` from there.
+  If the adapter cannot write there, `adapter::info` offers no `jail` on a
+  host that needs no door (through the door the adapter runs its memfd).
 - **The first check can block.** The first `adapter::info` or `sandbox::create`
-  that checks for a jail runs `iii-jail probe`, which can take up to 10 s. A
-  probe that works is kept until the adapter stops; a probe that fails is run
-  again after 10 s.
+  that checks for a jail runs `iii-jail probe` (through the door when the host
+  needs it), which can take up to 10 s. A probe that works is kept until the
+  adapter stops (through the door: for 60 s, so a removed door or a changed
+  trust file shows); a probe that fails is run again after 10 s.
 - **Small differences from a VM.** A process can see that it runs as uid 0
   in a namespace, and a `ping` socket is refused (EACCES) where a VM allows
   it.

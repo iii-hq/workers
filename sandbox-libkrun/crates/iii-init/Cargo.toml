@@ -43,6 +43,9 @@ uuid = { version = "1", features = ["v4"] }
 # Shell-protocol message types and frame codec — fs_handler decodes
 # FsRequest variants and encodes FsResponse / FsChunk / FsEnd / FsError.
 iii-shell-proto = { path = "../iii-shell-proto" }
+# The signed door's shared pieces: the scoped-dumpable namespace step
+# (`userns`) and the door's AppArmor label name (`paths`).
+iii-door = { path = "../iii-door" }
 # Build mode writes the merged root as a tar stream the host turns into the
 # image (`export`). Pure Rust; the version sandbox-libkrun already locks.
 tar = "0.4"

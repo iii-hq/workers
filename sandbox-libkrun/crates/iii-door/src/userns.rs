@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! map lines built (no allocation) ─ dumpable 1 ─ unshare(flags) ─ uid_map ─ setgroups deny ─ gid_map
-//!                                        └─ every exit, also on error: dumpable 0, PR_GET_DUMPABLE == 0 or abort
+//!                                        └─ every exit, also on error: dumpable 0, PR_GET_DUMPABLE == 0 or SIGKILL
 //! ```
 //!
 //! Under Yama `ptrace_scope` 1 only an ancestor can attach in that window;
@@ -132,7 +132,7 @@ fn write_once(path: &CStr, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Sets the task non-dumpable when dropped, and aborts the process if it
+/// Sets the task non-dumpable when dropped, and kills the process if it
 /// stays dumpable: no code runs after the window with the task dumpable.
 struct NonDumpableOnReturn;
 
@@ -144,10 +144,14 @@ impl Drop for NonDumpableOnReturn {
                 && libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
         };
         if !closed {
-            const MSG: &[u8] = b"iii: cannot make this process non-dumpable again; abort\n";
-            // SAFETY: a static buffer to stderr.
-            unsafe { libc::write(2, MSG.as_ptr().cast(), MSG.len()) };
-            std::process::abort();
+            const MSG: &[u8] = b"iii: cannot make this process non-dumpable again; killed\n";
+            // SAFETY: a static buffer to stderr, then SIGKILL to this
+            // process: no core dump of a dumpable process (abort would).
+            unsafe {
+                libc::write(2, MSG.as_ptr().cast(), MSG.len());
+                libc::kill(libc::getpid(), libc::SIGKILL);
+                libc::_exit(127);
+            }
         }
     }
 }
@@ -226,6 +230,9 @@ mod tests {
     const NOT_NON_DUMPABLE_AT_START: i32 = 6;
     const WRONG_MAP: i32 = 7;
     const EINVAL_REFUSED: i32 = 8;
+    /// Added to the result of the mode-0100 copy: an exit 0 of a copy that
+    /// ran no test is not [`MAPPED`].
+    const COPY_RAN: i32 = 40;
 
     /// In a forked child (the test harness has threads): `PR_SET_DUMPABLE 0`
     /// first, as every payload, then `step`; the exit code says what happened.
@@ -328,6 +335,11 @@ mod tests {
             eprintln!("[skip] not in the initial user namespace");
             return;
         }
+        // A non-dumpable task's /proc files belong to kuid 0: root still opens them.
+        if uid_gid().0 == 0 {
+            eprintln!("[skip] runs as root");
+            return;
+        }
         let code = in_child(
             || {
                 // SAFETY: plain unshare in the single-threaded child.
@@ -360,15 +372,18 @@ mod tests {
             // SAFETY: syscalls on this process's own state, then `_exit`.
             unsafe {
                 if libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 1 {
-                    libc::_exit(NOT_NON_DUMPABLE_AT_START);
+                    libc::_exit(COPY_RAN + NOT_NON_DUMPABLE_AT_START);
                 }
-                libc::_exit(in_child(
-                    || {
-                        let (uid, gid) = uid_gid();
-                        enter_user_ns_scoped_dumpable(libc::CLONE_NEWUSER, uid, gid)
-                    },
-                    Some(format!("0 {} 1", uid_gid().0)),
-                ));
+                libc::_exit(
+                    COPY_RAN
+                        + in_child(
+                            || {
+                                let (uid, gid) = uid_gid();
+                                enter_user_ns_scoped_dumpable(libc::CLONE_NEWUSER, uid, gid)
+                            },
+                            Some(format!("0 {} 1", uid_gid().0)),
+                        ),
+                );
             }
         }
         let suid_dumpable = std::fs::read_to_string("/proc/sys/fs/suid_dumpable");
@@ -423,8 +438,10 @@ mod tests {
         // SAFETY: our child; a valid out pointer.
         assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
         assert!(libc::WIFEXITED(status), "{status:#x}");
-        match libc::WEXITSTATUS(status) {
-            100 => eprintln!("[skip] this host does not run a memfd (vm.memfd_noexec)"),
+        match libc::WEXITSTATUS(status) - COPY_RAN {
+            n if n == 100 - COPY_RAN => {
+                eprintln!("[skip] this host does not run a memfd (vm.memfd_noexec)")
+            }
             NO_USERNS => eprintln!("[skip] no user namespace here"),
             code => assert!(matches!(code, MAPPED | MAP_REFUSED), "copy's result {code}"),
         }

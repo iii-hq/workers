@@ -277,6 +277,12 @@ fn init(
     parent: OwnedFd,
     stage: Option<view::Stage>,
 ) -> io::Result<i32> {
+    // Again before the root setup (A made it non-dumpable first, and fork
+    // keeps it): no host process attaches to PID 1 while it holds caps.
+    step(sys::check(
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) },
+        "make init non-dumpable",
+    ))?;
     step(sys::check(
         unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) },
         "bind PID 1 to launcher",
@@ -376,6 +382,11 @@ mod tests {
         assert!(at("security::deferred_groups(") < at(drop));
         assert!(at(drop) < at("super::enter_namespaces()"));
         let init = &src[src.find("\nfn init(").unwrap()..];
+        // PID 1 is non-dumpable again before any root setup.
+        let first = |step: &str| init.find(step).unwrap_or_else(|| panic!("{step}"));
+        for later in ["sethostname", "GuestGate::receive", "filesystem::build("] {
+            assert!(first("libc::PR_SET_DUMPABLE, 0") < first(later), "{later}");
+        }
         assert!(
             init.contains(
                 "security::verify_drop(&std::fs::read_to_string(\"/proc/self/status\")?)?;"
