@@ -15,14 +15,14 @@
 //! else ───────────────────────────────> none: S305 at the build's start
 //! ```
 
-use std::path::PathBuf;
+use crate::sandbox_daemon::jail::Launcher;
 
 /// The boundary of one build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BuildBoundary {
     Vm,
-    /// The `iii-jail` launcher to run.
-    Jail(PathBuf),
+    /// How to start the `iii-jail` launcher.
+    Jail(Launcher),
     /// No KVM and no jail build: why the jail is out.
     Unavailable(String),
 }
@@ -49,7 +49,7 @@ pub(super) fn no_leaf(e: std::io::Error) -> crate::sandbox_daemon::SandboxError 
 pub(super) fn choose(
     vm: bool,
     init: bool,
-    jail: impl FnOnce() -> Result<PathBuf, String>,
+    jail: impl FnOnce() -> Result<Launcher, String>,
 ) -> BuildBoundary {
     if vm && init {
         return BuildBoundary::Vm;
@@ -89,7 +89,7 @@ pub(super) fn this_host() -> BuildBoundary {
 }
 
 #[cfg(target_os = "linux")]
-fn jail_ready() -> Result<PathBuf, String> {
+fn jail_ready() -> Result<Launcher, String> {
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         return Err("the adapter runs as root".into());
@@ -101,14 +101,14 @@ fn jail_ready() -> Result<PathBuf, String> {
 /// The parent where a build leaf can be made now: proved by an empty probe
 /// leaf, as a parent can look delegated and still refuse a mkdir.
 #[cfg(target_os = "linux")]
-fn cgroup_ready(parent: std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+fn cgroup_ready(parent: std::io::Result<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
     parent
         .and_then(|p| leaf::probe(&p).map(|()| p))
         .map_err(|e| format!("{NEEDS_CGROUP}: {e}"))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn jail_ready() -> Result<PathBuf, String> {
+fn jail_ready() -> Result<Launcher, String> {
     Err("no jail on this OS".into())
 }
 
@@ -302,10 +302,11 @@ mod leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn a_jail_build_refuses_a_writable_mount_with_s305() {
-        let jail = BuildBoundary::Jail(PathBuf::from("/l/iii-jail"));
+        let jail = BuildBoundary::Jail(Launcher::File(PathBuf::from("/l/iii-jail")));
         let err = admit_mounts(&jail, true).unwrap_err();
         assert_eq!(err.code().as_str(), "S305");
         assert!(admit_mounts(&jail, false).is_ok());
@@ -314,13 +315,13 @@ mod tests {
 
     #[test]
     fn kvm_with_init_builds_in_a_vm_and_never_probes_the_jail() {
-        let jail = || -> Result<PathBuf, String> { panic!("probed") };
+        let jail = || -> Result<Launcher, String> { panic!("probed") };
         assert_eq!(choose(true, true, jail), BuildBoundary::Vm);
     }
 
     #[test]
     fn without_a_usable_vm_a_usable_jail_builds() {
-        let launcher = PathBuf::from("/l/iii-jail");
+        let launcher = Launcher::File(PathBuf::from("/l/iii-jail"));
         for (vm, init) in [(false, true), (true, false), (false, false)] {
             assert_eq!(
                 choose(vm, init, || Ok(launcher.clone())),

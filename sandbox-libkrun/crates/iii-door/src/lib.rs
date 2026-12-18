@@ -39,6 +39,8 @@ pub mod install;
 pub mod payload;
 #[cfg(feature = "dev-sign")]
 pub mod sign;
+#[cfg(target_os = "linux")]
+pub mod userns;
 
 pub use arch::Arch;
 pub use error::DoorError;

@@ -16,11 +16,10 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
-/// The root step's jail copy (`install.rs` in iii-init).
-pub(crate) const JAIL: &str = crate::sandbox_daemon::jail::INSTALLED;
 /// The root step's VMM copy. It runs only [`VMM_MODE`]. Only the sealed VM
 /// backend uses it.
 #[cfg(any(sealed_vmm_abi, test))]
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) const VMM_HELPER: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
 /// The VMM copy's one mode (`vmm_ns.rs` in iii-init).
 #[cfg(any(sealed_vmm_abi, test))]
@@ -28,6 +27,7 @@ pub(crate) const VMM_MODE: &str = "__vmm-ns-v1";
 
 /// The copy at `path` when its bytes are `bytes`, pinned by descriptor: the
 /// exec goes through this descriptor, never a second path lookup.
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) fn pin(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     if bytes.is_empty() {
         return Ok(None);
@@ -57,12 +57,21 @@ pub(crate) fn pin(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
 
 /// [`pin`], or [`StartupFailure::RootStep`] on a restricting host. `None`:
 /// this host needs no copy.
+#[cfg_attr(not(sealed_vmm_abi), allow(dead_code))]
 pub(crate) fn required(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     match pin(path, bytes)? {
         Some(file) => Ok(Some(file)),
-        None if crate::sealed::door::needed() => Err(io::Error::other(StartupFailure::RootStep)),
+        None if crate::sealed::door::needed() => {
+            Err(refused(crate::sealed::door::DoorUnready::Absent))
+        }
         None => Ok(None),
     }
+}
+
+/// The typed refusal of a boot owner on a restricting host when the signed
+/// door cannot run its payload (S300, with the reason `adapter::info` gives).
+pub(crate) fn refused(unready: crate::sealed::door::DoorUnready) -> io::Error {
+    io::Error::other(StartupFailure::RootStep(unready.into()))
 }
 
 /// The typed refusal inside an I/O error, if it is one.
@@ -71,7 +80,7 @@ pub(crate) fn refusal(error: &io::Error) -> Option<StartupFailure> {
         .get_ref()
         .and_then(|e| e.downcast_ref::<StartupFailure>())
         .copied()
-        .filter(|f| *f == StartupFailure::RootStep)
+        .filter(|f| matches!(f, StartupFailure::RootStep(_)))
 }
 
 #[cfg(test)]
@@ -81,12 +90,7 @@ mod tests {
 
     #[test]
     fn the_paths_and_mode_are_the_launchers() {
-        let install = include_str!("../../crates/iii-init/src/jail/install.rs");
         let vmm = include_str!("../../crates/iii-init/src/jail/vmm_ns.rs");
-        assert!(install.contains(&format!("pub const INSTALLED: &str = \"{JAIL}\";")));
-        assert!(install.contains(&format!(
-            "pub const VMM_INSTALLED: &str = \"{VMM_HELPER}\";"
-        )));
         assert!(vmm.contains(&format!("pub const MODE: &str = \"{VMM_MODE}\";")));
     }
 
@@ -131,15 +135,18 @@ mod tests {
 
     #[test]
     fn only_the_root_step_refusal_is_recovered_from_an_io_error() {
-        let refused = io::Error::other(StartupFailure::RootStep);
-        assert_eq!(refusal(&refused), Some(StartupFailure::RootStep));
+        use crate::sealed::{control::RootStepReason, door::DoorUnready};
+        let refused = refused(DoorUnready::KeyNotTrusted);
+        let typed = StartupFailure::RootStep(RootStepReason::KeyNotTrusted);
+        assert_eq!(refusal(&refused), Some(typed));
         assert_eq!(refusal(&io::Error::other(StartupFailure::Network)), None);
         assert_eq!(refusal(&io::Error::other("private text")), None);
         assert_eq!(refusal(&io::Error::from(io::ErrorKind::Unsupported)), None);
         assert!(
             refused
                 .to_string()
-                .contains("sudo <adapter folder>/iii-jail install")
+                .starts_with("this host restricts unprivileged user namespaces: root step needed again: the door does not trust this adapter's key: sudo "),
+            "{refused}"
         );
     }
 }

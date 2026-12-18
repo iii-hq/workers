@@ -64,12 +64,9 @@ fn seed_base() -> Result<PathBuf> {
     Ok(root)
 }
 
-/// The launcher the root step installed, else the one the jail probe finds.
-fn launcher() -> Result<PathBuf> {
-    let installed = Path::new(crate::sandbox_daemon::jail::INSTALLED);
-    if installed.is_file() {
-        return Ok(installed.to_path_buf());
-    }
+/// The launcher the jail probe finds: through the door on a host that
+/// restricts user namespaces.
+fn launcher() -> Result<crate::sandbox_daemon::jail::Launcher> {
     crate::sandbox_daemon::jail::usable().map_err(anyhow::Error::msg)
 }
 

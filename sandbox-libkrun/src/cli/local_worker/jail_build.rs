@@ -387,7 +387,7 @@ pub(crate) async fn jail_build_command(
     env: HashMap<String, String>,
     worker_mounts: &[WorkerMount],
     compose_state: &[PathBuf],
-    launcher: &Path,
+    launcher: &crate::sandbox_daemon::jail::Launcher,
 ) -> Result<(BuildVm, (u32, u32)), String> {
     use super::super::worker_manager::oci;
 
@@ -486,23 +486,22 @@ impl Drop for StopOnDrop {
 /// `__jail-build` and its arguments. A host path holds no `:`, which ends it
 /// in `HOST:GUEST`.
 pub(crate) fn jail_build_args(
-    launcher: &Path,
+    launcher: &crate::sandbox_daemon::jail::Launcher,
     rootfs: &Path,
     scratch: &Path,
     ram_mib: u32,
     binds: &[(PathBuf, String, bool)],
 ) -> Result<Vec<OsString>, String> {
-    let mut args: Vec<OsString> = vec![
-        "__jail-build".into(),
-        "--launcher".into(),
-        launcher.into(),
+    let mut args: Vec<OsString> = vec!["__jail-build".into()];
+    args.extend(launcher.args());
+    args.extend::<[OsString; 6]>([
         "--rootfs".into(),
         rootfs.into(),
         "--state".into(),
         scratch.join("jail").into(),
         "--tmpfs-mb".into(),
         ram_mib.to_string().into(),
-    ];
+    ]);
     for (host, guest, read_only) in binds {
         if host.as_os_str().as_bytes().contains(&b':') {
             return Err(format!("the build's folder {} has a ':'", host.display()));
@@ -903,7 +902,7 @@ mod tests {
             ),
         ];
         let args = jail_build_args(
-            Path::new("/l/iii-jail"),
+            &crate::sandbox_daemon::jail::Launcher::File(PathBuf::from("/l/iii-jail")),
             Path::new("/c/rootfs"),
             Path::new("/s"),
             2048,
@@ -940,7 +939,14 @@ mod tests {
         );
         let colon = [(PathBuf::from("/s:x/src"), "/g".to_string(), true)];
         assert!(
-            jail_build_args(Path::new("/l"), Path::new("/c"), Path::new("/s"), 1, &colon).is_err()
+            jail_build_args(
+                &crate::sandbox_daemon::jail::Launcher::File(PathBuf::from("/l")),
+                Path::new("/c"),
+                Path::new("/s"),
+                1,
+                &colon
+            )
+            .is_err()
         );
     }
 }
