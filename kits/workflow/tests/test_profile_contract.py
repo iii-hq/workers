@@ -43,8 +43,10 @@ COMPOSER_OPTIONS = {"approve": ["on", "off"], "design": ["on", "off"], "finish":
                     "models": ["mixed", "own"], "budget_tokens": ["4000000"], "runs": ["on", "off"]}
 # What the core calls when the agent works alone, preloaded in every session; the program's own ids arrive with
 # it, among them the four calls of the long-run recipe (`workflow-longcheck`), the cards and `fp::pipe` / `fp::batch`.
+# 0.2.7: `harness::spawn` too, with which the core starts Search's readers and fixers and the check sub-agent.
 CORE_FUNCTIONS = ("shell::exec", "coder::tree", "coder::read-file", "coder::search", "coder::update-file",
-                  "coder::create-file", "browser::dynamic-fetch", "directory::agents::get", "harness::agent::extend")
+                  "coder::create-file", "browser::dynamic-fetch", "directory::agents::get", "harness::agent::extend",
+                  "harness::spawn")
 RUN_FUNCTIONS = ("harness::ask", "harness::ask::withdraw", "harness::ask::list", "kanban::ticket::get",
                  "workflow::start", "workflow::status", "workflow::node-result", "workflow::stop", "workflow::pause",
                  "workflow::resume", "workflow::skip", "harness::observe", "harness::unobserve",
@@ -1572,17 +1574,19 @@ class ProfileContractTests(unittest.TestCase):
         # to 13,868. 0.2.7 adds Search and the lines that name it: 3,720 characters, then 233 more for a ticket the goal
         # names, the scout's `git status` call, a reader with no shell, the fixer's command tool and Not checked, then
         # 346 more for a review of a change only, a ticket read before Search, and the user's uncommitted work in the
-        # fixer's task.
-        self.assertLessEqual(len(body), 18167)
+        # fixer's task. Its last round took 44 off: 29 more for no ticket key in a fixer's file, and 73 fewer once the
+        # two exceptions left the first paragraph and the closing line for one paragraph at the end of Search.
+        self.assertLessEqual(len(body), 18123)
         # 0.2.6: the whole file too, front matter included (16,681 bytes before 0.2.6's edits, 16,679 after). 0.2.7: Search,
-        # and the `runs` helps and the description that name a review's readers and fixers, and the same 233 and 346.
-        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 21183)
+        # and the `runs` helps and the description that name a review's readers and fixers, the same 233 and 346, and
+        # the last round's 44 fewer, less the 19 bytes of `harness::spawn` in the `functions` list.
+        self.assertLessEqual(len((KIT / "agents/workflow.md").read_bytes()), 21158)
         # The prompt files together never grow past the size of 0.2.6's split (bytes of every agents/*.md): 392,010,
         # plus the synthesis check (two files that load on demand, and the program's choice of it): 403,542; plus the
         # honest caps, the synthesis redo and the search until dry (workflow-discover, loaded only for such a search). The
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420087)
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420062)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -1652,8 +1656,12 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_each_path_preloads_its_own_functions(self):
         core, run = frontmatter_functions(self.core), frontmatter_functions(self.annex)
-        # The core preloads exactly the nine calls of working alone and loading a module or the program.
+        # The core preloads exactly the ten calls of working alone, starting its sub-agents and loading a module or the
+        # program. 0.2.7: without `harness::spawn` loaded from the first turn, a session had to find the function before
+        # it started its readers, and often read alone instead.
         self.assertEqual(core, list(CORE_FUNCTIONS))
+        self.assertEqual(len(core), 10)
+        self.assertIn("harness::spawn", core)
         self.assertEqual(sorted(run), sorted(RUN_FUNCTIONS))
         self.assertEqual(set(core) & set(run), set())
         self.assertEqual(len(core + run), len(set(core + run)))
@@ -2014,8 +2022,9 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.readme, ["`agents/workflow-longcheck.md` is not an agent either",
                                         "The Workflow agent reads it only before a check that runs over about 90 s "
                                         "(over 120 s once the program is loaded)"])
-        # Both lists together are the 53 a run preloaded before.
-        self.assertEqual(len(CORE_FUNCTIONS) + len(RUN_FUNCTIONS), 53)
+        # Both lists together are the 53 a run preloaded before, and the `harness::spawn` the core preloads since 0.2.7.
+        self.assertEqual(len(CORE_FUNCTIONS) + len(RUN_FUNCTIONS), 54)
+        self.assertEqual(len([f for f in CORE_FUNCTIONS + RUN_FUNCTIONS if f != "harness::spawn"]), 53)
 
     def test_board_auto_opens_tickets_by_size(self):
         # The default per size is one clause in each path bullet of the run protocol; the core says nothing new.
@@ -2429,11 +2438,14 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("Runs allows a run", runs)
         self.assertNotIn("offer it as the report's last line", runs)
         # One literal call, and no ceiling on the child: no turn or token cap. 0.2.7: Search gives two more, the reader
-        # and the fixer, and its closing line names the call: those four are every `harness::spawn` of the core.
+        # and the fixer, and its closing line names the call: those four are every `harness::spawn` of the core's body.
+        # The fifth is its id in the `functions` list, loaded from the first turn.
         self.assertEqual(runs.count("harness::spawn"), 1)
         self.assertEqual(self.section(self.core, "Search").count("harness::spawn"), 2)
         self.assertEqual(self.core.splitlines()[-1].count("harness::spawn"), 1)
-        self.assertEqual(self.core.count("harness::spawn"), 4)
+        self.assertEqual(self.core.split("\n---\n", 1)[1].count("harness::spawn"), 4)
+        self.assertEqual(self.core.split("\n---\n", 1)[0].splitlines().count("  - harness::spawn"), 1)
+        self.assertEqual(self.core.count("harness::spawn"), 5)
         self.assertNotRegex(self.core, r"max_turns|max_total_tokens|max_output_tokens")
         self.assertNotIn("under `runs=ask`, you offered", runs)
         self.assertNotIn("make no offer", runs)
@@ -2490,8 +2502,9 @@ class ProfileContractTests(unittest.TestCase):
         # Search names no audit: a goal that asks for one matches Runs, as in 0.2.6.
         self.assertNotIn("audit", search)
         # The text as measured but for the trigger and the gain, which read "about three times" where the measures say
-        # more than twice. Sonnet skipped the rule on cost ("cheaper") until the text answered that. 0.2.7, after the
-        # sessions: two sentences at its end, on a review of a change only and on a ticket the goal names.
+        # more than twice. Sonnet skipped the rule on cost ("cheaper") until the text answered that. 0.2.7, last round:
+        # the two exceptions it gained after the sessions left its end for a paragraph of their own after step 4. On
+        # Haiku, with `harness::spawn` loaded, 23 of 24 tries started readers with them there, 10 of 16 with them here.
         paragraph = search.strip().split("\n\n", 1)[0]
         self.assertEqual(paragraph,
                          "When the goal asks " + self.REVIEW_GOAL + ", these steps stand in place of steps 1 to 3 of "
@@ -2499,23 +2512,33 @@ class ProfileContractTests(unittest.TestCase):
                          "yourself looks cheaper: one agent that reads and fixes it all finds a part of what is wrong and "
                          "fixes a part of that. Measured, readers and fixers fix more than twice as much. They are no "
                          "workflow run: start them with no question, also when nobody can answer. Only `runs=off` holds "
-                         "them: then read the areas yourself, by the same steps. A review of a change only (a diff, a "
-                         "commit, a pull request) is not this: Alone does it, because a reader cannot see a diff. A ticket "
-                         "the goal names is read first, as `workflow-ticket` says: what it says is then the goal, but "
-                         "where a person wrote the message, only their words can ask for a fix.")
+                         "them: then read the areas yourself, by the same steps.")
+        self.assertTrue(paragraph.endswith(" Only `runs=off` holds them: then read the areas yourself, by the same steps."))
+        for exception in ("review of a change", "diff", "ticket"):
+            self.assertNotIn(exception, paragraph)
+        # The last paragraph of Search, after step 4 and before Arguments: what is not Search.
+        not_search = ("Not Search: a review of a change only (a diff, a commit, a pull request), which Alone does, "
+                      "because a reader cannot see a diff. And a ticket the goal names is read first, as "
+                      "`workflow-ticket` says: what it says is then the goal, but where a person wrote the message, only "
+                      "their words can ask for a fix.")
+        self.assertEqual(search.strip().split("\n\n")[-1], not_search)
+        self.assertEqual(search.count("Not Search:"), 1)
+        self.assertLess(search.index(self.search_step(4)), search.index(not_search))
+        self.assertEqual(body.split("\n## Search\n", 1)[1].split("\n## Arguments\n", 1)[0].strip().split("\n\n")[-1],
+                         not_search)
         # A reader is given an area of the code as it is now, never a diff: a review of a change only is Alone's, as in
         # 0.2.6, and the paragraph says why.
-        self.assertIn(" A review of a change only (a diff, a commit, a pull request) is not this: Alone does it, because "
-                      "a reader cannot see a diff.", paragraph)
+        self.assertTrue(not_search.startswith("Not Search: a review of a change only (a diff, a commit, a pull request), "
+                                              "which Alone does, because a reader cannot see a diff."))
         reader_task = self.spawn_args(self.search_step(2))["task"]
         self.assertNotIn("diff", reader_task)
         self.assertIn("read <area> yourself, as it is now,", reader_task)
         # A goal such as "Review KAN-12" has its target and acceptance only in the ticket, and a reader is denied the
         # board: the ticket is read, and is the goal, before Search's first reply. A ticket's words never turn a
         # person's request to find into one to fix.
-        self.assertTrue(paragraph.endswith(" A ticket the goal names is read first, as `workflow-ticket` says: what it "
-                                           "says is then the goal, but where a person wrote the message, only their "
-                                           "words can ask for a fix."))
+        self.assertTrue(not_search.endswith(" And a ticket the goal names is read first, as `workflow-ticket` says: what "
+                                            "it says is then the goal, but where a person wrote the message, only their "
+                                            "words can ask for a fix."))
         self.assertIn("- `workflow-ticket`, a board ticket you work alone:", self.section(self.core, "Modules"))
         self.assertIn("1. **Read it**, first: `kanban::ticket::get", (KIT / "agents/workflow-ticket.md").read_text())
         self.assertEqual(re.findall(r"^(\d)\. ", search, re.M), ["1", "2", "3", "4"])
@@ -2599,8 +2622,9 @@ class ProfileContractTests(unittest.TestCase):
         # its own words (no function is denied). On Haiku the fixers broke behaviour that worked in 12 of 15 sessions:
         # what is real, and what works stays.
         self.assertEqual(fixer["task"],
-                         "No git but status and diff, no board, install, migration or rm: your changes stay uncommitted "
-                         "in the folder, and its AGENTS.md and CLAUDE.md bind you.< The user's uncommitted work is in "
+                         "No git but status and diff, no board, install, migration or rm, and no ticket key in a file: your "
+                         "changes stay uncommitted in the folder, and its AGENTS.md and CLAUDE.md bind you.< The user's "
+                         "uncommitted work is in "
                          "<the paths git status listed>: never revert it.> Goal of the work: <the goal, "
                          "verbatim>. Your part: the problems below were reported in <file>. "
                          "Fix each one that is real, in place, and change another file only where a fix needs it; start "
@@ -2666,21 +2690,23 @@ class ProfileContractTests(unittest.TestCase):
                       self.annex.split("\n\n# Workflow\n\n", 1)[0])
         # The last line of the core names the calls of steps 1 and 2, and, since 0.2.7's measurement, the two things it
         # yields to: `runs=off` (Search's own exception) and a program to load (Modules), which stands in place of Search.
-        # Since 0.2.7's sessions it ends on what Search's first paragraph ends on: a ticket the goal names, and a review
-        # of a change only.
+        # 0.2.7, last round: it no longer ends on a ticket the goal names and a review of a change only; neither does
+        # Search's first paragraph. Both stand in the paragraph after Search's step 4.
         closing = self.core.splitlines()[-1]
         self.assertEqual(closing,
                          "**Before your first call:** does the goal ask " + self.REVIEW_GOAL + "? Then go by Search: "
                          "`coder::tree`, then one `harness::spawn` per area in one reply. Reading the ground yourself "
                          "first, or fixing it yourself after, is the mistake this rule is for. Two things come before it: "
-                         "`runs=off`, which keeps you alone, and a program to load (Modules). A ticket the goal names is "
-                         "read first, and a review of a change only is Alone's.")
-        self.assertIn(" Two things come before it: `runs=off`, which keeps you alone, and a program to load (Modules).",
-                      closing)
-        self.assertTrue(closing.endswith(" A ticket the goal names is read first, and a review of a change only is "
-                                         "Alone's."))
-        paragraph = self.section(self.core, "Search").strip().split("\n\n", 1)[0]
-        self.assertHasAll(paragraph, ["A ticket the goal names is read first", "A review of a change only"])
+                         "`runs=off`, which keeps you alone, and a program to load (Modules).")
+        self.assertTrue(closing.endswith(" Two things come before it: `runs=off`, which keeps you alone, and a program "
+                                         "to load (Modules)."))
+        search = self.section(self.core, "Search").strip()
+        paragraph = search.split("\n\n", 1)[0]
+        for text in (closing, paragraph):
+            self.assertNotIn("ticket", text)
+            self.assertNotIn("review of a change", text)
+        self.assertHasAll(search.split("\n\n")[-1], ["Not Search: a review of a change only",
+                                                     "And a ticket the goal names is read first"])
         self.assertEqual(re.findall(r"runs=\w+", closing), ["runs=off"])
         self.assertIn("\n## Modules\n", self.core)
         self.assertIn("`coder::tree`", self.search_step(1))
@@ -2727,24 +2753,32 @@ class ProfileContractTests(unittest.TestCase):
             "The agent writes each fixer's task in its own words, so not every word the rule gives a fixer reaches it, "
             "and the goal is not always passed on whole. One pass of readers runs, never a second.",
             # The fixer's task carries the protected rules, but as text: no deny list, and the agent's own words.
-            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations and `rm`, binds "
+            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations, `rm` and a ticket key "
+            "in a file, binds "
             "the fixer to the folder's `AGENTS.md` and `CLAUDE.md` and, when `git status` listed any, names the files "
             "that hold the person's uncommitted work, never to be reverted, but no function is denied to a fixer and its "
             "task is in the agent's own words: this is a rule in the text, not a block.",
             # What changed after the measurement is named, round by round, and not folded into the measured means.
-            "This text was changed after that measurement, in three rounds. First, the trigger no longer names an audit, "
+            "This text was changed after that measurement, in four rounds. First, the trigger no longer names an audit, "
             "the gain reads more than twice where it read about three times, a goal that only asks to find gets no "
             "fixers, the first reply also runs `git status`, the fixer's task gained its first sentence, the reader's "
             "task lost a slot that was always empty, and the Nobody to answer line, the closing line and the two lines "
-            "that say what the program stands in place of were reworded. Then, after the first eight sessions below and "
+            "that say what the program stands in place of were reworded. Second, after the first eight sessions below and "
             "their short tries, the first reply also reads a ticket the goal names, the first reply's `git status` goes "
             "by the scout's call (so a goal's own command tool runs it), a reader has no shell, a fixer runs its check "
             "with a goal's own command tool, and a reader that fails or sends nothing, or a fixer that fails, is reported "
-            "under Not checked. Last, after all twelve sessions below, a review of a change only (a diff, a commit, a "
+            "under Not checked. Third, after all twelve sessions below, a review of a change only (a diff, a commit, a "
             "pull request) is left to the agent alone, since a reader cannot see a diff; a ticket the goal names is read "
             "before the first reply, not in it; where a person wrote the message, a ticket's words no longer turn their "
             "request to find into a request to fix; a fixer is told which files hold the person's uncommitted work; and "
             "the closing line names the ticket and the review of a change.",
+            # 0.2.7, last round: `harness::spawn` loaded from the first turn, the two rules in a paragraph at the end of
+            # Search, and no ticket key in a fixer's file.
+            "the closing line names the ticket and the review of a change. Last, after all sixteen sessions below, "
+            "`harness::spawn` is loaded from the first turn, so the agent need not find it before it starts its readers; "
+            "the two rules the third round added, on a review of a change only and on a ticket the goal names, moved from "
+            "the end of Search's first paragraph and of the closing line to a paragraph of their own at the end of the "
+            "Search section; and a fixer may write no ticket key into a file.",
             # The text of the first round ran live after the measurement; those sessions stay out of the means.
             "The text of the first round ran eight full sessions that are not in the numbers above.",
             "On Sonnet they scored 43, 42, 47 and 25, with 16 defects fixed on average and working behaviour broken in "
@@ -2755,26 +2789,39 @@ class ProfileContractTests(unittest.TestCase):
             "words in one.",
             "In short tries of that same text on both models, `runs=off` started no agent in 6 of 6, and a goal that "
             "only asked to find started readers and changed no file in 4 of 4.",
-            # The text before the last round ran live too; those sessions stay out of the means as well.
-            "The text before the last round then ran four full sessions, also not in the numbers above: 46 and 48 on "
+            # The second round's text ran live too; those sessions stay out of the means as well.
+            "The second round's text then ran four full sessions, also not in the numbers above: 46 and 48 on "
             "Sonnet, with 24 and 20 defects fixed, and 30 and 39 on Haiku, with 21 and 17.",
             "In its short tries, `runs=off` started no agent in 4 of 4, and a goal that only asked to find changed no "
             "file in 4 of 4.",
             # The deny list is asked for, not enforced: the agent writes the call.
             "The readers' deny list is part of a call the agent makes itself: in one of these twelve sessions, on "
             "Haiku, it started its readers without it.",
-            # The last round's short tries, after the twelve sessions.
-            "In short tries of the last round's text on both models, a review of a change only started no agent in 6 of "
+            # The third round's short tries, after the twelve sessions.
+            "In short tries of the third round's text on both models, a review of a change only started no agent in 6 of "
             "6, a goal that only asked to find started readers and changed no file in 2 of 2, and `runs=off` started no "
             "agent in 2 of 2.",
-            # The last round's text ran live too, and one Haiku session did not follow the rule.
-            "The last round's text then ran four full sessions, also not in the numbers above: 38 and 43 on Sonnet, "
+            # The third round's text ran live too, and one Haiku session did not follow the rule.
+            "The third round's text then ran four full sessions, also not in the numbers above: 38 and 43 on Sonnet, "
             "with 16 and 24 defects fixed, and two on Haiku, one of 29 with 21 defects fixed and one that read alone, "
             "without readers, and scored 33 with 11.",
-            "On Haiku the rule is not always followed: about one start in five reads alone.",
+            # One start in five read alone before the spawn function was loaded; the last round's short tries since.
+            "On Haiku the rule was not always followed before `harness::spawn` was loaded from the first turn: about one "
+            "start in five read alone; in short tries of the last round's text on Haiku (a try is a start, stopped once "
+            "the agent starts its readers or has read six source files alone), 23 of 24 started readers.",
+            "With the function loaded and the two rules still at the end of the first paragraph and of the closing line, "
+            "10 of 16 Haiku tries did; without the loaded function, 6 of 8 did with the two rules at the end of the "
+            "Search section, and 2 of 8 with an earlier round's text.",
+            "On Sonnet, with the function loaded, 4 of 4 started readers.",
+            "With the last round's text, `runs=off` started no agent in 4 of 4 tries, a goal that only asked to find "
+            "started readers and changed no file in 4 of 4, and a review of a change only started no agent in 5 of 6; in "
+            "the sixth, the change under review was the whole crate, and readers were started.",
+            # The last round's text ran live as well; those sessions stay out of the means too.
+            "The last round's text then ran four full sessions, also not in the numbers above: 38 and 41 on Sonnet, "
+            "with 16 and 20 defects fixed, and 45 and 40 on Haiku, with 24 and 20.",
+            "All four started readers and fixers, and every reader was started with its deny list.",
             "Not measured: other kinds of goals, a review asked for in other words, a goal that names a ticket, and the "
             "model of the continuous-integration suite.",
-            "A fixer's task does not carry the rule that ticket keys stay on the board.",
             # On Sonnet the minutes (14 to 17 against 5 to 11) are not several times one agent's.
             "- **It costs more tokens and minutes than one agent.**",
             "73,000 to 127,000 output tokens against 15,000 to 32,000",
@@ -2787,25 +2834,33 @@ class ProfileContractTests(unittest.TestCase):
         self.assertNotIn("forbids commits", section + self.readme)
         # 0.2.7, after the sessions: a reader has no shell, and those sessions and tries ran on the text before it.
         self.assertNotIn("while shell commands are not", section + self.readme.split("\n- **Runs.**", 1)[0])
-        # Each text that ran is named by its round, never as the final text: the last round came after all twelve
+        # Each text that ran is named by its round, never as the final text: the last round came after all sixteen
         # sessions, and its short tries are said after them.
         self.assertNotIn("final text", section)
         self.assertNotIn("those last changes", section)
         self.assertLess(section.index("The text of the first round ran eight full sessions"),
-                        section.index("The text before the last round then ran four full sessions"))
+                        section.index("The second round's text then ran four full sessions"))
         self.assertLess(section.index("a reader that fails or sends nothing, or a fixer that fails, is reported under "
-                                      "Not checked."), section.index("Last, after all twelve sessions below,"))
+                                      "Not checked."), section.index("Third, after all twelve sessions below,"))
         self.assertLess(section.index("the closing line names the ticket and the review of a change."),
+                        section.index("Last, after all sixteen sessions below,"))
+        self.assertLess(section.index("a fixer may write no ticket key into a file."),
                         section.index("The text of the first round ran eight"))
         self.assertLess(section.index("it started its readers without it."),
-                        section.index("In short tries of the last round's text"))
+                        section.index("In short tries of the third round's text"))
+        self.assertLess(section.index("The third round's text then ran four full sessions"),
+                        section.index("in short tries of the last round's text on Haiku"))
+        self.assertLess(section.index("in the sixth, the change under review was the whole crate, and readers were "
+                                      "started."), section.index("Not measured:"))
+        self.assertNotIn("about one start in five reads alone", section)
         # Every number of the release note, in the order of its claims: the review test's measures, a version and a
         # model's. A number moved to another claim fails too.
         self.assertEqual(re.findall(r"\d+(?:[.,]\d+)*", section), [
             "0.2.6", "0.2.6", "9,100", "68", "105", "37", "5.5", "29", "37", "7.5", "16", "4", "4", "5.5", "24.5", "30",
             "6.5", "17", "15", "15", "12", "15", "1", "5", "37", "43", "42", "47", "25", "16", "40", "38", "33",
             "29", "17", "6", "6", "4", "4", "46", "48", "24", "20", "30", "39", "21", "17", "4", "4", "4", "4", "6", "6",
-            "2", "2", "2", "2", "38", "43", "16", "24", "29", "21", "33", "11",
+            "2", "2", "2", "2", "38", "43", "16", "24", "29", "21", "33", "11", "23", "24", "10", "16", "6", "8", "2",
+            "8", "4", "4", "4", "4", "4", "4", "5", "6", "38", "41", "16", "20", "45", "40", "24", "20",
             "73,000", "127,000", "15,000", "32,000", "14",
             "17", "5", "11", "6", "8", "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
         self.assertIn("version: 0.2.7\n", self.manifest)
@@ -2829,7 +2884,8 @@ class ProfileContractTests(unittest.TestCase):
             "with a `Search:` line that counts the problems named, fixed, not real and left.",
             "These agents are no workflow run: they start with no question, also when nobody can answer. Only `runs=off` "
             "holds them, and the agent then reads the areas itself.",
-            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations and `rm`, binds "
+            "A fixer's task allows no git but `status` and `diff`, forbids the board, installs, migrations, `rm` and a ticket key "
+            "in a file, binds "
             "the fixer to the folder's `AGENTS.md` and `CLAUDE.md` and names the files that hold your uncommitted work, "
             "never to be reverted; no function is denied to a fixer, and the agent writes its task in its own words, so "
             "this is a rule in the text, not a block. A review of a change only (a diff, a commit, a pull request) is not "
@@ -3076,7 +3132,7 @@ class ProfileContractTests(unittest.TestCase):
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertHasAll(description, ["Does a goal itself", "only where one pays and you opt in", "loads on demand"])
         self.assertHasAll(self.readme, [
-            "| `runs` | `ask` |", "Workflows (`runs=on` or `off`)", "preloads only the nine functions the core calls",
+            "| `runs` | `ask` |", "Workflows (`runs=on` or `off`)", "preloads only the ten functions the core calls",
             "`agents/workflow-authoring.md`", "`agents/workflow-wake.md`", "`agents/workflow-card.md`",
             "`agents/workflow-ask.md`", "`agents/workflow-git.md`"])
 
