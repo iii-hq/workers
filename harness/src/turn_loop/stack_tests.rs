@@ -1917,6 +1917,112 @@ async fn a_terminal_child_end_emits_a_stamped_report_event() {
     assert_eq!(stamps, [&json!({"__harness_session": "p"})]);
 }
 
+/// Stop the drain while its append is in flight. A fresh drain has only
+/// the rows in state to recover from, just as after a worker restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_drain_keeps_the_unappended_message() {
+    let (interrupt, interrupted) = oneshot::channel();
+    let ((remaining, delivered, left), _, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |_, _| false,
+        store_busy(),
+        Some(interrupt),
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let session = deps.session().await;
+            tokio::select! {
+                signal = interrupted => signal.unwrap(),
+                result = drain_queued(&deps, &session, "s") => panic!("drain finished: {result:?}"),
+            }
+            let remaining = queued_entries(&deps).await;
+            let mut delivered = Vec::new();
+            drain_rows(&deps, &deps.session().await, "s", &mut delivered)
+                .await
+                .unwrap();
+            let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
+            (remaining, ids, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert_eq!(remaining, ["e_1", "e_2", "e_3"]);
+    assert_eq!(delivered, remaining);
+    assert!(left.is_empty());
+}
+
+/// The console lists the row while its append is outstanding. It cannot
+/// pull back the original once that append succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unqueue_during_a_drain_cannot_retract_the_appended_message() {
+    let (signal, started) = oneshot::channel();
+    let ((count, removed), _, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        json!({"append_after_list": true}),
+        |_, _| false,
+        |_, _| false,
+        store_busy(),
+        Some(signal),
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let session = deps.session().await;
+            let unqueue = async {
+                started.await.unwrap();
+                crate::functions::send::unqueue(
+                    &deps,
+                    crate::functions::send::UnqueueRequest {
+                        session_id: "s".into(),
+                        entry_id: "e_1".into(),
+                    },
+                )
+                .await
+                .unwrap()
+                .removed
+            };
+            let (count, removed) = tokio::join!(drain_queued(&deps, &session, "s"), unqueue);
+            (count.unwrap(), removed)
+        },
+    )
+    .await;
+    assert_eq!(count, 3);
+    assert!(!removed);
+}
+
+/// A failed delete leaves the row for an idempotent retry and stops the
+/// drain, but the caller must still account for the successful append.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drain_reports_the_append_even_when_deletion_fails() {
+    let ((failed, delivered, remaining), calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
+        |deps| async move {
+            queue_three_messages(&deps).await;
+            let mut delivered = Vec::new();
+            let result = drain_rows(&deps, &deps.session().await, "s", &mut delivered).await;
+            let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
+            (result.is_err(), ids, queued_entries(&deps).await)
+        },
+    )
+    .await;
+    assert!(failed);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(f, data)| f == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
+            .count(),
+        2
+    );
+    assert_eq!(delivered, ["e_1"]);
+    assert_eq!(remaining, ["e_1", "e_2", "e_3"]);
+}
+
 /// A step whose drain fails after it delivered a wake still notes the wake:
 /// the re-drain on a retry no longer lists that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1942,18 +2048,109 @@ async fn a_step_drain_failing_after_a_wake_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
-/// The finalize drain notes a delivered wake even when a later row fails.
+/// A stuck delete must wake a turn for the delivered message, but must
+/// not keep starting new turns if the woken step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
-    let refuse = |function: &str, data: &Value| {
-        function == "session::append" && data["entry_id"] == "e_user_2"
-    };
+async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
+    assert_stuck_delete_reseeds_once(None).await;
+    assert_stuck_delete_reseeds_once(Some(INTERNAL_FAILURE)).await;
+    assert_stuck_delete_reseeds_once(Some(ENQUEUE_FAILURE)).await;
+}
+
+async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>) {
+    let (woken_id, _, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            if let Some(failure) = failure {
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.step = 0;
+                record.turn_count = 0;
+                queue_wake_then_message(&deps).await;
+                Box::pin(finalize_failed(
+                    &deps,
+                    &deps.session().await,
+                    &mut record,
+                    "startup failed",
+                    failure,
+                ))
+                .await
+                .unwrap();
+            } else {
+                finalize_t1_with_a_queued_wake(&deps, false).await;
+            }
+            let woken = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(woken.turn_id, "t1");
+            assert_eq!(woken.status, TurnStatus::Running);
+            let payload = serde_json::from_value(json!({
+                "session_id": "s", "turn_id": woken.turn_id, "step": 0
+            }))
+            .unwrap();
+            let error = Box::pin(run_step(&deps, payload)).await.unwrap_err();
+            Box::pin(fail_turn(&deps, "s", &woken.turn_id, &error.to_string()))
+                .await
+                .unwrap();
+            let queued = queued_entries(&deps).await;
+            if failure.is_some() {
+                assert_eq!(queued, ["e_fire_sub_1", "e_user_2"]);
+            } else {
+                assert_eq!(queued, ["e_fire_sub_1"]);
+            }
+            woken.turn_id
+        },
+    )
+    .await;
+    assert_eq!(turn["turn_id"], woken_id);
+    assert_eq!(turn["status"], "failed");
+}
+
+/// The enqueue failure path finalizes inline. A stuck row must not
+/// recursively start another turn when scheduling its retry fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_delete_and_failed_enqueue_do_not_recurse() {
+    let (status, calls, turn) = finalize_with_a_queued_wake(
+        |function, data| {
+            (function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
+                || (function == "harness::turn" && reseeds(data))
+        },
+        false,
+    )
+    .await;
+    let starts: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "state::set"
+                && data["scope"] == crate::state::TURN_SCOPE
+                && reseeds(data)
+                && data["value"]["status"] == "running"
+        })
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(turn["turn_id"], starts[0].1["value"]["turn_id"]);
+    assert_eq!(turn["status"], "failed");
+    assert!(!status.expects_wake);
+}
+
+/// A later append failure must not strand an already delivered wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finalize_drain_failing_after_a_wake_still_reseeds() {
     let ((took_wakes, reseeds, queued), _, _) = run_on_faulty_engine(
         json!({}),
         json!([]),
         None,
         json!({}),
-        refuse,
+        |function, data| function == "session::append" && data["entry_id"] == "e_user_2",
         |deps| async move {
             queue_wake_then_message(&deps).await;
             let cfg = deps.cfg().await;
@@ -1963,13 +2160,13 @@ async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record).await;
+            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
             (record.took_wakes, reseeds, queued_entries(&deps).await)
         },
     )
     .await;
     assert_eq!(took_wakes, ["sub"]);
-    assert!(!reseeds, "a failed drain does not reseed");
+    assert!(reseeds, "the delivered wake needs a turn");
     assert_eq!(queued, ["e_user_2"]);
 }
 
@@ -3052,6 +3249,7 @@ async fn finalize_failed_with_its_write_refused(
         writes_t1_failed,
         landing,
         refused_with,
+        None,
         |deps| async move { finalize_t1_after_queueing_a_wake(&deps, true).await },
     )
     .await
@@ -3779,6 +3977,7 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
         refuse,
         lands,
         store_busy(),
+        None,
         drive,
     )
     .await
@@ -3795,6 +3994,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     refuse: fn(&str, &Value) -> bool,
     lands: fn(&str, &Value) -> bool,
     refused_with: Value,
+    mut interrupt_append: Option<oneshot::Sender<()>>,
     drive: impl FnOnce(Deps) -> F,
 ) -> (T, Vec<(String, Value)>, Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3826,6 +4026,7 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         let mut queue = serde_json::Map::new();
         let mut prompts = serde_json::Map::new();
         let mut bindings = serde_json::Map::new();
+        let mut pending_append = None;
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
         // The hook functions only register on an engine advertising observe.v2.
@@ -4042,8 +4243,25 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     "function_id": function, "result": result
                 });
                 let frame = tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into());
+                // Either drop the first append before it lands, or let it
+                // finish only after the console has listed the queued row.
+                if function == "session::append"
+                    && let Some(interrupt) = interrupt_append.take()
+                {
+                    interrupt.send(()).unwrap();
+                    if hooks["append_after_list"] == true {
+                        pending_append = Some(frame);
+                    }
+                    continue;
+                }
                 if socket.send(frame).await.is_err() {
                     break;
+                }
+                if function == "state::list"
+                    && data["scope"] == crate::state::QUEUE_SCOPE
+                    && let Some(append) = pending_append.take()
+                {
+                    socket.send(append).await.unwrap();
                 }
             }
         }

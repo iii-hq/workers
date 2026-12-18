@@ -1146,24 +1146,39 @@ pub async fn delete_queued(
 /// for an edit should not both win, so an edited message is not also sent in
 /// its original form, and nothing writes back a row already delivered.
 /// `false` when the row is gone or was changed since it was read.
-///
-/// The queue lives in public state, where the harness has no
-/// compare-and-set (that is its private scopes' accessor), so this re-reads
-/// the stored row and acts only if it still reads as `current`. It is NOT
-/// atomic: a drain and an unqueue or edit that both read the row inside
-/// that one round trip can both win. That window is far narrower than the
-/// list-then-act it replaces; if the queue moves to a scope with
-/// compare-and-set, make this a real CAS on the stored row.
 pub async fn swap_queued(
     iii: &IIIClient,
     current: &QueuedMessage,
     next: Option<&QueuedMessage>,
     timeout_ms: u64,
 ) -> Result<bool, HarnessError> {
+    let Some(_guard) = claim_queued(iii, current, timeout_ms).await? else {
+        return Ok(false);
+    };
+    match next {
+        Some(row) => enqueue_message(iii, row, timeout_ms).await?,
+        None => delete_queued(iii, &current.session_id, &current.id, timeout_ms).await?,
+    }
+    Ok(true)
+}
+
+/// Serialize a drain with edits to the same row, without taking the turn
+/// lock (the drain can already hold it). Keep the row in state until the
+/// append succeeds. Dropping the guard on cancellation leaves it for retry.
+/// Like the turn lock this coordinates only a single harness process. The
+/// public queue scope has no compare-and-set across processes.
+pub(crate) async fn claim_queued(
+    iii: &IIIClient,
+    current: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<crate::locks::LockGuard>, HarnessError> {
+    static ROWS: std::sync::LazyLock<crate::locks::SessionLocks> =
+        std::sync::LazyLock::new(crate::locks::SessionLocks::new);
     let key = queue_key(&current.session_id, &current.id);
+    let guard = ROWS.guard(&key).await;
     let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
     if stored.is_null() {
-        return Ok(false);
+        return Ok(None);
     }
     // Compared as rows, not bytes: what is stored need not match a row read
     // and serialized again (defaults, absent fields).
@@ -1175,13 +1190,9 @@ pub async fn swap_queued(
     let wanted = serde_json::to_value(current)
         .map_err(|e| HarnessError::State(format!("queued message serialize: {e}")))?;
     if canonical(&stored) != Some(wanted) {
-        return Ok(false);
+        return Ok(None);
     }
-    match next {
-        Some(row) => enqueue_message(iii, row, timeout_ms).await?,
-        None => delete_queued(iii, &current.session_id, &current.id, timeout_ms).await?,
-    }
-    Ok(true)
+    Ok(Some(guard))
 }
 
 fn queue_key(session_id: &str, id: &str) -> String {
