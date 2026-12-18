@@ -1412,6 +1412,9 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     made_for.compose = env_manifest.clone();
     let manifest_path = asked.clone().or(env_manifest);
 
+    // The check's time is taken before iii cloud is asked for the plan: a value saved while the plan is read may be
+    // missing from it, so it counts as saved after this check (`values_changed_since`).
+    let checked_at = now();
     let mut plan_value: Option<Value> = None;
     let (plan, mut problems, plan_workers) = if !is_pushed {
         (empty_plan(PlanStatus::NotPushed, None), vec![], None)
@@ -1846,7 +1849,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         environment_id: sel.env.id.clone(),
         commit: commit.clone(),
         base,
-        checked_at: now(),
+        checked_at,
         duration_ms: started.elapsed().as_millis() as u64,
         report: report(&commit, &plan, None),
         ready: false,

@@ -142,6 +142,39 @@ async fn a_404_on_a_pushed_commit_is_commit_not_planned() {
     assert_eq!(c.plan.status, PlanStatus::CommitNotPlanned);
 }
 
+/// A value saved while iii cloud is asked for the plan may be missing from it: the check's time is from before the
+/// plan was asked for, so the value counts as saved after the check and Deploy waits for another one. The save is
+/// made when the plan request arrives, and the plan answered only once it is stored.
+#[tokio::test]
+async fn a_value_saved_while_the_plan_is_read_is_after_the_check() {
+    struct SavesWhileAsked(std::sync::Arc<iii_cloud::ctx::Ctx>);
+    impl wiremock::Respond for SavesWhileAsked {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            self.0.store.update(|s| {
+                s.values_saved_at
+                    .insert(ENV.to_string(), iii_cloud::ctx::now());
+            });
+            ResponseTemplate::new(200).set_body_json(json!({"can_deploy": true, "fingerprint": "fp", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}))
+        }
+    }
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/plan$"))
+        .respond_with(SavesWhileAsked(h.ctx.clone()))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert_eq!(c.plan.status, PlanStatus::Clean);
+    assert!(h.ctx.store.read(|s| s.values_changed_since(&c.id)));
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(status.check_values_changed);
+}
+
 #[tokio::test]
 async fn check_needs_a_selected_environment_and_a_credential() {
     let server = MockServer::start().await;

@@ -352,6 +352,7 @@ export function nextAction(
   if (
     c?.ready &&
     !s.check_stale &&
+    !s.check_values_changed &&
     !(live && sameCommit(live.sha, c.commit)) &&
     !(failed && sameCommit(failed.commit.sha, c.commit))
   ) {

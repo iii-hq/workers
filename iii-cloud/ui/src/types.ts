@@ -20,6 +20,11 @@ export type Status = {
    * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
    */
   check_stale?: boolean
+  /**
+   * A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan reads another set of
+   * names now, so Deploy refuses the check (`VALUES_CHANGED`) until the next one. Absent from older workers: false.
+   */
+  check_values_changed?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
   /** The scoped findings at the start of this fix, even after the agent checks again. */
@@ -361,6 +366,16 @@ export type SecretRequest = {
   state: 'waiting' | 'set' | 'left_empty' | 'noted' | 'failed'
   cloud: 'set' | 'skipped' | 'failed' | null
   local: 'set' | 'skipped' | null
+  /** Why `local` is `skipped` (absent on records made before the worker kept it). */
+  local_skipped?:
+    | 'not_read'
+    | 'tracked'
+    | 'no_repository'
+    | 'multi_line'
+    | 'cloud_failed'
+    | 'write_failed'
+    | 'copied'
+    | 'vault'
   asked_at: string
   resolved_at: string | null
   error: WorkerError | null
@@ -677,6 +692,8 @@ export type ValueItem = {
   skipped?: boolean
   /** The agent had the worker fill it (test mode): until the person saves their own value, it is not a real one. */
   filled_by_agent?: AutoHow | null
+  /** `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker: iii cloud gives the value to that worker's vault, with the containers as its readers. */
+  vault?: string | null
 }
 
 export type Suggestion =

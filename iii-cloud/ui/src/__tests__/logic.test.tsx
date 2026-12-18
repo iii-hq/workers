@@ -29,7 +29,7 @@ import {
   whoLine,
   workerError,
 } from '../model'
-import type { ChangeEvent, CloudDeployment, Deploy, Run, Status } from '../types'
+import type { ChangeEvent, Check, CloudDeployment, Deploy, Run, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
@@ -698,6 +698,44 @@ describe('the hub keeps what a page that is gone cannot', () => {
     // another check's run, not the shown one: left alone
     const other = { ...ended, id: 'run-other', check_id: 'chk-other' }
     expect(applyChange(s, ev(other)).check?.run?.id).toBe('run-old')
+  })
+
+  it("a new check keeps the values lock until the worker's status says whether it is after the saved values", async () => {
+    const shown = { ...base.check!, id: 'chk-1', checked_at: '2026-12-01T10:00:00.000Z' }
+    const newer = { ...shown, id: 'chk-2', checked_at: '2026-12-01T10:05:00.000Z' }
+    let answer: Status = { ...base, check: shown, check_values_changed: true }
+    const h = fakeHost(() => answer)
+    const hub = hubOf(h.host)
+    const off = hub.subscribe(() => undefined)
+    await act(async () => hub.refresh(false))
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    const before = reads()
+    const ev = (c: Check) => ({ kind: 'check', id: c.id, terminal: true, summary: '', record: c }) as ChangeEvent
+    const send = (c: Check) => h.handlers.get('iii::iii-cloud-ui::events::console-test')?.(ev(c))
+    // The same check again: nothing to ask.
+    await act(async () => send({ ...shown, ready: true }))
+    expect(reads()).toBe(before)
+    // The worker still says the new check is before the saved values: Deploy stays locked.
+    answer = { ...base, check: newer, check_values_changed: true }
+    let seen: Status | null = null
+    await act(async () => {
+      send(newer)
+      seen = hub.get().status
+    })
+    expect(seen!.check?.id).toBe('chk-2')
+    expect(seen!.check_values_changed).toBe(true)
+    await flush()
+    expect(reads()).toBe(before + 1)
+    expect(hub.get().status?.check_values_changed).toBe(true)
+    // A check after the save: the status read it brings unlocks it.
+    const after = { ...shown, id: 'chk-3', checked_at: '2026-12-01T10:10:00.000Z' }
+    answer = { ...base, check: after, check_values_changed: false }
+    await act(async () => send(after))
+    await flush()
+    expect(reads()).toBe(before + 2)
+    expect(hub.get().status?.check?.id).toBe('chk-3')
+    expect(hub.get().status?.check_values_changed).toBe(false)
+    off()
   })
 
   it("with iii cloud's list read and no current row, no deployment is named as serving", () => {

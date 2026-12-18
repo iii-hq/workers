@@ -2335,6 +2335,7 @@ async fn a_database_url_is_never_asked_from_the_person_unless_it_is_outside_the_
         state: SecretState::Waiting,
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: "t".into(),
         resolved_at: None,
         error: None,
@@ -2458,7 +2459,7 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
     let s = setup(plan(false)).await;
     std::fs::write(
         s.ws.join("worker-compose.yaml"),
-        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n",
+        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n      MAYBE_TOKEN: ${TOKEN:-}\n      MUST_TOKEN: ${TOKEN}\n",
     )
     .unwrap();
     // The plan flags one with an empty default; the cloud's own list has another.
@@ -2493,6 +2494,11 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
         "from the manifest"
     );
     assert_eq!(row("DB_PASS").map(|v| v.status), Some("missing".into()));
+    assert_eq!(
+        row("TOKEN").map(|v| v.status),
+        Some("missing".into()),
+        "an optional use first does not make a required name optional"
+    );
     assert!(row("REGION").is_none(), "a real default is a value already");
     assert!(
         row("SESSION_SECRET").is_some(),
@@ -3901,6 +3907,54 @@ async fn deploy_refuses_a_check_whose_source_or_compose_file_was_replaced() {
         deploy_chk(&s).await.err().map(|e| e.code),
         Some("SOURCE_CHANGED".to_string())
     );
+}
+
+/// A value saved for the environment after the check changes iii cloud's plan (it reads which names are set):
+/// Deploy refuses that check before anything is pushed or made, and the status says so, so the page locks
+/// Deploy. easy-ponto's second deployment was made from such a check and cancelled at validation.
+#[tokio::test]
+async fn deploy_refuses_a_check_older_than_a_saved_value_and_the_status_says_so() {
+    let s = setup(plan(false)).await;
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let (env, checked_at) = s.h.ctx.store.read(|st| {
+        let c = st.check.clone().unwrap();
+        (c.environment_id, c.checked_at)
+    });
+    let after = format!("{checked_at}9");
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at.insert(env.clone(), after.clone());
+    });
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(status.check_values_changed);
+    let writes = |rs: Vec<wiremock::Request>| {
+        rs.into_iter()
+            .filter(|r| r.method.as_str() != "GET")
+            .count()
+    };
+    let sent_before = writes(s.server.received_requests().await.unwrap());
+    let err = deploy_chk(&s).await.unwrap_err();
+    assert_eq!(err.code, "VALUES_CHANGED");
+    assert_eq!(
+        err.message,
+        "Values were saved for production after this check, and iii cloud's plan reads them. Check again, then deploy."
+    );
+    assert_eq!(
+        writes(s.server.received_requests().await.unwrap()),
+        sent_before,
+        "refused before anything is made in iii cloud"
+    );
+    // A value saved before the check is part of its plan.
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at
+            .insert(env.clone(), "2000-01-01T00:00:00.000Z".into());
+    });
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(!status.check_values_changed);
 }
 
 #[tokio::test]
@@ -5517,6 +5571,100 @@ async fn a_value_the_person_has_in_a_dot_env_here_is_never_filled() {
         assert_eq!(err.code, "ALREADY_SET", "{name}");
     }
     assert!(puts(&s).await.is_empty());
+}
+
+/// A name the compose file takes from an uncommitted env file it names (its committed example lists it): a value the
+/// person has in that file, in the worktree or their own folder, is theirs, never replaced by a generated one.
+#[tokio::test]
+async fn a_value_the_person_has_in_a_declared_env_file_is_never_filled() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    std::fs::write(
+        s.ws.join("worker-compose.yaml"),
+        "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.ws.join("custom.env.example"),
+        "APP_KEY=\nWS_KEY=\nNEW_KEY=\n",
+    )
+    .unwrap();
+    git(&s.ws, &["add", "custom.env.example"]);
+    std::fs::write(s.ws.join("custom.env"), "WS_KEY=mine\n").unwrap();
+    std::fs::write(s.repo.checkout.join("custom.env"), "APP_KEY=mine-too\n").unwrap();
+    for name in ["APP_KEY", "WS_KEY"] {
+        let err = iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[(name, AutoHow::Generate)]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ALREADY_SET", "{name}");
+    }
+    assert!(puts(&s).await.is_empty());
+    // A name the files lack is still filled.
+    iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[("NEW_KEY", AutoHow::Generate)]))
+        .await
+        .unwrap();
+    let put: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(put, ["NEW_KEY"]);
+}
+
+/// Answers a variable PUT, and stops the hand-off with the first one: the person pressed Stop while the fill ran.
+struct StopsTheHandoff {
+    ctx: std::sync::Arc<iii_cloud::ctx::Ctx>,
+}
+
+impl Respond for StopsTheHandoff {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        self.ctx.store.update(|st| {
+            st.handoffs
+                .iter_mut()
+                .for_each(|h| h.agent.state = AgentPhase::Stopped)
+        });
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_hand_off_stopped_while_the_fill_runs_writes_nothing_more() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "variables": [] })))
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(StopsTheHandoff {
+            ctx: s.h.ctx.clone(),
+        })
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let err = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(
+            &auto,
+            &[
+                ("SESSION_SECRET", AutoHow::Generate),
+                ("TOKEN", AutoHow::Placeholder),
+            ],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FILLED");
+    assert!(
+        err.message.contains("has ended")
+            && err.message.contains("Filled before it: SESSION_SECRET"),
+        "{}",
+        err.message
+    );
+    let sent: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(sent, ["SESSION_SECRET"]);
 }
 
 /// Answers the variables list: `set` after `after` reads.

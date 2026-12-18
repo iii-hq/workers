@@ -214,6 +214,7 @@ const PLAIN: Record<string, string> = {
   MAIN_MOVED: 'The base branch moved after the check. Check again before you deploy.',
   PLAN_CHANGED: 'The plan changed after the check. Check again before you deploy.',
   SOURCE_CHANGED: 'The source or the compose file changed after the check. Check again before you deploy.',
+  VALUES_CHANGED: 'Values were saved after the check, and iii cloud reads them. Check again before you deploy.',
   NOT_READY: 'The check no longer holds for this deploy. Check again before you deploy.',
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
@@ -1538,7 +1539,14 @@ export function postgresNote(s: Status): string | null {
 }
 
 /** Deploy refusals that mean the check no longer holds: the only way on is to check again. */
-export const CHECK_AGAIN = new Set(['NOT_READY', 'MAIN_MOVED', 'PLAN_CHANGED', 'PR_HEAD_CHANGED', 'SOURCE_CHANGED'])
+export const CHECK_AGAIN = new Set([
+  'NOT_READY',
+  'MAIN_MOVED',
+  'PLAN_CHANGED',
+  'PR_HEAD_CHANGED',
+  'SOURCE_CHANGED',
+  'VALUES_CHANGED',
+])
 
 /** How a plan's resource kinds read. */
 export const RESOURCE_KIND: Record<string, string> = { postgres: 'Postgres', redis: 'Redis', rabbitmq: 'RabbitMQ' }
