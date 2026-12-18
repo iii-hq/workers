@@ -239,6 +239,22 @@ custom_images:                  # extra images: name -> OCI ref
 A `custom_images` key may not reuse a preset name (`python`, `node`), and the
 old wrapped shape (`sandbox: {...}`) is rejected.
 
+An image pull gives each registry connection 15 s to connect (DNS, TCP and
+TLS) and each request 30 s of silence: from its send to the response head,
+then between two body chunks. A blob that keeps sending bytes has no time
+limit. The pull makes 3 attempts in all, 1 s and 3 s apart; a retry uses new
+connections. Each attempt first asks for its pull token, and a token server
+that does not answer then fails the attempt. When the client asks for a
+token again later in the attempt (it expired, or the registry gives none),
+it sends the `/v2/` probe and then the token request, each with its own 30 s
+read limit, and on a timeout the request goes on without a token. When the
+last attempt times out, the error says `registry <host> did not answer:
+connect timeout after 15s` (or `read timeout after 30s`). When a TCP connect
+is slow, the client also tries the host's other address family after 300 ms
+(Happy Eyeballs, RFC 6555). A connection
+that opens and then stalls stays on its family: the next attempt resolves
+the host again and can use the same one.
+
 VM tuning stays in four environment variables the adapter passes to each
 worker VM (sandboxes ignore them):
 
