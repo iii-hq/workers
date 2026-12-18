@@ -179,12 +179,17 @@ async fn inert_boot(
                 // 'V': the view ends (the VMM, or the jail's view helper), while
                 // the boot owner still runs, as it does before it retires its leaf.
                 Some(b'V') => drop(view.take()),
-                // 'P': the VMM exits 0, so the boot owner writes its proof,
-                // then closes its copy of the lanes, and still runs.
+                // 'P': the VMM ends (any status) and the boot owner reaps it,
+                // so it writes its proof, then closes its copy of the lanes,
+                // and still runs.
                 Some(b'P') => {
                     proof.take().expect("an exact files proof")().unwrap();
                     drop(view.take());
                 }
+                // 'N': the boot owner exits non-zero after its VMM ended by
+                // itself: 1 after a memory-limit kill (a signal keeps no
+                // code); a workload's own code is passed on instead.
+                Some(b'N') => std::process::exit(1),
                 // 'E': the workload ends by itself; control closes as the boot owner exits.
                 Some(b'E') => {
                     if let Some(proof) = proof.take() {
@@ -1259,6 +1264,52 @@ async fn a_vm_exact_peer_lost_before_the_proof_is_a_provider_loss() {
             boot_error("sealed-stop/provider-lost").to_string()
         );
         assert!(vm.ended.borrow().is_some());
+    })
+    .await
+    .unwrap();
+}
+
+/// The manager's side of smoke cases 45, 46 and 41 (the boot owner's rule is
+/// `sealed_vm::linux::end_exact`): a VM run with exact files whose workload
+/// ends by itself with a non-zero code, or whose VMM the memory limit kills.
+/// The boot owner reaps the VMM, writes its proof, closes its lanes and exits
+/// non-zero (here 1). That is no provider loss: the stop is confirmed and the
+/// key is free. A non-zero exit still has no final page.
+#[tokio::test]
+async fn a_vm_exact_run_whose_vmm_failed_frees_its_key() {
+    if !isolated("a_vm_exact_run_whose_vmm_failed_frees_its_key") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        let req = exact_req(&f, "failed");
+        let mut start = launch_on(&vms, &req, &listener, SealBoundary::Vm);
+        let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+        peer.write_u8(b'R').await.unwrap();
+        let run = start.await.unwrap().unwrap().run;
+        let vm = booted("failed", vms.slot(&run.vm_id).unwrap()).unwrap();
+        let process = vm.sealed.as_ref().unwrap();
+        received(&mut notices, &run).await;
+        peer.write_u8(b'P').await.unwrap();
+        while exact_owner_running() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(process.live().is_ok(), "the lanes' end was a loss");
+        peer.write_u8(b'N').await.unwrap();
+        assert!(process.wait().await.is_ok(), "a provider loss");
+        assert_eq!(vm.ended.borrow().as_ref().unwrap().exit_code, Some(1));
+        assert!(vms.seal_events(query(&req, &run)).await.is_err());
+        // Compose's stop of the ended run is confirmed.
+        stop(&vms, &run).await;
+        // The key is free: the next start of it runs.
+        let mut next = launch_on(&vms, &req, &listener, SealBoundary::Vm);
+        let mut peer = gate_while(&listener, &[], &mut next, SandboxError::code).await;
+        peer.write_u8(b'R').await.unwrap();
+        let run = next.await.unwrap().unwrap().run;
+        stop(&vms, &run).await;
     })
     .await
     .unwrap();

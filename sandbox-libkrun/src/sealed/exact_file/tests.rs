@@ -245,6 +245,23 @@ fn the_lanes_ending_after_the_peers_proof_are_no_loss() -> io::Result<()> {
     Ok(())
 }
 
+/// The peer's proof covers only the end of the lanes: a request of another
+/// generation, or out of sequence, read after it is still a loss.
+#[test]
+fn a_broken_request_after_the_peers_proof_is_still_a_loss() -> io::Result<()> {
+    for (generation, seq) in [([1; 32], 1), (G, 2)] {
+        let (owner, (mut ctrl, data)) = Owner::new(G, vec![])?;
+        owner.end_when(|| true)?;
+        skip_hello(&mut ctrl, &[])?;
+        request(&mut ctrl, generation, [seq, 1, 0, 0, 0, 0, 0])?;
+        ended_by_itself(&owner);
+        assert!(*owner.failure_signal().borrow(), "seq {seq}");
+        drop((ctrl, data));
+        owner.drain()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn direct_drain_wakes_partial_control_frame_without_failure() -> io::Result<()> {
     let (owner, (mut ctrl, _data)) = Owner::new(G, vec![])?;

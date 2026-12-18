@@ -117,8 +117,8 @@ impl Waiter {
     /// jail's drain witness), written before it closes its own copy of the
     /// lanes. The jail: its drain proof, and a stop revokes only after the
     /// launcher's unmount receipt (`true`). The VM: the same witness, armed
-    /// here and written for the VMM's own exit 0 or a refusal before the VMM;
-    /// a stop revokes at once (`false`).
+    /// here and written for the VMM's reap, whatever its status, or a refusal
+    /// before the VMM; a stop revokes at once (`false`).
     pub(super) fn order_exact(
         &self,
         owner: &crate::sealed::exact_file::Owner,
@@ -1165,11 +1165,12 @@ mod tests {
     }
 
     /// The view ends (and with it the mediated lanes) in every orderly end:
-    /// the jail's view helper, or the VMM that exits 0. The boot owner closes
-    /// its last copy of the lanes only after its proof (the jail's drain
-    /// witness, on both boundaries); that is no provider loss. A close before
-    /// the proof (a crashed peer or boot owner) still is one. A read-write
-    /// file has every acknowledged write before the lanes end.
+    /// the jail's view helper, or the VMM once its boot owner reaped it. The
+    /// boot owner closes its last copy of the lanes only after its proof (the
+    /// jail's drain witness, on both boundaries); that is no provider loss. A
+    /// close before the proof (a boot owner lost before its reap, a crashed
+    /// jail view) still is one. A read-write file has every acknowledged write
+    /// before the lanes end.
     #[tokio::test]
     async fn exact_lanes_closed_after_the_boot_owners_proof_are_no_provider_loss() {
         use crate::sealed::exact_file::Client;
