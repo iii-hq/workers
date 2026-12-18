@@ -1,6 +1,6 @@
 //! `storage::putObject` — write an object to a configured bucket.
 
-use super::{AppState, INLINE_BODY_CAP, err_to_str, validate_key};
+use super::{AppState, INLINE_BODY_CAP, IfNoneMatch, err_to_str, validate_key};
 use crate::backend::PutReq as BackendPutReq;
 use crate::error::{StorageError, backend_error_to_storage};
 use crate::uri::object_uri;
@@ -25,6 +25,10 @@ pub struct PutReq {
     pub cache_control: Option<String>,
     #[serde(default)]
     pub metadata: HashMap<String, String>,
+    /// `"*"`: write only when the key holds no object (`OBJECT_EXISTS`
+    /// otherwise, and nothing is written).
+    #[serde(default)]
+    pub if_none_match: Option<IfNoneMatch>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -41,7 +45,7 @@ pub struct PutResp {
 
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
-    let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     // Reject before allocating: a base64 string of length L decodes to at
     // most (L*3)/4 bytes. If even the upper bound exceeds the cap, refuse
     // without ever allocating the decode buffer.
@@ -73,6 +77,7 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
             content_type,
             cache_control: req.cache_control,
             metadata: req.metadata,
+            if_none_match: req.if_none_match.is_some(),
         })
         .await
         .map_err(|e| {

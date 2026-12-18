@@ -31,6 +31,10 @@ impl EngineDispatcher {
 #[async_trait::async_trait]
 impl EventDispatcher for EngineDispatcher {
     async fn dispatch(&self, event: ObjectEventNormalized) -> bool {
+        // The worker's own keys (the S3 delete probe) are nobody's event.
+        if crate::backend::is_reserved_key(&event.key) {
+            return true;
+        }
         let function_id = source::function_id(event.event_kind);
         // One hash lookup on the bucket's key: an event nobody watches is
         // never built.
