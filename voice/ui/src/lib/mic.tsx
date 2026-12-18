@@ -91,7 +91,8 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
   const [holding, setHolding] = useState(false)
   const holdTimerRef = useRef<number | null>(null)
   const heldRef = useRef(false)
-  const heldSinceRef = useRef(0)
+  /** When the held press started this dictation; null when it found one running. */
+  const heldStartedAtRef = useRef<number | null>(null)
   const messageTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -152,10 +153,14 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
       heldRef.current = false
       holdTimerRef.current = window.setTimeout(() => {
         heldRef.current = true
-        heldSinceRef.current = Date.now()
         setHolding(true)
         const status = controller.getState().status
-        if (status === 'idle' || status === 'error') startOrExplain()
+        const starts = status === 'idle' || status === 'error'
+        // Only a press that starts dictation can be a slow tap; a long press
+        // on a running dictation (the chat-header chip has no bar over the
+        // mic) still stops it on release.
+        heldStartedAtRef.current = starts ? Date.now() : null
+        if (starts) startOrExplain()
       }, HOLD_THRESHOLD_MS)
     },
     onPointerUp() {
@@ -163,8 +168,10 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
       const status = controller.getState().status
       if (heldRef.current) {
         heldRef.current = false
+        const startedAt = heldStartedAtRef.current
+        heldStartedAtRef.current = null
         // A slow tap leaves dictation listening; the next tap finishes it.
-        if (!releaseEndsPushToTalk(Date.now() - heldSinceRef.current)) return
+        if (startedAt !== null && !releaseEndsPushToTalk(Date.now() - startedAt)) return
         if (status === 'listening' || status === 'starting') void finish()
         return
       }

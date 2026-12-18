@@ -18,12 +18,13 @@ import { useEffect, useState } from 'react'
 import { doctor } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation, useDictationLevel } from '../lib/dictation'
+import { useBarTail } from '../lib/bar-tail'
 import { useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, MicHelp, toggleDictation, useMicPointer } from '../lib/mic'
 import { type DictationKeys, useFnAvailable } from '../keys'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
-import { RecordingBar, useBarTail } from './RecordingBar'
+import { RecordingBar } from './RecordingBar'
 
 /** A chord held this long before release is push-to-talk; shorter is a tap that toggles. */
 const KEY_HOLD_MS = 500
@@ -70,7 +71,7 @@ export function createVoiceComposerAction(
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
     const level = useDictationLevel(controller)
-    const tail = useBarTail(state.status)
+    const { tail, discard } = useBarTail(state.status)
 
     const fnReady = useFnAvailable(keys)
     const [dictationKey] = useDictationKey()
@@ -109,6 +110,7 @@ export function createVoiceComposerAction(
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
             onCancel={() => {
+              discard()
               setDictationStartedByTouch(false)
               void controller.cancel()
             }}

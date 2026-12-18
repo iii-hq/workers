@@ -1063,11 +1063,12 @@
 
 /* ── recording bar ─────────────────────────────────────────────────── */
 /* While dictating, the composer toolbar becomes one row on the composer's
-   own surface (no band of another colour): a rounded track holding the
-   recording dot, the waveform and the clock, then discard and done. Every
-   part is the toolbar's control height, so nothing rises past the row and
-   Done sits exactly where Send does. The console makes the toolbar the
-   bar's containing block and sets the inset to its padding. */
+   own surface (no band of another colour): discard at the far left, away
+   from where the mic was, then a rounded track holding the recording dot,
+   the waveform and the clock (a tap on it finishes), then done. Every part
+   is the toolbar's control height, so nothing rises past the row and Done
+   sits exactly where Send does. The console makes the toolbar the bar's
+   containing block and sets the inset to its padding. */
 
 [data-iii-ui='voice'] .voice-recording-bar {
   position: absolute;
@@ -1105,6 +1106,12 @@
      the bar stands on (the composer card, the New chat dialog) */
   background: color-mix(in oklab, var(--color-ink) 6%, transparent);
   overflow: hidden;
+  /* a tap on the track finishes, like Done */
+  cursor: pointer;
+}
+
+[data-iii-ui='voice'] .voice-recording-bar[data-status='stopping'] .voice-recording-track {
+  cursor: default;
 }
 
 /* recording: a small red dot that breathes; finishing: it goes quiet */

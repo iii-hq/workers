@@ -11,14 +11,17 @@ import type { DoctorResponse, ModelInfo, SetupLanguageResponse } from './types'
 export function voiceIsSetUp(report: Pick<DoctorResponse, 'setup_completed' | 'stt'>): boolean {
   if (report.setup_completed) return true
   const { stt } = report
+  // Dictation always streams through the local live model, whatever does the final pass.
+  if (!stt.live_installed) return false
   switch (stt.backend) {
     case 'openai':
     case 'router':
       return true
     case 'whisper_cpp':
-      return stt.installed && stt.live_installed
+      return stt.installed
     default:
-      return stt.live_installed && (stt.final_state === 'installed' || stt.final_state === 'loaded')
+      // `off` is a live-only setup (no second pass), not a missing model.
+      return stt.final_state !== 'missing' && stt.final_state !== 'downloading'
   }
 }
 

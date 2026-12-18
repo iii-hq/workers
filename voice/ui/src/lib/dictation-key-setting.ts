@@ -13,6 +13,8 @@ import { type DictationKeyId, DEFAULT_DICTATION_KEY, parseDictationKey } from '.
 export const DICTATION_KEY_STORAGE = 'iii-voice-dictation-key'
 
 const listeners = new Set<() => void>()
+/** The choice this tab could not save; it wins over storage until a save works. */
+let unsaved: DictationKeyId | null = null
 
 function storage(): Storage | null {
   try {
@@ -24,6 +26,7 @@ function storage(): Storage | null {
 }
 
 export function readDictationKey(): DictationKeyId {
+  if (unsaved !== null) return unsaved
   try {
     return parseDictationKey(storage()?.getItem(DICTATION_KEY_STORAGE))
   } catch {
@@ -32,12 +35,16 @@ export function readDictationKey(): DictationKeyId {
 }
 
 export function writeDictationKey(id: DictationKeyId): void {
+  const store = storage()
   try {
+    if (!store) throw new Error('no storage')
     // The default is stored as nothing, so a later default change reaches it.
-    if (id === DEFAULT_DICTATION_KEY) storage()?.removeItem(DICTATION_KEY_STORAGE)
-    else storage()?.setItem(DICTATION_KEY_STORAGE, id)
+    if (id === DEFAULT_DICTATION_KEY) store.removeItem(DICTATION_KEY_STORAGE)
+    else store.setItem(DICTATION_KEY_STORAGE, id)
+    unsaved = null
   } catch {
-    // Not saved; this tab still uses it until reload.
+    // Not saved (blocked or full storage): this tab keeps it until reload.
+    unsaved = id
   }
   for (const listener of listeners) listener()
 }

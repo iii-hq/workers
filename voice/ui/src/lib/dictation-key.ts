@@ -22,6 +22,8 @@ export interface DictationKeyActions {
   holdStart(): void
   /** The held key was released: stop and deliver. */
   holdEnd(): void
+  /** The hold turned out to be a chord: discard what it recorded. */
+  holdCancel?(): void
 }
 
 interface KeyLike {
@@ -140,31 +142,60 @@ export function createHoldGesture(actions: DictationKeyActions, holdMs: number, 
       clean = false
       holding = false
     },
+    /** It was a chord after all, held long enough to start talking: throw the dictation away. */
+    abort() {
+      clearTimer()
+      if (holding) actions.holdCancel?.()
+      clean = false
+      holding = false
+    },
   }
 }
 
-/** `keyId` is read on every event, so a new choice applies at once. */
+/**
+ * `keyId` is read on every event, so a new choice applies at once.
+ * `interrupt` is for the page's other input (a click, a wheel): with a
+ * modifier down it is a modifier click (Shift+click extends a selection,
+ * ⌘/Ctrl+click opens a tab), not dictation.
+ */
 export function createDictationKeyGesture(
   actions: DictationKeyActions,
   timers: Timers = windowTimers,
   keyId: () => DictationKeyId = () => DEFAULT_DICTATION_KEY,
 ) {
   const gesture = createHoldGesture(actions, DICTATION_KEY_HOLD_MS, timers)
+  /** The key that started the press, released by its own key-up whatever the choice is by then. */
+  let pressed: string | null = null
+  const other = () => {
+    // Right Option keeps talking (it is rarely a chord). The other keys are
+    // everyday modifiers: a slow Ctrl…C or Shift…A that reached the hold
+    // was a shortcut, so its dictation is thrown away.
+    if (pressed !== null && pressed !== KEYS.right_alt.code) gesture.abort()
+    else gesture.interrupt()
+  }
   return {
     keydown(event: KeyLike) {
       if (isDictationKey(event, keyId())) {
-        if (!event.repeat) gesture.press()
+        if (!event.repeat) {
+          pressed = event.code
+          gesture.press()
+        }
         return
       }
       // Another key with it down is a shortcut or a ⌥ character, not dictation.
-      gesture.interrupt()
+      other()
     },
     keyup(event: KeyLike) {
-      const id = keyId()
-      // Released whatever the choice: a key changed mid-press still lets go.
-      if (id === 'off' || event.code === KEYS[id].code) gesture.release()
+      if (pressed !== null && event.code === pressed) {
+        pressed = null
+        gesture.release()
+      }
     },
+    interrupt: other,
     /** The window lost focus mid-press: the key-up will never come. */
-    blur: gesture.reset,
+    blur() {
+      pressed = null
+      gesture.reset()
+    },
   }
 }

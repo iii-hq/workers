@@ -99,13 +99,17 @@ describe('Voice setup state', () => {
     expect(voiceIsSetUp({ stt })).toBe(true)
     expect(voiceIsSetUp({ stt: { ...stt, final_state: 'loaded' } })).toBe(true)
     expect(voiceIsSetUp({ stt: { ...stt, backend: 'whisper_cpp', final_state: 'off' } })).toBe(true)
-    expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai', live_installed: false } })).toBe(true)
+    expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai' } })).toBe(true)
+    expect(voiceIsSetUp({ stt: { ...stt, final_model: '', final_state: 'off' } })).toBe(true)
   })
 
   it('sends a fresh install to setup', () => {
     expect(voiceIsSetUp({ stt: { ...stt, final_state: 'missing' } })).toBe(false)
     expect(voiceIsSetUp({ stt: { ...stt, live_installed: false } })).toBe(false)
     expect(voiceIsSetUp({ stt: { ...stt, backend: 'whisper_cpp', installed: false } })).toBe(false)
+    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'downloading' } })).toBe(false)
+    // A remote final pass still dictates through the local live model.
+    expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai', live_installed: false } })).toBe(false)
   })
 
   it('trusts the saved flag', () => {

@@ -7,7 +7,7 @@
  * tap where the mic was lands on the track, which finishes like the check
  * (what a person tapping the mic again expects), never on Discard. It lies
  * over the toolbar (the console makes the toolbar its containing block)
- * and stays a moment after the dictation is over (see `useBarTail`), so a
+ * and stays a moment after the dictation is over (see `../lib/bar-tail`), so a
  * second tap on the check does not land on Send. While the mic is held
  * down for push-to-talk it lets the pointer through, so lifting the finger
  * still lands on the mic.
@@ -64,7 +64,7 @@ export function RecordingBar({
       >
         <X />
       </IconButton>
-      {/* A pointer convenience: the check below is the keyboard and screen-reader way to finish. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: a pointer convenience; the Finish check below is the keyboard and screen-reader way to finish */}
       <div
         className="voice-recording-track"
         onClick={() => {
@@ -99,32 +99,6 @@ export function RecordingBar({
       </IconButton>
     </div>
   )
-}
-
-/** How long the bar outlives a finished dictation. */
-const BAR_TAIL_MS = 600
-
-/**
- * True for a moment after a dictation finishes. The check sits where Send
- * is, and the text lands in the message box as the bar goes: a second tap
- * on the check (or an impatient one while it finishes) would then send the
- * message. Keeping the bar, inert, a little longer catches that tap.
- */
-export function useBarTail(status: DictationStatus): boolean {
-  const [tail, setTail] = useState(false)
-  const previous = useRef(status)
-  useEffect(() => {
-    const was = previous.current
-    previous.current = status
-    if (was === 'stopping' && status === 'idle') {
-      setTail(true)
-      const timer = window.setTimeout(() => setTail(false), BAR_TAIL_MS)
-      return () => window.clearTimeout(timer)
-    }
-    setTail(false)
-    return undefined
-  }, [status])
-  return tail
 }
 
 /** Seconds spent listening, held still while the transcript is finished. */

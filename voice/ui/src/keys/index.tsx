@@ -85,6 +85,10 @@ export function installDictationKeys(host: Host, controller: DictationController
     holdEnd: () => {
       if (isListening()) keyToggle()
     },
+    holdCancel: () => {
+      target = null
+      void controller.cancel()
+    },
   }
   const optionKey = createDictationKeyGesture(actions, undefined, readDictationKey)
   const fnKey = createHoldGesture(actions, FN_HOLD_MS)
@@ -114,6 +118,8 @@ export function installDictationKeys(host: Host, controller: DictationController
 
   const onKeyDown = (event: KeyboardEvent) => optionKey.keydown(event)
   const onKeyUp = (event: KeyboardEvent) => optionKey.keyup(event)
+  // A click or a scroll with the key down makes it a modifier, not dictation.
+  const onPointer = () => optionKey.interrupt()
   const onBlur = () => {
     optionKey.blur()
     fnKey.reset()
@@ -121,6 +127,9 @@ export function installDictationKeys(host: Host, controller: DictationController
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('blur', onBlur)
+  window.addEventListener('pointerdown', onPointer, true)
+  window.addEventListener('wheel', onPointer, { capture: true, passive: true })
+  window.addEventListener('contextmenu', onPointer, true)
 
   // The pill, in a root of its own under the worker's CSS scope.
   const pillHost = document.createElement('div')
@@ -145,6 +154,9 @@ export function installDictationKeys(host: Host, controller: DictationController
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointerdown', onPointer, true)
+      window.removeEventListener('wheel', onPointer, true)
+      window.removeEventListener('contextmenu', onPointer, true)
       offObserver?.()
       offHandler()
       offStatus()
