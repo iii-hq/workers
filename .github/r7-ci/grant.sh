@@ -243,6 +243,7 @@ r7_door_sign() {
   openssl pkeyutl -sign -rawin -inkey "$d/key.pem" -in "$d/message" -out "$d/signature"
   sig=$(openssl base64 -A -in "$d/signature")
   [[ ${#sig} == 88 ]]
+  [[ ! -e $out && ! -L $out ]]
   printf 'iii-sig v1\nrole %s\narch %s\nepoch %s\nkey %s\nsig %s\n' "$role" "$arch" "$epoch" "$id" "$sig" > "$out"
   chmod 0444 "$out"
 }
@@ -250,21 +251,20 @@ r7_door_sign() {
 # The trust file the door's install wrote (install::trust_file_text): a
 # regular file of at most 512 bytes, one `#` header line of at most 200
 # printable ASCII bytes, then exactly the job's key line, each with LF. No
-# pin, no other line: the root step cannot leave other data in it.
+# pin, no other line, no other byte: the file must equal the two lines.
 # usage: r7_trust_check <trust file> <key folder>
 r7_trust_check() {
-  local file=$1 want size last header='' key='' extra=''
+  local LC_ALL=C file=$1 want header=''
   want="key $(< "$2/key.id") $(< "$2/key.pub")"
-  [[ -f $file && ! -L $file ]]
-  size=$(stat -c %s -- "$file")
-  (( size <= 512 ))
-  last=$(tail -c 1 -- "$file" | od -An -tx1)
-  [[ $last == ' 0a' ]]
-  { IFS= read -r header; IFS= read -r key; extra=$(cat); } < "$file" || :
-  if [[ ! $header =~ ^#[\ -~]{0,199}$ || $key != "$want" || -n $extra ]]; then
-    printf 'R7 door trust file: not one header line and the job key line\n' >&2
-    return 1
+  if [[ -f $file && ! -L $file ]] && (( $(stat -c %s -- "$file") <= 512 )); then
+    # $( ) drops NUL bytes and final LFs: cmp then sees the difference.
+    header=$(head -n 1 -- "$file" 2>/dev/null) || :
+    if [[ $header =~ ^#[\ -~]{0,199}$ ]] && printf '%s\n%s\n' "$header" "$want" | cmp -s -- - "$file"; then
+      return 0
+    fi
   fi
+  printf 'R7 door trust file: not one header line and the job key line\n' >&2
+  return 1
 }
 
 # Fixed counts per section, never the lines (no host profile list in logs).

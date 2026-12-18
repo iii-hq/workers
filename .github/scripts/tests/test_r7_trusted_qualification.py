@@ -20,6 +20,17 @@ WORKFLOW = ROOT / '.github/workflows/_r7-platform-qualification.yml'
 # The door's profile text and test vectors; absent in a tree without the door.
 DOOR_PATHS = ROOT / 'sandbox-libkrun/crates/iii-door/src/paths.rs'
 VECTORS = ROOT / 'sandbox-libkrun/crates/iii-door/tests/vectors'
+# The crate's test vector (TEST ONLY key, which the door refuses to trust),
+# inline so the signature format is checked on a tree without the crate.
+VECTOR = {
+    'test-only-key.pem': b'-----BEGIN PRIVATE KEY-----\n'
+                         b'MC4CAQAwBQYDK2VwBCIEIBXvUIHB8vLqjXRawD1MSKFTj5rwCXoY0wvl3J9TkvaM\n'
+                         b'-----END PRIVATE KEY-----\n',
+    'test-only-key.pub': b'11931fae7bf2b18091f3555ce5dc338bd57a6da20e1956d764cd755229d9a855\n',
+    'payload': b'iii-door test vector payload: not a program\n',
+    'payload.iii-sig': b'iii-sig v1\nrole jail\narch x86_64\nepoch 1\nkey 30e136a4bc5601f4\n'
+                       b'sig WZRuCv9iwwZET4K7GbaUtxh5oHqe7Y3tKAIhewkCbJS+p12kYVW9W00m7UiQHbTKC/OTWDTqmcD3y3ik3Y6gDw==\n',
+}
 # The COPIES list of the last v1 product (jail/install.rs), for a v1 base: the
 # door removes that file, and the controller reads it only from a v1 base.
 V1_INSTALL = '''pub struct InstalledCopy {
@@ -1429,24 +1440,43 @@ class DoorRootStep(unittest.TestCase):
                     self.assertNotEqual(grant('r7_expected_s1 "$@"', 'candidate', s0, *args, kind='door').returncode, 0)
 
     @unittest.skipUnless(VECTORS.exists(), 'a tree without the signed door')
+    def test_the_inline_vector_is_the_crates(self):
+        for name, data in VECTOR.items():
+            with self.subTest(name=name):
+                self.assertEqual((VECTORS / name).read_bytes(), data)
+
     def test_the_signature_is_the_crates_vector_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as tmp:
+            vectors = Path(tmp) / 'vectors'
+            vectors.mkdir()
+            for name, data in VECTOR.items():
+                (vectors / name).write_bytes(data)
             key = Path(tmp) / 'key'
             key.mkdir()
-            (key / 'key.pem').write_bytes((VECTORS / 'test-only-key.pem').read_bytes())
+            (key / 'key.pem').write_bytes(VECTOR['test-only-key.pem'])
             # The id as r7_door_key derives it from the public key.
-            r = grant('r7_hex_bytes "$(tr -d "\\n" < "$1")" | sha256sum | cut -c1-16', VECTORS / 'test-only-key.pub')
+            r = grant('r7_hex_bytes "$(tr -d "\\n" < "$1")" | sha256sum | cut -c1-16', vectors / 'test-only-key.pub')
             self.assertEqual(r.stdout, '30e136a4bc5601f4\n')
             (key / 'key.id').write_text(r.stdout)
             out = Path(tmp) / 'payload.iii-sig'
-            r = grant('r7_door_sign "$@"', key, VECTORS / 'payload', 'jail', 'x86_64', '1', out)
+            r = grant('r7_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', out)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(out.read_bytes(), (VECTORS / 'payload.iii-sig').read_bytes())
+            self.assertEqual(out.read_bytes(), VECTOR['payload.iii-sig'])
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o444)
+            # An existing file or link at the output stops it.
+            for existing in (out, Path(tmp) / 'link.iii-sig'):
+                if existing != out:
+                    existing.symlink_to(Path(tmp) / 'elsewhere')
+                with self.subTest(existing=existing.name):
+                    r = grant('r7_door_sign "$@"', key, vectors / 'payload', 'jail', 'x86_64', '1', existing)
+                    self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((Path(tmp) / 'elsewhere').exists())
+            self.assertEqual(out.read_bytes(), VECTOR['payload.iii-sig'])
+            payload = vectors / 'payload'
             for bad in (('vmm', 'riscv64', '1'), ('root', 'x86_64', '1'), ('jail', 'x86_64', '0'),
                         ('jail', 'x86_64', '01'), ('jail', 'x86_64', '4294967296')):
                 with self.subTest(bad=bad):
-                    r = grant('r7_door_sign "$@"', key, VECTORS / 'payload', *bad, Path(tmp) / 'bad.iii-sig')
+                    r = grant('r7_door_sign "$@"', key, payload, *bad, Path(tmp) / 'bad.iii-sig')
                     self.assertNotEqual(r.returncode, 0)
                     self.assertFalse((Path(tmp) / 'bad.iii-sig').exists())
 
@@ -1490,11 +1520,27 @@ class DoorRootStep(unittest.TestCase):
                 ('# a\nkey 0123456789abcdef ' + 'AB' * 32 + '\n', False),
                 (f'# \u00e9\n{line}\n', False),
                 (f'# a\t b\n{line}\n', False),
+                # Bytes that $( ) or read would drop.
+                (f'# a\n{line}\n\n', False),
+                (f'# a\n{line}\n\n\n\n', False),
+                (f'# a\n{line}\n\0\n', False),
+                (f'# a\n{line}\n' + '\0' * 128 + '\n', False),
+                (f'#\0 a\n{line}\n', False),
+                (f'# a\n\0{line}\n', False),
+                (f'# a\n{line}\0\n', False),
             ]:
                 with self.subTest(text=text):
                     trust.write_text(text)
                     r = grant('r7_trust_check "$@"', trust, key, kind='door')
                     self.assertEqual(r.returncode == 0, ok, r.stderr)
+            # The same result in a UTF-8 locale, where [ -~] would follow collation.
+            trust.write_text(f'# Written by `iii-door install`.\n{line}\n')
+            for env in ({'LC_ALL': 'en_US.UTF-8'}, {'LANG': 'C.UTF-8'}):
+                with self.subTest(env=env):
+                    r = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail; source "$1"; shift; r7_kind=door; '
+                                        'r7_trust_check "$@"', 'test', str(GRANT), str(trust), str(key)],
+                                       env={'PATH': os.defpath, **env}, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(r.returncode, 0, r.stderr)
             # A big file, a link or a FIFO stops the check before it reads.
             trust.write_text('# ' + 'x' * 600 + f'\n{line}\n')
             self.assertNotEqual(grant('r7_trust_check "$@"', trust, key, kind='door').returncode, 0)
@@ -1523,21 +1569,21 @@ class DoorRootStep(unittest.TestCase):
             return r.returncode, r.stdout.replace(str(base), '$base').splitlines()
 
     def test_the_kind_follows_the_build_and_never_goes_back_to_v1(self):
-        drop = 'rm -f -- $base/door-key/key.pem $base/door-key/message $base/door-key/signature'
+        drop = ['rm -- $base/door-key/key.pem', 'rm -f -- $base/door-key/message $base/door-key/signature']
         door = ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
                 'sign $base/adapter/iii-jail jail x86_64 7 /r/infra/iii-jail.iii-sig',
-                'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', drop, 'kind door']
+                'sign $base/adapter/adapter vmm x86_64 7 /r/infra/sandbox-libkrun.iii-sig', *drop, 'kind door']
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         self.assertEqual(self.kind_block('candidate', 'door', ['adapter', 'iii-jail', 'iii-door']), (0, door))
         # aarch64 signs no vmm payload.
         self.assertEqual(self.kind_block('candidate', 'door', ['iii-door'], 'aarch64')[1],
                          ['R7 root step: door (candidate)', 'rm -- /r/j /r/v', 'key $base/door-key',
-                          'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', drop, 'kind door'])
+                          'sign $base/adapter/iii-jail jail aarch64 7 /r/infra/iii-jail.iii-sig', *drop, 'kind door'])
         self.assertEqual(self.kind_block('candidate', 'v1', ['adapter', 'iii-jail']),
                          (0, ['R7 root step: v1 (candidate)', 'rm -- /r/d /r/t', 'kind v1']))
         # The reference signs nothing (no acceptance run) and must match its base.
         self.assertEqual(self.kind_block('reference', 'door', ['iii-jail', 'iii-door']),
-                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', drop,
+                         (0, ['R7 root step: door (reference)', 'rm -- /r/j /r/v', 'key $base/door-key', *drop,
                               'kind door']))
         self.assertEqual(self.kind_block('reference', 'v1', ['iii-jail']),
                          (0, ['R7 root step: v1 (reference)', 'rm -- /r/d /r/t', 'kind v1']))
@@ -1591,5 +1637,7 @@ class DoorRootStep(unittest.TestCase):
         self.assertEqual(build.count('door "$1"\n'), 2)
         transfer = (INFRA / 'transfer.py').read_text()
         self.assertIn("DOOR = {'iii-door': (ADAPTER,), 'EPOCH': (BASE + '/',)}\n", transfer)
+        self.assertIn("MAX_SIZE = {'EPOCH': 11}\n", transfer)
+        self.assertIn("and 0 < s.st_size <= MAX_SIZE.get(name, 2**31)):", transfer)
         self.assertIn("if door not in ([], list(DOOR)):\n            raise ValueError('partial door artifacts')\n",
                       transfer)
