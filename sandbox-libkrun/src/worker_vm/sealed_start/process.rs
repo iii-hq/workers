@@ -1069,7 +1069,7 @@ mod tests {
         let e = p.fail_start(boot_error("sealed readiness timed out")).await;
         assert_eq!(
             e.to_string(),
-            "VM boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
+            "boot failed: sealed readiness timed out; then: sealed-stop/waiter-lost"
         );
         // Every kind keeps its variant and code; every message that ends
         // in free text gets the stage.

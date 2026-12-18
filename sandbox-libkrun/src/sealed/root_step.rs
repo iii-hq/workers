@@ -1,11 +1,12 @@
-//! What the sealed backends take from the root step `sudo <adapter
-//! folder>/iii-jail install`: a pinned copy of this build's launcher, or, on a
-//! host that restricts user namespaces, a typed refusal before any exec.
+//! What is left of the v1 root step (`sudo <adapter folder>/iii-jail
+//! install`): the typed refusal of a sealed start, and the pinned v1 copy
+//! that the sealed launcher still asks for until it runs through the signed
+//! door (`sealed::door`, which now decides whether a host needs a root step).
 //!
 //! ```text
 //! pin(path) ── root-owned regular file, no group/world write, no set-ID,
 //!              executable, bytes == JAIL_BYTES ──> Some(descriptor)
-//! required(path) ── no such copy, and AppArmor restricts userns ──> RootStep (S300; private hint 18)
+//! required(path) ── no such copy, and the host needs the door ──> RootStep (S300; private hint 18)
 //!                └─ no such copy, no restriction ──> None (run without it)
 //! ```
 use crate::sealed::control::StartupFailure;
@@ -24,9 +25,6 @@ pub(crate) const VMM_HELPER: &str = "/usr/local/libexec/iii/iii-sealed-vmm";
 /// The VMM copy's one mode (`vmm_ns.rs` in iii-init).
 #[cfg(any(sealed_vmm_abi, test))]
 pub(crate) const VMM_MODE: &str = "__vmm-ns-v1";
-
-const ENABLED: &str = "/sys/module/apparmor/parameters/enabled";
-const RESTRICT: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 
 /// The copy at `path` when its bytes are `bytes`, pinned by descriptor: the
 /// exec goes through this descriptor, never a second path lookup.
@@ -57,23 +55,12 @@ pub(crate) fn pin(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     Ok((actual == bytes).then_some(file))
 }
 
-/// AppArmor is on and a new user namespace keeps no capabilities unless a
-/// profile allows it (Ubuntu 24.04 and later).
-pub(crate) fn userns_restricted() -> bool {
-    let read = |path| std::fs::read_to_string(path).ok();
-    restricted(read(ENABLED).as_deref(), read(RESTRICT).as_deref())
-}
-
-fn restricted(enabled: Option<&str>, restrict: Option<&str>) -> bool {
-    enabled.map(str::trim) == Some("Y") && restrict.map(str::trim) == Some("1")
-}
-
 /// [`pin`], or [`StartupFailure::RootStep`] on a restricting host. `None`:
 /// this host needs no copy.
 pub(crate) fn required(path: &str, bytes: &[u8]) -> io::Result<Option<File>> {
     match pin(path, bytes)? {
         Some(file) => Ok(Some(file)),
-        None if userns_restricted() => Err(io::Error::other(StartupFailure::RootStep)),
+        None if crate::sealed::door::needed() => Err(io::Error::other(StartupFailure::RootStep)),
         None => Ok(None),
     }
 }
@@ -101,20 +88,6 @@ mod tests {
             "pub const VMM_INSTALLED: &str = \"{VMM_HELPER}\";"
         )));
         assert!(vmm.contains(&format!("pub const MODE: &str = \"{VMM_MODE}\";")));
-    }
-
-    #[test]
-    fn only_apparmor_with_the_userns_restriction_restricts() {
-        assert!(restricted(Some("Y\n"), Some("1\n")));
-        for (enabled, restrict) in [
-            (Some("N\n"), Some("1\n")),
-            (Some("Y\n"), Some("0\n")),
-            (None, Some("1\n")),
-            (Some("Y\n"), None),
-            (None, None),
-        ] {
-            assert!(!restricted(enabled, restrict), "{enabled:?} {restrict:?}");
-        }
     }
 
     #[test]
