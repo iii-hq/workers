@@ -208,18 +208,21 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 - A session holds at most 64 observers. Each child's report takes one until it arrives, and so does every wake or
   timer you arm: `harness::observe` refuses one more ("unobserve first"). Before spawning, look at
   `harness::observers::list`, unobserve those you no longer need, and spawn no more children than there are free
-  observers; spawn the rest as their reports come back, since each report frees its own.
+  observers; spawn the rest as their reports come back, since each report frees its own. Near the limit, name a
+  result destination (a file it writes) in each external child's `task`: its status never carries a result.
 - A spawn result that says "No report will come" started the child without one; removing an observer now does not
   bring it back, and nothing will wake you when it ends. Follow it with a deadline timer,
   `harness::observe { function_id: "harness::on-timer", args: { in_ms } }`, which leaves the other children's
   reports as they are. The timer needs a free observer: unobserve only one you no longer need, never another
   child's report (that child's result would be lost); if every observer is still needed, arm the timer once a
   report has come back and freed its own.
-- When the timer wakes you, call `harness::status { session_id, verbose: true }`. Its `result` is the child's
-  report only when its `turn_id` is the `child_turn_id` the spawn returned and that turn has ended; if the session
-  has moved on to another turn, report the assignment as not verified. While the child runs, arm the next timer;
-  once it has ended, or the user stops the work, unobserve the timer left. Tell the user the result is pending
-  until the child ends.
+- When the timer wakes you, call `harness::status { session_id, verbose: true }`. An `iii` child's `result` is its
+  report only when its `turn_id` is the `child_turn_id` the spawn returned, that turn has ended and
+  `expects_wake` is false (a child waiting on a wake of its own has not finished). An external child's status
+  has no `result`: once it has ended, read the destination its `task` names. With neither, or if the session has
+  moved on to another turn, report the assignment as not verified. While the child runs or expects a wake, arm the
+  next timer; once it has ended, or the user stops the work, unobserve the timer left. Tell the user the result is
+  pending until the child ends.
 - In an external harness, permission questions go straight to the person and, where an approval gate
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec

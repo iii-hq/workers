@@ -166,9 +166,21 @@ class ProfileTests(unittest.TestCase):
         # harness::status is lean by default and describes the session's current turn, which a follow-up can move on.
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("`harness::status { session_id, verbose: true }`",
-                       "only when its `turn_id` is the `child_turn_id` the spawn returned and that turn has ended",
-                       "report the assignment as not verified", "While the child runs, arm the next timer",
+                       "only when its `turn_id` is the `child_turn_id` the spawn returned, that turn has ended",
+                       "report the assignment as not verified", "While the child runs or expects a wake, arm the next timer",
                        "or the user stops the work, unobserve the timer left"):
+            self.assertIn(needed, lifecycle)
+
+    def test_a_child_waiting_on_its_own_wake_has_not_finished(self):
+        # harness status.rs expects_wake; child_report.rs refuses a report while an iii child waits on its own wake.
+        lifecycle = section(self.body, "Lifecycle")
+        self.assertIn("`expects_wake` is false (a child waiting on a wake of its own has not finished)", lifecycle)
+
+    def test_an_external_childs_result_comes_from_its_destination(self):
+        # harness ext_turn::status answers `result: None` for a foreign session.
+        lifecycle = section(self.body, "Lifecycle")
+        for needed in ("name a result destination (a file it writes) in each external child's `task`",
+                       "An external child's status has no `result`: once it has ended, read the destination its `task` names"):
             self.assertIn(needed, lifecycle)
 
     def test_unchecked_deliverables_are_never_done(self):
