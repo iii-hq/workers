@@ -368,10 +368,19 @@ impl ExactEnd {
             events: libc::POLLRDHUP,
             revents: 0,
         });
-        // SAFETY: both sockets and the poll array stay live across the call.
         // Timeout 0; an event (POLLHUP and POLLERR always count) or an error
         // writes no witness.
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, 0) } == 0 {
+        let shut = loop {
+            // SAFETY: both sockets and the poll array stay live across the call.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 0) };
+            if n >= 0 {
+                break n != 0;
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break true;
+            }
+        };
+        if !shut {
             let _ = proof.finish(Ok(()));
         }
         drop(lanes);
@@ -827,8 +836,9 @@ mod tests {
                     .hold(Seen(Box::new(witness.completion().unwrap()), seen.clone())),
                 lanes: (ctrl.try_clone().unwrap(), bytes.try_clone().unwrap()),
             };
-            // The VMM's client, which can break off (shut down) the lanes.
-            let client = ctrl.try_clone().unwrap();
+            // The VMM's client, which breaks off (shuts down) the lanes. Only in
+            // its row: elsewhere `prove` closes the last copy of the lanes.
+            let client = (end == "reaped after a break").then(|| ctrl.try_clone().unwrap());
             // The stand-in VMM gets its own lanes (fds 3 and 4), never the
             // witness, and writes on the control lane before it ends.
             let (c, b) = (ctrl.as_raw_fd(), bytes.as_raw_fd());
@@ -853,12 +863,13 @@ mod tests {
                 "reaped" => end_exact(Some(proof), &status),
                 "wait failed" => end_exact(Some(proof), &Err(io::Error::other("wait"))),
                 "reaped after a break" => {
+                    let client = client.expect("the client of this row");
                     client.shutdown(Shutdown::Both).unwrap();
+                    drop(client);
                     end_exact(Some(proof), &status);
                 }
                 _ => drop(proof),
             }
-            drop(client);
             assert_eq!(
                 seen.load(SeqCst),
                 proven,
