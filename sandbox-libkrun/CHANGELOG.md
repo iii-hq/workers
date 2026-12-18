@@ -353,6 +353,14 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   S501, and an `output_dir` is checked again once it is created: a scoped
   token, so a running worker, could name one and write a build into the
   image cache.
+- **A refused `~/.iii` names only its own remedy.** When a refusal of
+  `$HOME`, `~/.iii` or `~/.iii/lib` stopped a start (a group that other
+  users share can write it, say), the text also said "Rebuild with
+  --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/", a fix that
+  cannot help, since a release build embeds libkrunfw. That hint now follows
+  only a missing libkrunfw. A build without the embed that finds no copy
+  names the lookup's reason (a relative `III_LIBKRUNFW_PATH`, a refused
+  `~/.iii/lib`) in place of "not embedded".
 
 ## 0.5.3
 

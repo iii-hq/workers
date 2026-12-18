@@ -248,11 +248,31 @@ async fn require_libkrunfw() -> Result<(), String> {
         }
         return Ok(());
     };
-    let hint = "Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/";
-    Err(match provisioned {
-        Err(e) => format!("No runtime available: {e:#}\n  {hint}"),
-        Ok(_) => format!("No runtime available: {why}\n  {hint}"),
-    })
+    Err(no_runtime(provisioned.map(drop), why))
+}
+
+/// The text of a start with no libkrunfw: the provision's error, else why
+/// the lookup found none. The rebuild hint follows only a missing copy
+/// (`NO_LIBKRUNFW`); a refused folder (its own remedy is in the text), a
+/// bad `III_LIBKRUNFW_PATH` or an I/O fault gets none.
+fn no_runtime(provisioned: anyhow::Result<()>, why: String) -> String {
+    use super::firmware::{provision::NotEmbedded, resolve::NO_LIBKRUNFW};
+    let missing = why == NO_LIBKRUNFW;
+    let (cause, hint) = match provisioned {
+        // None embedded and none found: the lookup's reason, if any, is the cause.
+        Err(e) if e.is::<NotEmbedded>() && !missing => (why, false),
+        Err(e) => {
+            let hint = missing && e.is::<NotEmbedded>();
+            (format!("{e:#}"), hint)
+        }
+        Ok(()) => (why, missing),
+    };
+    let hint = if hint {
+        "\n  Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/"
+    } else {
+        ""
+    };
+    format!("No runtime available: {cause}{hint}")
 }
 
 /// In legacy mode the marker is on the guest root, so the guest may have
@@ -2756,10 +2776,11 @@ printf '%s\n' IMAGE_WRITE >&2
         }
     }
 
-    /// Round 4: with no copy found, a start names why the provision failed
-    /// (a refused `~/.iii`), with no path, before the hint.
-    #[tokio::test]
-    async fn a_refused_lib_folder_is_shown_to_the_user() {
+    const REBUILD_HINT: &str = "Rebuild with --features embed-libkrunfw";
+
+    /// [`require_libkrunfw`] under a fresh `HOME` with `~/.iii/lib` made and
+    /// `~/.iii` set to `mode`; `None` when a system libkrunfw is found.
+    async fn start_with_iii_mode(mode: u32) -> Option<(String, String)> {
         use std::os::unix::fs::PermissionsExt;
         let _home = crate::cli::test_support::TempHome::new();
         let prior = std::env::var_os("III_LIBKRUNFW_PATH");
@@ -2767,8 +2788,8 @@ printf '%s\n' IMAGE_WRITE >&2
         unsafe { std::env::remove_var("III_LIBKRUNFW_PATH") };
         let home = dirs::home_dir().unwrap();
         crate::cli::rootfs_cache::private_folder(&home.join(".iii/lib"), "lib").unwrap();
-        let open = std::fs::Permissions::from_mode(0o777);
-        std::fs::set_permissions(home.join(".iii"), open).unwrap();
+        let lax = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.join(".iii"), lax).unwrap();
         let system = super::super::worker_manager::libkrun::libkrun_available();
         let result = require_libkrunfw().await;
         if let Some(v) = prior {
@@ -2777,15 +2798,90 @@ printf '%s\n' IMAGE_WRITE >&2
         }
         if system {
             eprintln!("[skip] a system libkrunfw is found");
-            return;
+            return None;
         }
-        let text = result.unwrap_err();
+        Some((result.unwrap_err(), home.to_string_lossy().into_owned()))
+    }
+
+    /// Round 4: with no copy found, a start names why the provision failed
+    /// (a refused `~/.iii`), with no path. The remedy is the folder's, so no
+    /// rebuild hint follows it.
+    #[tokio::test]
+    async fn a_refused_lib_folder_is_shown_to_the_user() {
+        let Some((text, home)) = start_with_iii_mode(0o777).await else {
+            return;
+        };
         assert!(
             text.starts_with("No runtime available: `~/.iii` is writable by others")
-                && text.ends_with("place libkrunfw in ~/.iii/lib/")
-                && !text.contains(home.to_str().unwrap()),
+                && text.ends_with("then chmod o-w")
+                && !text.contains(REBUILD_HINT)
+                && !text.contains(&home),
             "{text}"
         );
+    }
+
+    /// Smoke case 69: a `~/.iii` that a group other users share can write is
+    /// refused with `chmod g-w ~/.iii` alone. The rebuild hint sent the user
+    /// to a fix that cannot help (a release build embeds libkrunfw).
+    #[tokio::test]
+    async fn a_shared_group_iii_gets_its_remedy_and_no_rebuild_hint() {
+        use crate::worker_vm::{HOME_GID, PRIVATE_GID};
+        let group = unsafe { libc::geteuid() } + 7;
+        PRIVATE_GID.set(Some(group + 1));
+        HOME_GID.set(Some(group));
+        let out = start_with_iii_mode(0o775).await;
+        HOME_GID.set(None);
+        PRIVATE_GID.set(None);
+        let Some((text, _)) = out else {
+            return;
+        };
+        assert_eq!(
+            text,
+            "No runtime available: `~/.iii` is writable by a group that other users \
+             share; run `chmod g-w ~/.iii`"
+        );
+    }
+
+    /// The rebuild hint follows a missing copy only: the lookup's
+    /// `NO_LIBKRUNFW` after a provision that found none (`NotEmbedded`) or
+    /// did not fail. Any other cause is shown alone; after `NotEmbedded`,
+    /// that is the lookup's reason.
+    #[test]
+    fn the_rebuild_hint_follows_a_missing_copy_only() {
+        use super::super::firmware::{provision::NotEmbedded, resolve::NO_LIBKRUNFW};
+        let hint = "\n  Rebuild with --features embed-libkrunfw or place libkrunfw in ~/.iii/lib/";
+        let refused = "the firmware folder `~/.iii/lib` cannot be used: `$HOME` is \
+                       writable by a group that other users share; run `chmod g-w $HOME`";
+        assert_eq!(
+            no_runtime(Err(NotEmbedded.into()), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {NotEmbedded}{hint}")
+        );
+        assert_eq!(
+            no_runtime(Ok(()), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {NO_LIBKRUNFW}{hint}")
+        );
+        assert_eq!(
+            no_runtime(Err(anyhow::anyhow!("{refused}")), NO_LIBKRUNFW.into()),
+            format!("No runtime available: {refused}")
+        );
+        let why = format!("libkrunfw is not available: {refused}");
+        assert_eq!(
+            no_runtime(Ok(()), why.clone()),
+            format!("No runtime available: {why}")
+        );
+        let relative = "III_LIBKRUNFW_PATH is not an absolute path; set it to the full \
+                        path of libkrunfw or of its folder";
+        assert_eq!(
+            no_runtime(Ok(()), relative.into()),
+            format!("No runtime available: {relative}")
+        );
+        // A build without the embed: the lookup's reason, not `NotEmbedded`.
+        for reason in [relative.to_string(), why] {
+            assert_eq!(
+                no_runtime(Err(NotEmbedded.into()), reason.clone()),
+                format!("No runtime available: {reason}")
+            );
+        }
     }
 
     /// In legacy mode the marker sits on the guest root: a planted symlink

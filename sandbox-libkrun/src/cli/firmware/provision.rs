@@ -101,11 +101,17 @@ async fn ensure_libkrunfw_from(bytes: &[u8]) -> anyhow::Result<PathBuf> {
     if let Some(fault) = lax {
         anyhow::bail!("{LIB_DIR} {fault}; libkrunfw is not embedded in this build to replace it");
     }
-    anyhow::bail!(
-        "libkrunfw is not embedded in this build and was not found locally; \
-         rebuild with --features embed-libkrunfw"
-    )
+    Err(NotEmbedded.into())
 }
+
+/// [`ensure_libkrunfw`] found no copy, and this build embeds none: the one
+/// failure that a rebuild or a copy in `~/.iii/lib` fixes.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "libkrunfw is not embedded in this build and was not found locally; \
+     rebuild with --features embed-libkrunfw"
+)]
+pub(crate) struct NotEmbedded;
 
 /// Round 4: removes the temporary copies and links
 /// (`.libkrunfw.<name>.<pid>`) that an earlier start of this adapter left in
@@ -458,7 +464,8 @@ mod tests {
         });
         // A system-wide libkrunfw (e.g. Homebrew) legitimately satisfies the lookup.
         if !found {
-            assert!(result.unwrap_err().to_string().contains("not embedded"));
+            let e = result.unwrap_err();
+            assert!(e.to_string().contains("not embedded") && e.is::<NotEmbedded>());
         }
     }
 
