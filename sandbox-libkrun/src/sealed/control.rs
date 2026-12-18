@@ -26,6 +26,8 @@ mod events;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use events::Next;
+
 const FRAME_LIMIT: usize = 32 * 1024;
 const HISTORY: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -195,6 +197,14 @@ enum Frame {
     Release(SealRun),
     Released(SealRun),
     Events(SealEventPage),
+    /// The boot owner's end record: its backend ended by itself with `code`
+    /// (0, or the workload's own code), and `next` is the journal's end. Sent
+    /// once, after the last page, before EOF.
+    Ended {
+        run: SealRun,
+        code: u8,
+        next: u64,
+    },
 }
 
 async fn send(io: &mut (impl AsyncWrite + Unpin), frame: &Frame) -> Result<()> {
@@ -329,6 +339,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pending<S> {
                 run,
                 boundary: self.boundary,
                 next: 0,
+                ended: false,
             })
         })
         .await
@@ -341,6 +352,8 @@ pub(crate) struct Parent<S> {
     run: SealRun,
     boundary: SealBoundary,
     next: u64,
+    /// The end record was read: only EOF may follow.
+    ended: bool,
 }
 
 impl<S> Parent<S> {
@@ -359,6 +372,7 @@ impl<S: AsyncRead + AsyncWrite> Parent<S> {
             run: self.run,
             boundary: self.boundary,
             next: self.next,
+            ended: self.ended,
         };
         (parent, write)
     }
