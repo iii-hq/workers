@@ -96,8 +96,9 @@
 - A restart during delivery no longer loses a queued message. The harness keeps the row until
   the transcript accepts it and retries a failed deletion once. If cleanup still fails or the
   worker stops after appending, the console may show an already delivered row until the next
-  drain. Editing or removing that row cannot change the message in the transcript. The next
-  drain reuses the entry id so the message appears only once.
+  drain. The harness refuses edits to that row and reuses its entry id on retry so the message
+  appears only once. A message delivered as a turn ends still wakes a turn if cleanup fails.
+  Repeated failures on that same row cannot keep starting turns.
 - A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
   are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
   "Not logged in · Please run /login" in its child's failure and told the person to run

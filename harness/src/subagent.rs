@@ -1545,6 +1545,7 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

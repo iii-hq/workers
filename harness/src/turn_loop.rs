@@ -3526,23 +3526,27 @@ async fn drain_queued_best_effort(
     note_took_wakes(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
-        // A stuck delete can fail each new turn before it generates, or
-        // recurse if enqueue itself fails. Only the last append can still
-        // be queued. At step zero we cannot tell whether it caused the
-        // failure, so if we cannot confirm its removal, leave it for the
-        // next drain. This can delay a new arrival on an unrelated failure.
-        // Earlier deliveries always count.
-        if record.step == 0
-            && failure
-                .is_some_and(|f| f.code == INTERNAL_FAILURE.code || f.code == ENQUEUE_FAILURE.code)
-            && let Some(last) = rows.last()
+        // Only the last append may still be queued. Give it one turn,
+        // even if it arrived while step zero or enqueue was failing.
+        // Stop only a repeat startup failure on the same retained row.
+        if let Some(last) = rows.last()
+            && !matches!(last.message, AgentMessage::Custom(_))
         {
             let timeout = deps.cfg().await.session_timeout_ms;
             if !matches!(
                 crate::state::claim_queued(&deps.iii, last, timeout).await,
                 Ok(None)
             ) {
-                rows.pop();
+                let repeated = record.reseed_queue_id.as_ref() == Some(&last.id);
+                record.reseed_queue_id = Some(last.id.clone());
+                if repeated
+                    && record.step == 0
+                    && failure.is_some_and(|f| {
+                        f.code == INTERNAL_FAILURE.code || f.code == ENQUEUE_FAILURE.code
+                    })
+                {
+                    rows.pop();
+                }
             }
         }
     }

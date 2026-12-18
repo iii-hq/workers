@@ -492,6 +492,11 @@ pub struct TurnRecord {
     /// reseeded turn replaces this record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
+    /// One delivered queue row whose cleanup failed. The promised next
+    /// turn inherits its id so failing on that same row at startup cannot
+    /// start another turn indefinitely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reseed_queue_id: Option<String>,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -764,6 +769,7 @@ pub(crate) mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

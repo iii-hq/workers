@@ -1515,22 +1515,33 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let message = normalize_message(req.message)?;
-    let original = row.clone();
-    row.message = message;
-    // Same `id` → same state key → overwrite in place (position preserved),
-    // and only while the row is still parked as read: a row a drain already
-    // delivered is never written back to go out a second time.
-    if !crate::state::swap_queued(&deps.iii, &original, Some(&row), cfg.session_timeout_ms).await? {
+    // A drain may have appended this row but failed to delete it. Check
+    // the transcript under the drain's guard, and keep the guard through
+    // the receipt refresh so the two versions cannot race delivery.
+    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, cfg.session_timeout_ms).await?
+    else {
+        return Ok(EditQueuedResponse { updated: false });
+    };
+    if deps
+        .session()
+        .await
+        .entry(&req.session_id, &row.entry_id)
+        .await?
+        .is_some()
+    {
         return Ok(EditQueuedResponse { updated: false });
     }
+    let original = std::mem::replace(&mut row.message, message);
+    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     crate::hooks::recall::edit_direct(
         deps,
         &req.session_id,
         &row.entry_id,
-        &original.message,
+        &original,
         &row.message,
     )
     .await;
+    drop(guard);
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
         .await;
@@ -2989,6 +3000,9 @@ pub(crate) async fn seed_new(
         exchange_finished: false,
         continues: false,
         owes_completion: false,
+        reseed_queue_id: prior
+            .filter(|r| r.continues)
+            .and_then(|r| r.reseed_queue_id.clone()),
         took_wakes: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
@@ -4024,6 +4038,7 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
+            reseed_queue_id: None,
             took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

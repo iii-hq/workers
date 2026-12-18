@@ -2052,6 +2052,12 @@ async fn a_step_drain_failing_after_a_wake_still_notes_it() {
 /// not keep starting new turns if the woken step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
+    assert_stuck_delete_reseeds_once(None).await;
+    assert_stuck_delete_reseeds_once(Some(INTERNAL_FAILURE)).await;
+    assert_stuck_delete_reseeds_once(Some(ENQUEUE_FAILURE)).await;
+}
+
+async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>) {
     let (woken_id, _, turn) = run_on_faulty_engine(
         json!({}),
         json!([]),
@@ -2059,8 +2065,28 @@ async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
         json!({}),
         |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
         |deps| async move {
-            finalize_t1_with_a_queued_wake(&deps, false).await;
             let cfg = deps.cfg().await;
+            if let Some(failure) = failure {
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.step = 0;
+                record.turn_count = 0;
+                queue_wake_then_message(&deps).await;
+                Box::pin(finalize_failed(
+                    &deps,
+                    &deps.session().await,
+                    &mut record,
+                    "startup failed",
+                    failure,
+                ))
+                .await
+                .unwrap();
+            } else {
+                finalize_t1_with_a_queued_wake(&deps, false).await;
+            }
             let woken = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
                 .await
                 .unwrap()
@@ -2075,13 +2101,45 @@ async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
             Box::pin(fail_turn(&deps, "s", &woken.turn_id, &error.to_string()))
                 .await
                 .unwrap();
-            assert_eq!(queued_entries(&deps).await, ["e_fire_sub_1"]);
+            let queued = queued_entries(&deps).await;
+            if failure.is_some() {
+                assert_eq!(queued, ["e_fire_sub_1", "e_user_2"]);
+            } else {
+                assert_eq!(queued, ["e_fire_sub_1"]);
+            }
             woken.turn_id
         },
     )
     .await;
     assert_eq!(turn["turn_id"], woken_id);
     assert_eq!(turn["status"], "failed");
+}
+
+/// The enqueue failure path finalizes inline. A stuck row must not
+/// recursively start another turn when scheduling its retry fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stuck_delete_and_failed_enqueue_do_not_recurse() {
+    let (status, calls, turn) = finalize_with_a_queued_wake(
+        |function, data| {
+            (function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
+                || (function == "harness::turn" && reseeds(data))
+        },
+        false,
+    )
+    .await;
+    let starts: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "state::set"
+                && data["scope"] == crate::state::TURN_SCOPE
+                && reseeds(data)
+                && data["value"]["status"] == "running"
+        })
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(turn["turn_id"], starts[0].1["value"]["turn_id"]);
+    assert_eq!(turn["status"], "failed");
+    assert!(!status.expects_wake);
 }
 
 /// A later append failure must not strand an already delivered wake.
