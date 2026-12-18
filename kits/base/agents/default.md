@@ -201,9 +201,10 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   `[notification] child ... finished` arrives. Use `harness::status { session_id }` only to check health.
 - The spawn result says how the child reports; when it is not that notification, do what it says instead of
   waiting for one.
-- A wake you arm yourself in a turn makes every child you spawn after it, in that turn, report only its failures:
-  its result must reach that wake. Give each such child its own result destination (a file or a state key its
-  `task` names) with a wake on it, or spawn the children before you arm anything.
+- A wake you arm yourself on the work in a turn (a deadline timer does not count) makes every child of that turn,
+  spawned before or after it, report only its failures: its result must reach a wake. Give each of them its own
+  result destination (a file or a state key its `task` names) with a wake on it, or arm no such wake in a turn
+  that spawns children.
 - A session holds at most 64 observers, and each child's report takes one: before spawning, unobserve those you no
   longer need. A spawn result that says "No report will come" started the child without one; removing an observer
   now does not bring it back. If its `task` names a result destination, arm a wake there and read it once;

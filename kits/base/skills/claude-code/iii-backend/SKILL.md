@@ -329,6 +329,7 @@ type Order = { id: string; revision: number };
 const iii = registerWorker(`wss://api.example.com/?token=${token}`);
 const shown = new Map<string, Order>(); // id -> the newest revision on screen
 const noticed = new Set<string>();      // ids a notice updated since the last list read began
+let reads = 0;                          // the newest list read: an older one neither renders nor reports a failure
 
 iii.registerFunction("ui::order-changed", async ({ input }: { input: { order_id: string; revision: number } }) => {
   if ((shown.get(input.order_id)?.revision ?? 0) >= input.revision) return; // a repeat or an old one
@@ -342,27 +343,33 @@ iii.registerFunction("ui::order-changed", async ({ input }: { input: { order_id:
 // 1. Observe first, 2. read next, 3. read again on every reconnect.
 await iii.observe({ function_id: "orders::on-changed", capture: ["input"] }, "ui::order-changed").ready();
 async function loadAll() {
-  noticed.clear();
-  const items: Order[] = [];
-  let cursor: string | undefined;
-  do { // every page, not only the first
-    const page = await iii.call({ function_id: "orders::list", payload: { limit: 50, cursor } });
-    items.push(...page.items);
-    cursor = page.next_cursor;
-  } while (cursor);
-  // A notice applied while the list was being read can be newer than the list: the newer revision wins.
-  const next = new Map(items.map((o) => [o.id, o]));
-  for (const id of noticed) {
-    const o = shown.get(id)!;
-    if ((next.get(id)?.revision ?? 0) < o.revision) next.set(id, o);
+  const read = ++reads;
+  try {
+    noticed.clear();
+    const items: Order[] = [];
+    let cursor: string | undefined;
+    do { // every page, not only the first
+      const page = await iii.call({ function_id: "orders::list", payload: { limit: 50, cursor } });
+      items.push(...page.items);
+      cursor = page.next_cursor;
+    } while (cursor);
+    if (read !== reads) return; // a newer read started meanwhile: it renders
+    // A notice applied while the list was being read can be newer than the list: the newer revision wins.
+    const next = new Map(items.map((o) => [o.id, o]));
+    for (const id of noticed) {
+      const o = shown.get(id)!;
+      if ((next.get(id)?.revision ?? 0) < o.revision) next.set(id, o);
+    }
+    shown.clear();
+    for (const [id, o] of next) shown.set(id, o);
+    renderList([...shown.values()]);
+  } catch {
+    if (read === reads) showRetry(); // the list did not load (on any page), with a button that calls loadAll
   }
-  shown.clear();
-  for (const [id, o] of next) shown.set(id, o);
-  renderList([...shown.values()]);
 }
-// The reconnect reader is in place before the first read, so a read that fails (on any page) is tried again.
-iii.addConnectionStateListener((s) => { if (s === "connected") loadAll().catch(showRetry); });
-await loadAll().catch(showRetry); // showRetry: the list did not load, with a button that calls loadAll
+// The reconnect reader is in place before the first read, so a failed read is tried again on reconnect too.
+iii.addConnectionStateListener((s) => { if (s === "connected") loadAll(); });
+await loadAll();
 ```
 
 More rules for clients:

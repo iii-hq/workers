@@ -137,9 +137,11 @@ class ProfileTests(unittest.TestCase):
     def test_a_wake_of_its_own_gets_each_child_its_own_destination(self):
         # harness child_report::spawn_mode: an own wake armed in the turn makes later children report failures only.
         lifecycle = section(self.body, "Lifecycle")
-        for needed in ("report only its failures", "Give each such child its own result destination",
-                       "spawn the children before you arm anything"):
+        # observe.rs report_failures_only: arming one turns the turn's children already spawned too.
+        for needed in ("spawned before or after it, report only its failures", "Give each of them its own result destination",
+                       "arm no such wake in a turn that spawns children"):
             self.assertIn(needed, lifecycle)
+        self.assertNotIn("spawn the children before you arm", lifecycle)
         self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
 
     def test_unchecked_deliverables_are_never_done(self):
@@ -197,13 +199,14 @@ class SkillTests(unittest.TestCase):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
         load = text.split("async function loadAll() {", 1)[1].split("\n}\n", 1)[0]
         for needed in ("do { // every page, not only the first", "cursor = page.next_cursor;", "while (cursor);",
-                       "the newer revision wins", "for (const id of noticed)"):
+                       "the newer revision wins", "for (const id of noticed)",
+                       "if (read !== reads) return;", "if (read === reads) showRetry();"):
             self.assertIn(needed, load)
         # Reconnect handling is in place before the first read, which may fail on a later page.
         tail = text.split("async function loadAll() {", 1)[1].split("\n}\n", 1)[1]
         listener = tail.index("addConnectionStateListener")
         self.assertLess(listener, tail.index("await loadAll()"))
-        self.assertIn("loadAll().catch(showRetry)", tail)
+        self.assertIn('if (s === "connected") loadAll();', tail)
 
     def test_backend_sections_are_numbered_in_order(self):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
