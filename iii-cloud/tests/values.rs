@@ -971,6 +971,45 @@ async fn an_uncommitted_env_files_example_names_are_values_the_container_needs()
     assert!(w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
 }
 
+/// A name only an env file's example lists reaches its container from that env file, never from the compose process:
+/// the run here takes no value for it from the folder's `.env` files (`.env.production` included), and the values
+/// card does not say it comes from one. A `${NAME}` still does.
+#[tokio::test]
+async fn an_example_only_name_is_never_taken_from_the_folders_env_files() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    // Both names are in the folder's `.env.production` and `.env`.
+    std::fs::write(
+        w.ws.join("api/custom.env.example"),
+        "SLACK_CHANNEL=\nLOCAL_API=\n",
+    )
+    .unwrap();
+    git(&w.ws, &["add", "api/custom.env.example"]);
+    let env = EnvironmentInfo {
+        id: ENV.into(),
+        name: "test".into(),
+        production: false,
+        branch: "main".into(),
+        manifest: Some(MANIFEST.into()),
+        url: None,
+    };
+    let filled: Vec<String> =
+        iii_cloud::values::here_values(&w.checkout, &w.ws, Some(MANIFEST), &env, &[])
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect();
+    assert_eq!(filled, ["GH_TOKEN"]);
+    let v = read(&w).await;
+    assert_eq!(item(&v, "GH_TOKEN").here, Here::FromFile);
+    for name in ["SLACK_CHANNEL", "LOCAL_API"] {
+        assert_eq!(item(&v, name).here, Here::Unset, "{name}");
+        assert_eq!(item(&v, name).here_file, None, "{name}");
+    }
+}
+
 /// iii cloud takes an env file's example from the repository: an ignored `.env.example` beside a committed
 /// `.env.sample` is not it, so the sample's names are the ones asked for.
 #[tokio::test]

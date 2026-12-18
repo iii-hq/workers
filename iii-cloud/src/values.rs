@@ -153,9 +153,17 @@ pub fn names_in(root: &Path, files: &[String]) -> Vec<String> {
 
 /// The names the run here needs that its own `.env` lacks: `${NAME}` with no
 /// default, never iii's own, a binding or a database URL (the run makes its
-/// databases, and a production one must never be used here).
+/// databases, and a production one must never be used here). Only what the compose file
+/// interpolates: a name only an `env_file`'s example lists reaches its container from that file,
+/// never from the compose process, so no value of the folder's `.env` files is taken for it.
 fn run_needs(m: &Manifest, have: &[String], cloud_set: &[String]) -> Vec<String> {
-    crate::local::required_variables(m)
+    let mut interpolated: Vec<String> = vec![];
+    for u in m.variable_uses().0 {
+        if u.default.is_none() && !interpolated.contains(&u.name) {
+            interpolated.push(u.name);
+        }
+    }
+    interpolated
         .into_iter()
         .chain(applying_empty_defaults(m, cloud_set))
         .filter(|n| {
