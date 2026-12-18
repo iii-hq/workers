@@ -2048,18 +2048,51 @@ async fn a_step_drain_failing_after_a_wake_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
-/// The finalize drain notes a delivered wake even when a later row fails.
+/// A stuck delete must wake a turn for the delivered message, but must
+/// not keep starting new turns if the woken step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
-    let refuse = |function: &str, data: &Value| {
-        function == "session::append" && data["entry_id"] == "e_user_2"
-    };
+async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
+    let (woken_id, _, turn) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |function, data| function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE,
+        |deps| async move {
+            finalize_t1_with_a_queued_wake(&deps, false).await;
+            let cfg = deps.cfg().await;
+            let woken = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(woken.turn_id, "t1");
+            assert_eq!(woken.status, TurnStatus::Running);
+            let payload = serde_json::from_value(json!({
+                "session_id": "s", "turn_id": woken.turn_id, "step": 0
+            }))
+            .unwrap();
+            let error = Box::pin(run_step(&deps, payload)).await.unwrap_err();
+            Box::pin(fail_turn(&deps, "s", &woken.turn_id, &error.to_string()))
+                .await
+                .unwrap();
+            assert_eq!(queued_entries(&deps).await, ["e_fire_sub_1"]);
+            woken.turn_id
+        },
+    )
+    .await;
+    assert_eq!(turn["turn_id"], woken_id);
+    assert_eq!(turn["status"], "failed");
+}
+
+/// A later append failure must not strand an already delivered wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finalize_drain_failing_after_a_wake_still_reseeds() {
     let ((took_wakes, reseeds, queued), _, _) = run_on_faulty_engine(
         json!({}),
         json!([]),
         None,
         json!({}),
-        refuse,
+        |function, data| function == "session::append" && data["entry_id"] == "e_user_2",
         |deps| async move {
             queue_wake_then_message(&deps).await;
             let cfg = deps.cfg().await;
@@ -2069,13 +2102,13 @@ async fn a_finalize_drain_failing_after_a_wake_still_notes_it() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record).await;
+            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
             (record.took_wakes, reseeds, queued_entries(&deps).await)
         },
     )
     .await;
     assert_eq!(took_wakes, ["sub"]);
-    assert!(!reseeds, "a failed drain does not reseed");
+    assert!(reseeds, "the delivered wake needs a turn");
     assert_eq!(queued, ["e_user_2"]);
 }
 

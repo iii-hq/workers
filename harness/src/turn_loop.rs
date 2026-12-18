@@ -3489,7 +3489,10 @@ async fn drain_rows(
             || crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms);
         let deleted = match delete().await {
             Ok(()) => Ok(()),
-            Err(_) => delete().await,
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "retrying queued message deletion after append");
+                delete().await
+            }
         };
         delivered.push(row);
         deleted?;
@@ -3516,17 +3519,34 @@ async fn drain_queued_best_effort(
     deps: &Deps,
     session: &SessionClient,
     record: &mut TurnRecord,
+    failure: Option<FailureInfo<'_>>,
 ) -> bool {
     let mut rows = Vec::new();
     let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
     note_took_wakes(record, &rows);
-    match drained {
-        Ok(()) => count_model_visible(&rows) > 0,
-        Err(e) => {
-            tracing::warn!(session_id = %record.session_id, error = %e, "finalize queue drain failed");
-            false
+    if let Err(error) = drained {
+        tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
+        // A stuck delete can fail each new turn before it generates, or
+        // recurse if enqueue itself fails. Only the last append can still
+        // be queued. At step zero we cannot tell whether it caused the
+        // failure, so if we cannot confirm its removal, leave it for the
+        // next drain. This can delay a new arrival on an unrelated failure.
+        // Earlier deliveries always count.
+        if record.step == 0
+            && failure
+                .is_some_and(|f| f.code == INTERNAL_FAILURE.code || f.code == ENQUEUE_FAILURE.code)
+            && let Some(last) = rows.last()
+        {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            if !matches!(
+                crate::state::claim_queued(&deps.iii, last, timeout).await,
+                Ok(None)
+            ) {
+                rows.pop();
+            }
         }
     }
+    count_model_visible(&rows) > 0
 }
 
 /// Seed a fresh turn after a finalize drain delivered a model-visible message
@@ -3898,7 +3918,7 @@ async fn finalize_completed(
     // after it; the refreshed snapshot rides on-turn-completed. A Stop
     // abandons the summary and the turn still completes.
     Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
-    let woke = drain_queued_best_effort(deps, session, record).await;
+    let woke = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
     record.status = TurnStatus::Completed;
     record.result = result.clone();
@@ -3915,7 +3935,7 @@ async fn finalize_completed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
-    let late = drain_queued_best_effort(deps, session, record).await;
+    let late = drain_queued_best_effort(deps, session, record, None).await;
     if late && !woke {
         record.continues = true;
         // Best effort: failing the step here would skip the reseed below.
@@ -4250,7 +4270,7 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
-    let woke = drain_queued_best_effort(deps, session, record).await;
+    let woke = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
@@ -4268,7 +4288,7 @@ async fn finalize_failed(
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
-    let late = drain_queued_best_effort(deps, session, record).await;
+    let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     if late && !woke {
         terminal = false;
         record.exchange_finished = false;
@@ -4685,7 +4705,7 @@ pub(crate) async fn finalize_cancelled(
     // Deliver any parked rows to the transcript but do NOT reseed: the user
     // stopped this turn, so a parked notification waits for the next explicit
     // send rather than auto-waking a turn they just cancelled.
-    let _ = drain_queued_best_effort(deps, session, record).await;
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
@@ -4727,7 +4747,7 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript. Still no reseed — the user cancelled.
-    let _ = drain_queued_best_effort(deps, session, record).await;
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Cancelled,
