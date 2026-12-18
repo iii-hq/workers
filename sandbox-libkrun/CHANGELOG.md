@@ -328,6 +328,26 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   since. Else the claim stays, and the refusal says why and what to do.
   A claim of an earlier release, or of an adapter in another pid namespace,
   stays as before.
+- **A killed Compose no longer locks a jail worker's key.** A kill of
+  Compose's whole service unit (smoke case 47, phase C) also kills the jail
+  launcher before it unmounts its stages, so the boot owner wrote the
+  unmount failure in the drain witness, then retired the run's cgroup leaf.
+  The next start of the key was refused with S501 "its jail stages were not
+  confirmed unmounted" until the operator deleted the claim. A later sealed
+  start now also releases that claim when the boot owner wrote a failure at
+  the run's end (unmount, launcher wait, stage helper wait or monitor join)
+  and then retired the leaf of the same run, and the adapter, the folder
+  proxy and the boot owner are gone: every process of the jail's namespaces
+  ran in that leaf, the boot owner killed and reaped every stage helper
+  before it wrote the failure, and the folder proxy and the adapter hold
+  every host descriptor of the grants. A drain witness taken and never
+  written, an unknown byte, a leaf not retired, or a process of the run
+  still running keeps the claim, as before. So the release needs the boot
+  owner to finish its stop (the failure, then the leaf, within 10 s): a
+  SIGKILL of the whole unit at once, or a stop timeout before that, still
+  keeps the claim, with the refusal's remedy. The adapter's own stop still
+  needs the unmount receipt. The `iii-jail` launcher is unchanged: no root
+  step to run again.
 - **A VM worker with exact files that ends by itself no longer holds its
   key.** The boot owner wrote the exact files' end proof only for the VMM's
   exit 0. A workload that exited with another code (before or after it
