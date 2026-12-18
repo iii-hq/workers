@@ -257,6 +257,29 @@ async fn a_failed_write_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_write_the_disk_refused_is_put_back() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    // A chat's first write is swapped at once.
+    let fresh = get(&s, "s1").await;
+    s.host.fail_flush_after(0);
+    let error = set(&s, "s1", "mode", json!("auto")).await.unwrap_err();
+    assert!(error.contains("FLUSH_ERROR"), "{error}");
+    assert_eq!(get(&s, "s1").await, fresh);
+    assert_eq!(
+        s.host.state_value(SCOPE, "s1").unwrap()["values"],
+        json!({})
+    );
+
+    // A later one is, after the read that tells what is stored.
+    let before = set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    let stored = s.host.state_value(SCOPE, "s1");
+    s.host.fail_flush_after(1);
+    set(&s, "s1", "mode", json!("default")).await.unwrap_err();
+    assert_eq!(get(&s, "s1").await, before);
+    assert_eq!(s.host.state_value(SCOPE, "s1"), stored);
+}
+
+#[tokio::test]
 async fn two_sets_at_once_keep_both() {
     let s = boot(with_switch(), json!({}), fast_run()).await;
     s.host

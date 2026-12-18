@@ -49,6 +49,8 @@ struct State {
     claiming: bool,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
+    /// The durable writes still stored on disk before one is not.
+    flushes_left: Option<u32>,
 }
 
 /// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
@@ -229,6 +231,12 @@ impl FakeHost {
         s.claiming = false;
     }
 
+    /// The durable write after the next `stored` ones is swapped and then
+    /// refused, as the state worker does when its disk fails.
+    pub fn fail_flush_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+    }
+
     /// Every injected failure and delay ends.
     pub fn clear_faults(&self) {
         self.state().faults.clear();
@@ -340,8 +348,21 @@ impl Host for FakeHost {
             "acp-client::state::compare-and-set" => {
                 let current = s.store.get(&at).cloned();
                 // A null `expected` is none: only when the key is absent.
-                if current.as_ref() == payload.get("expected").filter(|v| !v.is_null()) {
+                let swapped = current.as_ref() == payload.get("expected").filter(|v| !v.is_null());
+                if swapped {
                     s.store.insert(at, payload["value"].clone());
+                }
+                if payload["durable"] == true {
+                    match s.flushes_left {
+                        Some(0) => {
+                            s.flushes_left = None;
+                            return Err("FLUSH_ERROR: private state could not be persisted".into());
+                        }
+                        Some(left) => s.flushes_left = Some(left - 1),
+                        None => {}
+                    }
+                }
+                if swapped {
                     json!({"swapped": true})
                 } else {
                     json!({"swapped": false, "current": current})

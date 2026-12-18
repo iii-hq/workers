@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, HARNESS_PREFIX};
-use crate::host::{private_get, private_set};
+use crate::host::{private_get, private_restore, private_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
@@ -402,11 +402,26 @@ impl Manager {
     /// State first, then memory. The caller holds `records.writes`.
     async fn store_held(&self, record: &ChatRecord) -> Result<(), String> {
         let value = serde_json::to_value(record).map_err(|e| e.to_string())?;
-        private_set(self.host().as_ref(), SCOPE, &record.session_id, value)
-            .await
-            .map_err(|e| format!("Could not save the chat's options: {e}"))?;
-        lock(&self.records.chats).insert(record.session_id.clone(), record.clone());
-        Ok(())
+        let (host, id) = (self.host(), &record.session_id);
+        let Err(e) = private_set(host.as_ref(), SCOPE, id, value.clone()).await else {
+            lock(&self.records.chats).insert(id.clone(), record.clone());
+            return Ok(());
+        };
+        // The state worker changed the record and only could not store it on
+        // disk: what the chat had goes back, or a restart brings the change
+        // this refuses.
+        if e.contains("FLUSH_ERROR") {
+            let before = lock(&self.records.chats).get(id).cloned();
+            let before = ChatRecord {
+                session_id: id.clone(),
+                ..before.unwrap_or_default()
+            };
+            let before = serde_json::to_value(before).map_err(|e| e.to_string())?;
+            if let Err(error) = private_restore(host.as_ref(), SCOPE, id, value, before).await {
+                tracing::warn!(session_id = %id, %error, "could not put a chat's options back");
+            }
+        }
+        Err(format!("Could not save the chat's options: {e}"))
     }
 
     /// The view of `record`, also told to `on-changed` for the windows that observe it.

@@ -226,3 +226,17 @@ pub async fn private_set(
     }
     Err(format!("{scope} {key} changed on every write"))
 }
+
+/// Puts `before` back where a refused `private_set` may have left `value`:
+/// the state worker swaps first, and may then fail to store it on disk.
+pub async fn private_restore(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: Value,
+    before: Value,
+) -> Result<(), String> {
+    let payload =
+        json!({"scope": scope, "key": key, "expected": value, "value": before, "durable": true});
+    private(host, "compare-and-set", payload).await.map(drop)
+}
