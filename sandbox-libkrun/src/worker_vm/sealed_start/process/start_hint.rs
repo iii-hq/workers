@@ -40,7 +40,7 @@ fn classify(e: &supervisor::Error) -> StartCode {
             F::ExactFilesNeedVm | F::GroupsDrop => StartCode::BoundarySelection,
             F::GuestCommandLine => StartCode::VmmSetup,
             F::Network => StartCode::NetworkSetup,
-            F::RootStep => StartCode::NamespaceSetup,
+            F::RootStep(_) => StartCode::NamespaceSetup,
             F::Unsupported | F::Preparation | F::JailUnsupported => StartCode::Unclassified,
             F::VmStage(stage) => match stage {
                 V::BootAssets | V::BootIdentity => StartCode::BootAssets,
@@ -117,7 +117,10 @@ mod tests {
         for (failure, code) in [
             (F::VmStage(V::CgroupMembership), StartCode::CgroupPlacement),
             (F::VmStage(V::NamespaceCreation), StartCode::NamespaceSetup),
-            (F::RootStep, StartCode::NamespaceSetup),
+            (
+                F::RootStep(control::RootStepReason::Absent),
+                StartCode::NamespaceSetup,
+            ),
             (F::VmStage(V::LowerBind), StartCode::PrivateMounts),
             (F::VmStage(V::VmmEntry), StartCode::VmmSetup),
             (F::VmStage(V::GuestCommand), StartCode::GuestInstall),

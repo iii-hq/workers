@@ -89,7 +89,7 @@ pub(super) async fn checkpoints(mut status: impl AsyncRead + Unpin) -> io::Resul
 mod tests {
     use super::*;
     use crate::cli::sealed_vm::observe_install;
-    use crate::sealed::control::{self, StartupFailure};
+    use crate::sealed::control::{self, RootStepReason, StartupFailure};
     use iii_network::seal::SealRun;
 
     async fn reported(transcript: &[u8]) -> Option<StartupFailure> {
@@ -183,10 +183,13 @@ mod tests {
     async fn the_root_step_refusal_is_not_replaced_by_a_stage() {
         let refused = observe_install(async {
             attempting(VmStage::Image);
-            Err::<(), _>(StartupFailure::RootStep)
+            Err::<(), _>(StartupFailure::RootStep(RootStepReason::Absent))
         })
         .await;
-        assert_eq!(refused.err(), Some(StartupFailure::RootStep));
+        assert_eq!(
+            refused.err(),
+            Some(StartupFailure::RootStep(RootStepReason::Absent))
+        );
         let other = observe_install(async {
             attempting(VmStage::Image);
             Err::<(), _>(StartupFailure::Preparation)
