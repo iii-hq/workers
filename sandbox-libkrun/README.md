@@ -101,7 +101,12 @@ the overlay rootfs mode`). The feature comes with two routes:
   is proved: the adapter, the folder proxy and the boot owner recorded in the
   staging folder (pid and start time, in the same pid namespace) are gone,
   and the boot owner's witnesses show no cgroup leaf and, on the jail, no
-  stage left; or this machine (`/etc/machine-id`) booted again since. Else
+  stage left; or this machine (`/etc/machine-id`) booted again since. On
+  the jail, a launcher killed before it unmounted its stages (a kill of
+  Compose's whole unit kills it with the adapter) leaves no unmount
+  receipt; there the run's leaf, retired by the boot owner after it, is the
+  proof: every process of the jail ran in that leaf (a boot owner killed
+  before it retired the leaf proves nothing). Else
   the start of that key is S501 "state key already has a write generation",
   with why and what to do: restart the adapter that holds it, start again
   when a process of the run has ended, or, when the end cannot be proved (a

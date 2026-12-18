@@ -2,7 +2,7 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use super::*;
-use crate::cli::sealed_jail::drain::{FilteredDrain, LeafDrain, LeafOwner, Pending};
+use crate::cli::sealed_jail::drain::{Failure, FilteredDrain, LeafDrain, LeafOwner, Pending};
 use crate::sealed::mounts::{MountAuthority, ProjectMountRoot};
 use crate::wire::{SealBoundary, SealMount, SealMountKind, SealRun};
 use crate::worker_vm::mount_claims::fixture;
@@ -104,21 +104,27 @@ fn run() -> SealRun {
 /// stopped leaves them: the leaf retired, or not (`retired`); the drain
 /// witness taken and not completed.
 fn witnesses(stage: &Path, boundary: SealBoundary, retired: bool) {
-    witnesses_drained(stage, boundary, retired, false);
+    witnesses_drained(stage, boundary, retired, None);
 }
 
-/// The same; with `drained`, the drain witness completed too.
-fn witnesses_drained(stage: &Path, boundary: SealBoundary, retired: bool, drained: bool) {
+/// The same; with `Some(end)`, the drain witness written at the run's end
+/// with `end` (before the leaf's retirement, as the boot owner does).
+fn witnesses_drained(
+    stage: &Path,
+    boundary: SealBoundary,
+    retired: bool,
+    drained: Option<Result<(), Failure>>,
+) {
     let dir = File::open(stage).unwrap();
     drop(LeafDrain::arm(stage, &run(), boundary).unwrap());
     let leaf = LeafOwner::claim(&dir, &run(), boundary).unwrap();
-    if retired {
-        leaf.finish(Ok(())).unwrap();
-    }
     drop(FilteredDrain::arm(stage, &run()).unwrap());
     let pending = Pending::take(&dir, &run()).unwrap();
-    if drained {
-        pending.finish(Ok(())).unwrap();
+    if let Some(end) = drained {
+        assert_eq!(pending.finish(end).is_ok(), end.is_ok());
+    }
+    if retired {
+        leaf.finish(Ok(())).unwrap();
     }
 }
 
@@ -271,9 +277,89 @@ fn a_jail_claim_with_its_stages_unmounted_is_released() {
     let stage = case.left();
     record(&stage, OWNER, Some(&ended()));
     record(&stage, BOOT, Some(&ended()));
-    witnesses_drained(&stage, SealBoundary::Jail, true, true);
+    witnesses_drained(&stage, SealBoundary::Jail, true, Some(Ok(())));
     drop(case.reserve(&case.manager()).unwrap());
     assert!(!stage.exists());
+}
+
+/// Smoke case 47 on the jail, a kill of Compose's unit: the launcher died
+/// before its unmount receipt, so the boot owner wrote that failure, then
+/// retired the leaf. With the adapter, the folder proxy and the boot owner
+/// gone, a new adapter releases the claim and removes the staging folder.
+#[test]
+fn a_jail_claim_whose_launcher_was_killed_is_released() {
+    let case = Case::new();
+    let stage = case.left();
+    record(&stage, OWNER, Some(&ended()));
+    record(&stage, PROXY, Some(&ended()));
+    record(&stage, BOOT, Some(&ended()));
+    witnesses_drained(
+        &stage,
+        SealBoundary::Jail,
+        true,
+        Some(Err(Failure::Unmount)),
+    );
+    std::fs::create_dir(stage.join("jail-grant-stage")).unwrap();
+    let vms = case.manager();
+    let next = case.reserve(&vms).unwrap();
+    assert!(!stage.exists(), "the staging folder stays");
+    drop(next);
+    assert!(!case.claim().exists());
+}
+
+/// The same failed drain keeps the claim while a process of the run runs,
+/// or when the leaf was not retired after it.
+#[test]
+fn a_jail_claim_whose_launcher_was_killed_is_kept_until_the_end_is_proved() {
+    for alive in [OWNER, PROXY, BOOT] {
+        let case = Case::new();
+        let stage = case.left();
+        let mut running = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        for name in [OWNER, PROXY, BOOT] {
+            let who = if name == alive {
+                Identity::of(running.id()).unwrap()
+            } else {
+                ended()
+            };
+            record(&stage, name, Some(&who));
+        }
+        witnesses_drained(
+            &stage,
+            SealBoundary::Jail,
+            true,
+            Some(Err(Failure::Unmount)),
+        );
+        let error = refusal(&case);
+        let named = match alive {
+            OWNER => format!("the adapter process {} that holds it", running.id()),
+            _ => format!("a process of its run (pid {}) still runs", running.id()),
+        };
+        assert!(error.contains(&named), "{alive}: {error}");
+        assert!(stage.exists() && case.claim().exists());
+        running.kill().unwrap();
+        running.wait().unwrap();
+        drop(case.reserve(&case.manager()).unwrap());
+        assert!(!stage.exists(), "{alive}");
+    }
+    let case = Case::new();
+    let stage = case.left();
+    record(&stage, OWNER, Some(&ended()));
+    record(&stage, BOOT, Some(&ended()));
+    witnesses_drained(
+        &stage,
+        SealBoundary::Jail,
+        false,
+        Some(Err(Failure::Unmount)),
+    );
+    let error = refusal(&case);
+    assert!(
+        error.contains("its cgroup leaf was not confirmed retired"),
+        "{error}"
+    );
+    assert!(stage.exists() && case.claim().exists());
 }
 
 /// The start of another key releases the ended run's claim, so the overlap

@@ -80,6 +80,18 @@ impl Failure {
             _ => "sealed-stop/filtered-witness",
         }
     }
+    /// Whether `byte` is a failure that `Pending::finish` wrote at the run's
+    /// end. Not 255 (taken, never finished) and no unknown byte.
+    fn at_end(byte: u8) -> bool {
+        [
+            Self::LauncherWait,
+            Self::Unmount,
+            Self::HelperWait,
+            Self::MonitorJoin,
+        ]
+        .into_iter()
+        .any(|f| f as u8 == byte)
+    }
 }
 #[must_use]
 pub(crate) struct FilteredDrain {
@@ -222,10 +234,25 @@ impl LeafOwner {
 /// For a run whose manager and boot owner are gone (a later adapter that
 /// would release the run's write claim): no cgroup leaf of the run is left,
 /// as its witness was never claimed or the leaf was retired; and on the jail
-/// no stage is left, as its drain witness was never taken or completed. On
-/// the VM that witness only orders the exact files' lanes: the leaf holds the
-/// VMM. A missing witness was never armed. Else the reason the run is not
-/// known to have ended.
+/// no stage is left, as its drain witness was never taken or completed, or
+/// the boot owner wrote a failure at the run's end (`Failure::at_end`) and
+/// then retired the leaf of the same run. On the VM that witness only orders
+/// the exact files' lanes: the leaf holds the VMM. A missing witness was
+/// never armed. Else the reason the run is not known to have ended.
+///
+/// The failure case is a launcher killed before its unmount receipt (smoke
+/// case 47, a kill of Compose's unit). The boot owner writes such a failure
+/// only after its wait for the launcher returned (`LauncherWait`: the wait
+/// failed) and after it killed and reaped every stage helper; the leaf is
+/// retired after it (by `Group::drop`, as the failure ends the cleanup). A
+/// boot owner that dies before that leaves the witness taken (255): not an
+/// end. The launcher enters the leaf before exec, and PID 1 and the workload
+/// are its children under a cgroup namespace rooted there: every process of
+/// the jail's namespaces ran in the leaf, so a retired leaf (killed, seen
+/// empty, removed) ended those namespaces and the stages mounted in them.
+/// The caller proves the boot owner, the folder proxy and the adapter (the
+/// exact-file owner) gone: no process is left that holds a host descriptor
+/// of a grant.
 pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'static str> {
     use std::io::Read;
     const UNREAD: &str = "a witness of its run cannot be read";
@@ -244,7 +271,7 @@ pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'st
         }
     };
     let ours = |run: &SealRun| (run.vm_id == vm_id).then_some(()).ok_or(UNREAD);
-    let boundary = match read(LEAF)? {
+    let leaf = match read(LEAF)? {
         None => None,
         Some((byte, record)) => {
             let (run, boundary): (SealRun, crate::wire::SealBoundary) =
@@ -253,17 +280,23 @@ pub(crate) fn ended_without_leaf(scratch: &File, vm_id: &str) -> Result<(), &'st
             if !matches!(byte, 0 | COMPLETE) {
                 return Err("its cgroup leaf was not confirmed retired");
             }
-            Some(boundary)
+            Some((run, boundary, byte == COMPLETE))
         }
     };
     match read(NAME)? {
         None => Ok(()),
         Some((byte, record)) => {
-            ours(&serde_json::from_slice(&record).map_err(|_| UNREAD)?)?;
-            if boundary == Some(crate::wire::SealBoundary::Vm) || matches!(byte, 0 | COMPLETE) {
-                Ok(())
-            } else {
-                Err("its jail stages were not confirmed unmounted")
+            let run: SealRun = serde_json::from_slice(&record).map_err(|_| UNREAD)?;
+            ours(&run)?;
+            match &leaf {
+                _ if matches!(byte, 0 | COMPLETE) => Ok(()),
+                Some((_, crate::wire::SealBoundary::Vm, _)) => Ok(()),
+                Some((leaf_run, crate::wire::SealBoundary::Jail, true))
+                    if *leaf_run == run && Failure::at_end(byte) =>
+                {
+                    Ok(())
+                }
+                _ => Err("its jail stages were not confirmed unmounted"),
             }
         }
     }
@@ -418,5 +451,75 @@ mod tests {
             // 2: the lanes ended on a completed drain; 1: on a failed one.
             assert_eq!(seen.load(Ordering::SeqCst), 1 + u8::from(proof.is_ok()));
         }
+    }
+    /// A later adapter's proof of the end (smoke case 47, a kill of Compose's
+    /// unit): on the jail, a drain failure written at the run's end counts
+    /// only with the leaf of the same run retired.
+    #[test]
+    fn a_failed_jail_drain_ends_the_run_only_with_its_leaf_retired() {
+        use crate::wire::SealBoundary::{self, Jail, Vm};
+        const LEAF_HELD: &str = "its cgroup leaf was not confirmed retired";
+        const STAGES: &str = "its jail stages were not confirmed unmounted";
+        let run = SealRun {
+            vm_id: "demo".into(),
+            instance: 1.try_into().unwrap(),
+            seal_id: "a".repeat(32).try_into().unwrap(),
+        };
+        let other = SealRun {
+            instance: 2.try_into().unwrap(),
+            ..run.clone()
+        };
+        // The witnesses as bytes: (leaf state, its boundary), (drain state,
+        // its run); `None` for one that was never armed.
+        let check = |leaf: Option<(u8, SealBoundary)>,
+                     drain: Option<(u8, &SealRun)>,
+                     expected: Result<(), &str>| {
+            let d = tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            if let Some((byte, boundary)) = leaf {
+                drop(LeafDrain::arm(d.path(), &run, boundary).unwrap());
+                let f = open_named(&File::open(d.path()).unwrap(), LEAF, OFlag::O_RDWR).unwrap();
+                f.write_all_at(&[byte], 0).unwrap();
+            }
+            if let Some((byte, drained)) = drain {
+                drop(FilteredDrain::arm(d.path(), drained).unwrap());
+                let f = open(&File::open(d.path()).unwrap(), OFlag::O_RDWR).unwrap();
+                f.write_all_at(&[byte], 0).unwrap();
+            }
+            let got = ended_without_leaf(&File::open(d.path()).unwrap(), "demo");
+            assert_eq!(got, expected, "leaf {leaf:?}, drain {drain:?}");
+        };
+        let at_end = [
+            Failure::LauncherWait,
+            Failure::Unmount,
+            Failure::HelperWait,
+            Failure::MonitorJoin,
+        ]
+        .map(|f| f as u8);
+        for byte in at_end {
+            check(Some((COMPLETE, Jail)), Some((byte, &run)), Ok(()));
+            // Not with a leaf that is held, failed, never claimed or not armed.
+            check(Some((ALLOCATING, Jail)), Some((byte, &run)), Err(LEAF_HELD));
+            check(Some((FAILED, Jail)), Some((byte, &run)), Err(LEAF_HELD));
+            check(Some((0, Jail)), Some((byte, &run)), Err(STAGES));
+            check(None, Some((byte, &run)), Err(STAGES));
+            // Nor with a drain witness of another run of the key.
+            check(Some((COMPLETE, Jail)), Some((byte, &other)), Err(STAGES));
+        }
+        // Taken and never finished, or a byte no end writes: unproved.
+        for byte in [255, 6, 0x80] {
+            check(Some((COMPLETE, Jail)), Some((byte, &run)), Err(STAGES));
+        }
+        // As before: a drain never taken or completed, any drain on the VM.
+        for byte in [0, COMPLETE] {
+            check(Some((COMPLETE, Jail)), Some((byte, &run)), Ok(()));
+            check(Some((ALLOCATING, Jail)), Some((byte, &run)), Err(LEAF_HELD));
+        }
+        for byte in [Failure::Unmount as u8, 255] {
+            check(Some((COMPLETE, Vm)), Some((byte, &run)), Ok(()));
+        }
+        check(Some((COMPLETE, Jail)), None, Ok(()));
     }
 }

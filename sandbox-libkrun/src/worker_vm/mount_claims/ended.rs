@@ -6,8 +6,10 @@
 //! records itself, then each helper before it can serve the run (the folder
 //! proxy, the boot owner). A later reservation releases the claim, and removes
 //! that folder, only when every recorded process is gone and the boot owner's
-//! witnesses show no cgroup leaf and no jail stage left. Any other state keeps
-//! the claim: the refusal of its key tells why.
+//! witnesses show no cgroup leaf and no jail stage left (a jail stage drain
+//! that failed at the run's end counts with the run's leaf retired after it:
+//! `drain::ended_without_leaf`). Any other state keeps the claim: the refusal
+//! of its key tells why.
 
 use super::*;
 use nix::fcntl::{OFlag, openat};

@@ -397,6 +397,7 @@ fn run(
                     .as_ref()
                     .map_err(|_| super::drain::Failure::LauncherWait)
                     .and_then(|_| helpers.finish(&ctl));
+                // A failure returns here: `Group::drop` retires the leaf.
                 drain.finish(proof)?;
             }
             (None, None) => (),
