@@ -1030,6 +1030,7 @@ mod tests {
                 "harness::activities::inspect",
                 "harness::activities::respond",
                 "harness::activities::snapshot",
+                "harness::activities::start",
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",

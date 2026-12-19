@@ -100,3 +100,112 @@ fn sample_wire_shapes() {
     let attention = attention::record("default", &item, Some("prj_01J".into()), None).unwrap();
     println!("{}", serde_json::to_string_pretty(&attention).unwrap());
 }
+
+// --- respond routing (C6) ------------------------------------------------
+
+fn needs_you_target(item_id: &str) -> attention::Target {
+    attention::Target::NeedsYou {
+        item_id: item_id.into(),
+    }
+}
+
+fn ask_target() -> attention::Target {
+    attention::Target::Ask {
+        session_id: "s_1".into(),
+        question_id: "q_1".into(),
+    }
+}
+
+#[test]
+fn approve_and_deny_go_to_the_approval_gate() {
+    assert_eq!(
+        route(needs_you_target("ny_a_3_s_1.call_1"), "approve"),
+        Route::Resolve {
+            item_id: "ny_a_3_s_1.call_1".into(),
+            allow: true
+        }
+    );
+    assert_eq!(
+        route(needs_you_target("ny_a_3_s_1.call_1"), "deny"),
+        Route::Resolve {
+            item_id: "ny_a_3_s_1.call_1".into(),
+            allow: false
+        }
+    );
+    assert_eq!(
+        resolve_payload("s_1", "call_1", true, Some("acme".into())),
+        json!({
+            "session_id": "s_1", "function_call_id": "call_1",
+            "decision": "allow", "namespace": "acme",
+        })
+    );
+    assert_eq!(
+        resolve_payload("s_1", "call_1", false, None),
+        json!({ "session_id": "s_1", "function_call_id": "call_1", "decision": "deny" })
+    );
+}
+
+#[test]
+fn answer_and_dismiss_go_to_the_ask_store_and_nothing_else_is_taken() {
+    let ask = |action| route(ask_target(), action);
+    assert!(
+        matches!(ask("answer"), Route::Answer { ref session_id, ref question_id }
+        if session_id == "s_1" && question_id == "q_1")
+    );
+    assert!(matches!(ask("dismiss"), Route::Dismiss { .. }));
+    // An ask is not approved, and an approval is not answered.
+    assert_eq!(ask("approve"), Route::Unsupported);
+    assert_eq!(
+        route(needs_you_target("ny_a_3_s_1.call_1"), "answer"),
+        Route::Unsupported
+    );
+    assert_eq!(
+        route(needs_you_target("ny_a_3_s_1.call_1"), "dismiss"),
+        Route::Unsupported
+    );
+}
+
+#[test]
+fn an_answer_from_the_activity_page_says_so_and_names_the_person() {
+    let by = answer_by(&Some("u_1".into()));
+    assert_eq!(by.channel, crate::ask_store::Channel::ControlPlane);
+    assert_eq!(by.user.as_deref(), Some("u_1"));
+    assert_eq!(answer_by(&None).user, None);
+    // On the wire, the channel is the one the README names.
+    assert_eq!(
+        serde_json::to_value(&by).unwrap()["channel"],
+        "control-plane"
+    );
+}
+
+#[test]
+fn a_refusal_names_why_a_card_is_no_longer_open() {
+    let gone: Refusal = HarnessError::InvalidRequest("already answered by chat".into()).into();
+    assert_eq!(gone.reason, "not_open");
+    let failed: Refusal = HarnessError::Dependency("x".into()).into();
+    assert_eq!(failed.reason, "failed");
+}
+
+// --- snapshot scope ------------------------------------------------------------
+
+#[test]
+fn a_snapshot_with_since_reads_back_to_it_and_without_it_reads_no_finished_session() {
+    assert!(updated_since(5, None));
+    assert!(updated_since(100, Some(100)));
+    assert!(updated_since(101, Some(100)));
+    assert!(!updated_since(99, Some(100)));
+}
+
+#[test]
+fn pages_are_offsets_of_the_sorted_ids() {
+    assert_eq!(page_bounds(0, None, None), (0, 0));
+    assert_eq!(page_bounds(1200, None, None), (0, 500));
+    assert_eq!(page_bounds(1200, Some("500"), Some(500)), (500, 1000));
+    assert_eq!(page_bounds(1200, Some("1000"), Some(500)), (1000, 1200));
+    // A limit past the maximum is cut, a zero limit still moves on, and a
+    // cursor past the end or not a number is the end or the start.
+    assert_eq!(page_bounds(5000, None, Some(9999)), (0, 1000));
+    assert_eq!(page_bounds(5, None, Some(0)), (0, 1));
+    assert_eq!(page_bounds(5, Some("99"), None), (5, 5));
+    assert_eq!(page_bounds(5, Some("junk"), None), (0, 5));
+}

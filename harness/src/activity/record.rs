@@ -35,6 +35,7 @@ pub fn kind_manifest() -> KindManifest {
     KindManifest::new(KIND, LABEL)
         .capabilities(CAPABILITIES)
         .attributes(ATTRIBUTES)
+        .start_input(super::start::start_input())
 }
 
 /// What a session's record is built from.

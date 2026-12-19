@@ -2653,6 +2653,20 @@ they open and cleared when they close. `harness::activities::respond` routes
 `approve`/`deny` to `approval::resolve`, and `answer`/`dismiss` to
 `harness::ask::answer`/`dismiss` with `by.channel = "control-plane"`.
 
+**Starting work from iii cloud.** `harness::activities::start` (control plane
+only) creates a new root session for an order iii cloud sent and the control
+plane already opened, checked and admitted. `start_input` of `agent.session` is
+closed: `{ message: string (required), title?: string }`; attachments, model and
+harness are refused. It is `harness::send` without a `session_id`: the session is
+created in the order's project (`project_id` in its metadata), works in the
+project's first folder, runs on the machine's default model (the one of
+`harness::chat-settings`; with none, the order is refused with `invalid_input`
+and says to pick one), and has no parent activity, so it is its own root and
+the person's. The order id is the send's idempotency key (`cp-start:<order_id>`):
+a repeat returns the same session. The reply is `{ external_id }`, the session
+id. The project's folders choose where the session works and are in no record,
+attribute or event.
+
 **Sub-agents.** Before `harness::spawn` creates a sub-agent it asks the control
 plane for admission (class `agent`). A held spawn (`admission_queued`,
 `admission_denied`, `admission_requires_approval`) is refused with the reason;
