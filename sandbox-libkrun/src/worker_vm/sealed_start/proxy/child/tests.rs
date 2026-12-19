@@ -44,7 +44,7 @@ fn the_watch_fires_at_exit_and_peeks_without_a_reap() {
 #[test]
 fn a_child_that_exited_before_the_watch_reads_as_exited() {
     runtime().block_on(async {
-        let mut c = spawn_plain("/bin/sh", "-c");
+        let mut c = spawn_plain("/usr/bin/true", "");
         std::thread::sleep(Duration::from_millis(500)); // a zombie now
         let w = Watch::of(&c).unwrap();
         let e = Exited::watching(&w).unwrap();
