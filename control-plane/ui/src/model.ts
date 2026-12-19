@@ -6,11 +6,13 @@
 
 import type {
   ActivitySummary,
+  AttentionAction,
   AttentionItem,
   Command,
   Explain,
   MachineNumbers,
   Preview,
+  PreviewRequest,
   PreviewItem,
   ProjectRow,
   ResourcesSummary,
@@ -554,3 +556,12 @@ export function relationsOf(
 ): import('./types').Relation[] {
   return Array.isArray(relations) ? relations : [...relations.outgoing, ...relations.incoming]
 }
+
+/** Actions that change something are confirmed through the command preview, never applied from the card. */
+export function previewOf(item: AttentionItem, action: AttentionAction): Omit<PreviewRequest, 'title'> | null {
+  const id = item.activity_id
+  if (item.kind === 'resource_warning' && action.id === 'pause_background') return { action: 'pause', target: { selector: 'background' } }
+  const previewed = (item.kind === 'orphan' && action.id === 'stop') || (item.kind === 'failure' && action.id === 'restart') || (item.kind === 'resource_warning' && (action.id === 'pause' || action.id === 'stop'))
+  return previewed && id ? { action: action.id, target: { activity_id: id } } : null
+}
+

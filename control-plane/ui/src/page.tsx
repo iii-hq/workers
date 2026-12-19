@@ -65,7 +65,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const segRow = useRef<HTMLDivElement>(null)
   // On a phone the tabs scroll: keep the chosen one in sight.
   useEffect(() => {
-    segRow.current?.querySelector('[aria-selected="true"], [aria-checked="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+    segRow.current?.querySelector('[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
   }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
@@ -249,7 +249,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                   label:
                     v === 'attention' ? (
                       <>
-                        Attention {attentionCount > 0 && <Badge variant="warn">{attentionCount}</Badge>}
+                        Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
                       </>
                     ) : (
                       v.charAt(0).toUpperCase() + v.slice(1)

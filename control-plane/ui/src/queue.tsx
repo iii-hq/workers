@@ -23,6 +23,7 @@ import { useState } from 'react'
 import { respond } from './api'
 import { attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
+import { previewOf } from './model'
 import type { AttentionAction, AttentionItem, PreviewRequest } from './types'
 import type { Host } from '@iii-dev/console-ui'
 
@@ -138,8 +139,9 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
       else if (item.activity_id) handlers.onInspect(item.activity_id)
       return
     }
-    if (action.id === 'restart' && item.activity_id) {
-      handlers.onPreview({ action: 'restart', target: { activity_id: item.activity_id }, title: activity?.name ?? name })
+    const asked = previewOf(item, action)
+    if (asked) {
+      handlers.onPreview({ ...asked, title: activity?.name ?? name })
       return
     }
     if (action.input) {
