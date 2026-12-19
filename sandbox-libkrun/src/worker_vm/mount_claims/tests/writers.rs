@@ -13,6 +13,7 @@ use std::os::unix::process::ExitStatusExt;
 /// The other adapter's part, in a child process of the same test.
 const CHILD: &str = "III_TEST_BUILD_WRITER_CHILD";
 const WRITER: &str = ".active-build-writer-";
+const OWNER: &str = ".active-build-owner-";
 const PROCESS: &str = ".active-build-child-";
 
 /// What the other adapter does after its claim.
@@ -166,31 +167,38 @@ fn ended() -> serde_json::Value {
     serde_json::to_value(who).unwrap()
 }
 
-/// A record of a writer of `key`, as an earlier release wrote it (`owner`
-/// `None`), or with `owner`. Its file.
+/// A record of a writer of `key` with no footprint, with its adapter's
+/// record beside it holding `owner`; with `None`, as an earlier release
+/// left it. The writer's record.
 fn planted(base: &Path, key: &str, owner: Option<serde_json::Value>) -> PathBuf {
     let generation = uuid::Uuid::new_v4();
-    let mut record = serde_json::json!({
+    let record = serde_json::json!({
         "version": 1,
         "vm": vm_id(key),
         "generation": generation,
         "start": null,
         "scopes": null,
     });
-    if let Some(owner) = owner {
-        record["owner"] = owner;
-    }
     let path = base.join(format!("{WRITER}{generation}"));
     private_record(&path, &serde_json::to_vec(&record).unwrap());
+    if let Some(owner) = owner {
+        beside(&path, OWNER, &serde_json::to_vec(&owner).unwrap());
+    }
     path
 }
 
-/// The build process record beside the writer record `writer`: `data` in it.
-fn process_record(writer: &Path, data: &[u8]) -> PathBuf {
+/// The record named `prefix` beside the writer record `writer`, with
+/// `data` in it.
+fn beside(writer: &Path, prefix: &str, data: &[u8]) -> PathBuf {
     let name = writer.file_name().unwrap().to_str().unwrap();
-    let path = writer.with_file_name(name.replace(WRITER, PROCESS));
+    let path = writer.with_file_name(name.replace(WRITER, prefix));
     private_record(&path, data);
     path
+}
+
+/// The build process record beside the writer record `writer`.
+fn process_record(writer: &Path, data: &[u8]) -> PathBuf {
+    beside(writer, PROCESS, data)
 }
 
 fn private_record(path: &Path, data: &[u8]) {
@@ -304,30 +312,35 @@ fn a_build_writer_is_kept_while_its_build_process_runs() {
 }
 
 /// A record whose end cannot be proved stays, and the refusal names the file
-/// to delete: one of an earlier release (no adapter in it), one of an
-/// adapter on another machine, one whose build process was not recorded (a
-/// kill between its record and its spawn). One of an earlier boot of this
-/// machine is released.
+/// to delete: one of an earlier release (no adapter beside it), one whose
+/// adapter record is empty, one of an adapter on another machine, one whose
+/// build process was not recorded (a kill around its spawn). One of an
+/// earlier boot of this machine is released, with its adapter's record.
 #[test]
 fn a_build_writer_not_proved_over_names_its_record() {
     let me = serde_json::to_value(Identity::of(std::process::id()).unwrap()).unwrap();
     let mut elsewhere = me.clone();
     elsewhere["machine"] = "another machine".into();
     elsewhere["boot"] = "another boot".into();
-    for (owner, empty_process, why) in [
-        (None, false, "the record names no adapter"),
+    for (owner, empty, why) in [
+        (None, None, "no adapter is recorded for it"),
+        (None, Some(OWNER), "the record of its adapter is incomplete"),
         (
             Some(elsewhere),
-            false,
+            None,
             "its adapter process cannot be checked",
         ),
-        (Some(ended()), true, "its build process was not recorded"),
+        (
+            Some(ended()),
+            Some(PROCESS),
+            "its build process was not recorded",
+        ),
     ] {
         let (_t, root) = root();
         fixture::directory(root.join("free"));
         let vms = manager(&root);
         let record = planted(&vms.base, "k", owner);
-        let process = empty_process.then(|| process_record(&record, b""));
+        let process = empty.map(|prefix| beside(&record, prefix, b""));
         let error = reserve(&vms, &root, "k", &root.join("free"))
             .err()
             .unwrap()
@@ -339,8 +352,7 @@ fn a_build_writer_not_proved_over_names_its_record() {
         assert!(
             error.contains("state key already has a write generation: ")
                 && error.contains(why)
-                && error.contains(&delete)
-                && error.contains(PROCESS),
+                && error.contains(&delete),
             "{error}"
         );
         assert!(record.exists());
@@ -357,6 +369,7 @@ fn a_build_writer_not_proved_over_names_its_record() {
     let record = planted(&vms.base, "k", Some(rebooted));
     drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
     assert!(!record.exists());
+    assert_eq!(named(&vms.base, OWNER), Vec::<PathBuf>::new());
 }
 
 /// A writer of another key that cannot be proved over, with an unproved
@@ -383,9 +396,10 @@ fn an_unproved_writer_of_another_key_names_its_record() {
     assert!(record.exists());
 }
 
-/// A dead build process with a dead adapter: both records go. A process
-/// record whose writer record is gone goes too. A live writer of another key
-/// in this process stays.
+/// A dead build process with a dead adapter: the writer's record goes, with
+/// the records beside it. An adapter or process record whose writer record
+/// is gone goes too. A live writer of another key in this process stays,
+/// with its adapter's record.
 #[test]
 fn a_sealed_start_releases_only_what_is_over() {
     let (_t, root) = root();
@@ -394,19 +408,24 @@ fn a_sealed_start_releases_only_what_is_over() {
     }
     let vms = manager(&root);
     let live = build(&vms, "project", "other", &root.join("out")).unwrap();
-    let mine = writer_records(&vms.base);
+    let mine = (writer_records(&vms.base), named(&vms.base, OWNER));
+    assert_eq!(mine.1.len(), 1);
     let record = planted(&vms.base, "k", Some(ended()));
     let process = process_record(&record, &serde_json::to_vec(&ended()).unwrap());
-    let orphan = process_record(&vms.base.join(format!("{WRITER}gone")), b"");
+    let gone = vms.base.join(format!("{WRITER}gone"));
+    let orphans = [beside(&gone, PROCESS, b""), beside(&gone, OWNER, b"")];
     drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
-    assert!(!record.exists() && !process.exists() && !orphan.exists());
-    assert_eq!(writer_records(&vms.base), mine);
+    assert!(!record.exists() && !process.exists());
+    assert!(orphans.iter().all(|o| !o.exists()));
+    assert_eq!((writer_records(&vms.base), named(&vms.base, OWNER)), mine);
     drop(live);
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+    assert_eq!(named(&vms.base, OWNER), Vec::<PathBuf>::new());
 }
 
-/// The record names its adapter from the moment it appears: the record of
-/// this process's build has this process in it, and no other entry is left.
+/// The adapter is recorded from the moment the writer's record appears: the
+/// record beside that of this process's build holds this process, and the
+/// writer's record keeps the format of earlier releases.
 /// Its build process is recorded while it runs, and the record goes at its
 /// reap (or at once, when the spawn fails); the writer record stays until
 /// the build ends.
@@ -425,17 +444,26 @@ async fn a_build_writer_record_names_its_adapter_and_its_process() {
     let marker = build(&vms, "project", "k", &root.join("out")).unwrap();
     let records = writer_records(&vms.base);
     assert_eq!(records.len(), 1);
-    let record: serde_json::Value =
+    let record: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&std::fs::read(&records[0]).unwrap()).unwrap();
+    let mut keys: Vec<_> = record.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["generation", "scopes", "start", "version", "vm"]);
+    let owner = named(&vms.base, OWNER);
+    assert_eq!(owner.len(), 1);
+    let who: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&owner[0]).unwrap()).unwrap();
     assert_eq!(
-        record["owner"],
+        who,
         serde_json::to_value(Identity::of(std::process::id()).unwrap()).unwrap()
     );
-    // Only the writer's record and the VM's folder (its build record).
+    // Only the writer's record, its adapter's and the VM's folder (its
+    // build record).
     let name = records[0].file_name().unwrap().to_str().unwrap().to_owned();
+    let mine = [name.clone(), name.replace(WRITER, OWNER), vm_id("k")];
     let added: HashSet<_> = entries().difference(&before).cloned().collect();
     assert!(
-        added.contains(&name) && added.iter().all(|e| *e == name || *e == vm_id("k")),
+        added.contains(&name) && added.iter().all(|e| mine.contains(e)),
         "{added:?}"
     );
     let mut cmd = Command::new("sleep");
@@ -454,4 +482,5 @@ async fn a_build_writer_record_names_its_adapter_and_its_process() {
     assert_eq!(named(&vms.base, PROCESS), Vec::<PathBuf>::new());
     drop(marker);
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+    assert_eq!(named(&vms.base, OWNER), Vec::<PathBuf>::new());
 }

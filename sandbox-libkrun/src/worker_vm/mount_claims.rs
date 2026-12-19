@@ -753,13 +753,10 @@ impl WorkerVms {
             if !writes {
                 continue;
             }
-            // R7 soak S1: a kept writer that cannot be proved over names
-            // its record.
+            // R7 soak S1: a writer's refusal names its record.
             let scopes = record.scopes().map_err(|e| match &writer {
-                Some(writer) if writer.unproved() => {
-                    refused(&writer.refusal("unproved writer footprint"))
-                }
-                _ => e,
+                Some(writer) => refused(&writer.refusal("unproved writer footprint")),
+                None => e,
             })?;
             for w in scopes {
                 batch.compare(&w, false)?;

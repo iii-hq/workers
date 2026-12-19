@@ -1140,9 +1140,11 @@ fn a_folder_run_starts_next_to_an_unproved_build() {
     let file = notes.join("f");
     owner_only(&file);
     let refused = run(&p, "b", &[(&file, false)], &[]).err().unwrap();
+    // R7 soak S1: it names the live build's record.
     assert!(
         matches!(&refused, SandboxError::BuildDirRefused(m)
-            if m == "unproved writer footprint"),
+            if m.starts_with("unproved writer footprint: ")
+                && m.contains("`~/.iii/sandbox/workers/.active-build-writer-")),
         "{refused}"
     );
     drop(writer);
