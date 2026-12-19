@@ -118,6 +118,24 @@ pub struct Lifeline {
     _read: std::os::fd::OwnedFd,
 }
 
+/// macOS clean spawns (`platform::spawn_clean`): a lifeline whose read end
+/// the caller places in the child itself, by number ([`Lifeline::read_end`]).
+#[cfg(target_os = "macos")]
+impl Lifeline {
+    pub fn new() -> std::io::Result<Self> {
+        let (read, write) = new_cloexec_pipe()?;
+        Ok(Self {
+            _write: write,
+            _read: read,
+        })
+    }
+
+    /// The read end, for the child's descriptor list.
+    pub fn read_end(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&self._read)
+    }
+}
+
 /// Create a lifeline pipe and wire `cmd` so the child inherits the read end:
 /// both ends are CLOEXEC in this process (no leak into other children); a
 /// `pre_exec` hook clears CLOEXEC on the read end for THIS child only, and

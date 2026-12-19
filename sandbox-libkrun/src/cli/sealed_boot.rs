@@ -28,9 +28,23 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
             control,
             mounts,
             image,
+            lifeline,
         } = endpoints::parse(args)?;
         // SAFETY: same fresh-exec precondition as this entry; take validates both sockets.
         let ends = unsafe { endpoints::take(control, mounts) }?;
+        // macOS: the lifeline by number (a clean spawn has no environment).
+        #[cfg(sealed_hvf)]
+        let lifeline = Some(unsafe {
+            // SAFETY: the same fresh-exec precondition; it validates the pipe.
+            endpoints::take_lifeline(lifeline.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid private boot endpoints")
+            })?)
+        }?);
+        #[cfg(not(sealed_hvf))]
+        let lifeline = {
+            let _ = lifeline;
+            crate::daemon_exit::take_early_lifeline()
+        };
         // The daemon's one `vmm` image for the signed door, or none: a boot
         // owner never makes its own.
         // SAFETY: the same fresh-exec precondition; adopt validates the memfd.
@@ -47,7 +61,7 @@ pub unsafe fn try_sealed_boot_early() -> Option<io::Result<()>> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(run(ends))
+            .block_on(run(ends, lifeline))
     })());
     #[cfg(not(any(target_os = "linux", sealed_hvf)))]
     Some(Err(io::Error::new(
@@ -69,7 +83,10 @@ pub fn exit_code(error: &io::Error) -> Option<i32> {
 }
 
 #[cfg(any(target_os = "linux", sealed_hvf))]
-async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
+async fn run(
+    ends: crate::sealed::handoff::Endpoints,
+    lifeline: Option<std::os::fd::OwnedFd>,
+) -> io::Result<()> {
     use std::future::pending;
     use std::os::fd::AsFd;
     use std::time::Duration;
@@ -89,9 +106,7 @@ async fn run(ends: crate::sealed::handoff::Endpoints) -> io::Result<()> {
     let input = Receiver::from_owned_fd(stdin.as_fd().try_clone_to_owned()?)?;
     ends.control.set_nonblocking(true)?;
     let control = UnixStream::from_std(ends.control)?;
-    let lifeline = crate::daemon_exit::take_early_lifeline()
-        .map(Receiver::from_owned_fd)
-        .transpose()?;
+    let lifeline = lifeline.map(Receiver::from_owned_fd).transpose()?;
     let parent_gone = async move {
         let Some(mut pipe) = lifeline else {
             return pending::<()>().await;

@@ -494,6 +494,7 @@ async fn boot(
             args: &[],
             keep: &keep,
             new_group: true,
+            env: &[],
         })
     };
     let child = match spawned {

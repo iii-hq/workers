@@ -16,7 +16,9 @@ fn invalid() -> io::Error {
 
 /// `--control-fd <n> --mounts-fd <n> [--vmm-image-fd <n>]`: the two boot
 /// sockets and, on a host that needs the signed door, the daemon's `vmm`
-/// image (`sealed::door::attach_vmm_image`).
+/// image (`sealed::door::attach_vmm_image`). macOS: `--lifeline-fd <n>` in
+/// place of the image, always: the clean spawn passes no environment, so
+/// the daemon's lifeline comes by number.
 pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Parsed> {
     fn number(arg: Option<OsString>) -> Option<RawFd> {
         let arg = arg?;
@@ -41,11 +43,20 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Pars
         Some(flag) if flag == OsStr::new(crate::sealed::door::VMM_IMAGE_ARG) => {
             Some(number(args.next()).ok_or_else(invalid)?)
         }
+        #[cfg(sealed_hvf)]
+        Some(flag) if flag == OsStr::new(LIFELINE_ARG) => {
+            Some(number(args.next()).ok_or_else(invalid)?)
+        }
         Some(_) => return Err(invalid()),
     };
+    #[cfg(sealed_hvf)]
+    let (image, lifeline) = (None, Some(image.ok_or_else(invalid)?));
+    #[cfg(not(sealed_hvf))]
+    let lifeline = None;
+    let extra = image.or(lifeline);
     if args.next().is_some()
         || control == mounts
-        || image.is_some_and(|fd| fd == control || fd == mounts)
+        || extra.is_some_and(|fd| fd == control || fd == mounts)
     {
         return Err(invalid());
     }
@@ -53,6 +64,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Pars
         control,
         mounts,
         image,
+        lifeline,
     })
 }
 
@@ -62,6 +74,37 @@ pub(super) struct Parsed {
     pub(super) control: RawFd,
     pub(super) mounts: RawFd,
     pub(super) image: Option<RawFd>,
+    /// macOS only: the daemon's lifeline read end.
+    pub(super) lifeline: Option<RawFd>,
+}
+
+/// macOS: the flag of the lifeline's number (`boot_child.rs` in the daemon).
+#[cfg(sealed_hvf)]
+const LIFELINE_ARG: &str = "--lifeline-fd";
+
+/// macOS: takes the daemon's lifeline read end `raw`: an inherited pipe
+/// (not close-on-exec) that has no owner here yet; close-on-exec again.
+///
+/// # Safety
+/// As [`take`]: a fresh single-threaded exec, called once.
+#[cfg(sealed_hvf)]
+pub(super) unsafe fn take_lifeline(raw: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: a zeroed stat is a valid output; integer-only queries.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if raw <= 2
+        || unsafe { libc::fstat(raw, &mut st) } != 0
+        || st.st_mode & libc::S_IFMT != libc::S_IFIFO
+        || unsafe { libc::fcntl(raw, libc::F_GETFD) } != 0
+    {
+        return Err(invalid());
+    }
+    // SAFETY: a live, inherited pipe that nothing in this process owns.
+    let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: a scalar fcntl on our own descriptor.
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned)
 }
 
 // Check raw numbers with syscalls, *not* BorrowedFd::borrow_raw or from_raw_fd:
@@ -187,11 +230,32 @@ mod tests {
             control,
             mounts,
             image,
+            lifeline: None,
         };
-        assert_eq!(
-            parse_args("--control-fd 3 --mounts-fd 8").unwrap(),
-            parsed(3, 8, None)
-        );
+        // macOS: the lifeline's number always comes, in place of an image.
+        let plain = parse_args("--control-fd 3 --mounts-fd 8");
+        let lifeline = parse_args("--control-fd 3 --mounts-fd 8 --lifeline-fd 9");
+        if cfg!(sealed_hvf) {
+            assert!(plain.is_err());
+            assert_eq!(
+                lifeline.unwrap(),
+                Parsed {
+                    lifeline: Some(9),
+                    ..parsed(3, 8, None)
+                }
+            );
+            for bad in [
+                "--control-fd 3 --mounts-fd 8 --lifeline-fd 8",
+                "--control-fd 3 --mounts-fd 8 --lifeline-fd 3",
+                "--control-fd 3 --mounts-fd 8 --lifeline-fd 2",
+                "--control-fd 3 --mounts-fd 8 --lifeline-fd 9 x",
+            ] {
+                assert!(parse_args(bad).is_err(), "{bad}");
+            }
+        } else {
+            assert_eq!(plain.unwrap(), parsed(3, 8, None));
+            assert!(lifeline.is_err());
+        }
         // macOS has no signed door: no image argument.
         let image = parse_args("--control-fd 3 --mounts-fd 8 --vmm-image-fd 9");
         if cfg!(target_os = "linux") {

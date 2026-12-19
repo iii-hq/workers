@@ -456,7 +456,7 @@ pub(super) fn supervise_child(
     waiter: Waiter,
     mut grants: LaunchGrants,
     mut scratch: RemoveOnDrop,
-) -> (Option<tokio::process::ChildStdin>, StopAndReap) {
+) -> (Option<VmStdin>, StopAndReap) {
     let SpawnedVm {
         vm,
         mut child,
@@ -468,7 +468,7 @@ pub(super) fn supervise_child(
         .as_ref()
         .expect("sealed spawn owns a process controller");
     let shutdown = Arc::downgrade(process);
-    let stdin = child.stdin.take();
+    let stdin = child.take_stdin();
     let marker = marker.spawned();
     // On runtime shutdown or an ambiguous wait, retain on-disk state for reconciliation.
     // No live descriptors, leaked allocations or detached cleanup futures are needed.
@@ -735,10 +735,32 @@ async fn undrained(
     }
 }
 
+/// A boot owner's process, as the stop reaps it.
+pub(super) trait BootProcess {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send;
+    fn start_kill(&mut self) -> io::Result<()>;
+}
+impl BootProcess for tokio::process::Child {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        tokio::process::Child::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        tokio::process::Child::start_kill(self)
+    }
+}
+impl BootProcess for VmChild {
+    fn wait(&mut self) -> impl Future<Output = io::Result<std::process::ExitStatus>> + Send {
+        VmChild::wait(self)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        VmChild::start_kill(self)
+    }
+}
+
 /// `ordered`: `invalidate` runs only on escalation, after the kill; the
 /// caller's drain then ends each grant in order. Otherwise it runs at once.
 async fn reap_boot(
-    child: &mut tokio::process::Child,
+    child: &mut impl BootProcess,
     lifeline: Lifeline,
     exited: Option<io::Result<std::process::ExitStatus>>,
     grace: Duration,
