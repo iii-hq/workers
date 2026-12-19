@@ -108,7 +108,9 @@ the overlay rootfs mode`). The feature comes with two routes:
   stdout; the boot owner copies them to its stdout and waits at most 2 s
   after the reap for the last bytes (when it waits longer, it says so on its
   stderr). In a VM, PID 1 waits 200 ms after the workload ends, to give the
-  VMM time to take the queued bytes before the VM ends. The boot owner's own lines
+  VMM time to take the queued bytes before the VM ends. This is best-effort:
+  on a slow host the last bytes of a VM can be lost, so a missing last line
+  does not prove that the workload did not write it. The boot owner's own lines
   stay on its stderr. The text is never parsed: no receipt, refusal or end
   record comes from it, and the readers are those of `worker::logs` (the
   project token or the run's own scoped token). The seal already lets the
@@ -118,7 +120,7 @@ the overlay rootfs mode`). The feature comes with two routes:
   the log.
 - **Writable paths.** The same in a VM and in a jail: `/workspace` (`HOME`
   unless the image sets it), `/var/tmp` (when the image has it as a real
-  folder that others can write, as 1777), `/tmp` (`TMPDIR`), `/dev/shm` and
+  folder that others can reach and write, as 1777), `/tmp` (`TMPDIR`), `/dev/shm` and
   the writable grants. The rest of the root, `/run`, `/dev` and `/sys` are
   read-only before the release. A new file or folder there (for example a
   relative store path resolved against `III_COMPOSE_DIR`, a host path) is

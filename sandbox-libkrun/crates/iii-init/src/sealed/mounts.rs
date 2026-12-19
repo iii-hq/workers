@@ -152,8 +152,8 @@ fn prepare_entry(
 
 /// The folders of the root where a sealed workload writes, besides its tmpfs
 /// mounts (`/tmp`, `/dev/shm`) and its writable grants. The same on both
-/// boundaries: `var/tmp` only when it is a real folder that others can write
-/// (1777 in most images), as for the VM's uid 65534.
+/// boundaries: `var/tmp` only when it is a real folder that others can reach
+/// and write (1777 in most images), as for the VM's uid 65534.
 pub(crate) const WRITABLE_DIRS: [&str; 2] = ["workspace", "var/tmp"];
 /// What [`seal_root`] makes read-only: the root overlay and the system
 /// mounts that only a jail's uid 0 owns (`/dev`, `/sys` and `/run` are tmpfs
@@ -184,7 +184,7 @@ pub(crate) fn seal_root(root: &Path) -> io::Result<()> {
         }
         // In the jail the workload owns every folder: open only what the
         // VM's uid 65534 could write too.
-        if i > 0 && nix::sys::stat::fstat(&dir)?.st_mode & 0o002 == 0 {
+        if i > 0 && !others_can_write(&base, rel)? {
             continue;
         }
         let at = fd_path(&dir);
@@ -246,6 +246,24 @@ fn real_dir(root: &File, rel: &str) -> io::Result<File> {
         at = File::from(openat(&at, name, flags, Mode::empty())?);
     }
     Ok(at)
+}
+
+/// Whether others (the VM's uid 65534) can create entries in `rel`: search
+/// on the root and on each folder on the way, write and search on `rel`.
+fn others_can_write(root: &File, rel: &str) -> io::Result<bool> {
+    let mode = |f: &File| nix::sys::stat::fstat(f).map(|st| st.st_mode);
+    if mode(root)? & 0o001 == 0 {
+        return Ok(false);
+    }
+    let mut at = root.try_clone()?;
+    for name in rel.split('/') {
+        let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        at = File::from(openat(&at, name, flags, Mode::empty())?);
+        if mode(&at)? & 0o001 == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(mode(&at)? & 0o002 != 0)
 }
 
 /// Absent, or not a real directory (a link or a file on the way).
@@ -501,6 +519,7 @@ mod tests {
         for dir in ["workspace", "var/tmp", "etc", "run", "data"] {
             fs::create_dir_all(root.join(dir))?;
         }
+        fs::set_permissions(root.join("var"), fs::Permissions::from_mode(0o755))?;
         fs::set_permissions(root.join("var/tmp"), fs::Permissions::from_mode(0o1777))?;
         tmpfs(&root.join("run"))
     }
@@ -586,24 +605,29 @@ mod tests {
 
     #[test]
     fn a_var_tmp_that_others_cannot_write_stays_read_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().to_path_buf();
-        let Some(code) = in_mount_namespace(move || {
-            if fake_root(&root).is_err() {
-                return 77;
-            }
-            if fs::set_permissions(root.join("var/tmp"), fs::Permissions::from_mode(0o755)).is_err()
-                || seal_root(&root).is_err()
-            {
-                return 2;
-            }
-            // The jail's uid 0 owns it, the VM's 65534 does not: the same EROFS.
-            let wrote = errno(fs::write(root.join("var/tmp/x"), b"x"));
-            if wrote == libc::EROFS { 0 } else { 3 }
-        }) else {
-            return;
-        };
-        assert_eq!(code, 0);
+        // Not writable by others, writable but not searchable, behind a
+        // folder others cannot search.
+        for (dir, mode) in [("var/tmp", 0o755), ("var/tmp", 0o702), ("var", 0o700)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().to_path_buf();
+            let Some(code) = in_mount_namespace(move || {
+                if fake_root(&root).is_err() {
+                    return 77;
+                }
+                if fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode)).is_err()
+                    || seal_root(&root).is_err()
+                {
+                    return 2;
+                }
+                // The jail's uid 0 owns it, the VM's 65534 cannot write in
+                // it: the same EROFS.
+                let wrote = errno(fs::write(root.join("var/tmp/x"), b"x"));
+                if wrote == libc::EROFS { 0 } else { 3 }
+            }) else {
+                return;
+            };
+            assert_eq!(code, 0, "{dir} {mode:o}");
+        }
     }
 
     #[test]

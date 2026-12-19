@@ -480,7 +480,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   `III_COMPOSE_DIR`, a host path), while a jail's workload (uid 0 of its
   namespace) wrote it in the jail's private upper, where the data was lost
   at the end of the run. Both boundaries now bind `/workspace`, and
-  `/var/tmp` when others can write it, onto themselves and make the rest of
+  `/var/tmp` when others can reach and write it, onto themselves and make the rest of
   the root, `/run`, `/dev` and `/sys` read-only before the release: a new
   file or folder there is `EROFS` ("Read-only file system") in both. The
   writable paths are `/workspace`, `/var/tmp`, `/tmp`, `/dev/shm` and the
