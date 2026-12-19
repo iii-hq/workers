@@ -470,7 +470,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   fails the start when it cannot; it copies the bytes to its stdout, waits
   at most 2 s after the reap for the last ones, and never parses them. Its
   trusted lines stay on its stderr. In a VM, PID 1 waits 200 ms after the
-  workload ends, so that the VMM takes the queued bytes before the VM ends.
+  workload ends, to give the VMM time to take the queued bytes before the VM
+  ends.
   The readers are those of `worker::logs`, and the seal already opens
   `engine::log::*` to the workload, so the seal's reach does not change.
 - **A sealed jail writes where a sealed VM writes.** A sealed VM's
@@ -484,7 +485,10 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   file or folder there is `EROFS` ("Read-only file system") in both. The
   writable paths are `/workspace`, `/var/tmp`, `/tmp`, `/dev/shm` and the
   writable grants. A change for the VM too: another folder of the image that
-  others can write (or that uid 65534 owns) is read-only now.
+  others can write (or that uid 65534 owns) is read-only now. The parent
+  folder of an exact file is part of the root: an unlink or rename of the
+  file and a new file beside it are `EROFS` in both (they were `EACCES` in a
+  VM, and `EBUSY` or a private write in a jail).
 - **A sealed workload that ends by itself keeps its final page.** A
   workload that exited after it registered with a code other than 0 (a
   crash, `exit 3`, SIGKILL, SIGABRT) had no final page: the adapter served

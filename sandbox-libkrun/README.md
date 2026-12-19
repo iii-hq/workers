@@ -107,8 +107,8 @@ the overlay rootfs mode`). The feature comes with two routes:
   output-only console port (`iii.output`), in a jail through the launcher's
   stdout; the boot owner copies them to its stdout and waits at most 2 s
   after the reap for the last bytes (when it waits longer, it says so on its
-  stderr). In a VM, PID 1 waits 200 ms after the workload ends, so that the
-  VMM takes the queued bytes before the VM ends. The boot owner's own lines
+  stderr). In a VM, PID 1 waits 200 ms after the workload ends, to give the
+  VMM time to take the queued bytes before the VM ends. The boot owner's own lines
   stay on its stderr. The text is never parsed: no receipt, refusal or end
   record comes from it, and the readers are those of `worker::logs` (the
   project token or the run's own scoped token). The seal already lets the
@@ -122,10 +122,12 @@ the overlay rootfs mode`). The feature comes with two routes:
   the writable grants. The rest of the root, `/run`, `/dev` and `/sys` are
   read-only before the release. A new file or folder there (for example a
   relative store path resolved against `III_COMPOSE_DIR`, a host path) is
-  `EROFS` ("Read-only file system") in both boundaries; opening an image
-  file for write is `EACCES` in a VM (uid 65534 does not own it) and `EROFS`
-  in a jail. Grant the folder to keep data on the host, or use `/workspace`
-  or `/tmp` for data of one run.
+  `EROFS` ("Read-only file system") in both boundaries, and so are an
+  unlink or rename of an exact file and a new file beside it (its parent is
+  part of the root). A write open of an image file without truncation
+  (append, read-write) is `EACCES` in a VM (uid 65534 does not own it) and
+  `EROFS` in a jail. Grant the folder to keep data on the host, or use
+  `/workspace` or `/tmp` for data of one run.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
   is refused at setup.
 - **A killed adapter.** A run's write claim

@@ -563,8 +563,9 @@ mod tests {
                 return 77;
             }
             // An image's var/tmp that is a link into the root: the link is not
-            // followed, so its target stays read-only.
-            if fs::remove_dir(root.join("var/tmp")).is_err()
+            // followed, so its target stays read-only (even one others can write).
+            if fs::set_permissions(root.join("etc"), fs::Permissions::from_mode(0o1777)).is_err()
+                || fs::remove_dir(root.join("var/tmp")).is_err()
                 || std::os::unix::fs::symlink("../etc", root.join("var/tmp")).is_err()
                 || seal_root(&root).is_err()
             {
