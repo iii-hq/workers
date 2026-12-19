@@ -714,9 +714,9 @@ class ControllerTests(unittest.TestCase):
         start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
         block = driver[start:driver.index('\ndevices=(', start)]
         # The same pair as NC7c's probe, which mounts a fresh procfs too.
-        relax = '-p ProtectKernelTunables=no -p ProtectProc=default'
-        nofilter = ['-p', 'ProtectKernelModules=no', '-p', 'CapabilityBoundingSet=~CAP_SYS_MODULE',
-                    '-p', 'InaccessiblePaths=-/usr/lib/modules']
+        relax = '-p ProtectProc=default'
+        nofilter = ['-p', 'ProtectKernelModules=no', '-p', 'ProtectKernelTunables=no',
+                    '-p', 'CapabilityBoundingSet=~CAP_SYS_MODULE', '-p', 'InaccessiblePaths=-/usr/lib/modules']
         self.assertIn(f'[[ $arch == x86_64 ]] || accept_props+=({relax})', block)
         self.assertIn(relax, GRANT.read_text())
         self.assertEqual(driver.count('ProtectKernelTunables=no'), 1)
@@ -731,30 +731,49 @@ class ControllerTests(unittest.TestCase):
 
 
     def test_the_acceptance_unit_has_no_seccomp_filter(self):
-        # The door's first entry check is Seccomp: 0. Of the settings the
-        # acceptance unit gets, only ProtectKernelModules= installs a filter
-        # (systemd.exec); the unit turns it off and keeps its other effects.
+        # The door's first entry check is Seccomp: 0. These settings install a
+        # filter in systemd 255 (exec-invoke.c); ProtectKernelTunables= only on
+        # x86_64 (_sysctl), DynamicUser= through RestrictSUIDSGID=.
+        filters = {'SystemCallFilter', 'SystemCallArchitectures', 'SystemCallLog', 'RestrictAddressFamilies',
+                   'RestrictNamespaces', 'RestrictRealtime', 'RestrictSUIDSGID', 'DynamicUser', 'LockPersonality',
+                   'PrivateDevices', 'ProtectClock', 'ProtectHostname', 'ProtectKernelLogs', 'ProtectKernelModules',
+                   'ProtectKernelTunables', 'MemoryDenyWriteExecute'}
         driver = DRIVER.read_text()
+        common = driver[driver.index('common=('):].split('\n', 1)[0]
         start = driver.index('accept_props=("${common[@]}" --unit=r7-accept')
         block = driver[start:driver.index('\ndevices=(', start)]
-        r = subprocess.run(['/bin/bash', '-euc', 'arch=x86_64; ' + driver[driver.index('common=('):].split('\n', 1)[0] +
-                            '\n' + block + '\nprintf "%s\\n" "${accept_props[@]}"'],
-                           env={'PATH': os.defpath, 'r': '/r'}, capture_output=True, text=True, timeout=5)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        props = [w for w in r.stdout.splitlines() if '=' in w and not w.startswith('--')]
-        last = {}
-        for prop in props:
-            key, value = prop.split('=', 1)
-            last.setdefault(key, []).append(value)
-        self.assertEqual(last['ProtectKernelModules'], ['yes', 'no'])
-        self.assertEqual(last['CapabilityBoundingSet'], ['~CAP_SYS_MODULE'])
-        self.assertEqual(last['InaccessiblePaths'], ['-/usr/lib/modules'])
-        filters = {'SystemCallFilter', 'SystemCallArchitectures', 'RestrictAddressFamilies', 'RestrictNamespaces',
-                   'PrivateDevices', 'ProtectKernelLogs', 'ProtectClock', 'ProtectHostname', 'MemoryDenyWriteExecute',
-                   'RestrictRealtime', 'RestrictSUIDSGID', 'LockPersonality', 'NoNewPrivileges', 'SystemCallLog'}
-        self.assertEqual(filters & set(last), set())
-        # The controls and the build keep the filter.
-        self.assertIn('-p ProtectKernelModules=yes', driver[driver.index('common=('):].split('\n', 1)[0])
+        for arch in ('x86_64', 'aarch64'):
+            with self.subTest(arch=arch):
+                r = subprocess.run(['/bin/bash', '-euc', 'arch=$1; ' + common + '\n' + block +
+                                    '\nprintf "%s\\n" "${accept_props[@]}"', 'test', arch],
+                                   env={'PATH': os.defpath, 'r': '/r'}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                words = r.stdout.splitlines()
+                props = [words[k + 1] for k, w in enumerate(words) if w == '-p']
+                last = {}
+                for prop in props:
+                    key, value = prop.split('=', 1)
+                    last[key] = value
+                self.assertEqual({k: v for k, v in last.items() if k in filters and v not in ('no', 'false', '')},
+                                 {})
+                self.assertEqual(last['CapabilityBoundingSet'], '~CAP_SYS_MODULE')
+                self.assertEqual(last['InaccessiblePaths'], '-/usr/lib/modules')
+        # The build, peer and control units keep both settings.
+        self.assertIn('-p ProtectKernelTunables=yes -p ProtectKernelModules=yes', common)
+        # accept.sh requires Seccomp: 0 first, as root, under its own status.
+        accept = (INFRA / 'accept.sh').read_text()
+        self.assertTrue(accept.startswith("#!/bin/bash\nset -euo pipefail\nphase=64\n"))
+        check = "grep -qx $'Seccomp:\\t0' /proc/self/status\nphase=60\n"
+        self.assertIn(check, accept)
+        self.assertLess(accept.index(check), accept.index('setpriv'))
+        self.assertIn('accept:64) echo acceptance-seccomp;;', (INFRA / 'diagnostics.sh').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            status = Path(tmp) / 'status'
+            for text, code in (('Name:\tx\nSeccomp:\t0\n', 0), ('Seccomp:\t2\n', 1), ('Seccomp:\t0 \n', 1), ('', 1)):
+                status.write_text(text)
+                r = subprocess.run(['/bin/bash', '-c', "grep -qx $'Seccomp:\\t0' \"$1\"", 'test', str(status)],
+                                   env={'PATH': os.defpath}, capture_output=True, timeout=5)
+                self.assertEqual(r.returncode, code, text)
 
 
 class BaseCopies(unittest.TestCase):
