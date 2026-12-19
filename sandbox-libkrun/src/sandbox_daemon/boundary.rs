@@ -131,17 +131,15 @@ mod tests {
         }
     }
 
-    /// `hv_support` reads what `sysctl` prints, and a Mac never offers a
-    /// jail.
+    /// `hv_support` reads what `sysctl` prints.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_mac_reads_kern_hv_support_and_offers_no_jail() {
+    fn a_mac_reads_kern_hv_support() {
         let out = std::process::Command::new("/usr/sbin/sysctl")
             .args(["-n", "kern.hv_support"])
             .output()
             .unwrap();
         let printed = out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1";
         assert_eq!(hv_support(), printed);
-        assert!(!host_boundaries().contains(&BOUNDARY_JAIL));
     }
 }

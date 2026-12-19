@@ -48,6 +48,8 @@ impl PacketStream {
             ));
         }
         let (parent, child) = UnixStream::pair()?;
+        #[cfg(target_os = "macos")]
+        widen_buffers(&parent);
         // Only the owner is async. The pinned VMM expects a blocking descriptor.
         parent.set_nonblocking(true)?;
         Ok((
@@ -146,6 +148,35 @@ impl PacketStream {
             }
         };
         tokio::select! { result = receive => result, result = send => result }
+    }
+}
+
+/// macOS gives a unix stream 8 KiB buffers (Linux about 208 KiB): about five
+/// frames. Ask for 1 MiB each way on the owner's end, below the default
+/// `kern.ipc.maxsockbuf`, so a short stall of the VMM does not reach the
+/// frame deadline sooner than on Linux. Best effort, as msb_krun's own end.
+#[cfg(target_os = "macos")]
+fn widen_buffers(stream: &UnixStream) {
+    let size: libc::c_int = 1 << 20;
+    for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // SAFETY: a valid socket for the call; the value is one c_int and its
+        // size.
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const size).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            tracing::debug!(
+                option,
+                error = %io::Error::last_os_error(),
+                "sealed packet stream: buffer size not raised"
+            );
+        }
     }
 }
 
