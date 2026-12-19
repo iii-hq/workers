@@ -291,7 +291,7 @@ impl WorkerVms {
             .map(PathBuf::from);
         let mut vms = Self::in_home(&home, token, roots).with_project_root(project);
         // The firmware and init it loads, and its own binary. macOS loads no
-        // firmware file (the kernel is linked in): III_LIBKRUNFW_PATH is no file of its.
+        // firmware file (the kernel is linked in), so III_LIBKRUNFW_PATH names none.
         let named = ["III_LIBKRUNFW_PATH", "III_INIT_PATH"]
             .into_iter()
             .filter(|var| !(cfg!(target_os = "macos") && *var == "III_LIBKRUNFW_PATH"))

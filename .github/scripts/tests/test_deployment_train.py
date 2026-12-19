@@ -332,6 +332,9 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     release.mkdir(parents=True)
     (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
     (release / "smoke").write_bytes(b"smoke")
+    (tmp_path / "smoke" / "entitlements.plist").write_text(
+        "<plist><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>", encoding="utf-8"
+    )
     selected = rust_descriptor("smoke", source_sha, [target])
     selected["artifact"].update(
         features=["embed-init", "embed-libkrunfw"],
@@ -375,6 +378,14 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
     # Signed without the hardened runtime (an ad hoc or linker signature).
     codesign_report[0] = signed.replace("flags=0x10002(adhoc,runtime)", "flags=0x20002(adhoc,linker-signed)")
     with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # Only the CodeDirectory line counts, not a path that looks like flags.
+    codesign_report[0] = "Executable=/x/flags=0x10000 y/smoke\n" + codesign_report[0]
+    with pytest.raises(SystemExit, match="hardened runtime"):
+        build(args)
+    # An entitlement beyond the file's undoes the runtime.
+    codesign_report[0] = signed + "<key>com.apple.security.cs.allow-dyld-environment-variables</key>"
+    with pytest.raises(SystemExit, match="exactly the entitlements"):
         build(args)
 
 

@@ -659,9 +659,14 @@ def build(args: argparse.Namespace) -> int:
                 )
                 if "com.apple.security.hypervisor" not in signed:
                     raise SystemExit(f"{binary_path} was signed without com.apple.security.hypervisor")
-                flags = re.search(r"\bflags=0x([0-9a-fA-F]+)", signed)
+                flags = re.search(r"^CodeDirectory .*\bflags=0x([0-9a-fA-F]+)", signed, re.MULTILINE)
                 if not flags or not int(flags.group(1), 16) & CS_RUNTIME:
                     raise SystemExit(f"{binary_path} was signed without the hardened runtime")
+                # Exactly the file's entitlements: an extra one (allow-dyld-environment-variables,
+                # disable-library-validation) would undo the runtime.
+                wanted = re.findall(r"<key>([^<]+)</key>", (source_dir / str(entitlements)).read_text())
+                if re.findall(r"<key>([^<]+)</key>", signed) != wanted:
+                    raise SystemExit(f"{binary_path} was not signed with exactly the entitlements of {entitlements}")
             # Runtime-loaded companions ship beside the executable.
             entries = [(binary_path, binary_filename)]
             for pattern in artifact.get("companions") or []:

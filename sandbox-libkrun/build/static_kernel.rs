@@ -58,7 +58,11 @@ pub fn darwin_kernel<'a>(pin: &DarwinKernel, dylib: &'a [u8]) -> Result<&'a [u8]
         match kind {
             // LC_SEGMENT_64: 72-byte header, nsects at 64, then 80-byte sections.
             0x19 => {
-                for i in 0..u32_at(cmd + 64)? as usize {
+                let nsects = u32_at(cmd + 64)? as usize;
+                if nsects.checked_mul(80).and_then(|n| n.checked_add(72)) > Some(size) {
+                    return Err(format!("{name}: bad segment command"));
+                }
+                for i in 0..nsects {
                     let s = cmd + 72 + i * 80;
                     sections.push((u64_at(s + 32)?, u64_at(s + 40)?, u32_at(s + 48)? as u64));
                 }
@@ -106,13 +110,16 @@ pub fn darwin_kernel<'a>(pin: &DarwinKernel, dylib: &'a [u8]) -> Result<&'a [u8]
         .checked_sub(1)
         .and_then(|i| sections.get(i))
         .ok_or_else(|| format!("{name}: {} is in no section", pin.symbol))?;
+    let end = addr
+        .checked_add(size)
+        .ok_or_else(|| format!("{name}: bad section"))?;
     let next = symbols
         .iter()
         .filter(|(_, s, v)| *s == sect && *v > value)
         .map(|(_, _, v)| *v)
         .min()
-        .unwrap_or(addr + size);
-    if value < addr || next > addr + size {
+        .unwrap_or(end);
+    if value < addr || value >= next || next > end {
         return Err(format!("{name}: {} lies outside its section", pin.symbol));
     }
     let start = (offset + (value - addr)) as usize;

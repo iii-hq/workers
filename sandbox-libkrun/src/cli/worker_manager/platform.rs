@@ -29,29 +29,60 @@ const ENTITLEMENTS: &str = include_str!("../../../entitlements.plist");
 #[cfg(any(target_os = "macos", test))]
 const CS_RUNTIME: u32 = 0x0001_0000;
 
-/// The `<key>` names of an XML plist, in order.
+/// The `<key>` and value of each entry of an XML plist dict, in order; a
+/// value without its whitespace (`<true/>`).
 #[cfg(any(target_os = "macos", test))]
-fn plist_keys(xml: &str) -> Vec<&str> {
+fn plist_entries(xml: &str) -> Vec<(&str, String)> {
     xml.split("<key>")
         .skip(1)
-        .filter_map(|rest| rest.split_once("</key>").map(|(key, _)| key.trim()))
+        .filter_map(|rest| {
+            let (key, value) = rest.split_once("</key>")?;
+            let value = value.split("</dict>").next().unwrap_or_default();
+            Some((key.trim(), value.split_whitespace().collect()))
+        })
         .collect()
 }
 
 /// Whether `codesign -d --verbose=1 --entitlements - --xml` shows the
-/// signature the adapter needs: its code directory has the hardened runtime
-/// (`info`, the stderr), and its entitlements (`entitlements`, the stdout)
-/// are exactly [`ENTITLEMENTS`]'s keys. An extra key could undo the runtime
-/// (`allow-dyld-environment-variables`, `disable-library-validation`).
+/// signature the adapter needs: the flags of its `CodeDirectory` line have
+/// the hardened runtime (`info`, the stderr), and its entitlements
+/// (`entitlements`, the stdout) are exactly [`ENTITLEMENTS`]. An extra one
+/// could undo the runtime (`allow-dyld-environment-variables`,
+/// `disable-library-validation`).
 #[cfg(any(target_os = "macos", test))]
 fn signed_as_needed(info: &str, entitlements: &str) -> bool {
     let runtime = info
-        .split_whitespace()
+        .lines()
+        .filter(|line| line.starts_with("CodeDirectory "))
+        .flat_map(str::split_whitespace)
         .filter_map(|word| word.strip_prefix("flags=0x"))
         .filter_map(|hex| hex.split('(').next())
         .filter_map(|hex| u32::from_str_radix(hex, 16).ok())
         .any(|flags| flags & CS_RUNTIME != 0);
-    runtime && plist_keys(entitlements) == plist_keys(ENTITLEMENTS)
+    runtime && plist_entries(entitlements) == plist_entries(ENTITLEMENTS)
+}
+
+/// Writes `bytes` to a new file at `path`, 0600; never through a link or
+/// into a file that is already there (a stale one of this pid is removed).
+#[cfg(target_os = "macos")]
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    };
+    let mut file = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(path)?;
+            open()?
+        }
+        file => file?,
+    };
+    file.write_all(bytes)
 }
 
 /// The signature of `binary`: (code directory info, entitlements XML), or
@@ -74,7 +105,8 @@ fn signature(binary: &std::path::Path) -> Result<Option<(String, String)>> {
 /// Ensure the binary is signed with the hardened runtime and only the
 /// hypervisor entitlement (macOS only). A binary signed otherwise (an
 /// unsigned or linker-signed dev build, or an older adapter's
-/// `disable-library-validation`) is signed again, ad hoc, in place.
+/// `disable-library-validation`) is signed again, ad hoc, in place. An
+/// error means the binary is not signed so: the caller starts no VM.
 #[cfg(target_os = "macos")]
 pub fn ensure_macos_entitlements(binary: &std::path::Path) -> Result<()> {
     use std::process::Command;
@@ -85,7 +117,7 @@ pub fn ensure_macos_entitlements(binary: &std::path::Path) -> Result<()> {
 
     let plist_path =
         std::env::temp_dir().join(format!("iii-vm-entitlements.{}.plist", std::process::id()));
-    std::fs::write(&plist_path, ENTITLEMENTS)?;
+    write_new(&plist_path, ENTITLEMENTS.as_bytes())?;
     let status = Command::new("codesign")
         .args([
             "--sign",
@@ -125,29 +157,39 @@ mod tests {
     /// `disable-library-validation`.
     #[test]
     fn the_adapter_has_the_hypervisor_entitlement_only() {
-        assert_eq!(plist_keys(ENTITLEMENTS), ["com.apple.security.hypervisor"]);
+        assert_eq!(
+            plist_entries(ENTITLEMENTS),
+            [("com.apple.security.hypervisor", "<true/>".to_string())]
+        );
         assert!(!ENTITLEMENTS.contains("disable-library-validation"));
     }
 
     #[test]
     fn the_signature_needs_the_runtime_and_exact_entitlements() {
-        let runtime =
-            "Executable=/x\nCodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) hashes=1+7\n";
+        let runtime = "Executable=/x\nCodeDirectory v=20500 size=9 flags=0x10002(adhoc,runtime) \
+                       hashes=1+7\n";
         let linker = "CodeDirectory v=20400 size=9 flags=0x20002(adhoc,linker-signed) hashes=1+0\n";
         let plain = "CodeDirectory v=20400 size=9 flags=0x2(adhoc) hashes=1+7\n";
         assert!(signed_as_needed(runtime, HV));
         assert!(!signed_as_needed(linker, HV));
         assert!(!signed_as_needed(plain, HV));
         assert!(!signed_as_needed(runtime, ""));
-        let dlv = HV.replace(
-            "</dict>",
-            "<key>com.apple.security.cs.disable-library-validation</key><true/></dict>",
-        );
-        assert!(!signed_as_needed(runtime, &dlv));
-        let dyld = HV.replace(
-            "</dict>",
-            "<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/></dict>",
-        );
-        assert!(!signed_as_needed(runtime, &dyld));
+        // Only the CodeDirectory line counts, not a path that looks like flags.
+        let path = format!("Executable=/a/flags=0x10000 b/sandbox-libkrun\n{plain}");
+        assert!(!signed_as_needed(&path, HV));
+        for extra in [
+            "com.apple.security.cs.disable-library-validation",
+            "com.apple.security.cs.allow-dyld-environment-variables",
+        ] {
+            let more = HV.replace("</dict>", &format!("<key>{extra}</key><true/></dict>"));
+            assert!(!signed_as_needed(runtime, &more), "{extra}");
+        }
+        assert!(!signed_as_needed(
+            runtime,
+            &HV.replace("<true/>", "<false/>")
+        ));
+        // codesign prints the plist with line breaks and indents.
+        let pretty = "<plist>\n<dict>\n\t<key>com.apple.security.hypervisor</key>\n\t<true/>\n</dict>\n</plist>\n";
+        assert!(signed_as_needed(runtime, pretty));
     }
 }

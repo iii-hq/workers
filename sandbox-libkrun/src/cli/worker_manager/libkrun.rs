@@ -154,15 +154,15 @@ pub fn build_vm_command(
 
     let self_exe = vm_boot_program()?;
 
+    // Fail closed: a VM process runs only with the hardened runtime and the
+    // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
     #[cfg(target_os = "macos")]
-    {
-        if let Err(e) = super::platform::ensure_macos_entitlements(&self_exe) {
-            eprintln!(
-                "warning: failed to codesign for Hypervisor entitlement: {}",
-                e
-            );
-        }
-    }
+    super::platform::ensure_macos_entitlements(&self_exe).map_err(|e| {
+        format!(
+            "the adapter is not signed with the hardened runtime and the hypervisor \
+             entitlement, and could not sign itself: {e:#}"
+        )
+    })?;
 
     let env_pairs: Vec<(String, String)> = env.into_iter().collect();
     let env_stdin = iii_supervisor::env_channel::encode_frame(&env_pairs)
