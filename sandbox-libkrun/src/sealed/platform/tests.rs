@@ -372,7 +372,10 @@ fn a_killed_child_ends_by_signal() {
 // The test reaps it behind `CleanChild`'s back.
 #[allow(clippy::zombie_processes)]
 fn a_child_reaped_elsewhere_is_never_signalled_again() {
-    let child = std::process::Command::new("true").spawn().unwrap();
+    let child = {
+        let _lock = fd_lock();
+        std::process::Command::new("true").spawn().unwrap()
+    };
     let pid = child.id();
     let mut status = 0;
     // SAFETY: our own child and a writable status word.

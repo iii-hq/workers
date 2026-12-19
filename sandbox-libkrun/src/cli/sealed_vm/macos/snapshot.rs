@@ -8,7 +8,9 @@
 //! opened (`openat(O_NOFOLLOW)`, identity checked). The tree lives in
 //! memory; a file's bytes come from its held descriptor (`pread`), which
 //! Seatbelt does not check again. Folders in `hidden` (Compose's state, by
-//! identity) are left out, as on Linux (`vm_boot::sealed_snapshot`).
+//! identity) are left out, and so is any entry named like Compose's state
+//! (`.iii`, at any depth), as on Linux (`vm_boot::sealed_snapshot`). The
+//! walk stays on the root's file system: a mount inside is left out.
 //!
 //! The snapshot is the adapter's private staged copy: at most
 //! [`MAX_ENTRIES`] entries (`staging::snapshot` stops there too), so at most
@@ -29,8 +31,9 @@ const EISDIR: i32 = 21;
 const EINVAL: i32 = 22;
 const EROFS: i32 = 30;
 
-/// Entries one snapshot may hold (the staging limit).
-pub(in crate::cli::sealed_vm) const MAX_ENTRIES: usize = 64 * 1024;
+/// Entries one snapshot may hold, its root not counted (the staging limit).
+pub(in crate::cli::sealed_vm) const MAX_ENTRIES: usize =
+    crate::sealed::staging::snapshot::MAX_ENTRIES;
 const ROOT: u64 = 1;
 /// The snapshot never changes while the VM runs.
 const FOREVER: Duration = Duration::from_secs(3600);
@@ -58,6 +61,7 @@ struct Node {
 /// The read-only snapshot tree; inode `n` is `nodes[n - 1]`.
 pub(super) struct Snapshot {
     nodes: Vec<Node>,
+    held: usize,
 }
 
 fn check(rc: libc::c_int) -> io::Result<libc::c_int> {
@@ -79,7 +83,12 @@ fn fstat(fd: RawFd) -> io::Result<stat64> {
 /// `name` in `dir`, opened without following a link, as the object
 /// `expected` (`fstatat` saw it): a swap between the two calls is refused.
 fn open_at(dir: RawFd, name: &CStr, flags: libc::c_int, expected: &stat64) -> io::Result<File> {
-    let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let flags = flags
+        | libc::O_RDONLY
+        | libc::O_NOFOLLOW
+        | libc::O_CLOEXEC
+        | libc::O_NONBLOCK
+        | libc::O_NOCTTY;
     // SAFETY: a live folder descriptor and a C string.
     let fd = check(unsafe { libc::openat(dir, name.as_ptr(), flags) })?;
     // SAFETY: openat returned a fresh descriptor.
@@ -149,10 +158,15 @@ impl Snapshot {
             st,
             kind: Kind::Dir(Vec::new()),
         }];
+        let device = st.st_dev;
+        let mut held = 0;
         let mut folders = vec![(ROOT, root)];
         while let Some((inode, dir)) = folders.pop() {
             let mut children = Vec::new();
             for name in names(&dir)? {
+                if crate::cli::source_watcher::is_compose_state(name.to_bytes()) {
+                    continue;
+                }
                 // SAFETY: stat is plain data.
                 let mut st: stat64 = unsafe { std::mem::zeroed() };
                 // SAFETY: a live folder, a C string, a writable stat.
@@ -164,6 +178,9 @@ impl Snapshot {
                         libc::AT_SYMLINK_NOFOLLOW,
                     )
                 })?;
+                if st.st_dev != device {
+                    continue;
+                }
                 let kind = match st.st_mode & libc::S_IFMT {
                     libc::S_IFDIR if hides(&st) => continue,
                     libc::S_IFDIR => {
@@ -172,7 +189,10 @@ impl Snapshot {
                         Kind::Dir(Vec::new())
                     }
                     libc::S_IFREG if st.st_size == 0 => Kind::File(None),
-                    libc::S_IFREG => Kind::File(Some(open_at(dir.as_raw_fd(), &name, 0, &st)?)),
+                    libc::S_IFREG => {
+                        held += 1;
+                        Kind::File(Some(open_at(dir.as_raw_fd(), &name, 0, &st)?))
+                    }
                     libc::S_IFLNK => {
                         let mut buf = vec![0u8; libc::PATH_MAX as usize];
                         // SAFETY: a live folder, a C string, a writable buffer.
@@ -187,13 +207,17 @@ impl Snapshot {
                         if n < 0 {
                             return Err(io::Error::last_os_error());
                         }
+                        if n as usize == buf.len() {
+                            return Err(io::Error::other("a snapshot link target is too long"));
+                        }
                         buf.truncate(n as usize);
                         Kind::Link(buf.into())
                     }
                     // FIFOs, sockets, devices: not in a snapshot.
                     _ => continue,
                 };
-                if nodes.len() >= MAX_ENTRIES {
+                // The root is not an entry.
+                if nodes.len() > MAX_ENTRIES {
                     return Err(io::Error::other("the sealed snapshot has too many entries"));
                 }
                 nodes.push(Node { st, kind });
@@ -207,7 +231,12 @@ impl Snapshot {
             // The guest sees snapshot inodes, not the host's.
             node.st.st_ino = i as u64 + 1;
         }
-        Ok(Self { nodes })
+        Ok(Self { nodes, held })
+    }
+
+    /// The file descriptors this snapshot holds.
+    pub(super) fn held(&self) -> usize {
+        self.held
     }
 
     fn node(&self, inode: u64) -> io::Result<&Node> {
@@ -424,6 +453,8 @@ mod tests {
         std::fs::write(src.join("empty"), b"").unwrap();
         std::fs::write(src.join("sub/b.txt"), b"bee").unwrap();
         std::fs::write(src.join("state/secret"), b"token").unwrap();
+        std::fs::create_dir(src.join("sub/.iii")).unwrap();
+        std::fs::write(src.join("sub/.iii/token"), b"t").unwrap();
         std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
         let fifo =
             std::ffi::CString::new(src.join("fifo").into_os_string().into_encoded_bytes()).unwrap();
@@ -445,6 +476,8 @@ mod tests {
         assert_eq!(names(&fs, ROOT), ["a.txt", "empty", "link", "sub"]);
         let a = fs.lookup(ctx(), ROOT, c"a.txt").unwrap();
         assert_eq!(a.attr.st_size, 14);
+        // a.txt and sub/b.txt; the empty file holds none.
+        assert_eq!(fs.held(), 2);
         assert_ne!(a.attr.st_ino, 0);
         // The host files can go: the snapshot holds what it read.
         std::fs::remove_dir_all(dir.path().join("src")).unwrap();

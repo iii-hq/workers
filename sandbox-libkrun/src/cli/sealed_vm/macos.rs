@@ -298,6 +298,9 @@ fn enter(cfg: Config) -> io::Result<()> {
         // SAFETY: fresh exec: this process owns the checked folder descriptor.
         .map(|fd| snapshot::Snapshot::read(unsafe { File::from_raw_fd(fd) }, &cfg.hidden))
         .transpose()?;
+    if let Some(snapshot) = &workspace {
+        confine::lower_nofile(snapshot.held())?;
+    }
     progress(b'W')?;
     let root = bootfs::BootRoot::new(iii_filesystem::init::INIT_BYTES);
     progress(b'C')?;

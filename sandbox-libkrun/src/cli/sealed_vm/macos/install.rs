@@ -407,11 +407,16 @@ pub(in crate::cli::sealed_vm) async fn install(
     let output = crate::sealed::output::Relay::start(output_read)?;
     // P48: the record is empty before the spawn, so a VMM never runs
     // unrecorded (an empty record keeps the run's claim).
-    // The record calls sync the disk: not on this runtime's thread.
+    // The record calls sync the disk: not on this runtime's thread. A
+    // cancel before the record is taken removes it (no VMM yet).
     let scratch = work.scratch.clone();
-    let record = tokio::task::spawn_blocking(move || VmmRecord::expect(&scratch))
-        .await
-        .map_err(io::Error::other)??;
+    let (made, taken) = oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        if let Err(Ok(record)) = made.send(VmmRecord::expect(&scratch)) {
+            let _ = record.forget();
+        }
+    });
+    let record = taken.await.map_err(io::Error::other)??;
     let spawned = {
         // Each kept descriptor keeps its number in the VMM (the frame names
         // them); stdin and stdout are the setup pipes, stderr /dev/null.
@@ -463,9 +468,25 @@ pub(in crate::cli::sealed_vm) async fn install(
     let pid = child.id();
     let vmm = Arc::new(Vmm(Mutex::new(child)));
     // Runtime shutdown waits for blocking tasks. Dropping the boot owner's
-    // outer future cannot cancel the reap.
+    // outer future cannot cancel the reap. Before the VMM gets anything of
+    // the run, its identity goes in the record; only then can it be reaped
+    // (`spawned` needs the unreaped child).
     let waiter = vmm.clone();
+    let (written, recorded) = oneshot::channel();
     let reaped = tokio::task::spawn_blocking(move || {
+        if let Err(e) = record.spawned(pid) {
+            waiter.kill();
+            let status = waiter.wait();
+            // Reaped: no VMM of this record is left.
+            if status.is_ok() {
+                let _ = record.forget();
+            }
+            let _ = written.send(Err(e));
+            output.finish(crate::sealed::output::DRAIN_WAIT);
+            return Err(io::Error::other("the sealed VMM was not recorded"));
+        }
+        drop(record);
+        let _ = written.send(Ok(()));
         let status = waiter.wait();
         // The VMM was the only writer: its last bytes reach the log before the end.
         output.finish(crate::sealed::output::DRAIN_WAIT);
@@ -484,11 +505,9 @@ pub(in crate::cli::sealed_vm) async fn install(
         gate: None,
         interrupt,
     };
-    // Before the VMM gets anything of the run: its identity in the record.
-    // The owner already kills and reaps it on any error or a cancel.
-    tokio::task::spawn_blocking(move || record.spawned(pid))
-        .await
-        .map_err(io::Error::other)??;
+    // The owner kills the VMM on any error or a cancel from here; the reap
+    // waits for the record.
+    recorded.await.map_err(io::Error::other)??;
     attempting(VmStage::SetupPipe);
     let input = Sender::from_owned_fd(setup_write)?;
     let status = Receiver::from_owned_fd(status_read)?;

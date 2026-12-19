@@ -21,7 +21,7 @@ mod linux;
 #[cfg(any(sealed_hvf, all(test, target_os = "linux")))]
 pub(crate) mod record;
 #[cfg(any(target_os = "linux", sealed_hvf))]
-mod snapshot;
+pub(crate) mod snapshot;
 #[cfg(all(test, any(target_os = "linux", sealed_hvf)))]
 mod tests;
 

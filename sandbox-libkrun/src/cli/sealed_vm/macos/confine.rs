@@ -176,6 +176,22 @@ pub(in crate::cli::sealed_vm) fn limits(held: usize) -> io::Result<()> {
     set(libc::RLIMIT_NOFILE, 2048 + held as libc::rlim_t)
 }
 
+/// Lowers `RLIMIT_NOFILE` (soft and hard) to 2048 + `held`: once the
+/// snapshot is read, the room left for it goes (P45).
+pub(in crate::cli::sealed_vm) fn lower_nofile(held: usize) -> io::Result<()> {
+    // SAFETY: rlimit is plain data.
+    let mut now: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: a writable rlimit.
+    check(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut now) })?;
+    let value = (2048 + held as libc::rlim_t).min(now.rlim_max);
+    let new = libc::rlimit {
+        rlim_cur: value,
+        rlim_max: value,
+    };
+    // SAFETY: a valid rlimit.
+    check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &new) })
+}
+
 /// The VMM's open descriptors (`PROC_PIDLISTFDS`), sorted.
 pub(in crate::cli::sealed_vm) fn open_fds() -> io::Result<Vec<RawFd>> {
     let size = std::mem::size_of::<libc::proc_fdinfo>();
@@ -331,8 +347,17 @@ mod tests {
             }
             let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
             unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) };
-            if r.rlim_cur != 2048 + 64 * 1024 || r.rlim_max != r.rlim_cur {
+            // The hard limit of the runner can be lower.
+            if r.rlim_cur < 2048 || r.rlim_max != r.rlim_cur {
                 return 1;
+            }
+            let before = r.rlim_cur;
+            if lower_nofile(10).is_err() {
+                return 2;
+            }
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) };
+            if r.rlim_cur != 2058.min(before) || r.rlim_max != r.rlim_cur {
+                return 3;
             }
             0
         });

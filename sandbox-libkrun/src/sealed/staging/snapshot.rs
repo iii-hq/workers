@@ -20,7 +20,7 @@ use nix::fcntl::OFlag;
 use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 
 const MAX_BYTES: u64 = 512 << 20;
-const MAX_ENTRIES: usize = 64 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 64 * 1024;
 
 /// Open the canonical spelling returned by admission, with no symlink at
 /// *any* component. Never fall back to a pathname walk on older kernels.
