@@ -69,8 +69,12 @@ fn apply_vm_tuning_env(mut push: impl FnMut(&str, Option<&str>)) {
     }
 }
 
-/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw.
+/// msb_krun (the VMM) is compiled into the binary; this checks for libkrunfw
+/// (macOS: for the kernel linked into the binary).
 pub fn libkrun_available() -> bool {
+    if cfg!(target_os = "macos") {
+        return crate::cli::firmware::static_kernel::available();
+    }
     crate::cli::firmware::resolve::resolve_libkrunfw_dir().is_some()
 }
 
@@ -150,15 +154,15 @@ pub fn build_vm_command(
 
     let self_exe = vm_boot_program()?;
 
+    // Fail closed: a VM process runs only with the hardened runtime and the
+    // hypervisor entitlement alone (`platform::ensure_macos_entitlements`).
     #[cfg(target_os = "macos")]
-    {
-        if let Err(e) = super::platform::ensure_macos_entitlements(&self_exe) {
-            eprintln!(
-                "warning: failed to codesign for Hypervisor entitlement: {}",
-                e
-            );
-        }
-    }
+    super::platform::ensure_macos_entitlements(&self_exe).map_err(|e| {
+        format!(
+            "the adapter is not signed with the hardened runtime and the hypervisor \
+             entitlement, and could not sign itself: {e:#}"
+        )
+    })?;
 
     let env_pairs: Vec<(String, String)> = env.into_iter().collect();
     let env_stdin = iii_supervisor::env_channel::encode_frame(&env_pairs)

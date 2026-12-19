@@ -29,6 +29,8 @@ INTERFACE_MEMBER = "interface.json"
 # Set for every Rust release build: sandbox-libkrun's build.rs compiles the
 # signed door's dev self-sign (cfg door_dev_sign) only into builds without it.
 RELEASE_BUILD_ENV = "III_RELEASE_BUILD"
+# CS_RUNTIME: the hardened runtime flag of a macOS code directory (`codesign -d` "flags=0x...").
+CS_RUNTIME = 0x10000
 
 def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
@@ -646,14 +648,25 @@ def build(args: argparse.Namespace) -> int:
                 raise SystemExit(f"built binary not found at {binary_path}")
             entitlements = artifact.get("macos_entitlements")
             if entitlements and target.endswith("-apple-darwin"):
-                # Sign at build time, so the runtime self-sign finds the entitlements and never re-signs the cached binary.
-                run("codesign", "--sign", "-", "--entitlements", str(source_dir / str(entitlements)),
-                    "--force", str(binary_path))
+                # Sign at build time, so the runtime self-sign finds the signature and never re-signs the cached
+                # binary. Hardened runtime: macOS ignores DYLD_INSERT_LIBRARIES for it and loads only system or
+                # its own code (no disable-library-validation in the entitlements file).
+                run("codesign", "--sign", "-", "--options", "runtime", "--entitlements",
+                    str(source_dir / str(entitlements)), "--force", str(binary_path))
                 signed = subprocess.check_output(
-                    ["codesign", "-d", "--entitlements", "-", str(binary_path)], stderr=subprocess.STDOUT, text=True,
+                    ["codesign", "-d", "--verbose=1", "--entitlements", "-", "--xml", str(binary_path)],
+                    stderr=subprocess.STDOUT, text=True,
                 )
                 if "com.apple.security.hypervisor" not in signed:
                     raise SystemExit(f"{binary_path} was signed without com.apple.security.hypervisor")
+                flags = re.search(r"^CodeDirectory .*\bflags=0x([0-9a-fA-F]+)", signed, re.MULTILINE)
+                if not flags or not int(flags.group(1), 16) & CS_RUNTIME:
+                    raise SystemExit(f"{binary_path} was signed without the hardened runtime")
+                # Exactly the file's entitlements: an extra one (allow-dyld-environment-variables,
+                # disable-library-validation) would undo the runtime.
+                wanted = re.findall(r"<key>([^<]+)</key>", (source_dir / str(entitlements)).read_text())
+                if re.findall(r"<key>([^<]+)</key>", signed) != wanted:
+                    raise SystemExit(f"{binary_path} was not signed with exactly the entitlements of {entitlements}")
             # Runtime-loaded companions ship beside the executable.
             entries = [(binary_path, binary_filename)]
             for pattern in artifact.get("companions") or []:

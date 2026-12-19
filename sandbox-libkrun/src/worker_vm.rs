@@ -151,7 +151,7 @@ pub struct WorkerVmState {
     /// private with it (`state_dir`).
     state_root: PathBuf,
     /// Files the adapter loads from outside its state: `III_LIBKRUNFW_PATH`
-    /// and `III_INIT_PATH`, when set.
+    /// (not on macOS) and `III_INIT_PATH`, when set.
     own_files: Vec<PathBuf>,
     token: Option<String>,
     roots: Vec<PathBuf>,
@@ -290,9 +290,11 @@ impl WorkerVms {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let mut vms = Self::in_home(&home, token, roots).with_project_root(project);
-        // The firmware and init it loads, and its own binary.
+        // The firmware and init it loads, and its own binary. macOS loads no
+        // firmware file (the kernel is linked in), so III_LIBKRUNFW_PATH names none.
         let named = ["III_LIBKRUNFW_PATH", "III_INIT_PATH"]
             .into_iter()
+            .filter(|var| !(cfg!(target_os = "macos") && *var == "III_LIBKRUNFW_PATH"))
             .filter_map(std::env::var_os)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);

@@ -193,11 +193,16 @@ impl VmLauncher for VmBootLauncher {
                 let bin = std::env::current_exe()
                     .map_err(|e| SandboxError::BootFailed(format!("current_exe() failed: {e}")))?;
                 let t0 = Instant::now();
-                if let Err(e) =
-                    crate::cli::worker_manager::platform::ensure_macos_entitlements(&bin)
-                {
-                    tracing::warn!(error = %e, "failed to codesign sandbox-libkrun for Hypervisor entitlement");
-                }
+                // Fail closed: a VM process runs only with the hardened
+                // runtime and the hypervisor entitlement alone.
+                crate::cli::worker_manager::platform::ensure_macos_entitlements(&bin).map_err(
+                    |e| {
+                        SandboxError::BootFailed(format!(
+                            "the adapter is not signed with the hardened runtime and the \
+                             hypervisor entitlement, and could not sign itself: {e:#}"
+                        ))
+                    },
+                )?;
                 tracing::info!(
                     ms = t0.elapsed().as_millis() as u64,
                     "boot_phase: codesign (first boot)"
@@ -217,6 +222,8 @@ impl VmLauncher for VmBootLauncher {
         // error: libkrunfw: load", shell_relay binds shell.sock briefly
         // and then exits, and the caller sees the classic S300
         // "Connection refused" on the socket that should still be live.
+        // macOS links the kernel into the binary: this only checks that it
+        // does, and writes nothing.
         if !PROVISION_DONE.load(Ordering::Acquire) {
             let t_fw = Instant::now();
             // Hard-fail: without libkrunfw the child `__vm-boot` will
