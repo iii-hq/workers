@@ -37,8 +37,8 @@ export function canTurnOn(chosen: ReadonlySet<string>): { ok: boolean; why: stri
 
 export const REMOTE_MODES = [
   { value: 'off', label: 'Off', effect: 'iii cloud can see this machine but cannot ask it for anything.' },
-  { value: 'respond', label: 'Answer approvals', effect: 'iii cloud can approve or deny what is waiting for you here.' },
-  { value: 'respond_and_control', label: 'Remote commands', effect: 'iii cloud can also stop, pause or resume work, after the same preview you get.' },
+  { value: 'respond', label: 'Approvals', effect: 'iii cloud can approve or deny what is waiting for you here.' },
+  { value: 'respond_and_control', label: 'Approvals and control', effect: 'iii cloud can also stop, pause or resume work, after the same preview you get.' },
 ] as const
 
 export const WORK_KINDS = [

@@ -713,6 +713,8 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
   const read = useCallback(() => fetchFederation(host.iii), [host])
   const live = useRead(host, 'federation', read, LIVE_EVENTS)
   const apply = useApply(host, live.refresh)
+  // Choosing projects comes after signing in: the worker's own answer, not the link's.
+  const cloud = useRead(host, 'cloud-connection', useCallback(() => cloudConnection(host.iii), [host]), ['iii-cloud::on-change'])
   const [sub, setSub] = useState<Sub>('main')
   const [restart, setRestart] = useState(false)
   const f = live.data
@@ -738,7 +740,16 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
     if (stage === 'removed' && !restart) {
       return <EmptyState icon={Share} title="Sharing stopped" description="iii cloud deleted what this machine sent." action={{ label: 'Share again', onClick: () => setRestart(true) }} />
     }
-    if (stage === 'removed') return <TurnOn f={f} apply={apply} />
+    const needsSignIn = cloud.data != null && cloud.data.status !== 'connected'
+    const choose = needsSignIn ? (
+      <>
+        <Boundary line="closed" machine={<strong>{f.machine_name}</strong>} cloud={<span className="cp-ui-meta">Faded until you sign in.</span>} side="The line is closed until this machine signs in" />
+        <SignIn host={host} again={false} onDone={cloud.refresh} />
+      </>
+    ) : (
+      <TurnOn f={f} apply={apply} />
+    )
+    if (stage === 'removed') return choose
     if (stage === 'linking') {
       return (
         <>
@@ -756,12 +767,12 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
         </>
       )
     }
-    if (stage === 'off') return <TurnOn f={f} apply={apply} />
+    if (stage === 'off') return choose
     if (sub === 'accept') return <AcceptWork host={host} f={f} apply={apply} onBack={() => setSub('main')} />
     if (sub === 'budgets') return <Budgets f={f} apply={apply} onBack={() => setSub('main')} onRetry={live.refresh} />
     if (sub === 'history') return <SyncHistory f={f} apply={apply} onBack={() => setSub('main')} />
     return <SharingOn host={host} f={f} apply={apply} active={active} onOpen={setSub} />
-  }, [f, host, apply, sub, restart, active, live.refresh])
+  }, [f, host, apply, sub, restart, active, live.refresh, cloud.data, cloud.refresh])
 
   if (live.loading) return <Skeleton className="cp-ui-sk is-tile" />
   if (live.error && !f) {

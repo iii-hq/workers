@@ -99,6 +99,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     host,
     onInspect: onOpen,
     onResources: () => setView('resources'),
+    onPreview: setRequest,
     onChanged: work.refresh,
   }
   const actions = { onOpen, onPreview: setRequest }

@@ -19,7 +19,7 @@
 
 /* ---- the page ---- */
 [data-iii-ui='control-plane'] .cp-ui-pane { position: relative; display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; padding: 16px; overflow: auto; container-type: inline-size; }
-[data-iii-ui='control-plane'] .cp-ui-segrow { display: flex; }
+[data-iii-ui='control-plane'] .cp-ui-segrow { display: flex; flex: none; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 [data-iii-ui='control-plane'] .cp-ui-work { display: flex; flex-direction: column; gap: 16px; }
 [data-iii-ui='control-plane'] .cp-ui-work.is-dim { opacity: 0.45; filter: grayscale(1); pointer-events: none; }
 [data-iii-ui='control-plane'] .cp-ui-over { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; z-index: 3; }

@@ -23,7 +23,7 @@ import { useState } from 'react'
 import { respond } from './api'
 import { attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
-import type { AttentionAction, AttentionItem } from './types'
+import type { AttentionAction, AttentionItem, PreviewRequest } from './types'
 import type { Host } from '@iii-dev/console-ui'
 
 const KIND_ICON = {
@@ -47,6 +47,8 @@ export interface QueueHandlers {
   host: Host
   onInspect: (activityId: string) => void
   onResources: () => void
+  /** Restart opens the same preview as Stop, with the person's confirmation. */
+  onPreview: (request: PreviewRequest) => void
   onChanged: () => void
 }
 
@@ -136,6 +138,10 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
       else if (item.activity_id) handlers.onInspect(item.activity_id)
       return
     }
+    if (action.id === 'restart' && item.activity_id) {
+      handlers.onPreview({ action: 'restart', target: { activity_id: item.activity_id }, title: activity?.name ?? name })
+      return
+    }
     if (action.input) {
       setAsking(action)
       return
@@ -153,7 +159,9 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
       setBusy(null)
     }
   }
-  const actions = item.actions.slice(0, 2)
+  const actions = item.actions.slice(0, 3)
+  // The first thing that changes something leads; looking at it is never the lead.
+  const primary = Math.max(0, actions.findIndex((a) => !isNavigation(a) && a.style !== 'danger' && a.id !== 'dismiss'))
   return (
     <div className={`cp-ui-qc ${big ? 'is-big' : ''} is-${entry.tone}`} role="listitem">
       <div className="cp-ui-qc-h">
@@ -176,7 +184,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
             <Button
               key={action.id}
               size="sm"
-              variant={big && index === 0 ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
+              variant={big && index === primary ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
               disabled={busy != null}
               onClick={() => void run(action)}
             >
