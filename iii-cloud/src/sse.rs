@@ -88,6 +88,18 @@ impl Ctx {
         &self,
         path: &str,
         query: &[(String, String)],
+        on_event: impl FnMut(SseEvent) -> bool,
+    ) -> &'static str {
+        self.follow_sse_from(path, query, None, on_event).await
+    }
+
+    /// Like `follow_sse`, resuming after the event `since` (sent as `Last-Event-ID` on the
+    /// first connection too): for a stream that is opened again after it ended.
+    pub async fn follow_sse_from(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        since: Option<String>,
         mut on_event: impl FnMut(SseEvent) -> bool,
     ) -> &'static str {
         // The shared client has a whole-request timeout; a stream has none.
@@ -98,7 +110,7 @@ impl Ctx {
         else {
             return "unreachable";
         };
-        let mut last_id: Option<String> = None;
+        let mut last_id = since;
         let mut failures = 0u32;
         loop {
             let Ok(cred) = self.credential().await else {

@@ -63,6 +63,7 @@ pub const ALERTS_ID: &str = "iii-cloud::alerts";
 pub const RESET_DISMISS_ID: &str = "iii-cloud::state::reset::dismiss";
 pub const RESET_DISMISS_DESC: &str = "The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.";
 pub const ALERTS_DISMISS_ID: &str = "iii-cloud::alerts::dismiss";
+pub const MACHINE_STATUS_ID: &str = "iii-cloud::machine::status";
 pub const SITE_PREVIEW_ID: &str = "iii-cloud::site::preview";
 
 pub const CONNECT_DESC: &str = "Sign in. Call it with {method: \"browser\"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: \"api_key\", secret} with an API key already saved in the vault: the secret's name alone is enough.";
@@ -111,6 +112,7 @@ pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events
 pub const STREAM_UNFOLLOW_DESC: &str =
     "The page's own: close a follow of stream::follow. Agents never call it.";
 pub const SITE_PREVIEW_DESC: &str = "What the selected environment's address answers, read once for the page's deployment tile: {url, status, framable (the page lets another page frame it), title, image (its og:image)}. Only the address iii cloud gives the environment in use is read. NO_ADDRESS: another environment, or one without an address; SITE_UNREACHABLE: it did not answer in 8 s.";
+pub const MACHINE_STATUS_DESC: &str = "Where this machine's link to iii cloud stands (the federation of the local control plane): state signed_out, off, linking, linked, offline, removed or error, the machine's id in iii cloud, when its view last arrived, what to do when it is not linked, and what waits for iii cloud to be reachable (pending). It reads only.";
 pub const ALERTS_DESC: &str = "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down, a worker that keeps restarting (a crash loop). They come from each watched environment's own event stream, so deployments started elsewhere count too. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down, crashloop), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.";
 pub const ALERTS_DISMISS_DESC: &str = "The page's own: dismiss one alert by id, or all with all: true. A dismissed alert does not come back for the same event. Agents never call it.";
 pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
@@ -197,6 +199,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<AlertDismiss, AlertsDismissed>(ALERTS_DISMISS_ID, ALERTS_DISMISS_DESC),
         spec::<ResetDismiss, AlertsDismissed>(RESET_DISMISS_ID, RESET_DISMISS_DESC),
         spec::<SitePreviewRequest, SitePreview>(SITE_PREVIEW_ID, SITE_PREVIEW_DESC),
+        spec::<MachineStatusRequest, MachineStatus>(MACHINE_STATUS_ID, MACHINE_STATUS_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
         spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
         spec::<StreamEvent, StreamEvent>(ON_STREAM_FN, ON_STREAM_DESC),
@@ -690,4 +693,15 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         false,
         |c, r: SitePreviewRequest| async move { crate::preview::preview(&c, r).await },
     );
+    // The control plane reads this one to know the worker is there (its caller check for
+    // `remote::execute`), so it exists whenever the worker runs.
+    register(
+        iii,
+        ctx,
+        MACHINE_STATUS_ID,
+        MACHINE_STATUS_DESC,
+        false,
+        |c, _: MachineStatusRequest| async move { crate::fleet::machine_status(&c).await },
+    );
+    crate::fleet::register(iii, ctx);
 }

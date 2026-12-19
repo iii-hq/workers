@@ -176,6 +176,47 @@ data_dir: data/iii-cloud           # records and run logs, relative to the compo
 auto_fix: false                    # true: a check the person starts hands the agent every problem that is its to fix by itself. Off: the person picks one item or all on the page
 ```
 
+## Sharing this machine with iii cloud
+
+The local control plane (`control-plane::*`) decides what leaves the machine and judges every
+command that comes back; this worker is the link. It adds nothing to turn on here: the person turns
+sharing on in the Console (Activity › Sharing), and the worker then uses the same iii cloud sign-in
+as everything else (`iii-cloud::connect`, the device flow). There is no other credential.
+
+While `control-plane::federation::get` says sharing is on, the worker
+
+- enrolls the machine once (`POST /me/machines`, with the control plane's machine id, name, versions
+  and public key) and keeps the cloud's id;
+- sends the redacted view (`PUT /me/machines/{id}/view`) after each
+  `control-plane::on-federation-changed` whose revision is new, and every 300 s anyway so the
+  machine stays online; the budgets in the answer go to `control-plane::federation::budgets`;
+- keeps `GET /me/machines/{id}/commands/stream` open (Server-Sent Events, resumed with
+  `Last-Event-ID`), hands each command, work offers included, to `control-plane::remote::execute`
+  and posts the answer (`POST /me/machines/{id}/commands/{command_id}/result`). It never reads
+  what is sealed in a work offer; a `budgets` event goes to `federation::budgets`;
+- with history sync on, reads `control-plane::federation::history` from the sequence iii cloud
+  keeps and sends batches of up to 500 (`POST /me/machines/{id}/history`).
+
+Turning sharing off removes the machine in iii cloud (`DELETE /me/machines/{id}`) and turning
+history sync off deletes the synced history (`DELETE /me/machines/{id}/history`). Offline, either
+waits and goes out when iii cloud is reachable again.
+
+`iii-cloud::machine::status` says where the link stands:
+
+| `state` | Meaning and next step |
+|---|---|
+| `off` | Sharing is off and nothing waits to be removed. |
+| `linking` | Sharing is on and the machine is being enrolled. |
+| `linked` | The view and the commands flow. `last_push_at` is when the last view arrived. |
+| `offline` | iii cloud can't be reached; the last view goes out when it can. |
+| `signed_out` | The sign-in ended: call `iii-cloud::connect` again. Sharing resumes by itself. |
+| `removed` | The person removed the machine in iii cloud. Turn sharing off and on to share again. |
+| `error` | `error` says what iii cloud refused and what to do. |
+
+It also answers `machine_id`, `error` and `pending` (`machine_removal`, `history_deletion`: what
+waits for iii cloud to be reachable). The control plane calls it to know this worker is present, so
+it exists whenever the worker runs.
+
 ## Event functions
 
 | Function | Args | Called when | Event (what observers receive) |

@@ -918,6 +918,9 @@ rules:
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
+  # The observer target of control-plane::on-federation-changed: it links,
+  # unlinks and sends this machine to iii cloud.
+  - '!iii-cloud::on-federation'
   - '!iii-cloud::ui-content'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'

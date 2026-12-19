@@ -50,6 +50,7 @@ rules:
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
+  - '!iii-cloud::on-federation'
   - '!iii-cloud::ui-content'
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
