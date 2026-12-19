@@ -60,6 +60,13 @@ impl Config {
         u32::try_from(n).map_err(|_| unsupported("too many sealed exact files"))
     }
     /// `u32 files | json`, at most `cfg_max(files)` bytes.
+    #[cfg_attr(
+        not(sealed_vmm_abi),
+        allow(
+            dead_code,
+            reason = "R8: the macOS boot owner uses it once agent A brings the handoff"
+        )
+    )]
     pub(in crate::cli::sealed_vm) fn encode(&self) -> io::Result<Vec<u8>> {
         let files = self.files()?;
         let mut frame = files.to_be_bytes().to_vec();

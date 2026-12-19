@@ -74,6 +74,9 @@ pub(in crate::cli::sealed_vm) async fn checkpoints(
             let detail = match expected {
                 entry::PLACED => entry::failure_stage(byte),
                 b'V' => helper_failure(byte),
+                // A failed build: only the macOS VMM builds before this
+                // step (Seatbelt), so only it writes a VMM byte here.
+                b'F' => entry::failure_stage(byte),
                 _ => None,
             };
             if let Some(detail) = detail {
@@ -122,6 +125,28 @@ mod tests {
         assert_eq!(
             reported(b"VNUMc").await,
             Some(StartupFailure::VmStage(VmStage::PrivateStageInputs))
+        );
+    }
+
+    /// macOS builds the VM before Seatbelt: a build failure's byte in the
+    /// `F` slot names the build's stage; a Seatbelt failure (no byte) stays
+    /// the `F` stage.
+    #[tokio::test]
+    async fn a_build_failure_in_the_seatbelt_slot_names_its_stage() {
+        let before_f = b"VNUMRTPKAQIWCLS";
+        for (byte, stage) in [(b'f', VmStage::VmmFirmware), (b'd', VmStage::VmmDevices)] {
+            let built = [&before_f[..], &[byte]].concat();
+            assert_eq!(reported(&built).await, Some(StartupFailure::VmStage(stage)));
+        }
+        assert_eq!(
+            reported(before_f).await,
+            Some(StartupFailure::VmStage(VmStage::Seccomp))
+        );
+        // Anywhere else it names nothing more.
+        let early = [&before_f[..3], b"f"].concat();
+        assert_eq!(
+            reported(&early).await,
+            Some(StartupFailure::VmStage(VmStage::IdentityMaps))
         );
     }
 

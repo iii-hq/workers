@@ -48,7 +48,10 @@ static FD_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// This thread's hold on [`FD_LOCK`]: how many guards, and the lock.
-    /// Re-entrant: a caller that holds the lock can make a pair or spawn.
+    /// The facade's contract is "not re-entrant: never call a facade
+    /// helper while holding the lock". This body still counts nested holds
+    /// on one thread, so a caller that breaks the rule waits for nothing
+    /// (no self-deadlock); other threads still wait.
     static HELD: RefCell<(usize, Option<MutexGuard<'static, ()>>)> =
         const { RefCell::new((0, None)) };
 }
